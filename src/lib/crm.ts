@@ -336,42 +336,6 @@ export function fansForList(fans: Fan[], list: SmartList) {
   }
 }
 
-export function suggestReplies(fan: Fan | undefined, copilot: boolean) {
-  if (!copilot || !fan) return [];
-  if (fan.status === "renovacion" || fan.status === "expirado") {
-    return [
-      "Tu suscripción está a punto de terminar. Si renuevas hoy te reservo el pack de la semana.",
-      "No quiero perder el hilo: dime si sigues y te dejo el set antes que al resto.",
-      "Puedo pausar los mensajes automáticos y escribirte solo cuando haya algo de tu estilo.",
-    ];
-  }
-  if (fan.tier === "ballena") {
-    return [
-      "He visto que te gusta el contenido de estudio. Tengo un set nuevo de esta semana, ¿te lo dejo a tu precio habitual?",
-      "Antes de la campaña general te reservo el pack. Si no te encaja, no lo mando.",
-      "Gracias por el apoyo constante. El siguiente set sigue exactamente esa línea.",
-    ];
-  }
-  if (fan.tier === "nuevo" || fan.status === "nuevo") {
-    return [
-      "Bienvenido. Si me dices qué estilo te interesa, te preparo algo a medida.",
-      "Para no saturarte: ¿prefieres sets cortos o la línea larga de la cuenta?",
-      "Puedo dejarte un set de entrada y, si encaja, seguimos.",
-    ];
-  }
-  if (fan.tier === "frio") {
-    return [
-      "Hace tiempo que no hablamos. Tengo un set corto, sin presión.",
-      "Si el feed te basta, lo dejo aquí. Si quieres algo concreto, dímelo.",
-      "He separado una pieza breve por si quieres retomar.",
-    ];
-  }
-  return [
-    "Te he visto conectado. ¿Quieres que te enseñe lo último del vault?",
-    "Tengo un set que encaja con lo que ya te gustó. ¿Te lo dejo?",
-    "Puedo ajustarte el precio del set corto si quieres probar esta línea.",
-  ];
-}
 
 export const useCrm = create<CrmState>()((set, get) => ({
       ...freshData(),
@@ -633,7 +597,3 @@ export function revenue24h(messages: Msg[]) {
   return messages.filter((m) => isLast24h(m.at)).reduce((sum, m) => sum + messageValue(m), 0);
 }
 
-export function lastFanMessage(messages: Msg[], fanId: string) {
-  const list = messages.filter((m) => m.fanId === fanId && !m.unsent && m.status !== "retenido");
-  return list[list.length - 1];
-}

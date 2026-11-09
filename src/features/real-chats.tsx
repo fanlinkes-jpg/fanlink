@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import { createPortal } from "react-dom";
 import { AtSign, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, ScrollText, Send, Type } from "lucide-react";
 import { chatSendAccess, discardChatOutbound, listCreatorChats, loadMoreChats, loadOlderMessages, readChatVault, recordChatOutbound, reviewChatOutbound, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
-import { useCrm, type VaultItem } from "@/lib/crm";
+import { useCrm } from "@/lib/crm";
 import { sessionErrorText } from "@/lib/use-creator-sessions";
 import { useChatFanCards } from "@/lib/use-chat-fan-cards";
 import { chatFanCardFor, fanCardTransactions } from "@/lib/chat-fan-cards";
@@ -140,7 +140,6 @@ export function RealChatsPage() {
   const setCreator = useCrm((s) => s.setCreator);
   const crmFans = useCrm((s) => s.fans);
   const scripts = useCrm((s) => s.scripts);
-  const vault = useCrm((s) => s.vault);
   const saveNote = useCrm((s) => s.saveNote);
   const teamAccess = useCrm((s) => s.teamAccess);
   const user = useCurrentUser();
@@ -176,7 +175,6 @@ export function RealChatsPage() {
   const seenThread = useRef<string | null>(null);
   const [libraryQuery, setLibraryQuery] = useState("");
   const [tagQuery, setTagQuery] = useState("");
-  const [ofVault, setOfVault] = useState<Array<{ id: string; title: string; kind: "foto" | "video" | "audio" | null }>>([]);
   const [vaultReload, setVaultReload] = useState(0);
   const [vaultReading, setVaultReading] = useState(false);
   const vaultPage = useRef({ listId: "all", offset: 0, busy: false });
@@ -294,7 +292,6 @@ export function RealChatsPage() {
   const scriptHits = matchScripts(scripts, slash != null ? slash : libraryQuery);
   const showScripts = panel === "guiones" || slash != null;
   const realSend = selected != null && sendCreators.includes(selected.creatorId);
-  const vaultItems = vault.filter((item) => item.creatorId === selected?.creatorId);
   const tagCreators = creators.filter((creator) => creator.id !== selected?.creatorId && creator.handle.trim() !== "");
 
   function toggle(next: ComposerPanel) {
@@ -465,13 +462,11 @@ export function RealChatsPage() {
         if (offset === 0 || !(result.reason ?? "").startsWith("La bóveda se acaba de leer")) setError(result.reason ?? "No se ha podido leer la bóveda.");
         return;
       }
-      setOfVault(result.items);
       setVaultReload((value) => value + 1);
       vaultPage.current = { listId, offset: offset + 40, busy: false };
       if (offset === 0 && result.items.length === 0) setError(result.reason ?? "La bóveda de OnlyFans ha llegado vacía.");
     } catch (err) {
       vaultPage.current = { listId, offset, busy: false };
-      if (offset === 0) setOfVault([]);
       setError(sessionErrorText(err));
     } finally {
       setVaultReading(false);
@@ -742,17 +737,14 @@ export function RealChatsPage() {
                 <div role="region" aria-label={panelLabel(panel)} className="absolute inset-x-2 bottom-full z-20 mb-1 max-h-52 overflow-y-auto rounded-xl border border-[#e6e8ee] bg-white p-3 text-sm shadow-lg">
                   <ComposerPanelBody
                     panel={panel}
-                    vaultItems={vaultItems}
                     tagCreators={tagCreators}
                     tagQuery={tagQuery}
                     onTagQuery={setTagQuery}
                     fanTranslation={fanTranslation}
                     textSize={textSize}
-                    ofVault={ofVault}
                     vaultReload={vaultReload}
                     creatorId={selected?.creatorId ?? creatorId}
                     fanKey={selected?.fanKey ?? null}
-                    onReadVault={() => void loadOfVault()}
                     onVault={attachVault}
                     onTag={(handle) => { const name = handle.replace(/^@/, "").trim(); setTagHandle(name || null); insertAtCursor(mentionToken(handle)); setPanel(null); }}
                     onFormat={formatCommand}
@@ -766,17 +758,14 @@ export function RealChatsPage() {
                 <div className={`absolute inset-x-2 bottom-full z-20 mb-1 flex flex-col overflow-hidden rounded-2xl border border-[#e6e8ee] bg-white shadow-xl ${panel === "vault" ? "h-[min(52vh,560px)]" : "max-h-[min(60vh,32rem)]"}`}>
                   <ComposerPanelBody
                     panel={panel}
-                    vaultItems={vaultItems}
                     tagCreators={tagCreators}
                     tagQuery={tagQuery}
                     onTagQuery={setTagQuery}
                     fanTranslation={fanTranslation}
                     textSize={textSize}
-                    ofVault={ofVault}
                     vaultReload={vaultReload}
                     creatorId={selected?.creatorId ?? creatorId}
                     fanKey={selected?.fanKey ?? null}
-                    onReadVault={() => void loadOfVault()}
                     onVault={attachVault}
                     onTag={(handle) => { const name = handle.replace(/^@/, "").trim(); setTagHandle(name || null); insertAtCursor(mentionToken(handle)); setPanel(null); }}
                     onFormat={formatCommand}
@@ -1051,12 +1040,9 @@ function panelLabel(panel: Exclude<ComposerPanel, null>): string {
 
 function ComposerPanelBody({
   panel,
-  vaultItems,
-  ofVault,
   vaultReload,
   creatorId,
   fanKey,
-  onReadVault,
   tagCreators,
   tagQuery,
   onTagQuery,
@@ -1074,12 +1060,9 @@ function ComposerPanelBody({
   onOpenFolder,
 }: {
   panel: Exclude<ComposerPanel, "guiones" | null>;
-  vaultItems: VaultItem[];
-  ofVault: Array<{ id: string; title: string; kind: "foto" | "video" | "audio" | null }>;
   vaultReload: number;
   creatorId: string;
   fanKey: string | null;
-  onReadVault: () => void;
   tagCreators: Array<{ id: string; name: string; handle: string }>;
   tagQuery: string;
   onTagQuery: (value: string) => void;
