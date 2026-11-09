@@ -225,6 +225,22 @@ export function liveHistoryGuardSource(chatUrl = ""): string {
   })();`;
 }
 
+/** El hilo que tiene abierto la página nativa: `/my/chats/chat/{id}`. La lista u otra ruta da null. */
+export function liveChatFromUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw, "https://onlyfans.com");
+    const host = url.hostname.toLowerCase();
+    if (host !== "onlyfans.com" && host !== "www.onlyfans.com") return null;
+    const match = /^\/my\/chats\/chat\/([^/?#]+)\/?$/i.exec(url.pathname);
+    if (!match) return null;
+    const id = decodeURIComponent(match[1] ?? "").trim();
+    return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Un clic en solo lectura solo vale si abre otro hilo del chat. */
 export function liveThreadClick(href: string | null): boolean {
   if (!href) return false;

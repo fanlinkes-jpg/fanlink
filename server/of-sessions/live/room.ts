@@ -39,6 +39,8 @@ type Room = {
   idle: ReturnType<typeof setTimeout> | null;
   /** Se resuelve cuando OnlyFans ya está abierto. Quien llega a la vez espera aquí. */
   ready: Promise<void> | null;
+  /** Hilo abierto en la página nativa; undefined si aún no se sabe. */
+  chatKey: string | null | undefined;
 };
 
 const rooms = new Map<string, Room>();
@@ -124,6 +126,7 @@ export async function joinLive(socket: WebSocket, ticketId: string): Promise<voi
   const viewer: Viewer = { socket, userId: ticket.userId, role: claimed.role, stamps: [] };
   room.viewers.push(viewer);
   sendJson(socket, statusOf(room, viewer.role));
+  if (room.chatKey !== undefined) sendJson(socket, { type: "chat", threadKey: room.chatKey });
   if (claimed.role === "control") {
     console.info(liveLog("control", { accountId: room.accountId, userId: ticket.userId, fps: liveFps(process.env.FANLINK_LIVE_FPS) }));
     armControlTimer(room);
@@ -182,6 +185,7 @@ async function ensureRoom(ticket: LiveTicket): Promise<Room> {
     controlTimer: null,
     idle: null,
     ready: null,
+    chatKey: undefined,
   };
   rooms.set(key, room);
   noteLiveHold(ticket.accountId);
@@ -205,6 +209,11 @@ async function ensureRoom(ticket: LiveTicket): Promise<Room> {
         for (const viewer of room.viewers) {
           if (viewer.socket.readyState === viewer.socket.OPEN) viewer.socket.send(frame.jpeg);
         }
+      },
+      onChat: (threadKey) => {
+        if (room.chatKey === threadKey) return;
+        room.chatKey = threadKey;
+        for (const viewer of room.viewers) sendJson(viewer.socket, { type: "chat", threadKey });
       },
       onFile: () => {
         const controller = room.viewers.find((viewer) => viewer.role === "control" && liveTypingEnabled());

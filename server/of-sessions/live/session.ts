@@ -3,7 +3,7 @@ import { chatPageUrl } from "../sync/chats.ts";
 import { parseChatMessages } from "../sync/chats.ts";
 import { openWorkPage } from "../sessions/work-page.ts";
 import { markLivePage } from "./pages.ts";
-import { deskCommand, liveControlAllowed, liveHistoryGuardSource, liveLog, liveQuality, liveRequestAllowed, liveSocketGuardSource, liveThreadClick, liveTypingEnabled, mapPointer, type DeskInput } from "./desk.ts";
+import { deskCommand, liveChatFromUrl, liveControlAllowed, liveHistoryGuardSource, liveLog, liveQuality, liveRequestAllowed, liveSocketGuardSource, liveThreadClick, liveTypingEnabled, mapPointer, type DeskInput } from "./desk.ts";
 
 export type LiveFrame = { jpeg: Buffer; width: number; height: number };
 
@@ -22,6 +22,8 @@ export async function startLiveCast(input: {
   onFrame: (frame: LiveFrame) => void;
   onFile: () => void;
   onOwnMessage: (message: { messageId: string; body: string; priceCents: number | null; sentAt: string }) => void;
+  /** La página nativa cambió de hilo. La capa de Fanlink sigue a ese fan. */
+  onChat?: (threadKey: string | null) => void;
 }): Promise<LiveCast> {
   const fps = liveFpsFromEnv();
   const quality = liveQuality(process.env.FANLINK_LIVE_QUALITY);
@@ -64,7 +66,10 @@ export async function startLiveCast(input: {
     if (frame !== page.mainFrame() || goingHome) return;
     const url = frame.url();
     if (!url || url === "about:blank" || url.startsWith("chrome-error:")) return;
-    if (liveRequestAllowed(url)) return;
+    if (liveRequestAllowed(url)) {
+      input.onChat?.(liveChatFromUrl(url));
+      return;
+    }
     goingHome = true;
     void page.goto(chatUrl, { waitUntil: "domcontentloaded" }).catch(() => undefined).finally(() => {
       goingHome = false;

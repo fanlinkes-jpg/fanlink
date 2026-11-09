@@ -25,6 +25,8 @@ test("el botón Enviar se ve entero sin scroll de página", async () => {
       const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height } });
       await page.goto(`http://127.0.0.1:${port}/mensajes`, { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "Enviar" }).waitFor();
+      // Sin FANLINK_LIVE_VIEW_ENABLED no hay pantalla nativa: Mensajes lo dice y deja la bandeja de respaldo.
+      await page.getByText("Pantalla nativa de OnlyFans no disponible", { exact: false }).waitFor();
       await page.locator("ol").evaluate((list) => {
         for (let index = 0; index < 40; index += 1) {
           const item = document.createElement("li");
@@ -93,6 +95,8 @@ test("el botón Enviar se ve entero sin scroll de página", async () => {
       await composer.getByRole("img", { name: "foto.png" }).waitFor();
       await composer.getByRole("button", { name: "Quitar foto.png" }).click();
       await composer.getByRole("img", { name: "foto.png" }).waitFor({ state: "hidden" });
+      // Sin hilo seleccionado (no hay chats en el servidor de prueba), la bóveda abre igual su panel.
+      assert.equal(await page.getByRole("listitem").filter({ hasText: "Sin sincronizar" }).count() > 0, true, "hay un hilo seleccionado");
       for (const name of ["GIF", "Add from media vault", "Tag other creator", "Format text", "Translation", "Guiones"]) {
         const region = page.getByRole("region", { name: `Panel ${name}` });
         await composer.getByRole("button", { name, exact: true }).click();

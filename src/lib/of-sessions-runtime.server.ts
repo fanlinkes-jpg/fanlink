@@ -990,6 +990,19 @@ export async function loadMoreChatsView(userId: string, input: { creatorId: stri
   return { ok: true };
 }
 
+/** Qué cuentas pueden abrir la pantalla nativa en directo. No emite pase ni abre Chromium. */
+export async function liveViewAccountsView(userId: string): Promise<Array<{ creatorId: string; enabled: boolean; reason: string | null }>> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) return [];
+  const sessions = await getOfSessionManager();
+  const accounts = (await sessions.listAccounts()).filter((item) => item.creatorId);
+  const allowed = new Set(creatorIdsForChats(access, accounts.map((item) => item.creatorId as string)));
+  return accounts.filter((item) => allowed.has(item.creatorId as string)).map((account) => {
+    const gate = liveViewGate(process.env.FANLINK_LIVE_VIEW_ENABLED, process.env.FANLINK_SEND_ALLOW_ACCOUNTS, sendAccount(account));
+    return { creatorId: account.creatorId as string, enabled: gate.allowed, reason: gate.allowed ? null : gate.reason };
+  });
+}
+
 export async function openLiveViewTicket(
   userId: string,
   input: { creatorId: string; threadKey: string; fanKey: string | null },

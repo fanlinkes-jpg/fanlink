@@ -346,6 +346,13 @@ export const queryVaultMirror = createServerFn({ method: "POST" })
     return queryVaultMirrorView(context.userId, data);
   });
 
+export const liveViewAccounts = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const { liveViewAccountsView } = await import("./of-sessions-runtime.server");
+    return liveViewAccountsView(context.userId);
+  });
+
 export const openLiveView = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; threadKey: string; fanKey: string | null }) => input)

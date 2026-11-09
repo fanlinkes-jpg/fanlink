@@ -939,7 +939,7 @@ export function RealChatsPage() {
   );
 }
 
-function InsightPane({
+export function InsightPane({
   thread,
   cards,
   crmFans,
