@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
-import { discardOutboundView, OutboundClaimError, sendChatMessageView, type SendChatHooks } from "../send/chat-message.ts";
+import { discardOutboundView, OutboundClaimError, reviewAwaitingView, sendChatMessageView, type SendChatHooks } from "../send/chat-message.ts";
 import { sendClaimKey } from "../send/claim.ts";
 import { listPendingOutbounds, markOutboundAwaiting, pulseOutboundLease, recordOutbound } from "../sync/chat-store.ts";
 import type { ReadSql } from "../sync/store.ts";
@@ -598,6 +598,36 @@ test("si el navegador ya se abrió y vuelve no enviado, queda pendiente de confi
     );
     assert.equal(row.rows[0]?.status, "pending");
     assert.equal(row.rows[0]?.error_reason, "Pendiente de confirmar");
+  } finally {
+    await db.close();
+  }
+});
+
+test("solo la dueña marca como revisado un «Pendiente de confirmar»; no lo reenvía ni borra la fila", async () => {
+  const db = new PGlite();
+  try {
+    await apply(db);
+    await db.exec(`insert into staff_profile (user_id, display_name, role) values ('chatter-a', 'Ana', 'member')`);
+    const sql = asSql(db);
+    const awaitingId = crypto.randomUUID();
+    const errorId = crypto.randomUUID();
+    for (const [id, body] of [[awaitingId, "a medias"], [errorId, "fallido"]] as const) {
+      await recordOutbound(sql, { id, createdAt: new Date().toISOString(), creatorId: "9ikis52", fanKey: "7", threadKey: "7", authorId: "chatter-a", body, priceCents: null, ofMessageKey: null });
+    }
+    await markOutboundAwaiting(sql, awaitingId);
+    await db.query("update of_chat_outbound set status = 'error', error_reason = 'no enviado' where id = $1", [errorId]);
+    const before = await count(db, "of_chat_outbound");
+    const visible = await listPendingOutbounds(sql, ["9ikis52"]);
+    assert.equal(visible.find((row) => row.id === awaitingId)?.errorReason, "Pendiente de confirmar", "el pendiente de confirmar no sale en la lista");
+    await assert.rejects(() => reviewAwaitingView({ clientId: awaitingId }, { sql, access }), WorkspaceAccessError);
+    const owner = { userId: "owner", role: "owner" as const, perms: [], creatorIds: [] };
+    await assert.rejects(() => reviewAwaitingView({ clientId: errorId }, { sql, access: owner }), OutboundClaimError);
+    await reviewAwaitingView({ clientId: awaitingId }, { sql, access: owner });
+    await assert.rejects(() => reviewAwaitingView({ clientId: awaitingId }, { sql, access: owner }), OutboundClaimError);
+    assert.equal(await count(db, "of_chat_outbound"), before, "se borró una fila");
+    const row = await db.query<{ status: string; error_reason: string }>("select status, error_reason from of_chat_outbound where id = $1", [awaitingId]);
+    assert.deepEqual(row.rows[0], { status: "discarded", error_reason: "Revisado" });
+    assert.equal((await listPendingOutbounds(sql, ["9ikis52"])).some((item) => item.id === awaitingId), false);
   } finally {
     await db.close();
   }
