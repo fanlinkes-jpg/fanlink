@@ -459,6 +459,13 @@ export function RealChatsPage() {
     if (offset === 0) setVaultReading(true);
     try {
       const result = await readChatVault({ data: { creatorId: selected.creatorId, threadKey: selected.threadKey, listId, offset } });
+      if (result.stopped) {
+        // api2 falló, el tope se alcanzó o se pidió demasiado pronto: se enseña el motivo y no se toca lo ya leído.
+        vaultPage.current = { listId, offset, busy: false };
+        // El scroll pide más sin parar: el «espera» de esas peticiones no se enseña.
+        if (offset === 0 || !(result.reason ?? "").startsWith("La bóveda se acaba de leer")) setError(result.reason ?? "No se ha podido leer la bóveda.");
+        return;
+      }
       setOfVault(result.items);
       setVaultReload((value) => value + 1);
       vaultPage.current = { listId, offset: offset + 40, busy: false };

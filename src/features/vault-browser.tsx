@@ -196,6 +196,7 @@ export function VaultBrowser({
               }}
             >
               {items.length === 0 ? <p className="col-span-4 text-sm text-[#8a96a3]">Sin datos</p> : null}
+              {onMore ? <p className="col-span-4 text-[11px] text-[#8a96a3]">De OnlyFans se leen 40 medios cada vez, hasta 2.000 por carpeta.</p> : null}
               {items.map((item) => (
                 <button
                   key={item.id}

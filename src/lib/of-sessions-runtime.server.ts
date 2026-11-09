@@ -33,7 +33,7 @@ import { listChatMeta, listChats, listOpenHistory, listPendingOutbounds, markCha
 import { historyPerMinute, listPageDone, nextHistoryThread, oldestCursor, pageFinished } from "../../server/of-sessions/sync/history.ts";
 import { captureChatListPage, captureOlderMessages } from "../../server/of-sessions/sync/history-scroll.ts";
 import { openWorkPage } from "../../server/of-sessions/sessions/work-page.ts";
-import { readVaultFromPage, type VaultFile } from "../../server/of-sessions/sync/vault-listen.ts";
+import { readVaultFromPage, vaultReadGate, type VaultFile } from "../../server/of-sessions/sync/vault-listen.ts";
 import { chatPageUrl } from "../../server/of-sessions/sync/chats.ts";
 import { sendPace } from "../../server/of-sessions/send/gate.ts";
 import { chatSendGate, publicSendReason, type SendAccount } from "../../server/of-sessions/send/gate.ts";
@@ -914,7 +914,7 @@ export async function resolveChatSendHooks(
   };
 }
 
-export async function readChatVaultView(userId: string, input: { creatorId: string; threadKey: string; listId?: string; offset?: number }): Promise<{ items: VaultFile[]; reason: string | null }> {
+export async function readChatVaultView(userId: string, input: { creatorId: string; threadKey: string; listId?: string; offset?: number }): Promise<{ items: VaultFile[]; reason: string | null; stopped?: boolean }> {
   const access = await accessFor(userId);
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
@@ -922,21 +922,26 @@ export async function readChatVaultView(userId: string, input: { creatorId: stri
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return { items: [], reason: "Sin datos" };
+  const gate = vaultReadGate(account.id, input.offset ?? 0);
+  if (gate) return { items: [], reason: gate, stopped: true };
   const ran = await sessions.runQueued(account.id, async (context) => {
     const page = await openWorkPage(context);
     try {
-      const fromPage = await readVaultFromPage(page, input.listId || "all", input.offset ?? 0);
-      return fromPage;
+      return await readVaultFromPage(page, input.listId || "all", input.offset ?? 0);
     } finally {
       await page.close().catch(() => undefined);
     }
   }, { wait: true });
-  if (!ran.ok) return { items: [], reason: "OnlyFans está ocupado con otra lectura." };
+  if (!ran.ok) return { items: [], reason: "OnlyFans está ocupado con otra lectura.", stopped: true };
+  if (ran.value.failed || ran.value.reason) {
+    console.info(`[fanlink:vault] parada chat=${input.threadKey} motivo=${ran.value.failed ? "api2" : "tope"}`);
+    return { items: [], reason: ran.value.reason, stopped: true };
+  }
   const { persistVaultRead } = await import("../../server/of-sessions/sync/vault-store.ts");
-  const saved = await persistVaultRead(await getSql(), input.creatorId, ran.value);
+  const saved = await persistVaultRead(await getSql(), input.creatorId, ran.value.payloads);
   if (saved.length === 0) {
-    console.info(`[fanlink:vault] vacia chat=${input.threadKey} json=${ran.ok ? ran.value.length : 0}`);
-    return { items: [], reason: "No se ha podido leer la bóveda." };
+    console.info(`[fanlink:vault] vacia chat=${input.threadKey} json=${ran.value.payloads.length}`);
+    return { items: [], reason: "La bóveda de OnlyFans ha llegado vacía." };
   }
   console.info(`[fanlink:vault] piezas=${saved.length} chat=${input.threadKey}`);
   return {
