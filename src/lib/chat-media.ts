@@ -14,3 +14,14 @@ export function vaultMediaSrc(creatorId: string, mediaId: string, variant: "full
   const params = new URLSearchParams({ creatorId, mediaId, variant });
   return `/api/vault-media?${params.toString()}`;
 }
+
+/** Un mensaje comprado nunca sale con candado, aunque OnlyFans marque la pieza como locked. */
+export function messageMediaLocked(message: { priceCents: number | null; purchased: boolean | null }): boolean {
+  if (message.purchased === true) return false;
+  return message.priceCents != null && message.priceCents > 0 && message.purchased === false;
+}
+
+export function slideMediaLocked(message: { priceCents: number | null; purchased: boolean | null }, slide: { locked?: boolean | null }): boolean {
+  if (message.purchased === true) return false;
+  return messageMediaLocked(message) || slide.locked === true;
+}

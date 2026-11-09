@@ -23,6 +23,7 @@ import {
 } from "@/lib/send-queue";
 import { spendTone } from "@/lib/spend-tiers";
 import { ChatMediaPlayer } from "@/features/chat-media-player";
+import { messageMediaLocked, slideMediaLocked } from "@/lib/chat-media";
 import { VaultBrowser } from "@/features/vault-browser";
 
 function profileHref(handle: string | null): string | null {
@@ -65,10 +66,8 @@ function ThreadMessage({ message }: { message: {
 } }) {
   const slides = message.media ?? [];
   const hasMedia = (message.mediaCount ?? 0) > 0 || slides.length > 0;
-  const messageLocked = message.purchased === true
-    ? false
-    : message.priceCents != null && message.priceCents > 0 && message.purchased === false;
-  const slideLocked = (slide: { locked?: boolean | null }) => message.purchased === true ? false : messageLocked || slide.locked === true;
+  const messageLocked = messageMediaLocked(message);
+  const slideLocked = (slide: { locked?: boolean | null }) => slideMediaLocked(message, slide);
   const openSlides = slides.length === 0
     ? (hasMedia && !messageLocked ? [{ kind: "video" as const, index: 0 }] : [])
     : slides.flatMap((slide, index) => (slideLocked(slide) ? [] : [{ kind: slide.kind, index }]));

@@ -11,3 +11,16 @@ test("el reproductor apunta al proxy y no a una URL firmada", () => {
   assert.equal(thumb.startsWith("/api/vault-media?"), true);
   assert.equal(thumb.includes("cdn"), false);
 });
+
+test("un PPV comprado no lleva candado aunque la pieza venga locked", async () => {
+  const { messageMediaLocked, slideMediaLocked } = await import("./chat-media.ts");
+  const bought = { priceCents: 500, purchased: true };
+  assert.equal(messageMediaLocked(bought), false);
+  assert.equal(slideMediaLocked(bought, { locked: true }), false);
+  const unpaid = { priceCents: 500, purchased: false };
+  assert.equal(messageMediaLocked(unpaid), true);
+  assert.equal(slideMediaLocked(unpaid, { locked: false }), true);
+  const free = { priceCents: null, purchased: null };
+  assert.equal(slideMediaLocked(free, { locked: true }), true);
+  assert.equal(slideMediaLocked(free, { locked: null }), false);
+});
