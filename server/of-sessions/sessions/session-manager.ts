@@ -23,7 +23,7 @@ import {
   type ReadIdentity,
 } from "../identity.ts";
 import { messages, publicErrorMessage } from "../messages.ts";
-import { liveHoldsAccount } from "../live/hold.ts";
+import { liveHoldsAccount, stopLiveForAccount } from "../live/hold.ts";
 import type { AccountRepository } from "../store/repository.ts";
 import type { Account } from "../types.ts";
 import {
@@ -687,6 +687,8 @@ export class SessionManager {
       );
       const profileDir = this.profileDir(accountId);
       await preparePrivateDir(profileDir);
+      // La vista en directo tiene abierto este mismo perfil. Dos Chromium sobre un perfil no arrancan.
+      await stopLiveForAccount(accountId);
       context = await this.options.browsers.launchPersistentContext(
         profileDir,
         {

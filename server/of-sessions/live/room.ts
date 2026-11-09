@@ -18,7 +18,7 @@ import {
   type LiveRole,
 } from "./desk.ts";
 import { startLiveCast, type LiveCast } from "./session.ts";
-import { noteLiveHold, releaseLiveHold } from "./hold.ts";
+import { noteLiveHold, registerLiveStopper, releaseLiveHold } from "./hold.ts";
 import { takeLiveTicket, type LiveTicket } from "./tickets.ts";
 
 type Viewer = { socket: WebSocket; userId: string; role: LiveRole; stamps: number[] };
@@ -37,9 +37,15 @@ type Room = {
   release: (() => Promise<void>) | null;
   controlTimer: ReturnType<typeof setTimeout> | null;
   idle: ReturnType<typeof setTimeout> | null;
+  /** Se resuelve cuando OnlyFans ya está abierto. Quien llega a la vez espera aquí. */
+  ready: Promise<void> | null;
 };
 
 const rooms = new Map<string, Room>();
+
+registerLiveStopper(async (accountId) => {
+  await Promise.all([...rooms.values()].filter((room) => room.accountId === accountId).map((room) => stopRoom(room, "La cuenta se está conectando de nuevo.")));
+});
 
 type LiveOpener = {
   borrow: (accountId: string) => Promise<{ context: BrowserContext; release: () => Promise<void> }>;
@@ -101,6 +107,10 @@ export async function joinLive(socket: WebSocket, ticketId: string): Promise<voi
   }
   try {
     const room = await ensureRoom(ticket);
+    if (room.idle) {
+      clearTimeout(room.idle);
+      room.idle = null;
+    }
     if (!liveViewerAccepted(room.viewers.length)) {
       refuseLive(socket, room.accountId, "Ya hay demasiada gente en esta página.");
       return;
@@ -153,7 +163,9 @@ async function ensureRoom(ticket: LiveTicket): Promise<Room> {
   const existing = rooms.get(key);
   if (existing) {
     existing.ticket = ticket;
-    return existing;
+    await existing.ready;
+    if (rooms.get(key) === existing) return existing;
+    return ensureRoom(ticket);
   }
   const room: Room = {
     key,
@@ -169,9 +181,14 @@ async function ensureRoom(ticket: LiveTicket): Promise<Room> {
     release: null,
     controlTimer: null,
     idle: null,
+    ready: null,
   };
   rooms.set(key, room);
   noteLiveHold(ticket.accountId);
+  let opened: () => void = () => undefined;
+  room.ready = new Promise<void>((resolve) => {
+    opened = resolve;
+  });
   try {
     const borrowed = liveOpener
       ? await liveOpener.borrow(ticket.accountId)
@@ -228,7 +245,11 @@ async function ensureRoom(ticket: LiveTicket): Promise<Room> {
     });
   } catch (error) {
     console.info(liveLog("error", { accountId: ticket.accountId, detail: error instanceof Error ? error.message.split("\n")[0] : "no se pudo abrir" }));
+    // Una sala a medias no se queda en memoria: soltaba la cuenta nunca y el siguiente visor entraba sin imagen.
+    await stopRoom(room);
     throw error;
+  } finally {
+    opened();
   }
   return room;
 }
@@ -312,19 +333,39 @@ function armControlTimer(room: Room): void {
 function scheduleStop(room: Room): void {
   if (rooms.get(room.key) !== room) return;
   if (room.idle) clearTimeout(room.idle);
-  room.idle = null;
-  console.info(liveLog("fin", { accountId: room.accountId, detail: "el visor se fue; la bandeja sigue abierta" }));
+  const graceMs = liveGraceMs();
+  console.info(liveLog("fin", { accountId: room.accountId, detail: `el visor se fue; se cierra en ${Math.round(graceMs / 1000)} s si nadie vuelve` }));
+  // Un corte breve del socket no cierra la página. Una sala vacía no retiene la cuenta para siempre.
+  room.idle = setTimeout(() => {
+    room.idle = null;
+    if (room.viewers.length === 0) void stopRoom(room);
+  }, graceMs);
 }
 
-async function stopRoom(room: Room): Promise<void> {
+async function stopRoom(room: Room, reason?: string): Promise<void> {
   if (rooms.get(room.key) !== room) return;
   rooms.delete(room.key);
   releaseLiveHold(room.accountId);
   if (room.idle) clearTimeout(room.idle);
   if (room.controlTimer) clearTimeout(room.controlTimer);
+  room.idle = null;
+  room.controlTimer = null;
   await room.cast?.stop().catch(() => undefined);
   await room.release?.().catch(() => undefined);
-  for (const viewer of room.viewers) viewer.socket.close();
+  room.cast = null;
+  room.release = null;
+  for (const viewer of room.viewers) {
+    if (reason) sendJson(viewer.socket, { type: "bye", reason });
+    viewer.socket.close();
+  }
+  room.viewers = [];
+}
+
+/** Espera sin visores antes de soltar la cuenta. Por defecto 60 s. */
+function liveGraceMs(): number {
+  const value = Number(process.env.FANLINK_LIVE_GRACE_MS);
+  if (!Number.isInteger(value) || value < 100 || value > 30 * 60_000) return 60_000;
+  return value;
 }
 
 function idleLimit(): number {
