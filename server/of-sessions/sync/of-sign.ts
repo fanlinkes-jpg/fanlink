@@ -108,9 +108,10 @@ export function headerRemoved(rules: SignRules, name: string): boolean {
 }
 
 /**
- * 3064d53, como en la rama del #14. Una ruta con query firma el id real.
- * Sin query, si `remove_headers` incluye `user-id`, el cuarto campo es 0.
- * El cuerpo del POST no entra en el hash.
+ * El corte «sin query, id 0 y sin user-id» lo trajo el #14. No es 3064d53.
+ * 3064d53 y OF-Scraper (`create_login_sign`) firman con el id real y mandan
+ * `user-id` en todas las rutas. El cuerpo del POST no entra en el hash.
+ * Se deja este corte hasta la prueba en el Mac; no se cambia el cálculo aquí.
  */
 export function signedUserId(rules: SignRules, pathWithQuery: string, userId: string): string {
   if (pathHasQuery(pathWithQuery)) return userId;
