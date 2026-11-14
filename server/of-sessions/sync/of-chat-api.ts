@@ -1,7 +1,7 @@
 import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { domainMatches, isCookieUnexpired, type StorageStateFile } from "../sessions/storage-state.ts";
 import { parseChatList, parseChatMessages, parsePreviewMessages, type ChatMessage, type ChatThread } from "./chats.ts";
-import { headerRemoved, loadSignRules, normalizeHeaderName, pathHasQuery, signOnlyfans, type SignRules } from "./of-sign.ts";
+import { applyRouteHeaderRules, loadSignRules, signOnlyfans, type SignRules } from "./of-sign.ts";
 
 const HOST = "onlyfans.com";
 
@@ -36,11 +36,7 @@ export function signedHeaders(rules: SignRules, pathWithQuery: string, auth: { c
     referer: "https://onlyfans.com/",
     "user-id": auth.userId,
   };
-  if (!pathHasQuery(pathWithQuery)) {
-    for (const name of rules.removeHeaders) delete headers[normalizeHeaderName(name)];
-    if (headerRemoved(rules, "user-id")) delete headers["user-id"];
-  }
-  return headers;
+  return applyRouteHeaderRules(rules, pathWithQuery, headers);
 }
 
 export async function fetchSignedChats(state: StorageStateFile, deps: {

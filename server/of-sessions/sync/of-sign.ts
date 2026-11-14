@@ -108,14 +108,27 @@ export function headerRemoved(rules: SignRules, name: string): boolean {
 }
 
 /**
- * El corte «sin query, id 0 y sin user-id» lo trajo el #14. No es 3064d53.
- * 3064d53 y OF-Scraper (`create_login_sign`) firman con el id real y mandan
- * `user-id` en todas las rutas. El cuerpo del POST no entra en el hash.
- * Se deja este corte hasta la prueba en el Mac; no se cambia el cálculo aquí.
+ * Regla A, acordada tras probe:sign en el Mac (cuenta 3zk7kbr): el id real
+ * entra en el hash y la cabecera user-id se manda en todas las rutas,
+ * también en POST /api2/v2/chats/{id}/messages. remove_headers no quita
+ * user-id. El cuerpo del POST no entra en el hash.
  */
-export function signedUserId(rules: SignRules, pathWithQuery: string, userId: string): string {
-  if (pathHasQuery(pathWithQuery)) return userId;
-  return headerRemoved(rules, "user-id") ? "0" : userId;
+export function signedUserId(_rules: SignRules, _pathWithQuery: string, userId: string): string {
+  return userId;
+}
+
+/** Quita las cabeceras de remove_headers en rutas sin query, menos user-id. */
+export function applyRouteHeaderRules(rules: SignRules, pathWithQuery: string, headers: Record<string, string>): Record<string, string> {
+  const next = { ...headers };
+  if (!pathHasQuery(pathWithQuery)) {
+    for (const name of rules.removeHeaders) {
+      const key = normalizeHeaderName(name);
+      if (key === "user-id") continue;
+      delete next[key];
+    }
+  }
+  if (headers["user-id"]) next["user-id"] = headers["user-id"];
+  return next;
 }
 
 /** Firma una ruta. El tiempo va en milisegundos y el id es el de la cuenta. */
