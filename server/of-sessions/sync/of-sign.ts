@@ -13,6 +13,7 @@ export type SignRules = {
 const RULES_URL = "https://raw.githubusercontent.com/DATAHOARDERS/dynamic-rules/main/onlyfans.json";
 const RULES_TTL_MS = 30 * 60_000;
 export const RULES_TIMEOUT_MS = 5_000;
+export const JSON_BODY_TIMEOUT_MS = 5_000;
 
 let cached: { rules: SignRules; at: number } | null = null;
 
@@ -52,12 +53,31 @@ export async function loadSignRules(fetchImpl: typeof fetch, now: number): Promi
   try {
     const response = await fetchImpl(RULES_URL, { signal: controller.signal });
     if (!response.ok) throw new Error("no hay reglas de firma");
-    const rules = parseSignRules(await response.json());
+    const rules = parseSignRules(await readJsonBody(response));
     if (!rules) throw new Error("reglas de firma ilegibles");
     cached = { rules, at: now };
     return rules;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** El cuerpo JSON no hereda el abort del fetch. Este tope sí mantiene el proceso vivo. */
+export async function readJsonBody(response: { json(): Promise<unknown> }, ms = JSON_BODY_TIMEOUT_MS): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      response.json(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error("json");
+          error.name = "TimeoutError";
+          reject(error);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
