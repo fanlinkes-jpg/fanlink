@@ -62,14 +62,26 @@ export async function loadSignRules(fetchImpl: typeof fetch, now: number): Promi
   }
 }
 
-/** El cuerpo JSON no hereda el abort del fetch. Este tope sí mantiene el proceso vivo. */
-export async function readJsonBody(response: { json(): Promise<unknown> }, ms = JSON_BODY_TIMEOUT_MS): Promise<unknown> {
+/** El cuerpo JSON no hereda el abort del fetch. Al cumplirse el tope se cancela la lectura. */
+export async function readJsonBody(
+  response: { json(): Promise<unknown>; body?: { cancel(): Promise<void> } | null },
+  ms = JSON_BODY_TIMEOUT_MS,
+): Promise<unknown> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+  const job = response.json().then(
+    (value) => value,
+    (error: unknown) => {
+      if (settled) return undefined;
+      throw error;
+    },
+  );
   try {
     return await Promise.race([
-      response.json(),
+      job,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
+          void response.body?.cancel().catch(() => undefined);
           const error = new Error("json");
           error.name = "TimeoutError";
           reject(error);
@@ -77,14 +89,39 @@ export async function readJsonBody(response: { json(): Promise<unknown> }, ms = 
       }),
     ]);
   } finally {
+    settled = true;
     if (timer) clearTimeout(timer);
   }
+}
+
+export function pathHasQuery(pathWithQuery: string): boolean {
+  return pathWithQuery.includes("?");
+}
+
+export function normalizeHeaderName(name: string): string {
+  return name.trim().toLowerCase().replaceAll("_", "-");
+}
+
+export function headerRemoved(rules: SignRules, name: string): boolean {
+  const needle = normalizeHeaderName(name);
+  return rules.removeHeaders.some((item) => normalizeHeaderName(item) === needle);
+}
+
+/**
+ * 3064d53, como en la rama del #14. Una ruta con query firma el id real.
+ * Sin query, si `remove_headers` incluye `user-id`, el cuarto campo es 0.
+ * El cuerpo del POST no entra en el hash.
+ */
+export function signedUserId(rules: SignRules, pathWithQuery: string, userId: string): string {
+  if (pathHasQuery(pathWithQuery)) return userId;
+  return headerRemoved(rules, "user-id") ? "0" : userId;
 }
 
 /** Firma una ruta. El tiempo va en milisegundos y el id es el de la cuenta. */
 export function signOnlyfans(rules: SignRules, pathWithQuery: string, userId: string, timeMs: number): { sign: string; time: string } {
   const time = String(timeMs);
-  const hash = createHash("sha1").update([rules.staticParam, time, pathWithQuery, userId].join("\n")).digest("hex");
+  const signedUser = signedUserId(rules, pathWithQuery, userId);
+  const hash = createHash("sha1").update([rules.staticParam, time, pathWithQuery, signedUser].join("\n")).digest("hex");
   const checksum = rules.checksumIndexes.reduce((sum, index) => sum + hash.charCodeAt(index), rules.checksumConstant);
   const sign = rules.format.replace("{}", hash).replace("{:x}", Math.abs(checksum).toString(16));
   return { sign, time };

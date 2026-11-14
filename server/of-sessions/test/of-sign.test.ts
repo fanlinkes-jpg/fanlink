@@ -22,6 +22,10 @@ test("la firma usa la regla pública y no mete la cookie", () => {
   assert.equal(signed.time, "1700000000000");
   assert.equal(signed.sign, `1:${hash}:${Math.abs(checksum).toString(16)}:2`);
   assert.equal(signed.sign.includes("sess"), false);
+  const quiet = signOnlyfans(rules, "/api2/v2/chats/7/messages", "42", 1_700_000_000_000);
+  const quietHash = createHash("sha1").update(["param", "1700000000000", "/api2/v2/chats/7/messages", "0"].join("\n")).digest("hex");
+  const quietSum = quietHash.charCodeAt(0) + quietHash.charCodeAt(1) + 10;
+  assert.equal(quiet.sign, `1:${quietHash}:${Math.abs(quietSum).toString(16)}:2`);
 });
 
 test("sin x-bc no se llama a OnlyFans", () => {
