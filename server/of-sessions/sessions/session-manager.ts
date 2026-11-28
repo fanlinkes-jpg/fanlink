@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { statsPagesFromEnv } from "../sync/stats-capture.ts";
 import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright";
@@ -856,6 +857,7 @@ export class SessionManager {
           includeEarnings,
           now: this.now(),
           sinceTx,
+          statsPages: statsPagesFromEnv(process.env.FANLINK_OF_STATS_PAGES),
         }),
       );
     } catch (error) {

@@ -12,6 +12,7 @@ import {
   type OfNotificationListType,
 } from "../../../src/lib/notifications.ts";
 import { awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
+import { parsePerformerTop } from "./parse.ts";
 import { backoffDelayMs } from "./backoff.ts";
 import { notificationMarkReadGate } from "../send/gate.ts";
 import type { SendAccount } from "../send/gate.ts";
@@ -76,6 +77,8 @@ export type CollectedNotifications = {
   avatarUrl?: string | null;
   /** `chatMessagesCount` de users/me de esta misma lectura. Null si no vino. */
   chatUnread?: number | null;
+  /** «Top X %» (`performerTop`) de users/me de esta misma lectura. No es una petición extra. */
+  ofRanking?: number | null;
 };
 
 export type MarkNotificationsResult = {
@@ -218,6 +221,7 @@ export async function fetchSignedNotifications(state: StorageStateFile, deps: Si
     items,
     counts: merged,
     chatUnread: me.chats,
+    ofRanking: mePage.ok ? parsePerformerTop(mePage.body) : null,
     reason: empty ? "sin notificaciones" : null,
     motivo: empty ? "sin notificaciones" : "ok",
     countMotivo,

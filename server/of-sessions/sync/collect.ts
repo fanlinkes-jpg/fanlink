@@ -11,6 +11,7 @@ import {
   parseFansDom,
   parseFansJson,
   parseTransactions,
+  parsePerformerTop,
   preferOutcome,
   mergeEarnings,
   mergeFans,
@@ -24,6 +25,7 @@ import {
   type TransactionRow,
 } from "./parse.ts";
 import { logUnparsed, shapeSummary } from "./shape.ts";
+import { statPath } from "./stats-capture.ts";
 import { fanPageUrls, logApiResponse, logSection, sectionWaitMs, settleUntil, TRANSACTIONS_GRACE_MS } from "./wait-for-data.ts";
 
 export { takeContiguousTransactions };
@@ -39,6 +41,10 @@ export type CollectedRead = {
   fansCaptured: boolean;
   loginRequired?: boolean;
   alreadyRunning?: boolean;
+  /** «Top X %» de OnlyFans leído de `/users/me` (performerTop). Null si no vino. */
+  ofRanking?: number | null;
+  /** JSON de api2 que pidieron las pantallas de Estadísticas (sin cabeceras ni cookies). */
+  stats?: Array<{ url: string; json: unknown }>;
 };
 
 /**
@@ -49,10 +55,10 @@ export type CollectedRead = {
 export async function collectCreatorRead(
   context: BrowserContext,
   site: SiteAdapter,
-  options: { paceMs: number; waitMs: number; includeEarnings: boolean; now?: Date; sinceTx?: TxCursor | null },
+  options: { paceMs: number; waitMs: number; includeEarnings: boolean; now?: Date; sinceTx?: TxCursor | null; statsPages?: readonly string[] },
 ): Promise<CollectedRead> {
   const now = options.now ?? new Date();
-  const notes = {
+  const notes: ReadNotes = {
     paths: [] as string[],
     apiSeen: [] as string[],
     earnings: [] as EarningRow[],
@@ -81,6 +87,9 @@ export async function collectCreatorRead(
     const page = await context.newPage();
     if (site.id === "onlyfans") {
       await warmOnlyFans(page, site, options, notes, pending);
+      if (options.includeEarnings && notes.sawLoggedIn && !notes.loginRequired && (options.statsPages?.length ?? 0) > 0) {
+        await openStatsPages(page, site, options, notes, pending, options.statsPages ?? []);
+      }
     } else {
       if (options.includeEarnings && site.earningsUrl) {
         await openPage(
@@ -150,6 +159,8 @@ export async function collectCreatorRead(
       earningsCaptured: notes.earningsOutcome === "ok" || notes.earningsOutcome === "empty",
       fansCaptured: notes.fansOutcome === "ok" || notes.fansOutcome === "empty",
       loginRequired,
+      ofRanking: notes.ofRanking ?? null,
+      stats: notes.stats,
     };
   } finally {
     context.off("response", onResponse);
@@ -226,7 +237,38 @@ type ReadNotes = {
   earningsSeenAt: number | null;
   earningsShape: string | null;
   fansShape: string | null;
+  ofRanking?: number | null;
+  /** Solo mientras se abren las pantallas de Estadísticas. */
+  statsOpen?: boolean;
+  stats?: Array<{ url: string; json: unknown }>;
 };
+
+/**
+ * Pantallas de Estadísticas, una detrás de otra, con pausa y desplazamiento como una persona.
+ * Solo se guarda lo que la pantalla pide; si una URL lleva al login, se para.
+ */
+async function openStatsPages(
+  page: Page,
+  site: SiteAdapter,
+  options: { paceMs: number; waitMs: number },
+  notes: ReadNotes,
+  pending: Promise<void>[],
+  urls: readonly string[],
+): Promise<void> {
+  notes.statsOpen = true;
+  notes.stats = notes.stats ?? [];
+  try {
+    for (const url of urls) {
+      await delay(Math.max(options.paceMs, 1_500));
+      const before = notes.stats.length;
+      const redirected = await openPage(page, url, options, notes, pending, true, site, () => false, 12_000);
+      console.info(`[fanlink:estadisticas] pantalla=${new URL(url).pathname} respuestas=${notes.stats.length - before}${redirected ? " login=sí" : ""}`);
+      if (redirected) break;
+    }
+  } finally {
+    notes.statsOpen = false;
+  }
+}
 
 function earningsSettled(notes: ReadNotes, siteId: string): boolean {
   if (notes.earnings.length === 0 && notes.transactions.length === 0) return false;
@@ -348,7 +390,10 @@ async function observe(
     if (usersMe && (!type || type.includes("json") || type.includes("text"))) {
       const rawUser = await response.text();
       if (rawUser.length <= 1_500_000) {
-        const verdict = usersMeVerdict(JSON.parse(rawUser) as unknown);
+        const parsedUser = JSON.parse(rawUser) as unknown;
+        const verdict = usersMeVerdict(parsedUser);
+        const top = parsePerformerTop(parsedUser);
+        if (top != null) notes.ofRanking = top;
         if (usersMeKeepsSession(verdict)) {
           notes.sawLoggedIn = true;
           notes.loginRequired = false;
@@ -358,6 +403,16 @@ async function observe(
         }
       }
       return;
+    }
+    if (notes.statsOpen && notes.stats && notes.stats.length < 120 && statPath(url) && response.status() === 200 && (!type || type.includes("json"))) {
+      const raw = await response.text().catch(() => "");
+      if (raw && raw.length <= 2_000_000) {
+        try {
+          notes.stats.push({ url, json: JSON.parse(raw) as unknown });
+        } catch {
+          // No es JSON: se ignora.
+        }
+      }
     }
     if (kind === "other") return;
     const safe = jsonUrlWithoutSecrets(url);

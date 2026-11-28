@@ -45,10 +45,23 @@ export async function saveNotificationRead(
     chatUnread?: number | null;
     status?: number | null;
     motivo?: string | null;
+    /** «Top X %» de users/me (performerTop). Se guarda como cifra del dashboard, como mucho una vez por hora. */
+    ofRanking?: number | null;
   },
   now = new Date(),
 ): Promise<void> {
   const syncedAt = now.toISOString();
+  if (read.ofRanking != null && Number.isFinite(read.ofRanking)) {
+    await sql.query(
+      `insert into of_dashboard_snapshot (creator_id, metric, taken_at, value)
+       select $1, 'of_ranking', $2, $3
+        where not exists (
+          select 1 from of_dashboard_snapshot
+           where creator_id = $1 and metric = 'of_ranking' and taken_at > $2::timestamptz - interval '1 hour' and value = $3)
+       on conflict (creator_id, metric, taken_at) do update set value = excluded.value`,
+      [creatorId, syncedAt, Math.round(read.ofRanking * 100)],
+    ).catch(() => undefined);
+  }
   const failed = !read.captured && Boolean(read.reason || read.motivo);
   const motivo = read.motivo ?? read.reason;
   await sql.query(
