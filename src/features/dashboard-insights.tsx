@@ -12,6 +12,8 @@ import { formatCents } from "@/lib/format";
 import { FAN_SEGMENT_IDS, segmentDetail, segmentLabel, type FanSegmentId } from "@/lib/fan-segments";
 import { rememberOpenThread } from "@/lib/open-thread";
 import { cn } from "@/lib/cn";
+import { DateRangePicker } from "@/components/date-range-picker";
+import { CreatorReportPanel } from "./creator-report";
 
 export type InsightFilters = { from: string; to: string; creatorId: string; tag: string; basis: Basis; granularity: Granularity };
 
@@ -32,7 +34,7 @@ const tooltipStyle = { background: "var(--color-surface)", border: "1px solid va
 export function defaultFilters(now: Date = new Date()): InsightFilters {
   const to = dayKey(now);
   const saved = typeof localStorage === "undefined" ? null : localStorage.getItem(BASIS_KEY);
-  return { from: shiftDay(to, -29), to, creatorId: "all", tag: "all", basis: saved === "gross" ? "gross" : "net", granularity: "day" };
+  return { from: shiftDay(to, -30), to, creatorId: "all", tag: "all", basis: saved === "gross" ? "gross" : "net", granularity: "day" };
 }
 
 export function useDashboardInsights(filters: InsightFilters, enabled = true) {
@@ -60,20 +62,6 @@ export function useDashboardInsights(filters: InsightFilters, enabled = true) {
   }, [load]);
   return { view, error, loading, reload: load };
 }
-
-const PRESETS: Array<{ id: string; label: string; range: (today: string) => [string, string] }> = [
-  { id: "hoy", label: "Hoy", range: (today) => [today, today] },
-  { id: "ayer", label: "Ayer", range: (today) => [shiftDay(today, -1), shiftDay(today, -1)] },
-  { id: "7", label: "7 días", range: (today) => [shiftDay(today, -6), today] },
-  { id: "30", label: "30 días", range: (today) => [shiftDay(today, -29), today] },
-  { id: "mes", label: "Este mes", range: (today) => [`${today.slice(0, 7)}-01`, today] },
-  { id: "mes-pasado", label: "Mes pasado", range: (today) => {
-    const first = `${today.slice(0, 7)}-01`;
-    const lastPrev = shiftDay(first, -1);
-    return [`${lastPrev.slice(0, 7)}-01`, lastPrev];
-  } },
-  { id: "90", label: "90 días", range: (today) => [shiftDay(today, -89), today] },
-];
 
 /** Neto o bruto: desplegable arriba del todo, aplica a todo el dashboard. */
 export function BasisSelect({ value, onChange }: { value: Basis; onChange: (basis: Basis) => void }) {
@@ -131,24 +119,7 @@ export function InsightsHeader({
       </div>
       <SourcesNotice view={view} />
       <div className="flex flex-wrap items-center gap-2" data-testid="insights-filters">
-        <Select
-          aria-label="Rango rápido"
-          value=""
-          onChange={(event) => {
-            const preset = PRESETS.find((item) => item.id === event.target.value);
-            if (!preset) return;
-            const [from, to] = preset.range(today);
-            onChange({ ...filters, from, to });
-          }}
-        >
-          <option value="">Rango…</option>
-          {PRESETS.map((preset) => (
-            <option key={preset.id} value={preset.id}>{preset.label}</option>
-          ))}
-        </Select>
-        <Field type="date" aria-label="Desde" className="w-auto" value={filters.from} max={filters.to} onChange={(event) => event.target.value && onChange({ ...filters, from: event.target.value })} />
-        <span className="text-xs text-muted">a</span>
-        <Field type="date" aria-label="Hasta" className="w-auto" value={filters.to} max={today} onChange={(event) => event.target.value && onChange({ ...filters, to: event.target.value })} />
+        <DateRangePicker from={filters.from} to={filters.to} max={today} onChange={(range) => onChange({ ...filters, ...range })} />
         <Select aria-label="Creadora" value={filters.creatorId} onChange={(event) => onChange({ ...filters, creatorId: event.target.value })}>
           <option value="all">Todas las creadoras</option>
           {(view?.creators ?? []).map((creator) => (
@@ -330,14 +301,14 @@ function visibleIds(config: DashboardConfig, screen: Parameters<typeof widgetsFo
 
 export function ResumenScreen({ view, config, audience, filters, onFilters }: { view: DashboardInsightsView; config: DashboardConfig; audience: DashboardAudience; filters: InsightFilters; onFilters: (next: InsightFilters) => void }) {
   const show = visibleIds(config, "resumen", audience);
-  const [heatMode, setHeatMode] = useState<"revenue" | "activity">("revenue");
+  const [heatMode, setHeatMode] = useState<"revenue" | "activity" | "online">("revenue");
   const openChat = useOpenChat();
   if (!view.agency) return <MineScreen view={view} show={show} />;
   const summary = view.summary;
   if (!summary) return <Empty />;
   const k = summary.kpis;
   const cards: Array<{ id: string; label: string; kpi: Kpi; kind: ValueKind; hint?: string }> = [
-    { id: "ingresos", label: "Facturación total", kpi: k.total, kind: "money" },
+    { id: "ingresos", label: "Facturación total", kpi: k.total, kind: "money", hint: summary.exactFromOnlyFans ? "Cifra de OnlyFans (Estado de cuenta) para este rango" : undefined },
     { id: "suscripciones", label: "Suscripciones", kpi: k.subs, kind: "money" },
     { id: "ppv", label: "Mensajes y PPV", kpi: k.messages, kind: "money" },
     { id: "tips", label: "Propinas", kpi: k.tips, kind: "money" },
@@ -347,16 +318,36 @@ export function ResumenScreen({ view, config, audience, filters, onFilters }: { 
     { id: "fans-activos", label: "Fans activos", kpi: k.activeFans, kind: "number" },
     { id: "nuevos-subs", label: "Suscriptores nuevos", kpi: k.newSubs, kind: "number" },
     { id: "compras", label: "Compras", kpi: k.purchases, kind: "number" },
-    { id: "fans-online", label: "Fans online", kpi: k.fansOnline, kind: "number", hint: "Última lectura del corte" },
+    { id: "fans-online", label: "Fans online", kpi: k.fansOnline, kind: "number", hint: summary.online.takenAt ? `Última lectura: ${cutLabel(summary.online.takenAt)}` : "Sin lecturas de fans online todavía" },
     { id: "mensajes", label: "Mensajes enviados", kpi: k.messagesSent, kind: "number" },
   ];
   const money = (cents: number) => formatCents(cents);
+  const visibleCards = cards.filter((card) => show.has(card.id));
+  // Tarjetas de dinero a 0 $ o sin datos (p. ej. Posts, Referidos, Directos): se agrupan en «Otros».
+  const idle = (card: (typeof cards)[number]) => card.kind === "money" && card.id !== "ingresos" && !card.kpi.value && !card.kpi.previous;
+  const mainCards = visibleCards.filter((card) => !idle(card));
+  const otherCards = visibleCards.filter(idle);
   return (
     <div className="space-y-4" data-testid="resumen-agency">
+      {show.has("of-estadisticas") && view.ofStats ? <OfStatsPanel rows={view.ofStats} basis={view.query.basis} /> : null}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
-        {cards.filter((card) => show.has(card.id)).map((card) => (
+        {mainCards.map((card) => (
           <KpiCard key={card.id} label={card.label} kpi={card.kpi} kind={card.kind} hint={card.hint} />
         ))}
+        {otherCards.length > 0 ? (
+          <article className="rounded-lg border border-line bg-surface p-4" data-testid="kpi-otros">
+            <p className="text-xs text-muted">Otros</p>
+            <ul className="mt-1 space-y-1 text-sm">
+              {otherCards.map((card) => (
+                <li key={card.id} className="flex justify-between gap-2">
+                  <span>{card.label}</span>
+                  <span className="tabular-nums text-muted">{card.kpi.value == null ? SIN_DATOS : formatValue("money", card.kpi.value)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1 text-[11px] text-muted">A 0 $ en el rango o sin dato de OnlyFans.</p>
+          </article>
+        ) : null}
       </div>
       {show.has("alertas") ? <AlertsPanel view={view} /> : null}
       {show.has("tendencia") ? (
@@ -488,20 +479,192 @@ export function ResumenScreen({ view, config, audience, filters, onFilters }: { 
           <Panel
             title="Mapa de calor"
             action={
-              <Select aria-label="Modo del mapa de calor" value={heatMode} onChange={(event) => setHeatMode(event.target.value === "activity" ? "activity" : "revenue")} className="py-1 text-xs">
+              <Select aria-label="Modo del mapa de calor" value={heatMode} onChange={(event) => setHeatMode(event.target.value === "activity" ? "activity" : event.target.value === "online" ? "online" : "revenue")} className="py-1 text-xs">
                 <option value="revenue">Ingresos</option>
                 <option value="activity">Actividad de fans</option>
+                <option value="online">Fans online</option>
               </Select>
             }
           >
             <Heatmap
-              grid={heatMode === "revenue" ? summary.heatmap.revenue : summary.heatmap.activity}
-              format={(value) => (heatMode === "revenue" ? money(value) : `${value} mensajes`)}
+              grid={heatMode === "revenue" ? summary.heatmap.revenue : heatMode === "online" ? summary.heatmap.online : summary.heatmap.activity}
+              format={(value) => (heatMode === "revenue" ? money(value) : heatMode === "online" ? `${formatValue("number", value)} fans online de media` : `${value} mensajes`)}
             />
+            {heatMode === "online" ? (
+              <p className="mt-2 text-[11px] text-muted" data-testid="online-heatmap-note">
+                Media de las lecturas de fans online por hora (Madrid): {summary.online.readings} lecturas en el rango. Se lee en cada corte, al abrir «Fans online» y cada FANLINK_ONLINE_SNAPSHOT_MIN minutos si está activo.
+              </p>
+            ) : null}
           </Panel>
         ) : null}
       </div>
+      {show.has("ppv-conversion") && view.ppv ? <PpvPanel ppv={view.ppv} /> : null}
     </div>
+  );
+}
+
+/** Segundos de OnlyFans como «1 d 01 h 15 min». */
+function formatDuration(seconds: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds)) return SIN_DATOS;
+  const total = Math.round(seconds / 60);
+  const d = Math.floor(total / 1440);
+  const h = Math.floor((total % 1440) / 60);
+  const m = total % 60;
+  return d > 0 ? `${d} d ${String(h).padStart(2, "0")} h ${String(m).padStart(2, "0")} min` : `${h} h ${String(m).padStart(2, "0")} min`;
+}
+
+const shortDay = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}`;
+
+/**
+ * Estadísticas > Estado de cuenta y Reach > Visitantes de perfil de OnlyFans, por creadora y tal cual.
+ * Si OnlyFans no leyó el rango elegido, se dice qué periodo leyó en vez de recalcular.
+ */
+export function OfStatsPanel({ rows, basis }: { rows: NonNullable<DashboardInsightsView["ofStats"]>; basis: "net" | "gross" }) {
+  const money = (row: (typeof rows)[number], channel?: "subs" | "tips" | "messages" | "streams" | "posts" | "referrals") => {
+    const pick = basis === "gross" ? row.gross : row.net;
+    if (!pick) return SIN_DATOS;
+    return formatValue("money", channel ? pick.byChannel[channel] ?? 0 : pick.total);
+  };
+  const anyCountries = rows.some((row) => row.countries.length > 0);
+  return (
+    <Panel title="Estadísticas de OnlyFans">
+      <p className="mb-2 text-[11px] text-muted">Cifras de OnlyFans (Estado de cuenta y Reach), leídas en cada corte, sin cálculos propios. {basis === "gross" ? "Bruto." : "Neto."}</p>
+      {rows.length === 0 ? <Empty /> : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm" data-testid="of-stats">
+            <thead className="text-left text-xs text-muted">
+              <tr>
+                <th className="pb-2">Creadora</th><th className="pb-2">Periodo</th>
+                <th className="pb-2 text-right">Total</th><th className="pb-2 text-right">Suscripciones</th><th className="pb-2 text-right">Propinas</th><th className="pb-2 text-right">Mensajes</th><th className="pb-2 text-right">Directos</th>
+                <th className="pb-2 text-right">Saldo actual</th><th className="pb-2 text-right">Saldo pendiente</th><th className="pb-2 text-right">Ranking</th>
+                <th className="pb-2 text-right">Visitantes (inv. / usu. / total)</th><th className="pb-2 text-right">Duración</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.creatorId} className="border-t border-line">
+                  <td className="py-2">{row.creatorName}</td>
+                  <td className="py-2 text-xs text-muted">
+                    {row.period ? `${shortDay(row.period.startDay)}–${shortDay(row.period.endDay)}${row.period.exact ? "" : " (otro rango)"}` : SIN_DATOS}
+                  </td>
+                  <td className="py-2 text-right tabular-nums font-medium">{money(row)}</td>
+                  <td className="py-2 text-right tabular-nums">{money(row, "subs")}</td>
+                  <td className="py-2 text-right tabular-nums">{money(row, "tips")}</td>
+                  <td className="py-2 text-right tabular-nums">{money(row, "messages")}</td>
+                  <td className="py-2 text-right tabular-nums">{money(row, "streams")}</td>
+                  <td className="py-2 text-right tabular-nums">{formatValue("money", row.balance.current)}</td>
+                  <td className="py-2 text-right tabular-nums">{formatValue("money", row.balance.pending)}</td>
+                  <td className="py-2 text-right tabular-nums">{row.ranking != null ? `TOP ${row.ranking} %` : SIN_DATOS}</td>
+                  <td className="py-2 text-right tabular-nums">
+                    {row.visitors.total == null && row.visitors.guest == null ? SIN_DATOS : `${formatValue("number", row.visitors.guest)} / ${formatValue("number", row.visitors.user)} / ${formatValue("number", row.visitors.total)}`}
+                  </td>
+                  <td className="py-2 text-right tabular-nums">{formatDuration(row.visitors.durationTotal)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {anyCountries ? (
+        <div className="mt-4" data-testid="of-countries">
+          <p className="mb-1 text-xs font-medium">Principales países (invitados / usuarios / total)</p>
+          {rows.filter((row) => row.countries.length > 0).map((row) => (
+            <div key={row.creatorId} className="mb-2">
+              <p className="text-[11px] text-muted">{row.creatorName}</p>
+              <ul className="grid grid-cols-1 gap-1 text-sm md:grid-cols-2">
+                {row.countries.slice(0, 10).map((country) => (
+                  <li key={country.country} className="flex justify-between border-b border-line py-1">
+                    <span>{country.country}</span>
+                    <span className="tabular-nums">{formatValue("number", country.guest)} / {formatValue("number", country.user)} / {formatValue("number", country.total)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </Panel>
+  );
+}
+
+function PpvPanel({ ppv }: { ppv: NonNullable<DashboardInsightsView["ppv"]> }) {
+  return (
+    <Panel title="Conversión de PPV">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4" data-testid="ppv-conversion">
+        <Stat label="PPV enviados" value={formatValue("number", ppv.sent)} />
+        <Stat label="PPV pagados" value={formatValue("number", ppv.paid)} hint={ppv.paidSource === "ventas" ? "Según las compras de PPV" : ppv.paidSource === "chat" ? "Según el chat" : undefined} />
+        <Stat label="% de compra" value={formatValue("ratio", ppv.rate)} />
+        <Stat label="Precio medio pagado" value={formatValue("money", ppv.avgPaidCents)} />
+      </div>
+    </Panel>
+  );
+}
+
+export function ChatterLeaderboard({ view, compact = false }: { view: DashboardInsightsView; compact?: boolean }) {
+  const rows = view.chatters.leaderboard ?? [];
+  const medal = ["🥇", "🥈", "🥉"];
+  return (
+    <Panel title="Leaderboard de chatters">
+      {!view.agency ? (
+        <p className="mb-2 text-[11px] text-muted" data-testid="leaderboard-privacy">Ves tu puesto y tus cifras; de los demás solo el puesto, el nombre y el turno.</p>
+      ) : null}
+      {rows.length === 0 ? <Empty /> : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm" data-testid="chatter-leaderboard">
+            <thead className="text-left text-xs text-muted">
+              <tr>
+                <th className="pb-2">Puesto</th><th className="pb-2">Chatter</th>{compact ? null : <th className="pb-2">Turno</th>}
+                <th className="pb-2 text-right">Facturación</th><th className="pb-2 text-right">PPV vendidos</th><th className="pb-2 text-right">% compra</th>{compact ? null : <th className="pb-2 text-right">Media por fan</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.userId} className={cn("border-t border-line", row.self ? "bg-primary/5 font-medium" : null)}>
+                  <td className="py-2 tabular-nums">{medal[row.position - 1] ?? row.position}</td>
+                  <td className="py-2">{row.name}{row.self ? <span className="ml-1 text-xs text-muted">(tú)</span> : null}</td>
+                  {compact ? null : <td className="py-2 text-xs text-muted">{row.shift}</td>}
+                  <td className="py-2 text-right tabular-nums">{!view.agency && !row.self ? "—" : formatValue("money", row.salesCents)}</td>
+                  <td className="py-2 text-right tabular-nums">{!view.agency && !row.self ? "—" : formatValue("number", row.ppvSold)}</td>
+                  <td className="py-2 text-right tabular-nums">{!view.agency && !row.self ? "—" : formatValue("ratio", row.conversion)}</td>
+                  {compact ? null : <td className="py-2 text-right tabular-nums">{!view.agency && !row.self ? "—" : formatValue("money", row.avgPerFan)}</td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function ResponsePanel({ view }: { view: DashboardInsightsView }) {
+  const r = view.response;
+  const openChat = useOpenChat();
+  return (
+    <Panel title="Tiempo de respuesta y chats sin contestar">
+      <div className="grid grid-cols-3 gap-3" data-testid="response-stats">
+        <Stat label="Respuesta media" value={formatValue("minutes", r.avgMinutes)} hint={r.replied ? `${r.replied} respuestas` : undefined} />
+        <Stat label="Mediana" value={formatValue("minutes", r.medianMinutes)} />
+        <Stat label="Chats sin contestar" value={formatValue("number", r.unansweredCount)} />
+      </div>
+      {r.unanswered.length > 0 ? (
+        <div className="mt-3 max-h-72 overflow-auto">
+          <table className="w-full text-sm" data-testid="unanswered-chats">
+            <thead className="text-left text-xs text-muted"><tr><th className="pb-2">Fan</th><th className="pb-2">Creadora</th><th className="pb-2 text-right">Esperando</th><th /></tr></thead>
+            <tbody>
+              {r.unanswered.map((row) => (
+                <tr key={`${row.creatorId}:${row.threadKey}`} className="border-t border-line">
+                  <td className="py-1.5">{row.name}</td>
+                  <td className="py-1.5">{row.creatorName}</td>
+                  <td className={cn("py-1.5 text-right tabular-nums", row.waitingMinutes > 60 ? "text-danger" : null)}>{formatValue("minutes", row.waitingMinutes)}</td>
+                  <td className="py-1.5 text-right">{row.fanKey ? <Button type="button" variant="ghost" className="px-2 py-1 text-xs" onClick={() => openChat(row.creatorId, row.fanKey!)}>Ir al chat</Button> : null}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </Panel>
   );
 }
 
@@ -513,8 +676,10 @@ function MineScreen({ view, show }: { view: DashboardInsightsView; show: Set<str
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
         <KpiCard label="Mis ventas atribuidas" kpi={{ value: mine?.salesCents ?? null, previous: null, change: mine?.salesChange ?? null, spark: mine?.series.map((row) => row.cents) ?? [] }} kind="money" />
         <KpiCard label="PPV enviados" kpi={{ value: mine?.ppvSent ?? null, previous: null, change: null, spark: [] }} kind="number" />
-        <KpiCard label="PPV comprados" kpi={{ value: mine?.ppvBought ?? null, previous: null, change: null, spark: [] }} kind="number" />
-        <KpiCard label="Conversión de PPV" kpi={{ value: mine?.conversion ?? null, previous: null, change: null, spark: [] }} kind="ratio" />
+        <KpiCard label="PPV vendidos" kpi={{ value: mine?.ppvSold ?? null, previous: null, change: null, spark: [] }} kind="number" />
+        <KpiCard label="% de compra de PPV" kpi={{ value: mine?.conversion ?? null, previous: null, change: null, spark: [] }} kind="ratio" />
+        <KpiCard label="Media por fan" kpi={{ value: mine?.avgPerFan ?? null, previous: null, change: null, spark: [] }} kind="money" />
+        <KpiCard label="Tu puesto" kpi={{ value: mine?.position ?? null, previous: null, change: null, spark: [] }} kind="number" hint={mine?.position ? `de ${mine.ranked} en el leaderboard${mine.shift ? ` · ${mine.shift}${mine.shiftRank ? ` (n.º ${mine.shiftRank} del turno)` : ""}` : ""}` : undefined} />
         <KpiCard label="Tiempo de respuesta" kpi={{ value: mine?.replyMinutes ?? null, previous: null, change: null, spark: [] }} kind="minutes" />
         <KpiCard label="Fans chateados" kpi={{ value: mine?.fansChatted ?? null, previous: null, change: null, spark: [] }} kind="number" />
         <KpiCard label="Mensajes enviados" kpi={{ value: mine?.messagesSent ?? null, previous: null, change: null, spark: [] }} kind="number" />
@@ -592,6 +757,35 @@ export function CreadorasScreen({ view, config, audience }: { view: DashboardIns
           <Stat label="Ingresos totales" value={formatValue("money", table.cards.totalCents)} />
           <Stat label="Reembolsos" value={formatValue("money", table.cards.refundCents)} hint="OnlyFans no da los reembolsos en lo que se lee hoy." />
         </div>
+      ) : null}
+      {show.has("informe-creadora") ? <CreatorReportPanel view={view} /> : null}
+      {show.has("comparativa-facturacion") ? (
+        <Panel title="Comparativa de facturación entre creadoras" bodyClass="h-72">
+          {table.rows.every((row) => row.values.total == null) ? <Empty /> : (
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data-testid="creator-compare"
+                data={[...table.rows].sort((a, b) => (b.values.total ?? -1) - (a.values.total ?? -1)).map((row) => {
+                  const subs = row.values.subsTotal ?? 0;
+                  const messages = row.values.messages ?? 0;
+                  const tips = row.values.tips ?? 0;
+                  const posts = row.values.posts ?? 0;
+                  return { label: row.name, subs, messages, tips, posts, other: Math.max(0, (row.values.total ?? 0) - subs - messages - tips - posts), total: row.values.total, change: row.changes.total ?? null };
+                })}
+                layout="vertical"
+                margin={{ left: 8, right: 16 }}
+              >
+                <XAxis type="number" hide />
+                <YAxis type="category" dataKey="label" width={150} tick={{ fill: "var(--color-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
+                <Tooltip formatter={(value, key) => [formatCents(Number(value)), CHANNEL_LABELS[key as Channel] ?? String(key)]} contentStyle={tooltipStyle} />
+                <Legend formatter={(key) => CHANNEL_LABELS[key as Channel] ?? key} wrapperStyle={{ fontSize: 11 }} />
+                {(["subs", "messages", "tips", "posts", "other"] as Channel[]).map((channel) => (
+                  <Bar key={channel} dataKey={channel} stackId="c" fill={CHANNEL_COLORS[channel]} isAnimationActive={false} />
+                ))}
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </Panel>
       ) : null}
       {show.has("creadoras-ingresos") ? (
         <Panel
@@ -820,15 +1014,17 @@ export function ChattersScreen({ view, config, audience }: { view: DashboardInsi
           )}
         </Panel>
       ) : null}
+      {show.has("chatters-leaderboard") ? <ChatterLeaderboard view={view} /> : null}
+      {show.has("chatters-por-turno") && view.agency ? <ShiftRanking view={view} /> : null}
       {show.has("chatters-ventas") ? (
-        <Panel title={view.agency ? "Ranking de chatters" : "Tus cifras"}>
+        <Panel title={view.agency ? "Ventas por chatter" : "Tus cifras"}>
           {c.rows.length === 0 ? <Empty /> : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-sm" data-testid="chatter-ranking">
+              <table className="w-full min-w-[860px] text-sm" data-testid="chatter-ranking">
                 <thead className="text-left text-xs text-muted">
                   <tr>
                     <th className="pb-2">#</th><th className="pb-2">Chatter</th>
-                    {["Ventas atribuidas", "PPV enviados", "PPV comprados", "Conversión", "Respuesta", "Fans chateados", "Mensajes", "Horas de turno"].map((label) => <th key={label} className="pb-2 text-right">{label}</th>)}
+                    {["Facturación", "PPV enviados", "PPV vendidos", "% compra", "Media por fan", "Respuesta", "Fans chateados", "Mensajes", "Horas de turno"].map((label) => <th key={label} className="pb-2 text-right">{label}</th>)}
                   </tr>
                 </thead>
                 <tbody>
@@ -838,8 +1034,9 @@ export function ChattersScreen({ view, config, audience }: { view: DashboardInsi
                       <td className="py-2 font-medium">{row.name}</td>
                       <td className="py-2 text-right tabular-nums">{formatValue("money", row.salesCents)}</td>
                       <td className="py-2 text-right tabular-nums">{formatValue("number", row.ppvSent)}</td>
-                      <td className="py-2 text-right tabular-nums">{formatValue("number", row.ppvBought)}</td>
+                      <td className="py-2 text-right tabular-nums">{formatValue("number", row.ppvSold)}</td>
                       <td className="py-2 text-right tabular-nums">{formatValue("ratio", row.conversion)}</td>
+                      <td className="py-2 text-right tabular-nums">{formatValue("money", row.avgPerFan)}</td>
                       <td className="py-2 text-right tabular-nums">{formatValue("minutes", row.replyMinutes)}</td>
                       <td className="py-2 text-right tabular-nums">{formatValue("number", row.fansChatted)}</td>
                       <td className="py-2 text-right tabular-nums">{formatValue("number", row.messagesSent)}</td>
@@ -876,7 +1073,37 @@ export function ChattersScreen({ view, config, audience }: { view: DashboardInsi
           </Panel>
         </div>
       ) : null}
+      {show.has("chatters-sin-contestar") ? <ResponsePanel view={view} /> : null}
     </div>
+  );
+}
+
+function ShiftRanking({ view }: { view: DashboardInsightsView }) {
+  const groups = new Map<string, DashboardInsightsView["chatters"]["rows"]>();
+  for (const row of view.chatters.rows) {
+    if (row.shiftRank == null) continue;
+    groups.set(row.shift, [...(groups.get(row.shift) ?? []), row]);
+  }
+  return (
+    <Panel title="Ranking por turno">
+      {groups.size === 0 ? <Empty /> : (
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="shift-ranking">
+          {[...groups.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([shift, rows]) => (
+            <div key={shift} className="rounded-md border border-line p-3">
+              <p className="mb-2 text-xs font-medium text-muted">{shift}</p>
+              <ol className="space-y-1 text-sm">
+                {rows.sort((a, b) => (a.shiftRank ?? 99) - (b.shiftRank ?? 99)).map((row) => (
+                  <li key={row.userId} className="flex justify-between gap-2">
+                    <span>{row.shiftRank}. {row.name}</span>
+                    <span className="tabular-nums">{formatValue("money", row.salesCents)} · {formatValue("ratio", row.conversion)}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ))}
+        </div>
+      )}
+    </Panel>
   );
 }
 
@@ -889,6 +1116,31 @@ export function NuevosScreen({ view, config, audience }: { view: DashboardInsigh
   return (
     <div className="space-y-4" data-testid="nuevos">
       <p className="text-sm text-muted">Suscriptores nuevos en el rango: <span className="font-medium text-fg">{formatValue("number", n.count)}</span></p>
+      {show.has("nuevos-flujo") ? (
+        <Panel title="Fans nuevos frente a bajas y renovaciones" bodyClass="h-auto">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4" data-testid="sub-flow">
+            <Stat label="Altas" value={formatValue("number", n.flow.totals.newSubs)} />
+            <Stat label="Bajas" value={formatValue("number", n.flow.totals.churn)} hint={n.flow.totals.churn == null ? "OnlyFans no ha dado caducados ni avisos de baja" : undefined} />
+            <Stat label="Renovaciones" value={formatValue("number", n.flow.totals.renewals)} hint={n.flow.totals.renewals == null ? "Sin avisos ni movimientos de renovación" : undefined} />
+            <Stat label="Saldo (altas − bajas)" value={formatValue("number", n.flow.totals.net)} />
+          </div>
+          {n.flow.days.some((day) => day.newSubs != null || day.churn != null || day.renewals != null) ? (
+            <div className="mt-3 h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={n.flow.days.map((day) => ({ label: day.day, newSubs: day.newSubs ?? 0, churn: -(day.churn ?? 0), renewals: day.renewals ?? 0 }))}>
+                  <XAxis dataKey="label" tick={{ fill: "var(--color-muted)", fontSize: 11 }} axisLine={false} tickLine={false} minTickGap={16} />
+                  <YAxis hide />
+                  <Tooltip formatter={(value, key) => [String(Math.abs(Number(value))), key === "newSubs" ? "Altas" : key === "churn" ? "Bajas" : "Renovaciones"]} contentStyle={tooltipStyle} />
+                  <Legend formatter={(key) => (key === "newSubs" ? "Altas" : key === "churn" ? "Bajas" : "Renovaciones")} wrapperStyle={{ fontSize: 11 }} />
+                  <Bar dataKey="newSubs" fill="#16a34a" isAnimationActive={false} />
+                  <Bar dataKey="renewals" fill="#3b6cff" isAnimationActive={false} />
+                  <Bar dataKey="churn" fill="#d45656" isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : null}
+        </Panel>
+      ) : null}
       <div className="grid gap-4 xl:grid-cols-2">
         {show.has("nuevos-bienvenida") ? (
           <Panel title="Respuesta al mensaje de bienvenida">
@@ -979,6 +1231,27 @@ export function SegmentosScreen({ view, config, audience }: { view: DashboardIns
             ))}
           </div>
         )
+      ) : null}
+      {show.has("fans-segmentos-ingresos") && view.agency && view.segments.revenue ? (
+        <Panel title="Fans e ingresos por segmento">
+          <table className="w-full text-sm" data-testid="segment-revenue">
+            <thead className="text-left text-xs text-muted"><tr><th className="pb-2">Segmento</th><th className="pb-2 text-right">Fans</th><th className="pb-2 text-right">Facturación del rango</th><th className="pb-2 text-right">% del total</th></tr></thead>
+            <tbody>
+              {(() => {
+                const rows = view.segments.revenue ?? [];
+                const total = rows.filter((row) => row.id !== "new").reduce((sum, row) => sum + (row.cents ?? 0), 0);
+                return rows.map((row) => (
+                  <tr key={row.id} className="border-t border-line">
+                    <td className="py-1.5">{row.id === "unknown" ? "Sin gasto conocido / sin fan" : segmentLabel(row.id)}{row.id === "new" ? <span className="ml-1 text-xs text-muted">(se suma a su tramo)</span> : null}</td>
+                    <td className="py-1.5 text-right tabular-nums">{row.fans}</td>
+                    <td className="py-1.5 text-right tabular-nums">{formatValue("money", row.cents)}</td>
+                    <td className="py-1.5 text-right tabular-nums">{row.cents != null && total > 0 ? formatValue("ratio", row.cents / total) : SIN_DATOS}</td>
+                  </tr>
+                ));
+              })()}
+            </tbody>
+          </table>
+        </Panel>
       ) : null}
       {show.has("fans-ltv") ? (
         <Panel
