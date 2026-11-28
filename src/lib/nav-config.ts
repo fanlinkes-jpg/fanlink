@@ -10,9 +10,6 @@ export const STAFF_ROLES = ["owner", "manager", "chatter"] as const;
 export const ALL_NAV_ROLES = NAV_ROLES;
 export const OWNER_ROLES = ["owner"] as const;
 
-export const REPORT_VIEWS = ["creadoras", "equipo", "fans", "mensajes"] as const;
-export type ReportView = (typeof REPORT_VIEWS)[number];
-
 export const FUNCTION_TABS = [
   { id: "masivos", label: "Mensajes masivos", perm: "campanas" },
   { id: "listas", label: "Listas inteligentes", perm: "campanas" },
@@ -27,9 +24,8 @@ export const FUNCTION_TABS = [
 export type FunctionTabId = (typeof FUNCTION_TABS)[number]["id"];
 export type AdminTab = "creadoras" | "empleados";
 
-export type DashboardZone =
-  | { kind: "metricas"; screen: ScreenId }
-  | { kind: "informes"; vista: ReportView };
+/** Una sola zona: las pantallas de Informes (Resumen, Creadoras, Chatters, Fans, Campañas, Message dashboard). */
+export type DashboardZone = { kind: "metricas"; screen: ScreenId };
 
 export type NavSearch = Record<string, string>;
 
@@ -61,7 +57,7 @@ type PathGate = {
 const FUNCTION_PERMS = ["campanas", "vault"] as const satisfies readonly TeamPerm[];
 
 export const NAV_LINKS: NavLink[] = [
-  { id: "dashboard", label: "Dashboard", hint: "Métricas e informes", to: "/", roles: ALL_NAV_ROLES },
+  { id: "dashboard", label: "Dashboard", hint: "Informes", to: "/", roles: ALL_NAV_ROLES },
   { id: "operativa", label: "Operaciones", hint: "Página real de OnlyFans", to: "/notificaciones", roles: OWNER_ROLES },
   { id: "chat", label: "Chat", hint: "Conversaciones en curso", to: "/mensajes", roles: ALL_NAV_ROLES, perm: "mensajes" },
   {
@@ -121,72 +117,8 @@ export function visibleNavBlocks(role: NavRole | null, access: TeamAccess | null
   return NAV_LINKS.filter((item) => isNavLinkVisible(item, role, access));
 }
 
-export function reportView(value: unknown): ReportView {
-  switch (value) {
-    case "creadoras":
-    case "equipo":
-    case "fans":
-    case "mensajes":
-      return value;
-    default:
-      return "creadoras";
-  }
-}
-
-export function reportTabsFor(panelOk: boolean): ReportView[] {
-  return REPORT_VIEWS.filter((item) => item !== "mensajes" || panelOk);
-}
-
-export type ReportBodyKind = "analytics" | "audit" | "denied";
-
-/** Misma decisión que pinta ReportsPanel: el chatter no abre el panel de mensajes. */
-export function reportBodyKind(vista: ReportView, panelOk: boolean): ReportBodyKind {
-  switch (vista) {
-    case "creadoras":
-    case "equipo":
-    case "fans":
-      return "analytics";
-    case "mensajes":
-      return panelOk ? "audit" : "denied";
-    default: {
-      const exhaustive: never = vista;
-      return exhaustive;
-    }
-  }
-}
-
-export function reportHash(vista: ReportView): string {
-  switch (vista) {
-    case "creadoras":
-      return "informes";
-    case "equipo":
-      return "informes-equipo";
-    case "fans":
-      return "informes-fans";
-    case "mensajes":
-      return "informes-mensajes";
-    default: {
-      const exhaustive: never = vista;
-      return exhaustive;
-    }
-  }
-}
-
 export function dashboardZone(hash: string): DashboardZone {
-  const id = hash.replace(/^#/, "").trim();
-  switch (id) {
-    case "informes":
-    case "informes-creadoras":
-      return { kind: "informes", vista: "creadoras" };
-    case "informes-equipo":
-      return { kind: "informes", vista: "equipo" };
-    case "informes-fans":
-      return { kind: "informes", vista: "fans" };
-    case "informes-mensajes":
-      return { kind: "informes", vista: "mensajes" };
-    default:
-      return { kind: "metricas", screen: parseScreen(id) };
-  }
+  return { kind: "metricas", screen: parseScreen(hash) };
 }
 
 export function functionTab(value: unknown): FunctionTabId {
@@ -210,17 +142,12 @@ export function canOpenReports(role: NavRole | null, access: TeamAccess | null):
   return hasPerm(access, "analitica");
 }
 
-export function canOpenMessagePanel(role: NavRole | null, access: TeamAccess | null): boolean {
-  if (!role || !includesRole(AGENCY_ROLES, role)) return false;
-  return hasPerm(access, "analitica");
-}
-
 export function legacyRedirect(pathname: string, search: Record<string, unknown> = {}): AppRedirect | null {
   switch (pathname) {
     case "/analitica":
-      return { to: "/", hash: reportHash(reportView(search.vista)) };
+      return { to: "/", hash: search.vista === "equipo" ? "chatters" : search.vista === "fans" ? "fans" : "creadoras" };
     case "/auditoria":
-      return { to: "/", hash: reportHash("mensajes") };
+      return { to: "/", hash: "mensajes" };
     case "/ajustes":
       return { to: "/configuracion", hash: "ajustes" };
     case "/creadoras":

@@ -6,7 +6,24 @@ import { cn } from "@/lib/cn";
  * Selector de rango como el de Infloww: botón «Desde → Hasta» que abre un panel con atajos a la
  * izquierda (con check en el elegido) y dos meses seguidos a la derecha (lunes primero, « ‹ › ).
  */
-export function DateRangePicker({ from, to, max, onChange }: { from: string; to: string; max: string; onChange: (range: { from: string; to: string }) => void }) {
+export type RangeTimes = { from: string; to: string };
+
+export function DateRangePicker({
+  from,
+  to,
+  max,
+  onChange,
+  times,
+  onTimes,
+}: {
+  from: string;
+  to: string;
+  max: string;
+  onChange: (range: { from: string; to: string }) => void;
+  /** Con horas («HH:mm»): el calendario deja elegir también hora de inicio y de fin. */
+  times?: RangeTimes;
+  onTimes?: (times: RangeTimes) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
@@ -54,9 +71,9 @@ export function DateRangePicker({ from, to, max, onChange }: { from: string; to:
         className="inline-flex h-9 items-center gap-2 rounded-md border border-line bg-surface px-3 text-sm tabular-nums hover:border-primary/60"
       >
         <span aria-hidden>📅</span>
-        <span>{shortDayLabel(from)}</span>
+        <span>{shortDayLabel(from)}{times ? ` ${times.from}` : ""}</span>
         <span className="text-muted">→</span>
-        <span>{shortDayLabel(to)}</span>
+        <span>{shortDayLabel(to)}{times ? ` ${times.to}` : ""}</span>
       </button>
       {open ? (
         <div role="dialog" aria-label="Elegir rango de fechas" data-testid="range-panel" className="absolute left-0 z-40 mt-1 flex max-w-[95vw] overflow-hidden rounded-lg border border-line bg-surface shadow-xl">
@@ -69,6 +86,7 @@ export function DateRangePicker({ from, to, max, onChange }: { from: string; to:
                 active={selected === item.id}
                 onClick={() => {
                   onChange({ from: item.from, to: item.to });
+                  onTimes?.({ from: "00:00", to: "23:59" });
                   setOpen(false);
                 }}
               />
@@ -115,7 +133,7 @@ export function DateRangePicker({ from, to, max, onChange }: { from: string; to:
                                     setCustom(true);
                                     if (next.range) {
                                       onChange(next.range);
-                                      setOpen(false);
+                                      if (!times) setOpen(false);
                                     }
                                   }}
                                   className={cn(
@@ -137,6 +155,17 @@ export function DateRangePicker({ from, to, max, onChange }: { from: string; to:
                 </div>
               ))}
             </div>
+            {times && onTimes ? (
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-2 text-xs" data-testid="range-times">
+                <label className="flex items-center gap-1">Hora de inicio
+                  <input type="time" aria-label="Hora de inicio" value={times.from} onChange={(event) => event.target.value && onTimes({ ...times, from: event.target.value })} className="rounded-md border border-line bg-surface px-2 py-1" />
+                </label>
+                <label className="flex items-center gap-1">Hora de fin
+                  <input type="time" aria-label="Hora de fin" value={times.to} onChange={(event) => event.target.value && onTimes({ ...times, to: event.target.value })} className="rounded-md border border-line bg-surface px-2 py-1" />
+                </label>
+                <button type="button" onClick={() => setOpen(false)} className="ml-auto rounded-md bg-primary px-3 py-1 text-primary-fg" data-testid="range-accept">Aceptar</button>
+              </div>
+            ) : null}
             <p className="mt-2 text-[11px] text-muted">{pending ? `Desde ${shortDayLabel(pending)}: elige el último día.` : "Haz clic en el primer día y luego en el último."}</p>
           </div>
         </div>

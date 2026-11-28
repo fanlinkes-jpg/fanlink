@@ -11,7 +11,7 @@ import { formatCents, pct } from "./format.ts";
 
 export const SIN_DATOS = "Sin datos";
 
-export const SCREEN_IDS = ["resumen", "creadoras", "rendimiento", "chatters", "nuevos", "segmentos", "campanas", "ajustes"] as const;
+export const SCREEN_IDS = ["resumen", "creadoras", "chatters", "fans", "campanas", "mensajes"] as const;
 export type ScreenId = (typeof SCREEN_IDS)[number];
 
 export const DASHBOARD_ROLES = ["owner", "chatter"] as const;
@@ -74,21 +74,21 @@ export const WIDGETS: WidgetDef[] = [
   { id: "creadoras-ingresos", screen: "creadoras", label: "Tabla por creadora", revenue: true, defaultVisible: true, defaultOrder: 20, defaultRoles: ["owner"] },
   { id: "comparativa", screen: "creadoras", label: "Comparativa detallada", revenue: true, defaultVisible: true, defaultOrder: 30, defaultRoles: ["owner"] },
   { id: "comparativa-facturacion", screen: "creadoras", label: "Comparativa de facturación", revenue: true, defaultVisible: true, defaultOrder: 15, defaultRoles: ["owner"] },
-  { id: "rendimiento", screen: "rendimiento", label: "Rendimiento por creadora", revenue: true, defaultVisible: true, defaultOrder: 10, defaultRoles: ["owner"] },
+  { id: "rendimiento", screen: "creadoras", label: "Detalle de una creadora (canales, reparto y mapa de calor)", revenue: true, defaultVisible: true, defaultOrder: 40, defaultRoles: ["owner"] },
   { id: "chatters-ventas", screen: "chatters", label: "Ranking de chatters", revenue: false, defaultVisible: true, defaultOrder: 10, defaultRoles: ["owner", "chatter"] },
   { id: "chatters-respuesta", screen: "chatters", label: "Ingresos por chatter", revenue: false, defaultVisible: true, defaultOrder: 20, defaultRoles: ["owner", "chatter"] },
   { id: "chatters-turnos", screen: "chatters", label: "Turnos ahora", revenue: false, defaultVisible: true, defaultOrder: 30, defaultRoles: ["owner"] },
   { id: "chatters-leaderboard", screen: "chatters", label: "Leaderboard", revenue: false, defaultVisible: true, defaultOrder: 5, defaultRoles: ["owner", "chatter"] },
   { id: "chatters-por-turno", screen: "chatters", label: "Ranking por turno", revenue: false, defaultVisible: true, defaultOrder: 15, defaultRoles: ["owner"] },
   { id: "chatters-sin-contestar", screen: "chatters", label: "Tiempo de respuesta y chats sin contestar", revenue: false, defaultVisible: true, defaultOrder: 40, defaultRoles: ["owner", "chatter"] },
-  { id: "nuevos-bienvenida", screen: "nuevos", label: "Respuesta al mensaje de bienvenida", revenue: false, defaultVisible: true, defaultOrder: 10, defaultRoles: ["owner", "chatter"] },
-  { id: "nuevos-compra", screen: "nuevos", label: "Compraron / no compraron", revenue: false, defaultVisible: true, defaultOrder: 20, defaultRoles: ["owner", "chatter"] },
-  { id: "nuevos-duracion", screen: "nuevos", label: "Duración de la suscripción", revenue: false, defaultVisible: true, defaultOrder: 30, defaultRoles: ["owner", "chatter"] },
-  { id: "nuevos-segmentos", screen: "nuevos", label: "Conversión a cada segmento", revenue: false, defaultVisible: true, defaultOrder: 40, defaultRoles: ["owner", "chatter"] },
-  { id: "nuevos-flujo", screen: "nuevos", label: "Altas, bajas y renovaciones", revenue: false, defaultVisible: true, defaultOrder: 5, defaultRoles: ["owner", "chatter"] },
-  { id: "fans-segmentos", screen: "segmentos", label: "Segmentos", revenue: false, defaultVisible: true, defaultOrder: 10, defaultRoles: ["owner", "chatter"] },
-  { id: "fans-ltv", screen: "segmentos", label: "Lista de fans", revenue: false, defaultVisible: true, defaultOrder: 20, defaultRoles: ["owner", "chatter"] },
-  { id: "fans-segmentos-ingresos", screen: "segmentos", label: "Ingresos por segmento", revenue: true, defaultVisible: true, defaultOrder: 15, defaultRoles: ["owner"] },
+  { id: "nuevos-bienvenida", screen: "fans", label: "Respuesta al mensaje de bienvenida", revenue: false, defaultVisible: true, defaultOrder: 110, defaultRoles: ["owner", "chatter"] },
+  { id: "nuevos-compra", screen: "fans", label: "Compraron / no compraron", revenue: false, defaultVisible: true, defaultOrder: 120, defaultRoles: ["owner", "chatter"] },
+  { id: "nuevos-duracion", screen: "fans", label: "Duración de la suscripción", revenue: false, defaultVisible: true, defaultOrder: 130, defaultRoles: ["owner", "chatter"] },
+  { id: "nuevos-segmentos", screen: "fans", label: "Conversión a cada segmento", revenue: false, defaultVisible: true, defaultOrder: 140, defaultRoles: ["owner", "chatter"] },
+  { id: "nuevos-flujo", screen: "fans", label: "Altas, bajas y renovaciones", revenue: false, defaultVisible: true, defaultOrder: 105, defaultRoles: ["owner", "chatter"] },
+  { id: "fans-segmentos", screen: "fans", label: "Segmentos", revenue: false, defaultVisible: true, defaultOrder: 10, defaultRoles: ["owner", "chatter"] },
+  { id: "fans-ltv", screen: "fans", label: "Lista de fans", revenue: false, defaultVisible: true, defaultOrder: 20, defaultRoles: ["owner", "chatter"] },
+  { id: "fans-segmentos-ingresos", screen: "fans", label: "Ingresos por segmento", revenue: true, defaultVisible: true, defaultOrder: 15, defaultRoles: ["owner"] },
   { id: "campanas-estado", screen: "campanas", label: "Estado", revenue: false, defaultVisible: true, defaultOrder: 10, defaultRoles: ["owner", "chatter"] },
   { id: "campanas-resultado", screen: "campanas", label: "Resultado", revenue: true, defaultVisible: true, defaultOrder: 20, defaultRoles: ["owner"] },
 ];
@@ -124,14 +124,26 @@ export type DashboardAccess = {
   creatorIds: string[];
 };
 
+/** Enlaces guardados de antes de reorganizar Informes. */
+const LEGACY_SCREENS: Record<string, ScreenId> = {
+  rendimiento: "creadoras",
+  nuevos: "fans",
+  segmentos: "fans",
+  informes: "creadoras",
+  "informes-creadoras": "creadoras",
+  "informes-equipo": "chatters",
+  "informes-fans": "fans",
+  "informes-conversaciones": "mensajes",
+  "informes-mensajes": "mensajes",
+};
+
 export function isScreenId(value: string): value is ScreenId {
   return (SCREEN_IDS as readonly string[]).includes(value);
 }
 
 export function parseScreen(value: string): ScreenId {
   const id = value.replace(/^#/, "").trim();
-  if (id === "fans") return "segmentos";
-  return isScreenId(id) ? id : "resumen";
+  return isScreenId(id) ? id : LEGACY_SCREENS[id] ?? "resumen";
 }
 
 export function screenLabel(screen: ScreenId): string {
@@ -140,18 +152,14 @@ export function screenLabel(screen: ScreenId): string {
       return "Resumen";
     case "creadoras":
       return "Creadoras";
-    case "rendimiento":
-      return "Rendimiento";
     case "chatters":
       return "Chatters";
-    case "nuevos":
-      return "Suscriptores nuevos";
-    case "segmentos":
-      return "Segmentos de fans";
+    case "fans":
+      return "Fans";
     case "campanas":
       return "Campañas";
-    case "ajustes":
-      return "Ajustes";
+    case "mensajes":
+      return "Message dashboard";
     default: {
       const exhaustive: never = screen;
       return exhaustive;
@@ -164,19 +172,15 @@ export function screenBlurb(screen: ScreenId): string {
     case "resumen":
       return "Cifras del rango elegido con lo leído de OnlyFans hasta el último corte.";
     case "creadoras":
-      return "Tabla por creadora con columnas a elegir y comparativa diaria exportable.";
-    case "rendimiento":
-      return "Una creadora: canales, reparto y mapa de calor.";
+      return "Una fila por creadora con columnas a elegir, informe, comparativa y detalle de canales, reparto y mapa de calor.";
     case "chatters":
-      return "Ventas atribuidas, PPV, conversión, respuesta y turnos.";
-    case "nuevos":
-      return "Qué hacen los suscriptores nuevos del rango.";
-    case "segmentos":
-      return "Whale, Top spender, Spender, Low spender y New.";
+      return "Ventas y ranking: ventas atribuidas, PPV, conversión, respuesta y turnos.";
+    case "fans":
+      return "Suscriptores nuevos, altas y bajas, y segmentos: Whale, Top spender, Spender, Low spender y New.";
     case "campanas":
       return "Estado de las campañas guardadas. Esta fase aún no pinta el resultado.";
-    case "ajustes":
-      return "Qué widgets se ven, en qué orden y para qué rol.";
+    case "mensajes":
+      return "Todas las conversaciones: quién envía cada mensaje, a quién y cuánto tarda en responder.";
     default: {
       const exhaustive: never = screen;
       return exhaustive;
@@ -201,14 +205,12 @@ function seesEveryCreator(access: { role: "owner" | "member"; perms?: readonly s
 
 export function screensFor(access: { role: "owner" | "member"; perms: string[] } | null): ScreenId[] {
   if (!access) return [];
-  if (access.role === "owner") return [...SCREEN_IDS];
-  if (audienceOf(access) === "owner") {
-    // Admin y Supervisor: todo menos Ajustes del dashboard, que solo guarda la dueña.
-    return SCREEN_IDS.filter((screen) => screen !== "ajustes");
-  }
-  // Chatter: sus números, segmentos de sus creadoras y nuevos suscriptores sin dinero.
-  const screens: ScreenId[] = ["resumen", "chatters", "nuevos", "segmentos"];
+  // Dueña, Admin y Supervisor (permiso «estadisticas»): todo, con el dinero de la agencia.
+  if (access.role === "owner" || audienceOf(access) === "owner") return [...SCREEN_IDS];
+  // Chatter: sus números, fans de sus creadoras y, con el permiso de analítica, sus propios mensajes. Sin dinero ajeno.
+  const screens: ScreenId[] = ["resumen", "chatters", "fans"];
   if (access.perms.includes("campanas")) screens.push("campanas");
+  if (access.perms.includes("analitica")) screens.push("mensajes");
   return screens;
 }
 
