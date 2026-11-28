@@ -565,6 +565,17 @@ export const saveCreatorReportPrefs = createServerFn({ method: "POST" })
     return writeCreatorReportPrefs(context.userId, data);
   });
 
+export type { MessageDashboardView, MessageQuery } from "./message-dashboard";
+
+/** Dashboard de mensajes: solo lectura de los chats sincronizados. El servidor recorta por permisos. */
+export const getMessageDashboard = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: Record<string, unknown> | undefined) => input ?? {})
+  .handler(async ({ context, data }) => {
+    const { getMessageDashboardView } = await import("./of-sessions-runtime.server");
+    return getMessageDashboardView(context.userId, data);
+  });
+
 export const getDashboardInsights = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { from?: string | null; to?: string | null; creatorId?: string | null; tag?: string | null; basis?: string | null; granularity?: string | null } | undefined) => input ?? {})

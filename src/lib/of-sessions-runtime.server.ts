@@ -1,7 +1,9 @@
 import path from "node:path";
+import { loadMessageDashboard } from "../../server/of-sessions/metrics/message-dashboard.ts";
+import { normalizeMessageQuery, type MessageDashboardView } from "./message-dashboard.ts";
 import { normalizeReportPrefs, REPORT_PREF_KEY, type ReportPrefs } from "./creator-report.ts";
 import { saveStatValues } from "../../server/of-sessions/metrics/stats-store.ts";
-import { assertCreatorAccess, assertOwnerForce, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
+import { assertCreatorAccess, assertOwnerForce, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, hasPerm, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { getSql } from "@/lib/db";
 import { ensureStaff } from "@/lib/workspace-store";
@@ -1120,6 +1122,34 @@ async function refreshAttributions(sql: Awaited<ReturnType<typeof getSql>>) {
 let attributionRefreshedAt = 0;
 
 /** Dashboard (CDF-20). Solo lee la base: las lecturas de OnlyFans salen en los cortes. */
+/**
+ * Dashboard de mensajes. Dueña, Admin y Supervisor (permiso «estadisticas») ven todos los mensajes directos
+ * de sus creadoras; el chatter solo los que envió él y solo de las creadoras asignadas. Solo lee.
+ */
+export async function getMessageDashboardView(userId: string, input: Record<string, unknown> | null): Promise<MessageDashboardView> {
+  const access = await accessFor(userId);
+  if (!canSeeAgencyEarnings(access) && !hasPerm(access, "analitica")) throw new WorkspaceAccessError("No tienes acceso a los informes.");
+  const now = new Date();
+  const query = normalizeMessageQuery(input, now);
+  const accounts = await (await getOfSessionManager()).listAccounts();
+  const ids = creatorIdsForReads(access, accounts, "dashboard");
+  const sql = await getSql();
+  const stateRows = await sql.query<{ state: unknown }>("select state from workspace_state where id = 1");
+  const raw = stateRows[0]?.state;
+  const state = (typeof raw === "string" ? JSON.parse(raw) : raw) as { creators?: Array<{ id?: string; name?: string }> } | null;
+  const known = new Map((state?.creators ?? []).flatMap((creator) => (creator.id ? [[creator.id, creator] as const] : [])));
+  const config = loadCrmSessionConfig();
+  const creators = await Promise.all(ids.map(async (id) => {
+    const account = accounts.find((item) => item.creatorId === id);
+    return {
+      id,
+      name: known.get(id)?.name?.trim() || account?.label || id,
+      avatar: account ? await readCreatorAvatar(config.dataDir, account.id, Date.now()) : null,
+    };
+  }));
+  return loadMessageDashboard(sql, { creators, selfId: userId, agency: canSeeAgencyEarnings(access) }, query, now);
+}
+
 /** Preferencias por usuario en `user_preference`: solo las suyas, sin datos de nadie más. */
 export async function readCreatorReportPrefs(userId: string): Promise<ReportPrefs> {
   const sql = await getSql();
