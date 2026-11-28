@@ -1,4 +1,5 @@
 import { canSeeAgencyEarnings } from "../../../src/lib/access-policy.ts";
+import { creatorReportOf, type CreatorReportRow } from "../../../src/lib/creator-report.ts";
 import {
   chattersOf,
   creatorRowsOf,
@@ -7,7 +8,12 @@ import {
   shiftDay,
   defaultRange,
   insightAlertsOf,
+  leaderboardOf,
   newSubsOf,
+  ppvConversionOf,
+  ofStatsOf,
+  responseOf,
+  segmentRevenueOf,
   previousRange,
   segmentsOf,
   summaryOf,
@@ -20,7 +26,12 @@ import {
   type InsightAlert,
   type InsightData,
   type InsightQuery,
+  type LeaderboardRow,
   type NewSubsView,
+  type PpvConversion,
+  type OfStatsRow,
+  type ResponseView,
+  type SegmentRevenue,
   type SegmentFan,
   type ShiftNow,
   type SummaryView,
@@ -49,6 +60,12 @@ export type MineView = {
   replyMinutes: number | null;
   fansChatted: number | null;
   messagesSent: number | null;
+  ppvSold: number | null;
+  avgPerFan: number | null;
+  shift: string | null;
+  shiftRank: number | null;
+  position: number | null;
+  ranked: number;
   series: Array<{ label: string; cents: number }>;
 };
 
@@ -70,9 +87,18 @@ export type DashboardInsightsView = {
     totalCents: number | null;
     unattributedCents: number | null;
     shifts: ShiftNow[];
+    /** Leaderboard. En la vista de chatter solo trae puesto, nombre y turno de los demás (sin importes). */
+    leaderboard: LeaderboardRow[];
   };
   newSubs: NewSubsView;
-  segments: { counts: Record<FanSegmentId | "unknown", number> | null; fans: SegmentFan[] };
+  segments: { counts: Record<FanSegmentId | "unknown", number> | null; fans: SegmentFan[]; revenue: SegmentRevenue | null };
+  /** Conversión de PPV de la agencia. Null para el chatter (sus cifras están en `mine`). */
+  ppv: PpvConversion | null;
+  /** Estadísticas de OnlyFans tal cual (Estado de cuenta, saldos, ranking, visitantes) por creadora. Null para el chatter. */
+  ofStats: OfStatsRow[] | null;
+  /** Informe por creadora (métricas tipo Infloww). Null para el chatter: son cifras de la agencia. */
+  creatorReport: CreatorReportRow[] | null;
+  response: ResponseView;
   alerts: InsightAlert[];
   sources: SourceRow[];
 };
@@ -81,7 +107,8 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Limpia lo que pide el navegador. Rango máximo 366 días; por defecto los últimos 30. */
 export function normalizeInsightRequest(input: InsightRequest | null | undefined, now: Date): InsightQuery & { creatorId: string; tag: string } {
-  const fallback = defaultRange(now, 30);
+  // Igual que «Últimos 30 días» de OnlyFans (hoy y los 30 días anteriores), para que las cifras coincidan con su pantalla.
+  const fallback = defaultRange(now, 31);
   let from = typeof input?.from === "string" && DAY_RE.test(input.from) ? input.from : fallback.from;
   let to = typeof input?.to === "string" && DAY_RE.test(input.to) ? input.to : fallback.to;
   const today = dayKey(now);
@@ -134,6 +161,7 @@ export function buildInsightsView(input: {
     messages: input.data.messages.filter((row) => ids.has(row.creatorId)),
     attributions: input.data.attributions.filter((row) => ids.has(row.creatorId)),
     snapshots: input.data.snapshots.filter((row) => ids.has(row.creatorId)),
+    statValues: (input.data.statValues ?? []).filter((row) => ids.has(row.creatorId)),
   };
   const { query, cutAt, now } = input;
   const chatters = chattersOf(data, query, cutAt, now);
@@ -142,8 +170,10 @@ export function buildInsightsView(input: {
     return rows[0]?.value ?? null;
   };
   const creators = allCreators.map((creator) => ({ id: creator.id, name: creator.name, tag: creator.tag, online: online(creator.id), lastReadAt: input.lastReads.get(creator.id) ?? null }));
-  const segments = segmentsOf(data, now);
+  const segmentRevenue = segmentRevenueOf(data, query, cutAt, now);
+  const segments = { ...segmentsOf(data, now), revenue: segmentRevenue };
   const newSubs = newSubsOf(data, query, cutAt, now);
+  const response = responseOf(data, query, cutAt, now);
 
   if (agency) {
     return {
@@ -157,9 +187,13 @@ export function buildInsightsView(input: {
       mine: null,
       creatorTable: creatorRowsOf(data, query, cutAt),
       daily: dailyRowsOf(data, query, cutAt, now),
-      chatters,
+      chatters: { ...chatters, leaderboard: leaderboardOf(chatters.rows) },
       newSubs,
       segments,
+      ppv: ppvConversionOf(data, query, cutAt),
+      ofStats: ofStatsOf(data, query),
+      creatorReport: creatorReportOf(data, query, cutAt, now),
+      response,
       alerts: insightAlertsOf(data, query, cutAt, now, true),
       sources: [],
     };
@@ -179,8 +213,17 @@ export function buildInsightsView(input: {
     replyMinutes: mineRow?.replyMinutes ?? null,
     fansChatted: mineRow?.fansChatted ?? null,
     messagesSent: mineRow?.messagesSent ?? null,
+    ppvSold: mineRow?.ppvSold ?? null,
+    avgPerFan: mineRow?.avgPerFan ?? null,
+    shift: mineRow?.shift ?? null,
+    shiftRank: mineRow?.shiftRank ?? null,
+    position: null,
+    ranked: 0,
     series: chatters.series.map((row) => ({ label: row.label, cents: Number(row[self] ?? 0) })),
   };
+  const board = leaderboardOf(chatters.rows, self);
+  mine.position = board.find((row) => row.self)?.position ?? null;
+  mine.ranked = board.length;
   const ownAlerts = insightAlertsOf(data, query, cutAt, now, false).filter((alert) => alert.kind !== "shift" || alert.text.startsWith(`${nameOf(data, self)}:`));
   return {
     agency,
@@ -200,9 +243,15 @@ export function buildInsightsView(input: {
       totalCents: null,
       unattributedCents: null,
       shifts: chatters.shifts.filter((row) => row.userId === self),
+      leaderboard: board,
     },
     newSubs,
-    segments,
+    // Sin dinero de la agencia: el chatter ve cuántos fans hay en cada segmento, no cuánto facturan.
+    segments: { ...segments, revenue: segmentRevenue ? segmentRevenue.map((row) => ({ ...row, cents: null })) : null },
+    ppv: null,
+    ofStats: null,
+    creatorReport: null,
+    response,
     alerts: ownAlerts,
     sources: [],
   };

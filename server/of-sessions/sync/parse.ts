@@ -693,3 +693,18 @@ function clean(value: unknown, max: number): string | null {
 function withPaths(reason: string, _paths: string[]): string {
   return reason.slice(0, 180);
 }
+
+
+/**
+ * Ranking de la creadora en OnlyFans («top X %»): `performerTop` del JSON de la cuenta (`/users/me`), que la
+ * propia web pide al cargar. Número en %, p. ej. 3.5 = top 3,5 %. Null si no viene o no es válido.
+ */
+export function parsePerformerTop(value: unknown): number | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const user = record.user && typeof record.user === "object" && !Array.isArray(record.user) ? (record.user as Record<string, unknown>) : null;
+  const raw = record.performerTop ?? user?.performerTop;
+  const number = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.replace(/[^0-9.,]/g, "").replace(",", ".")) : NaN;
+  if (!Number.isFinite(number) || number <= 0 || number > 100) return null;
+  return Math.round(number * 100) / 100;
+}

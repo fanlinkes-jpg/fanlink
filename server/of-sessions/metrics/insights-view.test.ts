@@ -58,3 +58,24 @@ test("la petición se limpia: neto por defecto, rango máximo y nunca después d
   assert.equal(query.from, "2025-11-28");
   assert.equal(normalizeInsightRequest(null, NOW).creatorId, "all");
 });
+
+test("leaderboard: la agencia lo ve entero; el chatter ve su puesto y de los demás solo nombre y turno", () => {
+  const agency = view({ userId: "owner", role: "owner", perms: [] });
+  assert.deepEqual(agency.chatters.leaderboard.map((row) => [row.position, row.userId, row.salesCents]), [[1, "u-chat", 12_000], [2, "u-otro", 1_600]]);
+  assert.ok(agency.ppv);
+  assert.ok(agency.segments.revenue?.some((row) => row.cents != null));
+  const perms = restrictPerms(["chatter"], presetPerms(["chatter"]));
+  const otro = view({ userId: "u-otro", role: "member", perms });
+  assert.deepEqual(otro.chatters.leaderboard.map((row) => [row.position, row.name, row.self]), [[1, "Chatter", false], [2, "Otro", true]]);
+  const other = otro.chatters.leaderboard.find((row) => !row.self)!;
+  assert.deepEqual([other.salesCents, other.ppvSold, other.conversion, other.avgPerFan], [null, null, null, null]);
+  assert.equal(otro.mine?.position, 2);
+  assert.equal(otro.mine?.ranked, 2);
+  assert.equal(otro.ppv, null);
+  assert.equal(otro.segments.revenue?.every((row) => row.cents == null), true);
+  // Ni el total de la agencia ni lo que vende otro chatter (12 000 brutos / 9 600 netos) salen en su vista.
+  const text = JSON.stringify(otro);
+  assert.equal(text.includes("13600"), false);
+  assert.equal(text.includes("9600"), false);
+  assert.equal(text.includes("12000"), false);
+});
