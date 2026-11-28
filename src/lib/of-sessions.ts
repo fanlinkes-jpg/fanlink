@@ -549,6 +549,22 @@ export const checkCreatorSession = createServerFn({ method: "POST" })
 
 export type { DashboardInsightsView } from "../../server/of-sessions/metrics/insights-view.ts";
 
+/** Configuración del informe por creadora (métricas activas y orden) de la persona que entra. */
+export const getCreatorReportPrefs = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const { readCreatorReportPrefs } = await import("./of-sessions-runtime.server");
+    return readCreatorReportPrefs(context.userId);
+  });
+
+export const saveCreatorReportPrefs = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { order?: unknown; on?: unknown } | undefined) => input ?? {})
+  .handler(async ({ context, data }) => {
+    const { writeCreatorReportPrefs } = await import("./of-sessions-runtime.server");
+    return writeCreatorReportPrefs(context.userId, data);
+  });
+
 export const getDashboardInsights = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { from?: string | null; to?: string | null; creatorId?: string | null; tag?: string | null; basis?: string | null; granularity?: string | null } | undefined) => input ?? {})
