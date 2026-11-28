@@ -142,3 +142,29 @@ test("el corte solo con suscripciones no tira mensajes ni propinas de las notifi
     await pg.close();
   }
 });
+
+test("los avisos de suscripción dan altas, renovaciones y bajas; los nombres salen de los chats", async () => {
+  const { pg, sql } = await database();
+  try {
+    const now = "2026-11-28T10:00:00Z";
+    for (const [key, kind, body, fan, at] of [
+      ["s1", "subscription", "subscribed to your profile!", "11", "2026-11-20T10:00:00Z"],
+      ["s2", "subscription", "renewed subscription", "12", "2026-11-21T10:00:00Z"],
+      ["s3", "renewal", null, "13", "2026-11-22T10:00:00Z"],
+      ["s4", "subscription", "subscription has expired", "14", "2026-11-23T10:00:00Z"],
+    ] as const) {
+      await sql.query(
+        `insert into of_notification (creator_id, notification_key, kind, body, fan_key, fan_name, occurred_at, synced_at) values ('c-rabbit', $1, $2, $3, $4, $5, $6, $7)`,
+        [key, kind, body, fan, `Fan ${fan}`, at, now],
+      );
+    }
+    const data = await loadInsightData(sql, [CREATORS[0]!], SINCE);
+    assert.deepEqual(data.subEvents?.map((event) => [event.fanKey, event.type]), [["11", "new"], ["12", "renewal"], ["13", "renewal"], ["14", "churn"]]);
+    assert.equal(data.fanNames?.["c-rabbit|11"], "Fan 11");
+    const query = { from: "2026-11-01", to: "2026-11-27", basis: "gross" as const, granularity: "day" as const };
+    const summary = summaryOf(data, query, new Date("2026-11-28T07:00:00Z"), new Date("2026-11-28T10:00:00Z"));
+    assert.equal(summary.kpis.newSubs.value, 1);
+  } finally {
+    await pg.close();
+  }
+});

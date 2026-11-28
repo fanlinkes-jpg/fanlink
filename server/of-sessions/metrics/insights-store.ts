@@ -1,4 +1,4 @@
-import { channelOf, cutChannelsOf, type InsightAttribution, type InsightCreator, type InsightData, type InsightFan, type InsightMessage, type InsightTx, type InsightSnapshot, type InsightStaff, type SnapshotMetric } from "../../../src/lib/dashboard-insights.ts";
+import { channelOf, cutChannelsOf, type InsightAttribution, type InsightCreator, type InsightData, type InsightFan, type InsightMessage, type InsightTx, type InsightSnapshot, type InsightStaff, type InsightStatValue, type InsightSubEvent, type SnapshotMetric } from "../../../src/lib/dashboard-insights.ts";
 import { emptyWeek, readSlot } from "../../../src/lib/staff-shifts.ts";
 import { listCreatorReads } from "../sync/store.ts";
 
@@ -88,9 +88,39 @@ export async function loadInsightData(sql: InsightSql, creators: InsightCreator[
     if (!at || !Number.isFinite(grossCents) || grossCents <= 0) return [];
     return [{ creatorId: row.creator_id, key: `notif:${row.notification_key}`, at, grossCents, netCents: null, kind, fanKey: row.fan_key }];
   });
+  // Altas, renovaciones y bajas que avisa OnlyFans (sin importe o con él): sirven para «Suscriptores nuevos».
+  const subNotices = await safe(() => sql.query<{
+    creator_id: string; notification_key: string; kind: string; fan_key: string | null; fan_name: string | null; body: string | null; occurred_at: Date | string | null;
+  }>(
+    `select creator_id, notification_key, kind, fan_key, fan_name, body, occurred_at
+       from of_notification
+      where creator_id = any($1::text[]) and occurred_at is not null and occurred_at >= $2
+        and kind in ('subscription', 'renewal')`,
+    [ids, since.toISOString()],
+  ), []);
+  const subEvents = subNotices.flatMap((row): InsightSubEvent[] => {
+    const at = iso(row.occurred_at);
+    if (!at) return [];
+    return [{ creatorId: row.creator_id, key: row.notification_key, fanKey: row.fan_key, at, type: subEventType(row.kind, row.body) }];
+  });
+  const threadNames = await safe(() => sql.query<{ creator_id: string; fan_key: string; fan_name: string | null; fan_handle: string | null }>(
+    `select creator_id, fan_key, fan_name, fan_handle from of_chat_thread where creator_id = any($1::text[]) and fan_key is not null`,
+    [ids],
+  ), []);
+  const fanNames: Record<string, string> = {};
+  for (const row of subNotices) if (row.fan_key && row.fan_name) fanNames[`${row.creator_id}|${row.fan_key}`] = row.fan_name;
+  for (const row of threadNames) {
+    const name = row.fan_name ?? (row.fan_handle ? `@${row.fan_handle.replace(/^@+/, "")}` : null);
+    if (name) fanNames[`${row.creator_id}|${row.fan_key}`] = name;
+  }
   const snapshots = await safe(() => sql.query<{ creator_id: string; metric: string; taken_at: Date | string; value: number | string }>(
     `select creator_id, metric, taken_at, value from of_dashboard_snapshot where creator_id = any($1::text[]) and taken_at >= $2`,
     [ids, since.toISOString()],
+  ), []);
+  const statRows = await safe(() => sql.query<{ creator_id: string; stat_key: string; start_day: Date | string; end_day: Date | string; value_num: number | string; captured_at: Date | string; payload: unknown }>(
+    `select creator_id, stat_key, start_day, end_day, value_num, captured_at, case when stat_key = 'visitors.countries' then payload end as payload from of_stat_value
+      where creator_id = any($1::text[]) and value_num is not null and stat_key not like 'num:%' and stat_key not like 'raw:%'`,
+    [ids],
   ), []);
   const chatFanCreators = [...new Set(fansFromChats.map((fan) => fan.creatorId))];
   const notifCreators = [...new Set(salesFromNotifications.map((tx) => tx.creatorId))];
@@ -151,7 +181,26 @@ export async function loadInsightData(sql: InsightSql, creators: InsightCreator[
     })),
     staff: await loadStaff(sql),
     snapshots: snapshots.map((row): InsightSnapshot => ({ creatorId: row.creator_id, metric: row.metric as SnapshotMetric, takenAt: iso(row.taken_at) ?? "", value: Number(row.value) })),
+    subEvents,
+    fanNames,
+    statValues: statRows.map((row): InsightStatValue => ({
+      creatorId: row.creator_id,
+      key: row.stat_key,
+      startDay: dayOf(row.start_day),
+      endDay: dayOf(row.end_day),
+      value: Number(row.value_num),
+      capturedAt: iso(row.captured_at) ?? "",
+      ...(row.payload == null ? {} : { payload: typeof row.payload === "string" ? JSON.parse(row.payload) as unknown : row.payload }),
+    })),
   };
+}
+
+/** Tipo de aviso de suscripción: renovación, baja (caducada / cancelada) o alta. */
+export function subEventType(kind: string, body: string | null): InsightSubEvent["type"] {
+  const text = (body ?? "").toLowerCase();
+  if (kind === "renewal" || /renew|renov|rebill|recurr/.test(text)) return "renewal";
+  if (/expir|caduc|unsubscri|cancel|dado de baja|se ha dado de baja/.test(text)) return "churn";
+  return "new";
 }
 
 const LEVEL_TEXT: Record<string, string> = {
@@ -215,4 +264,9 @@ export async function noteCut(sql: InsightSql, cutAt: Date, finished: boolean, a
 export async function lastFinishedCut(sql: InsightSql): Promise<string | null> {
   const rows = await safe(() => sql.query<{ cut_at: Date | string }>("select cut_at from of_dashboard_cut where finished_at is not null order by cut_at desc limit 1"), []);
   return iso(rows[0]?.cut_at ?? null);
+}
+
+/** Fecha de PGlite (Date a medianoche UTC o texto) como YYYY-MM-DD. */
+function dayOf(value: Date | string): string {
+  return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
 }
