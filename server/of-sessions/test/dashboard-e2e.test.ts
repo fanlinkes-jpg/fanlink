@@ -68,6 +68,13 @@ test("Dashboard: Admin ve todo con el dinero de la agencia; el Chatter solo lo s
           });
           await settle(page);
           shots.push(await shoot(page, "dashboard-admin-resumen.png"));
+          // Selector de rango estilo Infloww: atajos con check, dos meses con lunes primero.
+          await page.getByTestId("range-button").click();
+          await page.getByTestId("range-panel").waitFor();
+          assert.equal(await page.getByTestId("range-month").count(), 2);
+          assert.match(await page.getByTestId("range-shortcuts").innerText(), /Personalizado[\s\S]*Últimos 7 días[\s\S]*Últimos 365 días/);
+          shots.push(await shoot(page, "dashboard-admin-rango.png"));
+          await page.keyboard.press("Escape");
           for (const screen of ["creadoras", "rendimiento", "chatters", "nuevos", "segmentos"]) {
             await page.evaluate((hash) => { window.location.hash = hash; }, screen);
             await settle(page);
