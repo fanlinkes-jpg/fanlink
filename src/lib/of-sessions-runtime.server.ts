@@ -190,6 +190,7 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       await syncAssignments(await getSql(), creator);
     } catch (error) {
       const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+      logCreatorRead(creator, { reason: text, fans: [], earnings: [], transactions: [] });
       console.info(`[fanlink:sync] creator=${creator} estado=error motivo=${text}`);
     }
   });
@@ -269,18 +270,24 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
     cutStarted: async (cutAt) => noteCut(await getSql(), cutAt, false, 0),
     cutFinished: async (cutAt, read) => noteCut(await getSql(), cutAt, true, read),
     sync: async (row) => {
-      const prior = await listCreatorReads(await getSql(), [row.creatorId]);
-      const read = await sessions.readCreatorData(row.accountId, true, txCursorOf(prior[0]));
-      logCreatorRead(row.creatorId, read);
-      if (read.alreadyRunning) return;
-      if (read.loginRequired) await sessions.markLoginRequired(row.accountId);
-      const blocked = blockKind(0, read.reason ?? "");
-      if (blocked) noteAccountBlock(row.accountId, blocked);
-      const sql = await getSql();
-      await saveCreatorRead(sql, row.creatorId, read);
-      await syncAssignments(sql, row.creatorId);
-      if (blocked || read.loginRequired) return;
-      await readOnline(row.accountId, row.creatorId).catch(() => undefined);
+      try {
+        const prior = await listCreatorReads(await getSql(), [row.creatorId]);
+        const read = await sessions.readCreatorData(row.accountId, true, txCursorOf(prior[0]));
+        logCreatorRead(row.creatorId, read);
+        if (read.alreadyRunning) return;
+        if (read.loginRequired) await sessions.markLoginRequired(row.accountId);
+        const blocked = blockKind(0, read.reason ?? "");
+        if (blocked) noteAccountBlock(row.accountId, blocked);
+        const sql = await getSql();
+        await saveCreatorRead(sql, row.creatorId, read);
+        await syncAssignments(sql, row.creatorId);
+        if (blocked || read.loginRequired) return;
+        await readOnline(row.accountId, row.creatorId).catch(() => undefined);
+      } catch (error) {
+        const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+        logCreatorRead(row.creatorId, { reason: text, fans: [], earnings: [], transactions: [] });
+        throw error;
+      }
     },
     online: async (row) => readOnline(row.accountId, row.creatorId),
   });
@@ -1778,7 +1785,13 @@ function txCursorOf(row: { txCursor: string | null; txCursorKey: string | null }
 
 function logCreatorRead(
   creatorId: string,
-  read: { reason: string | null; fans: unknown[]; earnings: unknown[]; alreadyRunning?: boolean },
+  read: {
+    reason: string | null;
+    fans: unknown[];
+    earnings?: Array<{ kind?: string }>;
+    transactions?: Array<{ kind?: string }>;
+    alreadyRunning?: boolean;
+  },
 ): void {
   if (read.alreadyRunning) {
     console.info(`[fanlink:lectura] cuenta=${creatorId} resultado=en curso`);
@@ -1786,8 +1799,28 @@ function logCreatorRead(
   }
   const motivo = read.reason ? ` motivo=${publicSyncReason(read.reason) ?? messages.loginRequired}` : "";
   console.info(
-    `[fanlink:lectura] cuenta=${creatorId} resultado=${read.reason ? "error" : "ok"} fans=${read.fans.length} ingresos=${read.earnings.length}${motivo}`,
+    `[fanlink:lectura] cuenta=${creatorId} resultado=${read.reason ? "error" : "ok"} tipos=${earningsTypeSummary(read.earnings, read.transactions)}${motivo}`,
   );
+}
+
+/** Conteo de filas por tipo, sin importes ni datos sensibles. */
+function earningsTypeSummary(
+  earnings: Array<{ kind?: string }> | undefined,
+  transactions: Array<{ kind?: string }> | undefined,
+): string {
+  const counts: Record<string, number> = { subscribes: 0, messages: 0, tips: 0, posts: 0, streams: 0, referrals: 0, total: 0 };
+  const bump = (kind: string | undefined) => {
+    if (kind === "subscription" || kind === "renewal") counts.subscribes += 1;
+    else if (kind === "message" || kind === "ppv" || kind === "mass") counts.messages += 1;
+    else if (kind === "tip") counts.tips += 1;
+    else if (kind === "post") counts.posts += 1;
+    else if (kind === "stream") counts.streams += 1;
+    else if (kind === "referral") counts.referrals += 1;
+    else if (kind === "total") counts.total += 1;
+  };
+  for (const row of earnings ?? []) bump(row.kind);
+  for (const row of transactions ?? []) bump(row.kind);
+  return Object.entries(counts).map(([key, value]) => `${key}:${value}`).join(",");
 }
 
 function toView(account: Account): CreatorSessionView | null {

@@ -57,7 +57,7 @@ function partFor(reason: string | null, label: "ingresos" | "fans"): string | nu
 
 function sourceOf(at: string | null, failed: boolean, reason: string | null, allowed: boolean | null | undefined, fallback: SourceStatus["fallback"]): SourceStatus {
   if (failed) return { state: "error", at, reason: shortSyncReason(reason) ?? "La última lectura falló", fallback };
-  if (at) return { state: "ok", at, reason: null, fallback: null };
+  if (at) return { state: "ok", at, reason: null, fallback: fallback ?? null };
   if (fallback) return { state: "ok", at: null, reason: null, fallback };
   if (allowed === false) return { state: "blocked", at: null, reason: NOT_ALLOWED, fallback: null };
   return { state: "none", at: null, reason: null, fallback: null };
@@ -68,14 +68,14 @@ export function syncStatusOf(input: SyncStatusInput): CreatorSyncStatus {
   const chatFailed = input.chatStatus === "error";
   const earningsPart = failed ? partFor(input.lastReason, "ingresos") : null;
   const fansPart = failed ? partFor(input.lastReason, "fans") : null;
-  const fans: SourceStatus = sourceOf(input.fansSyncedAt, failed && fansPart != null, fansPart, input.readAllowed, null);
+  const fans: SourceStatus = sourceOf(input.fansSyncedAt, failed && fansPart != null, fansPart, input.readAllowed, input.fansFallback ?? null);
   const fansFinal: SourceStatus = fans.state === "ok" || !input.fansFallback
     ? fans
-    : { state: "ok", at: null, reason: fans.state === "error" ? fans.reason : null, fallback: input.fansFallback };
-  const earnings: SourceStatus = sourceOf(input.earningsSyncedAt, failed && earningsPart != null, earningsPart, input.readAllowed, null);
+    : { state: "ok", at: fans.at, reason: fans.state === "error" ? fans.reason : null, fallback: input.fansFallback };
+  const earnings: SourceStatus = sourceOf(input.earningsSyncedAt, failed && earningsPart != null, earningsPart, input.readAllowed, input.earningsFallback ?? null);
   const earningsFinal: SourceStatus = earnings.state === "ok" || !input.earningsFallback
     ? earnings
-    : { state: "ok", at: null, reason: earnings.state === "error" ? earnings.reason : null, fallback: input.earningsFallback };
+    : { state: "ok", at: earnings.at, reason: earnings.state === "error" ? earnings.reason : null, fallback: input.earningsFallback };
   return {
     chats: sourceOf(input.chatSyncedAt ?? null, chatFailed, input.chatReason ?? null, null, null),
     earnings: earningsFinal,
@@ -89,7 +89,10 @@ export function sourceLabel(source: SourceStatus, now = Date.now()): string {
   if (source.state === "error") return `Error · ${source.reason ?? "la última lectura falló"}${age ? ` (último dato ${age})` : ""}`;
   if (source.state === "blocked") return source.reason ?? NOT_ALLOWED;
   if (source.state === "none") return "Sin sincronizar";
-  if (source.fallback === "notificaciones") return `Parcial · desde notificaciones de compra${age ? `, ${age}` : ""}`;
+  if (source.fallback === "notificaciones") {
+    const origin = source.at ? "corte + notificaciones de compra" : "desde notificaciones de compra";
+    return `Parcial · ${origin}${age ? `, ${age}` : ""}`;
+  }
   if (source.fallback === "chats") return `Desde los chats${age ? `, ${age}` : ""}`;
   return age ?? "OK";
 }

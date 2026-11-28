@@ -40,8 +40,21 @@ test("sin lectura ni error: Sin sincronizar, o no autorizada si la allowlist la 
 test("el respaldo cuenta como dato parcial y lo dice", () => {
   const status = syncStatusOf({ ...base, earningsFallback: "notificaciones", fansFallback: "chats" });
   assert.equal(status.earnings.fallback, "notificaciones");
-  assert.match(sourceLabel(status.earnings), /Parcial/);
+  assert.match(sourceLabel(status.earnings), /Parcial · desde notificaciones/);
   assert.match(sourceLabel(status.fans), /chats/);
+});
+
+test("si el corte ya se leyó pero faltan canales, sigue diciendo Parcial y no tapa la hora", () => {
+  const status = syncStatusOf({
+    ...base,
+    earningsSyncedAt: "2026-11-28T16:00:00.000Z",
+    lastStatus: "ok",
+    earningsFallback: "notificaciones",
+  });
+  assert.equal(status.earnings.state, "ok");
+  assert.equal(status.earnings.fallback, "notificaciones");
+  assert.match(sourceLabel(status.earnings, Date.parse("2026-11-28T20:00:00.000Z")), /Parcial · corte \+ notificaciones/);
+  assert.match(sourceLabel(status.earnings, Date.parse("2026-11-28T20:00:00.000Z")), /hace 4 h/);
 });
 
 test("un fallo genérico (login) afecta a las dos secciones y no enseña rutas", () => {
