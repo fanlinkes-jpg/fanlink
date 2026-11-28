@@ -122,3 +122,8 @@ export function judgeStorageState(
   const ok = requiredCookies.every((name) => usable.has(name));
   return ok ? "valid" : "expired";
 }
+
+/** No se guarda una sesión si el navegador está en el login o las cookies ya no sirven: no se pisa el fichero bueno. */
+export function shouldPersistStorageState(input: { showsLogin: boolean; verdict: "missing" | "valid" | "expired" }): boolean {
+  return !input.showsLogin && input.verdict === "valid";
+}

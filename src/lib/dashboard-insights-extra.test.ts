@@ -214,13 +214,15 @@ test("tiempo de respuesta y chats sin contestar", () => {
   assert.equal(responseOf({ ...realistic(), messages: [] }, Q, CUT, NOW).unansweredCount, null);
 });
 
-test("top 10 fans: por gasto del periodo, con creadora y sin mezclar el mismo id entre creadoras", () => {
+test("top 10 fans: por gasto real de la ficha, con creadora y sin mezclar el mismo id entre creadoras", () => {
   const view = summaryOf(realistic(), Q, CUT, NOW);
   assert.equal(view.topFans[0]?.creatorId, "c-allison");
   assert.equal(view.topFans[0]?.fanKey, "901");
   assert.equal(view.topFans[0]?.cents, 3_500);
+  assert.equal(view.topFans[0]?.lifetimeCents, 25_000);
   assert.equal(view.topFans[0]?.name, "Mike");
-  assert.ok(view.topFans.every((fan) => fan.creatorId !== "c-jose"));
+  const joseMike = view.topFans.find((fan) => fan.creatorId === "c-jose" && fan.fanKey === "901");
+  assert.equal(joseMike?.name, "Mike (Jose)");
   assert.equal(view.topFans.find((fan) => fan.fanKey === "802")?.name, "Pablo");
 });
 
@@ -230,4 +232,27 @@ test("comparativa entre creadoras: facturación por creadora y canal", () => {
   assert.equal(by["c-jose"]?.total, 8_541);
   assert.equal(by["c-allison"]?.total, 5_000);
   assert.equal(by["c-rabbit"]?.total, 3_999);
+});
+
+test("PPV masivos no cuentan como enviados", () => {
+  const data = realistic();
+  data.messages = [
+    ...data.messages,
+    { creatorId: "c-allison", key: "mass-1", threadKey: "901", fanKey: "901", at: "2026-11-25T12:00:00Z", fromFan: false, priceCents: 2_000, purchased: false, authorId: "u-1", massId: "m-lote" },
+  ];
+  const ppv = ppvConversionOf(data, Q, CUT);
+  assert.equal(ppv.sent, 4);
+});
+
+test("el top de fans prioriza el gasto real de la ficha frente a una compra suelta del rango", () => {
+  const data = realistic();
+  data.fans = [
+    ...data.fans,
+    { creatorId: "c-allison", fanKey: "999", name: "Ballena", handle: "ballena", status: "active", subscribedAt: "2025-01-01T00:00:00Z", expiresAt: null, renewAuto: true, spentCents: 120_000 },
+  ];
+  const view = summaryOf(data, Q, CUT, NOW);
+  assert.equal(view.topFans[0]?.fanKey, "999");
+  assert.equal(view.topFans[0]?.lifetimeCents, 120_000);
+  assert.equal(view.topFans[0]?.cents, 0);
+  assert.equal(view.topFans[0]?.purchases, 0);
 });

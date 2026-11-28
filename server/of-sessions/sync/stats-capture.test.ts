@@ -19,7 +19,9 @@ const EARNINGS = {
 test("periodo de la pantalla y apagado por variable", () => {
   assert.deepEqual(periodOf(EARNINGS_URL, NOW), { startDay: "2026-10-29", endDay: "2026-11-28", byHint: null });
   assert.equal(statsPagesFromEnv("off").length, 0);
-  assert.equal(statsPagesFromEnv(undefined).length, 5);
+  assert.equal(statsPagesFromEnv(undefined).length, 0);
+  assert.equal(statsPagesFromEnv("").length, 0);
+  assert.equal(statsPagesFromEnv("on").length, 5);
   assert.deepEqual(statsPagesFromEnv("https://evil.com/x,https://onlyfans.com/my/statistics/reach"), ["https://onlyfans.com/my/statistics/reach"]);
 });
 

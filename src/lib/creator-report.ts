@@ -26,46 +26,64 @@ export type ReportMetricId =
   | "expiredChange" | "spenders" | "avgPerSpender" | "avgPerTx" | "totalFans" | "avgPerFan" | "avgSubLength"
   | "replyTime" | "fansChatted" | "messagesSent" | "ppvsSent";
 
-export type ReportMetric = { id: ReportMetricId; label: string; kind: ValueKind | "percentRank" | "days"; defaultOn: boolean; source: string };
+export type ReportGroupId = "ingresos" | "fans" | "chat";
+export type ReportMetric = { id: ReportMetricId; label: string; short: string; group: ReportGroupId; kind: ValueKind | "percentRank" | "days"; defaultOn: boolean; source: string };
+export const REPORT_GROUPS: { id: ReportGroupId; label: string }[] = [
+  { id: "ingresos", label: "Ingresos" },
+  { id: "fans", label: "Fans" },
+  { id: "chat", label: "Chat" },
+];
 
 /** Mismo orden que Infloww. `defaultOn` = activada por defecto allí. */
 export const REPORT_METRICS: readonly ReportMetric[] = [
-  { id: "totalSubs", label: "Ganancias totales por suscripciones", kind: "money", defaultOn: true, source: "OnlyFans · Estado de cuenta (suscripciones)" },
-  { id: "subsNew", label: "Ganancias por suscripciones nuevas", kind: "money", defaultOn: false, source: "OnlyFans · transacciones «Suscripción desde…»" },
-  { id: "subsRecurring", label: "Ganancias por suscripciones recurrentes", kind: "money", defaultOn: false, source: "OnlyFans · transacciones «Suscripción recurrente…»" },
-  { id: "tips", label: "Propinas", kind: "money", defaultOn: true, source: "OnlyFans · Estado de cuenta (propinas)" },
-  { id: "messages", label: "Mensajes", kind: "money", defaultOn: true, source: "OnlyFans · Estado de cuenta (mensajes)" },
-  { id: "engagementRatio", label: "Ratio de ingresos por interacción", kind: "ratio", defaultOn: true, source: "(Mensajes + propinas) ÷ total, con cifras de OnlyFans" },
-  { id: "streams", label: "Directos", kind: "money", defaultOn: false, source: "OnlyFans · Estado de cuenta (flujos)" },
-  { id: "posts", label: "Posts", kind: "money", defaultOn: false, source: "OnlyFans · Estado de cuenta (posts)" },
-  { id: "total", label: "Ganancias totales", kind: "money", defaultOn: true, source: "OnlyFans · Estado de cuenta (total)" },
-  { id: "avgHourly", label: "Media de ganancias por hora", kind: "money", defaultOn: false, source: "Total ÷ horas del rango" },
-  { id: "refunds", label: "Reembolsos", kind: "money", defaultOn: false, source: "OnlyFans · contracargos (aún no se leen)" },
-  { id: "contribution", label: "Contribución %", kind: "ratio", defaultOn: true, source: "Total de la creadora ÷ total de las creadoras elegidas" },
-  { id: "ofRanking", label: "Ranking OF", kind: "percentRank", defaultOn: true, source: "OnlyFans · banner «TOP X %» (performerTop)" },
-  { id: "following", label: "Siguiendo", kind: "number", defaultOn: false, source: "OnlyFans · perfil (aún no se lee)" },
-  { id: "renewOn", label: "Fans con renovación activa", kind: "number", defaultOn: true, source: "OnlyFans · lista de fans activos (renovación automática)" },
-  { id: "renewOnPct", label: "% con renovación activa", kind: "ratio", defaultOn: false, source: "Fans con renovación ÷ fans activos" },
-  { id: "visitors", label: "Visitantes de perfil", kind: "number", defaultOn: true, source: "OnlyFans · Reach > Visitantes de perfil (total)" },
-  { id: "visitorsGuest", label: "Visitantes invitados", kind: "number", defaultOn: false, source: "OnlyFans · Reach > Visitantes de perfil (invitados)" },
-  { id: "visitorsUser", label: "Visitantes usuarios", kind: "number", defaultOn: false, source: "OnlyFans · Reach > Visitantes de perfil (usuarios)" },
-  { id: "newSubs", label: "Suscriptores nuevos", kind: "number", defaultOn: true, source: "OnlyFans · lista de fans (fecha de alta) y avisos de suscripción" },
-  { id: "renewals", label: "Renovaciones", kind: "number", defaultOn: true, source: "OnlyFans · avisos y transacciones de renovación" },
-  { id: "newSubLtv", label: "LTV de suscriptores nuevos", kind: "money", defaultOn: true, source: "Gasto en el rango de los fans nuevos ÷ fans nuevos" },
-  { id: "newSubConversion", label: "Conversión a suscriptor nuevo", kind: "ratio", defaultOn: true, source: "Suscriptores nuevos ÷ visitantes de perfil" },
-  { id: "activeFans", label: "Fans activos", kind: "number", defaultOn: true, source: "OnlyFans · lista de fans activos" },
-  { id: "expiredChange", label: "Fans caducados en el rango", kind: "number", defaultOn: false, source: "OnlyFans · fans caducados y avisos de baja" },
-  { id: "spenders", label: "Fans que gastan", kind: "number", defaultOn: true, source: "OnlyFans · transacciones con fan" },
-  { id: "avgPerSpender", label: "Gasto medio por fan que gasta", kind: "money", defaultOn: true, source: "Transacciones ÷ fans que gastan" },
-  { id: "avgPerTx", label: "Gasto medio por transacción", kind: "money", defaultOn: false, source: "Transacciones ÷ número de transacciones" },
-  { id: "totalFans", label: "Total de fans", kind: "number", defaultOn: false, source: "OnlyFans · lista de fans (activos y caducados)" },
-  { id: "avgPerFan", label: "Ganancia media por fan", kind: "money", defaultOn: true, source: "Total ÷ fans activos" },
-  { id: "avgSubLength", label: "Duración media de la suscripción", kind: "days", defaultOn: false, source: "OnlyFans · lista de fans (alta → fin o hoy)" },
-  { id: "replyTime", label: "Tiempo de respuesta", kind: "minutes", defaultOn: true, source: "Chats sincronizados" },
-  { id: "fansChatted", label: "Fans con chat", kind: "number", defaultOn: true, source: "Chats sincronizados" },
-  { id: "messagesSent", label: "Mensajes enviados", kind: "number", defaultOn: true, source: "Chats sincronizados" },
-  { id: "ppvsSent", label: "PPV enviados", kind: "number", defaultOn: true, source: "Chats sincronizados (mensajes con precio)" },
+  { id: "totalSubs", label: "Ganancias totales por suscripciones", short: "Suscripciones", group: "ingresos", kind: "money", defaultOn: true, source: "OnlyFans · Estado de cuenta (suscripciones)" },
+  { id: "subsNew", label: "Ganancias por suscripciones nuevas", short: "Susc. nuevas", group: "ingresos", kind: "money", defaultOn: false, source: "OnlyFans · transacciones «Suscripción desde…»" },
+  { id: "subsRecurring", label: "Ganancias por suscripciones recurrentes", short: "Susc. recurrentes", group: "ingresos", kind: "money", defaultOn: false, source: "OnlyFans · transacciones «Suscripción recurrente…»" },
+  { id: "tips", label: "Propinas", short: "Propinas", group: "ingresos", kind: "money", defaultOn: true, source: "OnlyFans · Estado de cuenta (propinas)" },
+  { id: "messages", label: "Mensajes", short: "Mensajes $", group: "ingresos", kind: "money", defaultOn: true, source: "OnlyFans · Estado de cuenta (mensajes)" },
+  { id: "engagementRatio", label: "Ratio de ingresos por interacción", short: "Ratio interacción", group: "ingresos", kind: "ratio", defaultOn: true, source: "(Mensajes + propinas) ÷ total, con cifras de OnlyFans" },
+  { id: "streams", label: "Directos", short: "Directos", group: "ingresos", kind: "money", defaultOn: false, source: "OnlyFans · Estado de cuenta (flujos)" },
+  { id: "posts", label: "Posts", short: "Posts", group: "ingresos", kind: "money", defaultOn: false, source: "OnlyFans · Estado de cuenta (posts)" },
+  { id: "total", label: "Ganancias totales", short: "Total", group: "ingresos", kind: "money", defaultOn: true, source: "OnlyFans · Estado de cuenta (total)" },
+  { id: "avgHourly", label: "Media de ganancias por hora", short: "$/hora", group: "ingresos", kind: "money", defaultOn: false, source: "Total ÷ horas del rango" },
+  { id: "refunds", label: "Reembolsos", short: "Reembolsos", group: "ingresos", kind: "money", defaultOn: false, source: "OnlyFans · contracargos (aún no se leen)" },
+  { id: "contribution", label: "Contribución %", short: "Contribución", group: "ingresos", kind: "ratio", defaultOn: true, source: "Total de la creadora ÷ total de las creadoras elegidas" },
+  { id: "ofRanking", label: "Ranking OF", short: "Ranking", group: "fans", kind: "percentRank", defaultOn: true, source: "OnlyFans · banner «TOP X %» (performerTop)" },
+  { id: "following", label: "Siguiendo", short: "Siguiendo", group: "fans", kind: "number", defaultOn: false, source: "OnlyFans · perfil (aún no se lee)" },
+  { id: "renewOn", label: "Fans con renovación activa", short: "Renovación on", group: "fans", kind: "number", defaultOn: true, source: "OnlyFans · lista de fans activos (renovación automática)" },
+  { id: "renewOnPct", label: "% con renovación activa", short: "% renovación", group: "fans", kind: "ratio", defaultOn: false, source: "Fans con renovación ÷ fans activos" },
+  { id: "visitors", label: "Visitantes de perfil", short: "Visitantes", group: "fans", kind: "number", defaultOn: true, source: "OnlyFans · Reach > Visitantes de perfil (total)" },
+  { id: "visitorsGuest", label: "Visitantes invitados", short: "Invitados", group: "fans", kind: "number", defaultOn: false, source: "OnlyFans · Reach > Visitantes de perfil (invitados)" },
+  { id: "visitorsUser", label: "Visitantes usuarios", short: "Usuarios", group: "fans", kind: "number", defaultOn: false, source: "OnlyFans · Reach > Visitantes de perfil (usuarios)" },
+  { id: "newSubs", label: "Suscriptores nuevos", short: "Nuevos", group: "fans", kind: "number", defaultOn: true, source: "OnlyFans · lista de fans (fecha de alta) y avisos de suscripción" },
+  { id: "renewals", label: "Renovaciones", short: "Renovaciones", group: "fans", kind: "number", defaultOn: true, source: "OnlyFans · avisos y transacciones de renovación" },
+  { id: "newSubLtv", label: "LTV de suscriptores nuevos", short: "LTV nuevos", group: "fans", kind: "money", defaultOn: true, source: "Gasto en el rango de los fans nuevos ÷ fans nuevos" },
+  { id: "newSubConversion", label: "Conversión a suscriptor nuevo", short: "Conversión", group: "fans", kind: "ratio", defaultOn: true, source: "Suscriptores nuevos ÷ visitantes de perfil" },
+  { id: "activeFans", label: "Fans activos", short: "Activos", group: "fans", kind: "number", defaultOn: true, source: "OnlyFans · lista de fans activos" },
+  { id: "expiredChange", label: "Fans caducados en el rango", short: "Caducados", group: "fans", kind: "number", defaultOn: false, source: "OnlyFans · fans caducados y avisos de baja" },
+  { id: "spenders", label: "Fans que gastan", short: "Que gastan", group: "fans", kind: "number", defaultOn: true, source: "OnlyFans · transacciones con fan" },
+  { id: "avgPerSpender", label: "Gasto medio por fan que gasta", short: "Media / que gasta", group: "fans", kind: "money", defaultOn: true, source: "Transacciones ÷ fans que gastan" },
+  { id: "avgPerTx", label: "Gasto medio por transacción", short: "Media / tx", group: "fans", kind: "money", defaultOn: false, source: "Transacciones ÷ número de transacciones" },
+  { id: "totalFans", label: "Total de fans", short: "Total fans", group: "fans", kind: "number", defaultOn: false, source: "OnlyFans · lista de fans (activos y caducados)" },
+  { id: "avgPerFan", label: "Ganancia media por fan", short: "Media / fan", group: "fans", kind: "money", defaultOn: true, source: "Total ÷ fans activos" },
+  { id: "avgSubLength", label: "Duración media de la suscripción", short: "Duración susc.", group: "fans", kind: "days", defaultOn: false, source: "OnlyFans · lista de fans (alta → fin o hoy)" },
+  { id: "replyTime", label: "Tiempo de respuesta", short: "Respuesta", group: "chat", kind: "minutes", defaultOn: true, source: "Chats sincronizados" },
+  { id: "fansChatted", label: "Fans con chat", short: "Con chat", group: "chat", kind: "number", defaultOn: true, source: "Chats sincronizados" },
+  { id: "messagesSent", label: "Mensajes enviados", short: "Enviados", group: "chat", kind: "number", defaultOn: true, source: "Chats sincronizados" },
+  { id: "ppvsSent", label: "PPV enviados", short: "PPV enviados", group: "chat", kind: "number", defaultOn: true, source: "Chats sincronizados (mensajes con precio)" },
 ];
+
+
+const METRIC_BY_ID = new Map(REPORT_METRICS.map((metric) => [metric.id, metric]));
+
+/** Las métricas activas, agrupadas (Ingresos, Fans, Chat) y en el orden elegido dentro de cada grupo. */
+export function groupedMetrics(ids: ReportMetricId[]): Array<{ id: ReportGroupId; label: string; metrics: ReportMetric[] }> {
+  const wanted = ids.map((id) => METRIC_BY_ID.get(id)).filter((metric): metric is ReportMetric => Boolean(metric));
+  return REPORT_GROUPS.map((group) => ({
+    ...group,
+    metrics: wanted.filter((metric) => metric.group === group.id),
+  })).filter((group) => group.metrics.length > 0);
+}
 
 export type ReportPrefs = { order: ReportMetricId[]; on: ReportMetricId[] };
 export const REPORT_PREF_KEY = "creator-report";
@@ -124,7 +142,8 @@ export function creatorReportOf(data: InsightData, query: InsightQuery, cutAt: D
     const sub = subsetOf(data, creator.id);
     const summary = summaryOf(sub, query, cutAt, now);
     const stats = ofStatsOf(sub, query)[0];
-    const exact = exactMoneyFor(sub, creator.id, query.from, query.to, query.basis);
+    // Misma cifra que «Estadísticas de OnlyFans»: el periodo exacto o, si no coincide, el último leído.
+    const exact = (query.basis === "gross" ? stats?.gross : stats?.net) ?? exactMoneyFor(sub, creator.id, query.from, query.to, query.basis);
     const basis: Basis = query.basis;
     const txIn = sub.transactions.filter((tx) => {
       const at = Date.parse(tx.at);
@@ -142,7 +161,15 @@ export function creatorReportOf(data: InsightData, query: InsightQuery, cutAt: D
     const renewKnown = active.some((fan) => fan.renewAuto != null);
     const renewOn = fansSynced && renewKnown ? active.filter((fan) => fan.renewAuto === true).length : null;
     const newKeys = summary.kpis.newSubs.value == null ? null : newSubKeys(sub, start, end);
-    const newSpend = newKeys ? [...newKeys].reduce((sum, key) => sum + (spenders.get(key.slice(key.indexOf("|") + 1)) ?? 0), 0) : null;
+    const newSpend = newKeys
+      ? [...newKeys].reduce((sum, key) => {
+          const fanKey = key.slice(key.indexOf("|") + 1);
+          const fan = sub.fans.find((item) => item.fanKey === fanKey);
+          return sum + (fan?.spentCents ?? spenders.get(fanKey) ?? 0);
+        }, 0)
+      : null;
+    const spenderIds = new Set(spenders.keys());
+    if (fansSynced) for (const fan of sub.fans) if ((fan.spentCents ?? 0) > 0) spenderIds.add(fan.fanKey);
     const flow = subscriberFlowOf(sub, query, cutAt);
     const lengths = sub.fans.flatMap((fan) => {
       const from = fan.subscribedAt ? Date.parse(fan.subscribedAt) : NaN;
@@ -156,7 +183,11 @@ export function creatorReportOf(data: InsightData, query: InsightQuery, cutAt: D
       return !message.fromFan && at >= start && at < end;
     });
     const hasChats = sub.messages.length > 0;
-    const money = (channel: "subs" | "tips" | "messages" | "streams" | "posts") => (exact ? exact.byChannel[channel] ?? 0 : summary.kpis[channel].value);
+    const money = (channel: "subs" | "tips" | "messages" | "streams" | "posts") => {
+      if (!exact) return summary.kpis[channel].value;
+      if (exact.byChannel[channel] != null) return exact.byChannel[channel]!;
+      return exact.total != null ? 0 : null;
+    };
     const total = exact?.total ?? summary.kpis.total.value;
     const engagement = money("messages") == null && money("tips") == null ? null : (money("messages") ?? 0) + (money("tips") ?? 0);
     const visitors = stats?.visitors.total ?? null;
@@ -189,7 +220,7 @@ export function creatorReportOf(data: InsightData, query: InsightQuery, cutAt: D
         newSubConversion: div(summary.kpis.newSubs.value, visitors),
         activeFans: summary.kpis.activeFans.value,
         expiredChange: fansSynced || (sub.subEvents ?? []).length > 0 ? churnKeys(sub, start, end).size : null,
-        spenders: salesSource ? spenders.size : null,
+        spenders: salesSource || fansSynced ? spenderIds.size : null,
         avgPerSpender: salesSource ? div(spent, spenders.size) : null,
         avgPerTx: salesSource ? div(spent, sales.length) : null,
         totalFans: fansSynced ? sub.fans.length : null,
@@ -198,7 +229,7 @@ export function creatorReportOf(data: InsightData, query: InsightQuery, cutAt: D
         replyTime: response.avgMinutes,
         fansChatted: hasChats ? new Set(sent.map((message) => message.fanKey ?? message.threadKey)).size : null,
         messagesSent: hasChats ? sent.length : null,
-        ppvsSent: hasChats ? sent.filter((message) => (message.priceCents ?? 0) > 0).length : null,
+        ppvsSent: hasChats ? sent.filter((message) => (message.priceCents ?? 0) > 0 && !message.massId).length : null,
       },
     };
   });

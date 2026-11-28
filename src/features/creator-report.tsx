@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button, Panel } from "@/components/ui";
 import { getCreatorReportPrefs, saveCreatorReportPrefs, type DashboardInsightsView } from "@/lib/of-sessions";
-import { defaultReportPrefs, moveMetric, normalizeReportPrefs, REPORT_METRICS, type ReportMetric, type ReportMetricId, type ReportPrefs } from "@/lib/creator-report";
+import { defaultReportPrefs, groupedMetrics, moveMetric, normalizeReportPrefs, REPORT_METRICS, type ReportMetric, type ReportMetricId, type ReportPrefs } from "@/lib/creator-report";
 import { SIN_DATOS } from "@/lib/dashboard-config";
 import { formatValue } from "@/lib/dashboard-format";
 import { cn } from "@/lib/cn";
@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 const BY_ID = new Map(REPORT_METRICS.map((metric) => [metric.id, metric]));
 
 function formatReportValue(metric: ReportMetric, value: number | null): string {
-  if (value == null || !Number.isFinite(value)) return SIN_DATOS;
+  if (value == null || !Number.isFinite(value)) return "—";
   if (metric.kind === "percentRank") return `TOP ${value} %`;
   if (metric.kind === "days") return `${Math.round(value)} días`;
   return formatValue(metric.kind, value);
@@ -31,7 +31,9 @@ export function CreatorReportPanel({ view }: { view: DashboardInsightsView }) {
   }, []);
   const rows = view.creatorReport;
   if (!view.agency || !rows) return null;
-  const metrics = prefs.order.filter((id) => prefs.on.includes(id)).map((id) => BY_ID.get(id)!).filter(Boolean);
+  const activeIds = prefs.order.filter((id) => prefs.on.includes(id));
+  const groups = groupedMetrics(activeIds);
+  const metrics = groups.flatMap((group) => group.metrics);
   const save = async () => {
     setSaving(true);
     try {
@@ -45,25 +47,43 @@ export function CreatorReportPanel({ view }: { view: DashboardInsightsView }) {
   return (
     <Panel title="Informe por creadora">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <p className="text-[11px] text-muted">Pasa el ratón por el nombre de una métrica para ver de dónde sale. «{SIN_DATOS}» = OnlyFans no da el dato.</p>
+        <p className="text-[11px] text-muted">Pasa el ratón por el nombre de una métrica para ver el nombre completo y de dónde sale. «—» = {SIN_DATOS}.</p>
         <Button variant="soft" onClick={() => { setDraft(prefs); setEditing(true); }} data-testid="report-configure">Métricas</Button>
       </div>
       {metrics.length === 0 ? <p className="text-sm text-muted">No hay métricas activadas.</p> : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm" data-testid="creator-report">
-            <thead className="text-left text-xs text-muted">
+        <div className="overflow-x-auto rounded-lg border border-line">
+          <table className="min-w-full border-separate border-spacing-0 text-sm" data-testid="creator-report">
+            <thead className="text-left text-[11px] text-muted">
               <tr>
-                <th className="pb-2">Creadora</th>
-                {metrics.map((metric) => <th key={metric.id} className="pb-2 text-right" title={metric.source}>{metric.label}</th>)}
+                <th rowSpan={2} className="sticky left-0 z-20 whitespace-nowrap border-b border-line bg-surface px-3 py-2 text-left font-medium">Creadora</th>
+                {groups.map((group) => (
+                  <th key={group.id} colSpan={group.metrics.length} className="border-b border-l border-line bg-surface px-3 py-1 text-center text-[10px] font-semibold uppercase tracking-wide text-muted">{group.label}</th>
+                ))}
+              </tr>
+              <tr>
+                {metrics.map((metric) => (
+                  <th key={metric.id} className="whitespace-nowrap border-b border-line bg-surface px-3 py-2 text-right font-medium" title={`${metric.label}. ${metric.source}`}>{metric.short}</th>
+                ))}
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
-                <tr key={row.creatorId} className="border-t border-line">
-                  <td className="py-2">{row.creatorName}</td>
-                  {metrics.map((metric) => <td key={metric.id} className="py-2 text-right tabular-nums">{formatReportValue(metric, row.values[metric.id])}</td>)}
-                </tr>
-              ))}
+              {rows.map((row, index) => {
+                const zebra = index % 2 === 1 ? "bg-black/[0.03]" : "bg-surface";
+                return (
+                  <tr key={row.creatorId} className={zebra} data-testid="creator-report-row">
+                    <td className={cn("sticky left-0 z-10 whitespace-nowrap border-b border-line px-3 py-3 font-medium", zebra)}>{row.creatorName}</td>
+                    {metrics.map((metric) => {
+                      const value = row.values[metric.id];
+                      const missing = value == null || !Number.isFinite(value);
+                      return (
+                        <td key={metric.id} className="min-w-[6.5rem] whitespace-nowrap border-b border-line px-3 py-3 text-right tabular-nums" title={missing ? `${SIN_DATOS}. ${metric.source}` : `${metric.label}. ${metric.source}`}>
+                          {missing ? <span className="text-[11px] text-muted">—</span> : formatReportValue(metric, value)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -14,7 +14,7 @@ import { chartKindOf, parsePerformerTop } from "./parse.ts";
 
 export type StatRow = { key: string; startDay: string; endDay: string; value: number | null; payload: unknown | null };
 
-/** URLs de las pantallas. `FANLINK_OF_STATS_PAGES=off` las apaga; una lista separada por comas las cambia. */
+/** URLs de las pantallas. Apagadas por defecto: abrir Estadísticas en el corte puede llevar al login y no debe tocar la sesión. `FANLINK_OF_STATS_PAGES=on` las enciende; `off` las apaga; una lista separada por comas las cambia. */
 export const DEFAULT_STATS_PAGES = [
   "https://onlyfans.com/my/statistics/statements/earnings",
   "https://onlyfans.com/my/statistics/overview",
@@ -24,8 +24,9 @@ export const DEFAULT_STATS_PAGES = [
 ] as const;
 
 export function statsPagesFromEnv(raw: string | undefined): string[] {
-  if (raw == null || raw.trim() === "") return [...DEFAULT_STATS_PAGES];
+  if (raw == null || raw.trim() === "") return [];
   if (/^(off|no|false|0)$/i.test(raw.trim())) return [];
+  if (/^(on|yes|true|default|1)$/i.test(raw.trim())) return [...DEFAULT_STATS_PAGES];
   return raw.split(",").map((item) => item.trim()).filter((item) => /^https:\/\/onlyfans\.com\/my\//.test(item)).slice(0, 12);
 }
 
