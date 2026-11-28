@@ -24,10 +24,10 @@ test("el beforeLoad de Analítica, Auditoría y Ajustes redirige al sitio nuevo"
   assert.match(routeSource("analitica.tsx"), /beforeLoad:[\s\S]*legacyRedirectThrow\("\/analitica", search\)/);
   assert.match(routeSource("auditoria.tsx"), /beforeLoad:[\s\S]*legacyRedirectThrow\("\/auditoria"\)/);
   assert.match(routeSource("ajustes.tsx"), /beforeLoad:[\s\S]*legacyRedirectThrow\("\/ajustes"\)/);
-  assert.deepEqual(redirectOf("/analitica"), { to: "/", hash: "informes", search: undefined });
-  assert.deepEqual(redirectOf("/analitica", { vista: "equipo" }), { to: "/", hash: "informes-equipo", search: undefined });
-  assert.deepEqual(redirectOf("/analitica", { vista: "fans" }), { to: "/", hash: "informes-fans", search: undefined });
-  assert.deepEqual(redirectOf("/auditoria"), { to: "/", hash: "informes-mensajes", search: undefined });
+  assert.deepEqual(redirectOf("/analitica"), { to: "/", hash: "creadoras", search: undefined });
+  assert.deepEqual(redirectOf("/analitica", { vista: "equipo" }), { to: "/", hash: "chatters", search: undefined });
+  assert.deepEqual(redirectOf("/analitica", { vista: "fans" }), { to: "/", hash: "fans", search: undefined });
+  assert.deepEqual(redirectOf("/auditoria"), { to: "/", hash: "mensajes", search: undefined });
   assert.deepEqual(redirectOf("/ajustes"), { to: "/configuracion", hash: "ajustes", search: undefined });
 });
 
