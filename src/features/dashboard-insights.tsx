@@ -728,7 +728,7 @@ export function AlertsPanel({ view }: { view: DashboardInsightsView }) {
 
 // ---------- Creadoras ----------
 
-export function CreadorasScreen({ view, config, audience }: { view: DashboardInsightsView; config: DashboardConfig; audience: DashboardAudience }) {
+export function CreadorasScreen({ view, config, audience, filters }: { view: DashboardInsightsView; config: DashboardConfig; audience: DashboardAudience; filters: InsightFilters }) {
   const show = visibleIds(config, "creadoras", audience);
   const [columns, setColumns] = useState<CreatorColumnId[]>(() => readColumns(typeof localStorage === "undefined" ? null : safeJson(localStorage.getItem(COLUMNS_KEY)), DEFAULT_CREATOR_COLUMNS));
   const [sort, setSort] = useState<{ id: CreatorColumnId | "name"; dir: 1 | -1 }>({ id: "total", dir: -1 });
@@ -886,6 +886,13 @@ export function CreadorasScreen({ view, config, audience }: { view: DashboardIns
           </div>
         </Panel>
       ) : null}
+      {show.has("rendimiento") ? (
+        <section className="space-y-2" data-testid="creadoras-detalle">
+          <h2 className="font-display text-lg font-semibold">Detalle de una creadora</h2>
+          <p className="text-xs text-muted">Canales, reparto de ingresos y mapa de calor de la creadora elegida.</p>
+          <RendimientoScreen view={view} filters={filters} />
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -919,7 +926,7 @@ function safeJson(raw: string | null): unknown {
   }
 }
 
-// ---------- Rendimiento ----------
+// ---------- Detalle de una creadora (antes «Rendimiento») ----------
 
 export function RendimientoScreen({ view, filters }: { view: DashboardInsightsView; filters: InsightFilters }) {
   const [search, setSearch] = useState("");
@@ -1110,7 +1117,7 @@ function ShiftRanking({ view }: { view: DashboardInsightsView }) {
 // ---------- Suscriptores nuevos ----------
 
 export function NuevosScreen({ view, config, audience }: { view: DashboardInsightsView; config: DashboardConfig; audience: DashboardAudience }) {
-  const show = visibleIds(config, "nuevos", audience);
+  const show = visibleIds(config, "fans", audience);
   const n = view.newSubs;
   const [mode, setMode] = useState<"active" | "expired">("active");
   return (
@@ -1212,7 +1219,7 @@ export function NuevosScreen({ view, config, audience }: { view: DashboardInsigh
 // ---------- Segmentos ----------
 
 export function SegmentosScreen({ view, config, audience }: { view: DashboardInsightsView; config: DashboardConfig; audience: DashboardAudience }) {
-  const show = visibleIds(config, "segmentos", audience);
+  const show = visibleIds(config, "fans", audience);
   const [segment, setSegment] = useState<FanSegmentId>("whale");
   const openChat = useOpenChat();
   const counts = view.segments.counts;

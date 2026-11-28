@@ -1,17 +1,14 @@
 import assert from "node:assert/strict";
+import { screensFor } from "./dashboard-config.ts";
 import { test } from "node:test";
 import type { TeamAccess } from "./access-policy.ts";
 import {
   NAV_LINKS,
   canAccessPath,
-  canOpenMessagePanel,
   canOpenReports,
   dashboardZone,
   legacyRedirect,
   navRoleFromAccess,
-  reportBodyKind,
-  reportHash,
-  reportTabsFor,
   visibleFunctionTabs,
   visibleNavBlocks,
 } from "./nav-config.ts";
@@ -52,7 +49,6 @@ test("la dueña ve las siete secciones y la operativa", () => {
   assert.deepEqual(ids("owner", ownerAccess), NAV_LINKS.map((block) => block.id));
   assert.equal(canAccessPath("/notificaciones", "owner", ownerAccess), true);
   assert.equal(canOpenReports("owner", ownerAccess), true);
-  assert.equal(canOpenMessagePanel("owner", ownerAccess), true);
 });
 
 test("el rol de menú manager ve Configuración, pero la sesión no lo fabrica", () => {
@@ -70,7 +66,6 @@ test("el rol de menú manager ve Configuración, pero la sesión no lo fabrica",
   assert.equal(canAccessPath("/configuracion", "manager", ownerAccess), true);
   assert.equal(canAccessPath("/ajustes", "manager", ownerAccess), true);
   assert.equal(canOpenReports("manager", ownerAccess), true);
-  assert.equal(canOpenMessagePanel("manager", ownerAccess), true);
   assert.equal(canAccessPath("/notificaciones", "manager", ownerAccess), false);
 });
 
@@ -88,7 +83,6 @@ test("el chatter no ve totales de agencia en el menú, ni banco, ni estados, ni 
   assert.equal(seen.includes("estados-cuenta"), false);
   assert.equal(seen.includes("informes"), false);
   assert.equal(canOpenReports("chatter", chatterAccess), true);
-  assert.equal(canOpenMessagePanel("chatter", chatterAccess), false);
   assert.equal(canAccessPath("/notificaciones", "chatter", chatterAccess), false);
   assert.equal(canAccessPath("/administrar", "chatter", chatterAccess), false);
   assert.equal(canAccessPath("/proxys", "chatter", chatterAccess), false);
@@ -133,25 +127,21 @@ test("la modelo no ve funciones, administrar, proxys ni configuración", () => {
   assert.equal(seen.includes("chat"), true);
 });
 
-test("ReportsPanel: un chatter con #informes-mensajes no ve el panel", () => {
-  const role = navRoleFromAccess(chatterAccess);
-  const zone = dashboardZone("#informes-mensajes");
-  assert.equal(zone.kind, "informes");
-  if (zone.kind !== "informes") return;
-  assert.equal(zone.vista, "mensajes");
-  const panelOk = canOpenMessagePanel(role, chatterAccess);
-  assert.equal(panelOk, false);
-  assert.deepEqual(reportTabsFor(panelOk), ["creadoras", "equipo", "fans"]);
-  assert.equal(reportBodyKind(zone.vista, panelOk), "denied");
-  assert.equal(reportBodyKind("mensajes", canOpenMessagePanel("owner", ownerAccess)), "audit");
-  assert.equal(reportBodyKind("fans", true), "analytics");
+test("Informes: los enlaces viejos de informes caen en los apartados nuevos y el chatter no ve Creadoras", () => {
+  assert.deepEqual(dashboardZone("#informes-mensajes"), { kind: "metricas", screen: "mensajes" });
+  assert.deepEqual(dashboardZone("#informes-equipo"), { kind: "metricas", screen: "chatters" });
+  assert.deepEqual(dashboardZone("#informes-fans"), { kind: "metricas", screen: "fans" });
+  assert.deepEqual(dashboardZone("#informes"), { kind: "metricas", screen: "creadoras" });
+  const chatterScreens = screensFor(chatterAccess);
+  assert.equal(chatterScreens.includes("creadoras"), false);
+  assert.equal(chatterScreens.includes("mensajes"), true, "con analítica ve el Message dashboard, solo con sus mensajes");
 });
 
 test("la analítica y el resto de rutas viejas apuntan a su sitio nuevo", () => {
-  assert.deepEqual(legacyRedirect("/analitica", {}), { to: "/", hash: "informes" });
-  assert.deepEqual(legacyRedirect("/analitica", { vista: "equipo" }), { to: "/", hash: "informes-equipo" });
-  assert.deepEqual(legacyRedirect("/analitica", { vista: "fans" }), { to: "/", hash: "informes-fans" });
-  assert.deepEqual(legacyRedirect("/auditoria"), { to: "/", hash: reportHash("mensajes") });
+  assert.deepEqual(legacyRedirect("/analitica", {}), { to: "/", hash: "creadoras" });
+  assert.deepEqual(legacyRedirect("/analitica", { vista: "equipo" }), { to: "/", hash: "chatters" });
+  assert.deepEqual(legacyRedirect("/analitica", { vista: "fans" }), { to: "/", hash: "fans" });
+  assert.deepEqual(legacyRedirect("/auditoria"), { to: "/", hash: "mensajes" });
   assert.deepEqual(legacyRedirect("/ajustes"), { to: "/configuracion", hash: "ajustes" });
   assert.deepEqual(legacyRedirect("/proximamente/facturacion"), { to: "/configuracion", hash: "facturacion" });
   assert.deepEqual(legacyRedirect("/creadoras"), { to: "/administrar", search: { tab: "creadoras" } });
@@ -165,7 +155,7 @@ test("la analítica y el resto de rutas viejas apuntan a su sitio nuevo", () => 
   assert.deepEqual(legacyRedirect("/proximamente/promocion-perfil"), { to: "/funciones", search: { tab: "promocion" } });
   assert.deepEqual(legacyRedirect("/proximamente/enlaces-prueba"), { to: "/funciones", search: { tab: "prueba" } });
   assert.equal(legacyRedirect("/notificaciones"), null);
-  assert.deepEqual(dashboardZone("#informes-fans"), { kind: "informes", vista: "fans" });
+  assert.deepEqual(dashboardZone("#fans"), { kind: "metricas", screen: "fans" });
   assert.deepEqual(dashboardZone("#resumen"), { kind: "metricas", screen: "resumen" });
   assert.deepEqual(dashboardZone(""), { kind: "metricas", screen: "resumen" });
 });

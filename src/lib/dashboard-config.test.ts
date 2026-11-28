@@ -28,22 +28,29 @@ const NOW = new Date("2026-11-05T18:00:00.000Z");
 const owner: TeamAccess = { userId: "owner", role: "owner", perms: [], creatorIds: [] };
 const chatter: TeamAccess = { userId: "chatter", role: "member", perms: ["mensajes"], creatorIds: ["c-alba"] };
 
-test("el menú de la dueña incluye ajustes y el del chatter no", () => {
-  assert.deepEqual(screensFor({ role: "owner", perms: [] }), ["resumen", "creadoras", "rendimiento", "chatters", "nuevos", "segmentos", "campanas", "ajustes"]);
-  assert.deepEqual(screensFor({ role: "member", perms: ["mensajes"] }), ["resumen", "chatters", "nuevos", "segmentos"]);
+test("Informes: seis apartados en orden para la dueña; el chatter solo ve lo suyo y sin Creadoras", () => {
+  assert.deepEqual(screensFor({ role: "owner", perms: [] }), ["resumen", "creadoras", "chatters", "fans", "campanas", "mensajes"]);
+  assert.deepEqual(screensFor({ role: "member", perms: ["mensajes"] }), ["resumen", "chatters", "fans"]);
+  assert.deepEqual(screensFor({ role: "member", perms: ["mensajes", "analitica"] }), ["resumen", "chatters", "fans", "mensajes"]);
   assert.equal(screensFor({ role: "member", perms: ["campanas"] }).includes("campanas"), true);
-  // El enlace viejo #fans abre Segmentos.
-  assert.equal(parseScreen("#fans"), "segmentos");
+  // Los enlaces viejos siguen funcionando.
+  assert.equal(parseScreen("#fans"), "fans");
+  assert.equal(parseScreen("#rendimiento"), "creadoras");
+  assert.equal(parseScreen("#segmentos"), "fans");
+  assert.equal(parseScreen("#nuevos"), "fans");
+  assert.equal(parseScreen("#informes-equipo"), "chatters");
+  assert.equal(parseScreen("#informes-mensajes"), "mensajes");
   assert.equal(parseScreen("#desconocida"), "resumen");
 });
 
 test("Admin y Supervisor (permiso estadisticas) ven las pantallas de agencia; el chatter no", () => {
   const admin = screensFor({ role: "member", perms: ["mensajes", "estadisticas", "equipo"] });
   assert.equal(admin.includes("creadoras"), true);
-  assert.equal(admin.includes("rendimiento"), true);
+  assert.equal(admin.includes("mensajes"), true);
+  assert.equal(admin.includes("rendimiento" as never), false, "Rendimiento ya no existe: está dentro de Creadoras");
   const chatterScreens = screensFor({ role: "member", perms: ["mensajes"] });
   assert.equal(chatterScreens.includes("creadoras"), false);
-  assert.equal(chatterScreens.includes("rendimiento"), false);
+  assert.equal(chatterScreens.includes("mensajes"), false);
 });
 
 test("un chatter no ve importes aunque la configuración se los asigne", () => {

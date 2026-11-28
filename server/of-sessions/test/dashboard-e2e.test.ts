@@ -75,11 +75,18 @@ test("Dashboard: Admin ve todo con el dinero de la agencia; el Chatter solo lo s
           assert.match(await page.getByTestId("range-shortcuts").innerText(), /Personalizado[\s\S]*Últimos 7 días[\s\S]*Últimos 365 días/);
           shots.push(await shoot(page, "dashboard-admin-rango.png"));
           await page.keyboard.press("Escape");
-          for (const screen of ["creadoras", "rendimiento", "chatters", "nuevos", "segmentos"]) {
+          for (const screen of ["creadoras", "chatters", "fans", "campanas", "mensajes"]) {
             await page.evaluate((hash) => { window.location.hash = hash; }, screen);
             await settle(page);
             shots.push(await shoot(page, `dashboard-admin-${screen}.png`));
           }
+          await page.evaluate(() => { window.location.hash = "mensajes"; });
+          await page.getByTestId("message-dashboard").waitFor({ timeout: 30_000 });
+          assert.match(await page.getByTestId("message-dashboard-notice").innerText(), /mensajes directos/i);
+          await page.getByTestId("message-filters").waitFor();
+          const menu = await page.locator("body").innerText();
+          for (const label of ["Resumen", "Creadoras", "Chatters", "Fans", "Campañas", "Message dashboard"]) assert.ok(menu.includes(label), label);
+          assert.equal(menu.includes("Rendimiento"), false);
           await page.evaluate(() => { window.location.hash = "creadoras"; });
           await page.getByTestId("creator-stats").waitFor({ timeout: 30_000 });
         } else {
@@ -87,7 +94,7 @@ test("Dashboard: Admin ve todo con el dinero de la agencia; el Chatter solo lo s
           assert.equal(await page.getByTestId("resumen-agency").count(), 0);
           await settle(page);
           shots.push(await shoot(page, "dashboard-chatter-resumen.png"));
-          for (const screen of ["chatters", "segmentos"]) {
+          for (const screen of ["chatters", "fans"]) {
             await page.evaluate((hash) => { window.location.hash = hash; }, screen);
             await settle(page);
             shots.push(await shoot(page, `dashboard-chatter-${screen}.png`));

@@ -62,8 +62,13 @@ test("un chatter con 2 de 3 creadoras no ve nada de la tercera: ni por URL direc
     }
     // Los informes de la agencia tampoco: el dashboard solo ofrece Alba y Nora y avisa de que no hay acceso.
     await page.goto(`${base}/analitica`, { waitUntil: "domcontentloaded" });
-    await page.getByText("No tienes acceso a los informes.").waitFor();
+    await page.getByRole("link", { name: "Dashboard" }).waitFor();
+    await page.getByText("Resumen", { exact: true }).first().waitFor();
+    assert.equal(await page.getByTestId("creator-stats").count(), 0, "el chatter no ve la tabla por creadora de la agencia");
     assert.equal(await page.getByText(/Tercera/).count(), 0);
+    // Message dashboard: solo mensajes propios y creadoras asignadas.
+    await page.goto(`${base}/#mensajes`, { waitUntil: "domcontentloaded" });
+    await page.getByText(/Tercera/).waitFor({ timeout: 3_000 }).then(() => { throw new Error("Tercera visible en el Message dashboard"); }, () => undefined);
     await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
     await page.getByRole("link", { name: "Dashboard" }).waitFor();
     assert.equal(await page.getByText(/Tercera/).count(), 0);
