@@ -1,10 +1,7 @@
 import { useState } from "react";
-import { DateRangePicker } from "@/components/date-range-picker";
-import { dayKey } from "@/lib/dashboard-insights";
 import { useNavigate } from "@tanstack/react-router";
 import { CreatorsPage } from "@/features/creators-page";
 import { EmployeesPage } from "@/features/employees-page";
-import { ChatterLeaderboard, defaultFilters, useDashboardInsights } from "@/features/dashboard-insights";
 import { adminTab, type AdminTab } from "@/lib/nav-config";
 
 export type { AdminTab };
@@ -53,30 +50,12 @@ function AdminBody({ tab }: { tab: AdminTab }) {
     case "creadoras":
       return <CreatorsPage />;
     case "empleados":
-      return (
-        <>
-          <PersonalLeaderboard />
-          <EmployeesPage />
-        </>
-      );
+      return <EmployeesPage />;
     default: {
       const exhaustive: never = tab;
       return exhaustive;
     }
   }
-}
-
-/** Leaderboard de chatters (últimos 30 días, hasta el último corte). Los permisos los aplica el servidor. */
-function PersonalLeaderboard() {
-  const [filters, setFilters] = useState(() => defaultFilters());
-  const { view } = useDashboardInsights(filters);
-  if (!view) return null;
-  return (
-    <div className="space-y-2 px-4 pt-4 md:px-6" data-testid="personal-leaderboard">
-      <DateRangePicker from={filters.from} to={filters.to} max={dayKey(new Date())} onChange={(range) => setFilters({ ...filters, ...range })} />
-      <ChatterLeaderboard view={view} />
-    </div>
-  );
 }
 
 export function readAdminTab(value: unknown): AdminTab | undefined {
