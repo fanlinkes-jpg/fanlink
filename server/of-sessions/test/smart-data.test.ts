@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { loadPaidPpv, loadSmartFans } from "../campaigns/smart-data.ts";
+import { fansInGroup } from "../../../src/lib/smart-lists.ts";
+import { migratedDb } from "./pg-all.ts";
+
+const now = new Date("2026-11-29T12:00:00Z");
+const ago = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+
+test("las listas leen la base y no mezclan creadoras", async () => {
+  const { db, sql } = await migratedDb();
+  try {
+    const fan = (creator: string, key: string, spent: number) =>
+      sql.query(
+        "insert into of_fan_read (creator_id, fan_key, display_name, status, spent_cents, synced_at) values ($1,$2,$3,'active',$4,now())",
+        [creator, key, `Fan ${key}`, spent],
+      );
+    await fan("c-1", "w1", 30_000);
+    await fan("c-1", "w2", 30_000);
+    await fan("c-1", "low", 2_000);
+    await fan("c-2", "w1", 30_000);
+    const msg = (creator: string, key: string, k: string, fromFan: boolean, days: number, price: number | null, bought: boolean | null) =>
+      sql.query(
+        `insert into of_chat_message (creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, synced_at, price_cents, purchased)
+         values ($1,$2,$3,$4,$5,'x',$6,now(),$7,$8)`,
+        [creator, k, key, key, fromFan, ago(days), price, bought],
+      );
+    await msg("c-1", "w1", "m1", true, 70, null, null);
+    await msg("c-1", "w2", "m2", true, 2, null, null);
+    await msg("c-1", "w1", "m3", false, 71, 1500, true);
+    await msg("c-1", "low", "m4", false, 5, 2500, false);
+    await msg("c-2", "w1", "m5", true, 1, null, null);
+    await sql.query(
+      "insert into of_transaction (creator_id, tx_key, occurred_at, gross_cents, kind, fan_key, currency, synced_at) values ('c-1','t1',$1,1500,'message','w1','USD',now()), ('c-1','t2',$2,999,'renewal','low','USD',now())",
+      [ago(71), ago(3)],
+    );
+    await sql.query("insert into of_fan_profile (creator_id, fan_key, nickname, updated_by) values ('c-1','w1','Willy','u')");
+
+    const fans = await loadSmartFans(sql, "c-1");
+    assert.equal(fans.length, 3);
+    assert.equal(fans.find((f) => f.fanKey === "w1")?.nickname, "Willy");
+    const recover = fansInGroup(fans, "recuperar", { now }).fans.map((f) => f.fanKey);
+    assert.deepEqual(recover, ["w1"]);
+    const inactive = fansInGroup(fans, "inactivos", { now });
+    assert.deepEqual(inactive.fans.map((f) => f.fanKey), ["w1"]);
+    assert.equal(inactive.sinDatos, 0);
+    const other = await loadSmartFans(sql, "c-2");
+    assert.deepEqual(fansInGroup(other, "recuperar", { now }).fans, []);
+    assert.deepEqual(await loadPaidPpv(sql, "c-1"), [{ fanKey: "w1", priceCents: 1500 }]);
+    assert.deepEqual(await loadPaidPpv(sql, "c-2"), []);
+  } finally {
+    await db.close();
+  }
+});
