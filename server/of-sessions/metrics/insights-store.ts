@@ -1,4 +1,4 @@
-import type { InsightAttribution, InsightCreator, InsightData, InsightFan, InsightMessage, InsightTx, InsightSnapshot, InsightStaff, SnapshotMetric } from "../../../src/lib/dashboard-insights.ts";
+import { channelOf, cutChannelsOf, type InsightAttribution, type InsightCreator, type InsightData, type InsightFan, type InsightMessage, type InsightTx, type InsightSnapshot, type InsightStaff, type SnapshotMetric } from "../../../src/lib/dashboard-insights.ts";
 import { emptyWeek, readSlot } from "../../../src/lib/staff-shifts.ts";
 import { listCreatorReads } from "../sync/store.ts";
 
@@ -33,23 +33,21 @@ export async function loadInsightData(sql: InsightSql, creators: InsightCreator[
        from of_sale_attribution where creator_id = any($1::text[]) and sold_at >= $2`,
     [ids, since.toISOString()],
   ), []);
-  const needSales = reads.filter((read) => !read.earningsSyncedAt && read.transactions.length === 0).map((read) => read.creatorId);
   const needFans = reads.filter((read) => !read.fansSyncedAt).map((read) => read.creatorId);
   // Creadoras sin fila en of_sync_state también cuentan: no tienen lectura de nada.
   for (const id of ids) {
-    if (!reads.some((read) => read.creatorId === id)) {
-      needSales.push(id);
-      needFans.push(id);
-    }
+    if (!reads.some((read) => read.creatorId === id)) needFans.push(id);
   }
-  const notifSales = needSales.length === 0 ? [] : await safe(() => sql.query<{
+  // El respaldo de compras es por canal: si el corte solo trajo suscripciones, mensajes y propinas
+  // salen de las notificaciones. Un canal que sí vino en el corte (aunque sea 0) manda y no se duplica.
+  const notifSales = await safe(() => sql.query<{
     creator_id: string; notification_key: string; kind: string; fan_key: string | null; amount_cents: number | string | null; occurred_at: Date | string | null;
   }>(
     `select creator_id, notification_key, kind, fan_key, amount_cents, occurred_at
        from of_notification
       where creator_id = any($1::text[]) and amount_cents > 0 and occurred_at is not null and occurred_at >= $2
         and kind in ('subscription', 'renewal', 'tip', 'ppv')`,
-    [needSales, since.toISOString()],
+    [ids, since.toISOString()],
   ), []);
   const chatFans = needFans.length === 0 ? [] : await safe(() => sql.query<{
     creator_id: string; fan_key: string; fan_handle: string | null; fan_name: string | null; spent_cents: number | string | null;
@@ -78,15 +76,18 @@ export async function loadInsightData(sql: InsightSql, creators: InsightCreator[
       spentCents: row.spent_cents == null ? null : Number(row.spent_cents),
     };
   });
-  const salesFromNotifications = notifSales.map((row): InsightTx => ({
-    creatorId: row.creator_id,
-    key: `notif:${row.notification_key}`,
-    at: iso(row.occurred_at) ?? "",
-    grossCents: Number(row.amount_cents),
-    netCents: null,
-    kind: row.kind === "ppv" ? "message" : row.kind,
-    fanKey: row.fan_key,
-  })).filter((row) => row.at && Number.isFinite(row.grossCents) && row.grossCents > 0);
+  const cutEarnings = reads.flatMap((read) => read.earnings.map((row) => ({ creatorId: read.creatorId, kind: row.kind })));
+  const cutTxs = reads.flatMap((read) => read.transactions.map((tx) => ({ creatorId: read.creatorId, kind: tx.kind })));
+  const salesFromNotifications = notifSales.flatMap((row): InsightTx[] => {
+    const kind = row.kind === "ppv" ? "ppv" : row.kind;
+    const channel = channelOf(kind);
+    const covered = cutChannelsOf({ earnings: cutEarnings, transactions: cutTxs }, row.creator_id);
+    if (!channel || covered.has(channel)) return [];
+    const at = iso(row.occurred_at) ?? "";
+    const grossCents = Number(row.amount_cents);
+    if (!at || !Number.isFinite(grossCents) || grossCents <= 0) return [];
+    return [{ creatorId: row.creator_id, key: `notif:${row.notification_key}`, at, grossCents, netCents: null, kind, fanKey: row.fan_key }];
+  });
   const snapshots = await safe(() => sql.query<{ creator_id: string; metric: string; taken_at: Date | string; value: number | string }>(
     `select creator_id, metric, taken_at, value from of_dashboard_snapshot where creator_id = any($1::text[]) and taken_at >= $2`,
     [ids, since.toISOString()],

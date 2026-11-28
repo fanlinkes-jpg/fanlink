@@ -131,3 +131,23 @@ test("un día que solo tiene el total de OnlyFans entra como «Sin desglosar»; 
   assert.deepEqual(typed.map((sale) => sale.channel).sort(), ["subs", "tips"]);
   assert.ok(base.creators.length > 0);
 });
+
+test("el total del corte no se suma encima de las notificaciones; el resto queda en «Sin desglosar»", () => {
+  const sales = salesOf({
+    transactions: [{ creatorId: "c1", key: "n1", at: "2026-11-25T11:00:00+01:00", grossCents: 2_000, netCents: null, kind: "tip", fanKey: null }],
+    earnings: [
+      { creatorId: "c1", day: "2026-11-25", kind: "subscription", amountCents: 1_000 },
+      { creatorId: "c1", day: "2026-11-25", kind: "total", amountCents: 10_000 },
+    ],
+  }, CUT);
+  const byChannel = Object.fromEntries(sales.map((sale) => [sale.channel, sale.gross]));
+  assert.deepEqual(byChannel, { subs: 1_000, tips: 2_000, other: 7_000 });
+});
+
+test("una transacción de un canal no tira el gráfico de otro canal del mismo día", () => {
+  const sales = salesOf({
+    transactions: [{ creatorId: "c1", key: "n1", at: "2026-11-25T11:00:00+01:00", grossCents: 2_000, netCents: null, kind: "ppv", fanKey: "f1" }],
+    earnings: [{ creatorId: "c1", day: "2026-11-25", kind: "subscription", amountCents: 1_000 }],
+  }, CUT);
+  assert.deepEqual(sales.map((sale) => [sale.channel, sale.gross]).sort(), [["messages", 2_000], ["subs", 1_000]]);
+});

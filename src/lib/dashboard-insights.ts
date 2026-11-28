@@ -191,6 +191,25 @@ export function channelOf(kind: string): Channel | null {
   }
 }
 
+/** El gráfico `total` no cubre un canal: no basta para tirar el desglose ni el respaldo. */
+export function cutChannelsOf(
+  data: { earnings?: Array<{ creatorId: string; kind: string }>; transactions?: Array<{ creatorId: string; kind: string }> },
+  creatorId: string,
+): Set<Channel> {
+  const set = new Set<Channel>();
+  for (const row of data.earnings ?? []) {
+    if (row.creatorId !== creatorId) continue;
+    const channel = row.kind === "total" ? null : channelOf(row.kind);
+    if (channel) set.add(channel);
+  }
+  for (const row of data.transactions ?? []) {
+    if (row.creatorId !== creatorId) continue;
+    const channel = channelOf(row.kind);
+    if (channel) set.add(channel);
+  }
+  return set;
+}
+
 export function amountOf(row: { grossCents: number; netCents: number | null }, basis: Basis): number {
   if (basis === "gross") return row.grossCents;
   return row.netCents ?? Math.round(row.grossCents * OF_NET_SHARE);
@@ -202,7 +221,8 @@ export function amountOf(row: { grossCents: number; netCents: number | null }, b
  */
 export function salesOf(data: Pick<InsightData, "transactions" | "earnings">, cutAt: Date): Sale[] {
   const sales: Sale[] = [];
-  const txDays = new Set<string>();
+  // La cobertura es por canal: una propina en notificaciones no tira las suscripciones del corte de ese día.
+  const txCover = new Set<string>();
   for (const tx of data.transactions) {
     const at = Date.parse(tx.at);
     if (!Number.isFinite(at) || at >= cutAt.getTime()) continue;
@@ -210,7 +230,7 @@ export function salesOf(data: Pick<InsightData, "transactions" | "earnings">, cu
     if (!channel) continue;
     const parts = madridParts(new Date(at));
     const day = dayKey(at);
-    txDays.add(`${tx.creatorId}|${day}`);
+    txCover.add(`${tx.creatorId}|${day}|${channel}`);
     sales.push({
       creatorId: tx.creatorId,
       at,
@@ -224,13 +244,11 @@ export function salesOf(data: Pick<InsightData, "transactions" | "earnings">, cu
       net: amountOf(tx, "net"),
     });
   }
-  // Días con gráfico por tipo: ahí manda el desglose. Un día que solo tiene el total entra como «Sin desglosar».
-  const typedDays = new Set(data.earnings.filter((row) => row.kind !== "total").map((row) => `${row.creatorId}|${row.day}`));
   for (const row of data.earnings) {
-    if (txDays.has(`${row.creatorId}|${row.day}`)) continue;
-    if (row.kind === "total" && typedDays.has(`${row.creatorId}|${row.day}`)) continue;
-    const channel = row.kind === "total" ? "other" : channelOf(row.kind);
+    if (row.kind === "total") continue;
+    const channel = channelOf(row.kind);
     if (!channel) continue;
+    if (txCover.has(`${row.creatorId}|${row.day}|${channel}`)) continue;
     const at = dayStart(row.day).getTime() + 12 * 3_600_000;
     if (at >= cutAt.getTime()) continue;
     sales.push({
@@ -244,6 +262,28 @@ export function salesOf(data: Pick<InsightData, "transactions" | "earnings">, cu
       fanKey: null,
       gross: row.amountCents,
       net: Math.round(row.amountCents * OF_NET_SHARE),
+    });
+  }
+  // Si el corte trajo el total y el desglose (corte + respaldo) no llega, el resto queda en «Sin desglosar».
+  // Así no se pierde facturación ni se suma dos veces el total con las notificaciones.
+  for (const row of data.earnings) {
+    if (row.kind !== "total") continue;
+    const at = dayStart(row.day).getTime() + 12 * 3_600_000;
+    if (at >= cutAt.getTime()) continue;
+    const already = sales.filter((sale) => sale.creatorId === row.creatorId && sale.day === row.day).reduce((sum, sale) => sum + sale.gross, 0);
+    const remainder = row.amountCents - already;
+    if (remainder <= 0) continue;
+    sales.push({
+      creatorId: row.creatorId,
+      at,
+      day: row.day,
+      hour: null,
+      weekday: madridParts(new Date(at)).weekday,
+      channel: "other",
+      kind: "total",
+      fanKey: null,
+      gross: remainder,
+      net: Math.round(remainder * OF_NET_SHARE),
     });
   }
   return sales.sort((a, b) => a.at - b.at);
@@ -343,9 +383,12 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
     : days.map(() => null);
 
   const purchaseKinds = new Set(["message", "post", "ppv", "mass"]);
-  const purchases = (rows: Sale[]) => (data.transactions.length > 0 ? rows.filter((sale) => purchaseKinds.has(sale.kind) && sale.hour != null).length : null);
-  const purchaseSpark = data.transactions.length > 0
-    ? days.map((day) => inRange.filter((sale) => sale.day === day && purchaseKinds.has(sale.kind) && sale.hour != null).length)
+  const hasPurchaseSource = data.transactions.some((tx) => purchaseKinds.has(tx.kind))
+    || data.earnings.some((row) => row.kind === "message" || row.kind === "post")
+    || data.messages.some((message) => message.purchased === true);
+  const purchases = (rows: Sale[]) => (hasPurchaseSource ? rows.filter((sale) => purchaseKinds.has(sale.kind)).length : null);
+  const purchaseSpark = hasPurchaseSource
+    ? days.map((day) => inRange.filter((sale) => sale.day === day && purchaseKinds.has(sale.kind)).length)
     : days.map(() => null);
 
   const online = latestSnapshotTotal(data.snapshots, "online", data.creators.map((creator) => creator.id), cutAt);

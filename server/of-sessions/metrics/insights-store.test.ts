@@ -47,9 +47,10 @@ test("sin ingresos leídos, las notificaciones de compra son el respaldo de vent
     await sql.query(`insert into of_notification (creator_id, notification_key, kind, amount_cents, occurred_at, synced_at) values ('c-jose', 'j1', 'tip', 700, '2026-11-26T10:00:00Z', $1)`, [now]);
 
     const data = await loadInsightData(sql, CREATORS, SINCE);
-    assert.deepEqual(data.salesFromNotificationCreatorIds, ["c-rabbit"]);
+    assert.deepEqual([...data.salesFromNotificationCreatorIds ?? []].sort(), ["c-jose", "c-rabbit"]);
     assert.deepEqual(data.transactions.map((tx) => [tx.creatorId, tx.kind, tx.grossCents]).sort(), [
-      ["c-rabbit", "message", 1200],
+      ["c-jose", "tip", 700],
+      ["c-rabbit", "ppv", 1200],
       ["c-rabbit", "subscription", 800],
       ["c-rabbit", "tip", 500],
     ]);
@@ -57,6 +58,10 @@ test("sin ingresos leídos, las notificaciones de compra son el respaldo de vent
     const query = { from: "2026-11-20", to: "2026-11-27", basis: "gross" as const, granularity: "day" as const };
     const summary = summaryOf({ ...data, creators: [CREATORS[0]!], transactions: data.transactions.filter((tx) => tx.creatorId === "c-rabbit"), earnings: [] }, query, new Date("2026-11-28T00:00:00Z"), new Date("2026-11-28T09:00:00Z"));
     assert.equal(summary.kpis.total.value, 2500);
+    // Jose: el corte solo tiene el total (100 $). La propina rellena el desglose, el resto queda en «Sin desglosar», sin duplicar.
+    const jose = summaryOf({ ...data, creators: [CREATORS[1]!], transactions: data.transactions.filter((tx) => tx.creatorId === "c-jose"), earnings: data.earnings.filter((row) => row.creatorId === "c-jose") }, query, new Date("2026-11-28T00:00:00Z"), new Date("2026-11-28T09:00:00Z"));
+    assert.equal(jose.kpis.total.value, 10000);
+    assert.equal(jose.kpis.tips.value, 700);
   } finally {
     await pg.close();
   }
@@ -97,6 +102,42 @@ test("la migración 0069 admite gráficos de directos y referidos", async () => 
       await sql.query(`insert into of_earning (creator_id, day, kind, amount_cents, currency, synced_at, origin) values ('c1', '2026-11-26', $1, 100, 'USD', now(), 'onlyfans')`, [kind]);
     }
     await assert.rejects(() => sql.query(`insert into of_earning (creator_id, day, kind, amount_cents, currency, synced_at, origin) values ('c1', '2026-11-26', 'otro', 1, 'USD', now(), 'onlyfans')`));
+  } finally {
+    await pg.close();
+  }
+});
+
+test("el corte solo con suscripciones no tira mensajes ni propinas de las notificaciones, y no los duplica", async () => {
+  const { pg, sql } = await database();
+  try {
+    const now = "2026-11-28T16:10:00Z";
+    await sql.query(`insert into of_sync_state (creator_id, origin, earnings_synced_at, last_status) values ('c-jose', 'onlyfans', $1, 'ok')`, [now]);
+    await sql.query(
+      `insert into of_earning (creator_id, day, kind, amount_cents, currency, synced_at, origin) values
+        ('c-jose', '2026-11-26', 'subscription', 8541, 'USD', $1, 'onlyfans'),
+        ('c-jose', '2026-11-26', 'total', 8541, 'USD', $1, 'onlyfans')`,
+      [now],
+    );
+    for (const [key, kind, amount, at] of [
+      ["j-sub", "subscription", 8541, "2026-11-26T10:00:00Z"],
+      ["j-ppv", "ppv", 20000, "2026-11-26T11:00:00Z"],
+      ["j-tip", "tip", 3120, "2026-11-26T12:00:00Z"],
+    ] as const) {
+      await sql.query(
+        `insert into of_notification (creator_id, notification_key, kind, amount_cents, occurred_at, synced_at) values ('c-jose', $1, $2, $3, $4, $5)`,
+        [key, kind, amount, at, now],
+      );
+    }
+    const data = await loadInsightData(sql, [CREATORS[1]!], SINCE);
+    assert.deepEqual(data.salesFromNotificationCreatorIds, ["c-jose"]);
+    assert.deepEqual(data.transactions.map((tx) => [tx.kind, tx.grossCents]).sort(), [["ppv", 20000], ["tip", 3120]]);
+    const query = { from: "2026-11-20", to: "2026-11-27", basis: "gross" as const, granularity: "day" as const };
+    const summary = summaryOf(data, query, new Date("2026-11-28T00:00:00Z"), new Date("2026-11-28T20:00:00Z"));
+    assert.equal(summary.kpis.subs.value, 8541);
+    assert.equal(summary.kpis.messages.value, 20000);
+    assert.equal(summary.kpis.tips.value, 3120);
+    assert.equal(summary.kpis.total.value, 8541 + 20000 + 3120);
+    assert.equal(summary.kpis.purchases.value, 1);
   } finally {
     await pg.close();
   }
