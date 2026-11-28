@@ -135,3 +135,21 @@ test("una creadora no ve chats, fans, avisos ni bóveda de otra", () => {
   assert.deepEqual(rowsForCreator(chats, "all"), []);
   assert.deepEqual(rowsForCreator(chats, null), []);
 });
+
+test("el badge de Mensajes de la creadora usa la cifra de OnlyFans si la hay", () => {
+  const threads = [
+    { creatorId: "3zk7kbr", unread: 3 },
+    { creatorId: "3zk7kbr", unread: 4 },
+    { creatorId: "otra", unread: 2 },
+  ];
+  const badges = creatorChipBadges({
+    threads,
+    notices: [{ creatorId: "3zk7kbr", unread: 10 }],
+    visibleIds: ["3zk7kbr", "otra"],
+    ofChats: [{ creatorId: "3zk7kbr", count: 6 }],
+  });
+  assert.deepEqual(badges["3zk7kbr"], { messages: 6, notices: 10 });
+  assert.deepEqual(badges.otra, { messages: 2, notices: 0 });
+  const sin = creatorChipBadges({ threads, notices: [], visibleIds: ["3zk7kbr"] });
+  assert.deepEqual(sin["3zk7kbr"], { messages: 7, notices: 0 });
+});
