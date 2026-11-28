@@ -20,6 +20,8 @@ import {
   run,
   scrubText,
   scrubWorkspace,
+  parseArgs,
+  resolveCuentas,
   sessionKind,
   wouldDelete,
 } from "./limpiar-creadoras-sin-sesion.mjs";
@@ -155,6 +157,10 @@ async function seed(pg, dataDir) {
     "insert into workspace_state (id, state, version, updated_by) values (1, $1::jsonb, 1, 'dueña')",
     [JSON.stringify(state)],
   );
+  await mkdir(path.join(dataDir, "profiles", "aaaa1111-vicente"), { recursive: true });
+  await writeFile(path.join(dataDir, "profiles", "aaaa1111-vicente", "prefs.json"), "{}\n");
+  await mkdir(path.join(dataDir, "profiles", "7816f9e7-jose"), { recursive: true });
+  await writeFile(path.join(dataDir, "profiles", "7816f9e7-jose", "prefs.json"), "{}\n");
   await writeFile(
     path.join(dataDir, "accounts.json"),
     `${JSON.stringify({
@@ -407,4 +413,106 @@ test("scrubWorkspace quita la ficha y lo que apunta a esa creadora, no lo demás
   );
   assert.deepEqual(next.creators.map((row) => row.id), ["3zk7kbr"]);
   assert.deepEqual(next.fans.map((row) => row.creatorId), ["3zk7kbr"]);
+});
+
+test("parseArgs acepta --cuenta repetido y exige el valor", () => {
+  assert.deepEqual(parseArgs([]), { borrar: false, cuentas: [] });
+  assert.deepEqual(parseArgs(["--borrar"]), { borrar: true, cuentas: [] });
+  assert.deepEqual(parseArgs(["--cuenta", "9ikis52", "--cuenta=b6315a32-2ab2-4d69-b2f0-b3dd723c9c93", "--borrar"]), {
+    borrar: true,
+    cuentas: ["9ikis52", "b6315a32-2ab2-4d69-b2f0-b3dd723c9c93"],
+  });
+  assert.deepEqual(parseArgs(["--cuenta", "@JoseVicente"]), { borrar: false, cuentas: ["JoseVicente"] });
+  assert.equal(parseArgs(["-h"]).help, true);
+  assert.throws(() => parseArgs(["--cuenta"]), /Falta el handle o el id/);
+  assert.throws(() => parseArgs(["--cuenta", "--borrar"]), /Falta el handle o el id/);
+  assert.throws(() => parseArgs(["--otro"]), /Argumento no reconocido/);
+});
+
+test("--cuenta lista y borra solo esa cuenta aunque tenga sesión; el resto no se toca", async () => {
+  const { dir, dataDir, pgliteDir, pg } = await setup();
+  try {
+    await seed(pg, dataDir);
+    await pg.close();
+
+    const lines = [];
+    const listed = await run({
+      borrar: false,
+      cuentas: ["9ikis52"],
+      paths: { dataDir, pgliteDir },
+      log: (text) => lines.push(text),
+    });
+    const text = lines.join("\n");
+    assert.match(text, /indicada\(s\) con --cuenta, aunque tengan sesión/);
+    assert.match(text, /aaaa1111-vicente/);
+    assert.match(text, /se borraría/);
+    assert.match(text, /Jose Vicente/);
+    assert.doesNotMatch(text, /cookie=|sess=|x-bc/i);
+    const doomed = listed.rows.filter((row) => row.delete);
+    assert.deepEqual(doomed.map((row) => row.creatorId), ["9ikis52"]);
+    assert.equal(doomed[0].session, "rechazada");
+    assert.equal(listed.rows.find((row) => row.creatorId === "neztlav")?.delete, false, "sin --cuenta no se marca la que no tiene sesión");
+    assert.equal(listed.rows.find((row) => row.creatorId === "3zk7kbr")?.delete, false);
+
+    const afterList = new PGlite(pgliteDir);
+    await afterList.waitReady;
+    const still = await afterList.query("select count(*)::int as n from of_session_account");
+    assert.equal(still.rows[0].n, 6);
+    await afterList.close();
+
+    // El mismo handle y el id de cuenta no duplican la fila.
+    const deleted = await run({
+      borrar: true,
+      cuentas: ["@josevicente", "aaaa1111-vicente"],
+      paths: { dataDir, pgliteDir },
+      now: new Date("2026-11-28T19:10:00Z"),
+      log: () => undefined,
+    });
+    assert.equal(deleted.deleted.length, 1);
+    assert.equal(deleted.deleted[0].creatorId, "9ikis52");
+    assert.ok(deleted.backupDir && existsSync(deleted.backupDir));
+
+    const pg2 = new PGlite(pgliteDir);
+    await pg2.waitReady;
+    try {
+      const left = await pg2.query("select creator_id from of_session_account order by creator_id");
+      assert.deepEqual(left.rows.map((row) => row.creator_id), ["3zk7kbr", "h0jqunu", "neztlav", "u1fpdnp", "vtdcoi5"]);
+      const earnings = await pg2.query("select creator_id from of_earning order by creator_id");
+      assert.deepEqual(earnings.rows.map((row) => row.creator_id), ["3zk7kbr", "neztlav"]);
+      const state = (await pg2.query("select state from workspace_state where id = 1")).rows[0];
+      assert.equal(state.state.creators.some((row) => row.id === "9ikis52"), false);
+      assert.equal(state.state.creators.some((row) => row.id === "neztlav"), true);
+    } finally {
+      await pg2.close();
+    }
+
+    const file = JSON.parse(await readFile(path.join(dataDir, "accounts.json"), "utf8"));
+    assert.equal(file.accounts.some((row) => row.id === "aaaa1111-vicente"), false);
+    assert.equal(file.accounts.some((row) => row.creatorId === "neztlav"), true);
+    assert.equal(existsSync(path.join(dataDir, "profiles", "aaaa1111-vicente")), false);
+    assert.equal(existsSync(path.join(dataDir, "sessions", "aaaa1111-vicente.json")), false);
+    assert.equal(existsSync(path.join(dataDir, "profiles", "7816f9e7-jose")), true);
+    assert.equal(existsSync(path.join(dataDir, "sessions", "7816f9e7-jose.json")), true);
+
+    await assert.rejects(
+      () => run({ borrar: false, cuentas: ["no-existe"], paths: { dataDir, pgliteDir }, log: () => undefined }),
+      /No hay ninguna cuenta que coincida con --cuenta no-existe/,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveCuentas exige una sola coincidencia y no inventa filas", () => {
+  const accounts = [
+    { id: "acc-a", creator_id: "c1", identity_handle: "ana" },
+    { id: "acc-b", creator_id: "c2", identity_handle: "ana" },
+  ];
+  const rows = [
+    { accountId: "acc-a", creatorId: "c1", handle: "ana" },
+    { accountId: "acc-b", creatorId: "c2", handle: "ana" },
+  ];
+  assert.throws(() => resolveCuentas(accounts, rows, ["ana"]), /Varias cuentas coinciden/);
+  assert.deepEqual(resolveCuentas(accounts, rows, ["acc-a"]).map((row) => row.accountId), ["acc-a"]);
+  assert.throws(() => resolveCuentas(accounts, rows, [""]), /Falta el handle o el id/);
 });
