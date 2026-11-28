@@ -634,8 +634,15 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
     row.cents += pick(sale, query.basis);
     perFan.set(key, row);
   }
+  // El ranking usa el gasto real de la ficha (spentCents) cuando lo hay; si no, las compras del rango (a menudo solo avisos).
+  for (const fan of data.fans) {
+    if ((fan.spentCents ?? 0) <= 0) continue;
+    const key = `${fan.creatorId}|${fan.fanKey}`;
+    if (!perFan.has(key)) perFan.set(key, { creatorId: fan.creatorId, fanKey: fan.fanKey, purchases: 0, cents: 0 });
+  }
+  const rankOf = (row: { creatorId: string; fanKey: string; cents: number }) => fanName.get(`${row.creatorId}|${row.fanKey}`)?.spentCents ?? row.cents;
   const topFans = [...perFan.values()]
-    .sort((a, b) => b.cents - a.cents || b.purchases - a.purchases)
+    .sort((a, b) => rankOf(b) - rankOf(a) || b.cents - a.cents || b.purchases - a.purchases)
     .slice(0, 10)
     .map((row) => {
       const fan = fanName.get(`${row.creatorId}|${row.fanKey}`);
@@ -868,7 +875,7 @@ export function creatorRowsOf(data: InsightData, query: InsightQuery, cutAt: Dat
       replyMinutes: replies.length > 0 ? Math.round(sumOf(replies, (value) => value) / replies.length) : null,
       fansChatted: hasMsgs ? new Set(sent.map((message) => message.fanKey ?? message.threadKey)).size : null,
       messagesSent: hasMsgs ? sent.length : null,
-      ppvSent: hasMsgs ? sent.filter((message) => (message.priceCents ?? 0) > 0).length : null,
+      ppvSent: hasMsgs ? sent.filter((message) => (message.priceCents ?? 0) > 0 && !message.massId).length : null,
     };
     return values;
   };
@@ -1068,7 +1075,7 @@ export function chattersOf(data: InsightData, query: InsightQuery, cutAt: Date, 
   const rows = ids.map((userId) => {
     const mine = sales.filter((row) => row.chatterId === userId);
     const own = msgs.filter((message) => message.authorId === userId && !message.fromFan);
-    const ppv = own.filter((message) => (message.priceCents ?? 0) > 0);
+    const ppv = own.filter((message) => (message.priceCents ?? 0) > 0 && !message.massId);
     const bought = ppv.filter((message) => message.purchased === true).length;
     const replies = replyMinutes(msgs, userId);
     const person = data.staff.find((item) => item.id === userId);
@@ -1344,14 +1351,14 @@ export type PpvConversion = {
 };
 
 /**
- * Conversión de PPV en el rango: PPV enviados (mensajes de pago salientes, incluidos masivos), pagados,
+ * Conversión de PPV en el rango: PPV enviados (mensajes de pago salientes directos, sin masivos), pagados,
  * porcentaje y precio medio pagado (bruto o neto según el selector).
  */
 export function ppvConversionOf(data: InsightData, query: InsightQuery, cutAt: Date): PpvConversion {
   const { start, end } = rangeBounds(query.from, query.to, cutAt);
   const sentRows = data.messages.filter((message) => {
     const at = Date.parse(message.at);
-    return !message.fromFan && (message.priceCents ?? 0) > 0 && at >= start && at < end;
+    return !message.fromFan && (message.priceCents ?? 0) > 0 && !message.massId && at >= start && at < end;
   });
   const sent = data.messages.length > 0 ? sentRows.length : null;
   const price = (cents: number) => (query.basis === "gross" ? cents : Math.round(cents * OF_NET_SHARE));
