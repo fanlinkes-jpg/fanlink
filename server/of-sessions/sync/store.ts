@@ -1,5 +1,6 @@
 import { publicSyncReason } from "../messages.ts";
 import type { EarningRow, FanRow, TransactionRow } from "./parse.ts";
+import { fillDefaultNicknames } from "./fan-profile.ts";
 
 export type ReadSql = {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
@@ -119,6 +120,7 @@ export async function saveCreatorRead(
           ],
         );
       }
+      await fillDefaultNicknames(sql, creatorId, read.fans);
       if (read.fansComplete) {
         const existing = await sql.query<{ fan_key: string; status: string }>(
           "select fan_key, status from of_fan_read where creator_id = $1",
