@@ -1,4 +1,6 @@
 import path from "node:path";
+import { normalizeReportPrefs, REPORT_PREF_KEY, type ReportPrefs } from "./creator-report.ts";
+import { saveStatValues } from "../../server/of-sessions/metrics/stats-store.ts";
 import { assertCreatorAccess, assertOwnerForce, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { getSql } from "@/lib/db";
@@ -30,7 +32,7 @@ import { accountSessionNotices, deriveConnectedFromLastRead, SESSION_EXPIRED_LAB
 import { accountPause, blockKind, listAccountPauses, noteAccountBlock } from "../../server/of-sessions/sync/backoff.ts";
 import { presentTeamMetrics } from "../../server/of-sessions/metrics/present-team.ts";
 import { persistAttributions, readAttributions, readMassLaunches } from "../../server/of-sessions/metrics/attribution-store.ts";
-import { attributeSales } from "../../server/of-sessions/metrics/team.ts";
+import { attributeSales, noticeSales, type TeamSale } from "../../server/of-sessions/metrics/team.ts";
 import { creatorIdsForReads } from "@/lib/dashboard-config";
 import { assertChatFanCardThreadLimit, chatFanCardsFrom, type ChatFanCard } from "@/lib/chat-fan-cards";
 import { deliverFanAlerts } from "../../server/of-sessions/notify/deliver.ts";
@@ -187,6 +189,7 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       if (read.alreadyRunning) return;
       if (read.loginRequired) await sessions.markLoginRequired(accountId);
       await saveCreatorRead(await getSql(), creator, read);
+      await saveReadSnapshots(await getSql(), creator, read);
       await syncAssignments(await getSql(), creator);
     } catch (error) {
       const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
@@ -222,6 +225,7 @@ function bootSyncLoop(sessions: SessionManager): void {
       if (!account?.creatorId) return;
       const sql = await getSql();
       await saveCreatorRead(sql, account.creatorId, read);
+      await saveReadSnapshots(sql, account.creatorId, read);
       await syncAssignments(sql, account.creatorId);
     },
   });
@@ -280,6 +284,7 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
         if (blocked) noteAccountBlock(row.accountId, blocked);
         const sql = await getSql();
         await saveCreatorRead(sql, row.creatorId, read);
+        await saveReadSnapshots(sql, row.creatorId, read);
         await syncAssignments(sql, row.creatorId);
         if (blocked || read.loginRequired) return;
         await readOnline(row.accountId, row.creatorId).catch(() => undefined);
@@ -931,6 +936,7 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
   if (read.loginRequired) await sessions.markLoginRequired(account.id);
   if (!read.alreadyRunning) {
     await saveCreatorRead(sql, id, read);
+    await saveReadSnapshots(sql, id, read);
     await syncAssignments(sql, id);
   }
   const [stored] = await listCreatorReads(sql, [id]);
@@ -1068,7 +1074,7 @@ async function refreshAttributions(sql: Awaited<ReturnType<typeof getSql>>) {
     massId: row.mass_id,
   }));
   // La atribución se calcula sobre todo el histórico y se guarda; después cada persona lee solo lo suyo.
-  const allSales = [
+  const allSales: TeamSale[] = [
     ...sales.map((row) => ({
       key: `tx:${row.creator_id}:${row.tx_key}`,
       creatorId: row.creator_id,
@@ -1089,6 +1095,23 @@ async function refreshAttributions(sql: Awaited<ReturnType<typeof getSql>>) {
         messageKey: row.key,
       })),
   ];
+  // Ventas que solo constan en las notificaciones de compra (PPV, propinas, suscripciones): sin duplicar.
+  const notices = await sql.query<{ notification_key: string; creator_id: string; fan_key: string | null; kind: string; amount_cents: number | string | null; occurred_at: Date | string | null }>(
+    `select notification_key, creator_id, fan_key, kind, amount_cents, occurred_at from of_notification
+      where amount_cents > 0 and occurred_at is not null and kind in ('ppv', 'tip', 'subscription', 'renewal')`,
+  ).catch(() => []);
+  allSales.push(...noticeSales(
+    notices.flatMap((row) => row.occurred_at == null ? [] : [{
+      key: row.notification_key,
+      creatorId: row.creator_id,
+      fanKey: row.fan_key,
+      at: asIso(row.occurred_at),
+      grossCents: Number(row.amount_cents),
+      kind: row.kind as "ppv" | "tip" | "subscription" | "renewal",
+    }]),
+    allMessages,
+    allSales,
+  ));
   const launches = await readMassLaunches(sql);
   await persistAttributions(sql, attributeSales({ messages: allMessages, sales: allSales, launches }));
   return { allMessages, allSales, launches, nameOf };
@@ -1097,6 +1120,25 @@ async function refreshAttributions(sql: Awaited<ReturnType<typeof getSql>>) {
 let attributionRefreshedAt = 0;
 
 /** Dashboard (CDF-20). Solo lee la base: las lecturas de OnlyFans salen en los cortes. */
+/** Preferencias por usuario en `user_preference`: solo las suyas, sin datos de nadie más. */
+export async function readCreatorReportPrefs(userId: string): Promise<ReportPrefs> {
+  const sql = await getSql();
+  const rows = await sql.query<{ value: unknown }>("select value from user_preference where user_id = $1 and pref_key = $2", [userId, REPORT_PREF_KEY]).catch(() => []);
+  const raw = rows[0]?.value;
+  return normalizeReportPrefs(typeof raw === "string" ? JSON.parse(raw) : raw);
+}
+
+export async function writeCreatorReportPrefs(userId: string, input: unknown): Promise<ReportPrefs> {
+  const prefs = normalizeReportPrefs(input);
+  const sql = await getSql();
+  await sql.query(
+    `insert into user_preference (user_id, pref_key, value, updated_at) values ($1, $2, $3::jsonb, now())
+     on conflict (user_id, pref_key) do update set value = excluded.value, updated_at = excluded.updated_at`,
+    [userId, REPORT_PREF_KEY, JSON.stringify(prefs)],
+  );
+  return prefs;
+}
+
 export async function getDashboardInsightsView(userId: string, request: InsightRequest | null): Promise<DashboardInsightsView> {
   const access = await accessFor(userId);
   const now = new Date();
@@ -1783,6 +1825,19 @@ function txCursorOf(row: { txCursor: string | null; txCursorKey: string | null }
   return { at: row.txCursor, key: row.txCursorKey ?? "" };
 }
 
+/** Cifras sueltas que trae la lectura (ranking «top X %» de OnlyFans, en centésimas de %). */
+async function saveReadSnapshots(
+  sql: Awaited<ReturnType<typeof getSql>>,
+  creatorId: string,
+  read: { ofRanking?: number | null; reason: string | null; stats?: Array<{ url: string; json: unknown }> },
+): Promise<void> {
+  await saveStatValues(sql, creatorId, read.stats).catch((error: unknown) => {
+    console.info(`[fanlink:estadisticas] cuenta=${creatorId} error=${error instanceof Error ? error.message.slice(0, 80) : "desconocido"}`);
+  });
+  if (read.ofRanking == null) return;
+  await saveSnapshot(sql, { creatorId, metric: "of_ranking", takenAt: new Date(), value: Math.round(read.ofRanking * 100) }).catch(() => undefined);
+}
+
 function logCreatorRead(
   creatorId: string,
   read: {
@@ -1791,6 +1846,7 @@ function logCreatorRead(
     earnings?: Array<{ kind?: string }>;
     transactions?: Array<{ kind?: string }>;
     alreadyRunning?: boolean;
+    ofRanking?: number | null;
   },
 ): void {
   if (read.alreadyRunning) {
@@ -1799,7 +1855,7 @@ function logCreatorRead(
   }
   const motivo = read.reason ? ` motivo=${publicSyncReason(read.reason) ?? messages.loginRequired}` : "";
   console.info(
-    `[fanlink:lectura] cuenta=${creatorId} resultado=${read.reason ? "error" : "ok"} tipos=${earningsTypeSummary(read.earnings, read.transactions)}${motivo}`,
+    `[fanlink:lectura] cuenta=${creatorId} resultado=${read.reason ? "error" : "ok"} tipos=${earningsTypeSummary(read.earnings, read.transactions)} ranking=${read.ofRanking != null ? `top ${read.ofRanking}%` : "no"}${motivo}`,
   );
 }
 

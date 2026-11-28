@@ -74,6 +74,9 @@ export type InsightStaff = { id: string; name: string; roleLabel: string; lastSe
 export type InsightSnapshot = { creatorId: string; metric: SnapshotMetric; takenAt: string; value: number };
 export type SnapshotMetric = "online" | "profile_visitors" | "link_clicks" | "of_ranking" | "following";
 
+/** Altas, renovaciones y bajas que avisa OnlyFans (notificaciones de suscripción). */
+export type InsightSubEvent = { creatorId: string; key: string; fanKey: string | null; at: string; type: "new" | "renewal" | "churn" };
+
 export type InsightData = {
   creators: InsightCreator[];
   transactions: InsightTx[];
@@ -89,7 +92,16 @@ export type InsightData = {
   attributions: InsightAttribution[];
   staff: InsightStaff[];
   snapshots: InsightSnapshot[];
+  /** Notificaciones de alta / renovación / baja. Opcional: sin ellas solo cuenta la lista de fans. */
+  subEvents?: InsightSubEvent[];
+  /** Nombre visible del fan por creadora|fan (hilos de chat), para listas sin la lista de fans. */
+  fanNames?: Record<string, string>;
+  /** Cifras exactas de las pantallas de Estadísticas de OnlyFans (neto/bruto por tipo, saldos, visitantes, ranking) por periodo. */
+  statValues?: InsightStatValue[];
 };
+
+/** Cifra leída tal cual de OnlyFans para un periodo (`startDay`..`endDay`, días de la cuenta). Dinero en céntimos. */
+export type InsightStatValue = { creatorId: string; key: string; startDay: string; endDay: string; value: number; capturedAt: string; payload?: unknown };
 
 export type InsightQuery = {
   /** Primer día (YYYY-MM-DD, Madrid), incluido. */
@@ -102,7 +114,7 @@ export type InsightQuery = {
 
 export type Kpi = { value: number | null; previous: number | null; change: number | null; spark: Array<number | null> };
 
-type Sale = {
+export type Sale = {
   creatorId: string;
   at: number;
   day: string;
@@ -161,7 +173,7 @@ export function defaultRange(now: Date, days = 30): { from: string; to: string }
   return { from: shiftDay(to, -(days - 1)), to };
 }
 
-function rangeBounds(from: string, to: string, cutAt: Date): { start: number; end: number } {
+export function rangeBounds(from: string, to: string, cutAt: Date): { start: number; end: number } {
   const start = dayStart(from).getTime();
   const end = Math.min(dayStart(shiftDay(to, 1)).getTime(), cutAt.getTime());
   return { start, end };
@@ -308,6 +320,165 @@ function kpi(value: number | null, previous: number | null, spark: Array<number 
   return { value, previous, change: changeOf(value, previous), spark };
 }
 
+// ---------- altas, bajas y renovaciones ----------
+
+/** ¿Hay alguna fuente de altas? La lista de fans (con fecha de suscripción) o los avisos de suscripción. */
+export function hasNewSubSource(data: InsightData): boolean {
+  return data.fansSyncedCreatorIds.length > 0 || (data.subEvents ?? []).some((event) => event.type === "new");
+}
+
+/**
+ * Altas en [from, to): fans con fecha de suscripción en el rango (lista de fans) y avisos de «se ha suscrito».
+ * Un fan cuenta una vez por creadora. Nunca se mezclan creadoras: la clave es creadora|fan.
+ */
+export function newSubKeys(data: InsightData, from: number, to: number): Set<string> {
+  const keys = new Set<string>();
+  for (const fan of data.fans) {
+    const at = fan.subscribedAt ? Date.parse(fan.subscribedAt) : NaN;
+    if (Number.isFinite(at) && at >= from && at < to) keys.add(`${fan.creatorId}|${fan.fanKey}`);
+  }
+  for (const event of data.subEvents ?? []) {
+    if (event.type !== "new") continue;
+    const at = Date.parse(event.at);
+    if (Number.isFinite(at) && at >= from && at < to) keys.add(`${event.creatorId}|${event.fanKey ?? `aviso:${event.key}`}`);
+  }
+  return keys;
+}
+
+export function churnKeys(data: InsightData, from: number, to: number): Set<string> {
+  const keys = new Set<string>();
+  for (const fan of data.fans) {
+    if (fan.status !== "expired" || !fan.expiresAt) continue;
+    const at = Date.parse(fan.expiresAt);
+    if (Number.isFinite(at) && at >= from && at < to) keys.add(`${fan.creatorId}|${fan.fanKey}`);
+  }
+  for (const event of data.subEvents ?? []) {
+    if (event.type !== "churn") continue;
+    const at = Date.parse(event.at);
+    if (Number.isFinite(at) && at >= from && at < to) keys.add(`${event.creatorId}|${event.fanKey ?? `aviso:${event.key}`}`);
+  }
+  return keys;
+}
+
+export function renewalKeys(data: InsightData, from: number, to: number): Set<string> {
+  const keys = new Set<string>();
+  for (const tx of data.transactions) {
+    if (tx.kind !== "renewal") continue;
+    const at = Date.parse(tx.at);
+    if (Number.isFinite(at) && at >= from && at < to) keys.add(`${tx.creatorId}|${tx.fanKey ?? tx.key}|${dayKey(at)}`);
+  }
+  for (const event of data.subEvents ?? []) {
+    if (event.type !== "renewal") continue;
+    const at = Date.parse(event.at);
+    if (Number.isFinite(at) && at >= from && at < to) keys.add(`${event.creatorId}|${event.fanKey ?? event.key}|${dayKey(at)}`);
+  }
+  return keys;
+}
+
+export type SubscriberFlow = {
+  days: Array<{ day: string; newSubs: number | null; churn: number | null; renewals: number | null }>;
+  totals: { newSubs: number | null; churn: number | null; renewals: number | null; net: number | null };
+};
+
+/**
+ * Altas frente a bajas y renovaciones por día. Cada serie es «Sin datos» (null) si no hay fuente:
+ * - altas: lista de fans con fecha o avisos de suscripción;
+ * - bajas: fans caducados con fecha de fin o avisos de baja;
+ * - renovaciones: movimientos de renovación o avisos de renovación.
+ */
+export function subscriberFlowOf(data: InsightData, query: InsightQuery, cutAt: Date): SubscriberFlow {
+  const { start, end } = rangeBounds(query.from, query.to, cutAt);
+  const events = data.subEvents ?? [];
+  const hasNew = hasNewSubSource(data);
+  const hasChurn = data.fans.some((fan) => fan.status === "expired" && fan.expiresAt) || events.some((event) => event.type === "churn");
+  const hasRenew = data.transactions.some((tx) => tx.kind === "renewal") || events.some((event) => event.type === "renewal");
+  const days = daysBetween(query.from, query.to).filter((day) => dayStart(day).getTime() < end).map((day) => {
+    const from = Math.max(start, dayStart(day).getTime());
+    const to = Math.min(end, dayStart(shiftDay(day, 1)).getTime());
+    return {
+      day,
+      newSubs: hasNew ? newSubKeys(data, from, to).size : null,
+      churn: hasChurn ? churnKeys(data, from, to).size : null,
+      renewals: hasRenew ? renewalKeys(data, from, to).size : null,
+    };
+  });
+  const newSubs = hasNew ? newSubKeys(data, start, end).size : null;
+  const churn = hasChurn ? churnKeys(data, start, end).size : null;
+  const renewals = hasRenew ? renewalKeys(data, start, end).size : null;
+  return { days, totals: { newSubs, churn, renewals, net: newSubs != null && churn != null ? newSubs - churn : null } };
+}
+
+// ---------- fans online ----------
+
+export type OnlineView = {
+  /** Suma de la última lectura de cada creadora (null si nunca se leyó). */
+  now: number | null;
+  takenAt: string | null;
+  /** Media de fans online por día de la semana (lunes = 0) y hora de Madrid. */
+  heatmap: number[][] | null;
+  readings: number;
+};
+
+/**
+ * Fans online. La cifra es la última lectura guardada de cada creadora (en el corte, al abrir «Fans online»
+ * o cada FANLINK_ONLINE_SNAPSHOT_MIN minutos), sin exigir que caiga justo en la hora del corte.
+ * El mapa de calor es la media por hora de las lecturas del rango (suma de creadoras en esa hora).
+ */
+export function onlineOf(data: InsightData, query: InsightQuery, now: Date): OnlineView {
+  const ids = new Set(data.creators.map((creator) => creator.id));
+  const rows = data.snapshots.filter((row) => row.metric === "online" && ids.has(row.creatorId) && Number.isFinite(Date.parse(row.takenAt)) && Date.parse(row.takenAt) <= now.getTime() + 60_000);
+  const latest = new Map<string, InsightSnapshot>();
+  for (const row of rows) {
+    const prior = latest.get(row.creatorId);
+    if (!prior || prior.takenAt < row.takenAt) latest.set(row.creatorId, row);
+  }
+  const takenAt = [...latest.values()].map((row) => row.takenAt).sort().at(-1) ?? null;
+  const start = dayStart(query.from).getTime();
+  const end = dayStart(shiftDay(query.to, 1)).getTime();
+  const inRange = rows.filter((row) => {
+    const at = Date.parse(row.takenAt);
+    return at >= start && at < end;
+  });
+  // Por creadora y hora concreta: media de sus lecturas. Por hora concreta: suma de creadoras.
+  const perCreatorHour = new Map<string, { sum: number; n: number }>();
+  for (const row of inRange) {
+    const at = Date.parse(row.takenAt);
+    const hourKey = `${dayKey(at)}|${madridParts(new Date(at)).hour}`;
+    const key = `${row.creatorId}|${hourKey}`;
+    const cell = perCreatorHour.get(key) ?? { sum: 0, n: 0 };
+    cell.sum += row.value;
+    cell.n += 1;
+    perCreatorHour.set(key, cell);
+  }
+  const perHour = new Map<string, number>();
+  for (const [key, cell] of perCreatorHour) {
+    const hourKey = key.slice(key.indexOf("|") + 1);
+    perHour.set(hourKey, (perHour.get(hourKey) ?? 0) + cell.sum / cell.n);
+  }
+  let heatmap: number[][] | null = null;
+  if (perHour.size > 0) {
+    const sums = grid();
+    const counts = grid();
+    for (const [hourKey, value] of perHour) {
+      const [day, hour] = hourKey.split("|");
+      const weekday = madridParts(new Date(dayStart(day ?? "").getTime() + 12 * 3_600_000)).weekday;
+      const h = Number(hour);
+      sums[weekday]![h]! += value;
+      counts[weekday]![h]! += 1;
+    }
+    heatmap = sums.map((row, weekday) => row.map((value, hour) => {
+      const n = counts[weekday]![hour]!;
+      return n > 0 ? Math.round((value / n) * 10) / 10 : 0;
+    }));
+  }
+  return {
+    now: latest.size > 0 ? sumOf([...latest.values()], (row) => row.value) : null,
+    takenAt,
+    heatmap,
+    readings: inRange.length,
+  };
+}
+
 // ---------- resumen ----------
 
 export type SummaryView = {
@@ -333,7 +504,10 @@ export type SummaryView = {
   bestHour: { totals: number[]; best: number | null } | null;
   clv: { cents: number; avgSubscribers: number } | null;
   topFans: Array<{ creatorId: string; creatorName: string; fanKey: string; name: string; purchases: number; cents: number; lifetimeCents: number | null }>;
-  heatmap: { revenue: number[][] | null; activity: number[][] | null };
+  heatmap: { revenue: number[][] | null; activity: number[][] | null; online: number[][] | null };
+  online: OnlineView;
+  /** Los importes salen tal cual de Estadísticas > Estado de cuenta de OnlyFans para este rango exacto. */
+  exactFromOnlyFans?: boolean;
 };
 
 export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, now: Date): SummaryView {
@@ -359,7 +533,23 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
     }
     return days.map((day) => map.get(day) ?? 0);
   };
-  const channelKpi = (channel?: Channel) => kpi(money(inRange, channel), money(inPrev, channel), daily(channel));
+  // Un canal que ninguna fuente trae (ni gráfico del corte, ni movimientos, ni notificaciones) es «Sin datos», no 0 $.
+  const covered = new Set<Channel>();
+  for (const creator of data.creators) for (const channel of cutChannelsOf(data, creator.id)) covered.add(channel);
+  if (data.earnings.some((row) => row.kind === "total")) covered.add("other");
+  // Si OnlyFans dio las cifras de este periodo exacto para todas las creadoras (Estado de cuenta), mandan esas.
+  const exact = exactMoneyOf(data, query.from, query.to, query.basis);
+  const exactPrev = exact ? exactMoneyOf(data, prev.from, prev.to, query.basis) : null;
+  const channelKpi = (channel?: Channel): Kpi => {
+    if (exact) {
+      const value = channel ? exact.byChannel[channel] ?? (channel === "other" ? null : 0) : exact.total;
+      const before = exactPrev ? (channel ? exactPrev.byChannel[channel] ?? 0 : exactPrev.total) : money(inPrev, channel);
+      return kpi(value ?? null, before ?? null, daily(channel));
+    }
+    return channel && !covered.has(channel)
+      ? kpi(null, null, days.map(() => null))
+      : kpi(money(inRange, channel), money(inPrev, channel), daily(channel));
+  };
 
   const fansSynced = data.fansSyncedCreatorIds.length > 0;
   const activeAt = (instant: number) =>
@@ -374,12 +564,10 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
   const activeSpark = fansSynced ? days.map((day) => activeAt(Math.min(dayStart(shiftDay(day, 1)).getTime() - 1, end))) : days.map(() => null);
   const activePrev = fansSynced ? activeAt(prevBounds.end - 1) : null;
 
-  const newIn = (from: number, to: number) => data.fans.filter((fan) => {
-    const at = fan.subscribedAt ? Date.parse(fan.subscribedAt) : NaN;
-    return Number.isFinite(at) && at >= from && at < to;
-  });
-  const newSpark = fansSynced
-    ? days.map((day) => newIn(dayStart(day).getTime(), Math.min(dayStart(shiftDay(day, 1)).getTime(), end)).length)
+  const newSource = hasNewSubSource(data);
+  const newIn = (from: number, to: number) => newSubKeys(data, from, to);
+  const newSpark = newSource
+    ? days.map((day) => newIn(dayStart(day).getTime(), Math.min(dayStart(shiftDay(day, 1)).getTime(), end)).size)
     : days.map(() => null);
 
   const purchaseKinds = new Set(["message", "post", "ppv", "mass"]);
@@ -391,7 +579,7 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
     ? days.map((day) => inRange.filter((sale) => sale.day === day && purchaseKinds.has(sale.kind)).length)
     : days.map(() => null);
 
-  const online = latestSnapshotTotal(data.snapshots, "online", data.creators.map((creator) => creator.id), cutAt);
+  const online = onlineOf(data, query, now);
 
   const sent = (from: number, to: number) => data.messages.filter((message) => {
     const at = Date.parse(message.at);
@@ -451,7 +639,8 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
     .slice(0, 10)
     .map((row) => {
       const fan = fanName.get(`${row.creatorId}|${row.fanKey}`);
-      return { ...row, creatorName: data.creators.find((creator) => creator.id === row.creatorId)?.name ?? row.creatorId, name: fan?.name ?? fan?.handle ?? row.fanKey, lifetimeCents: fan?.spentCents ?? null };
+      const chatName = data.fanNames?.[`${row.creatorId}|${row.fanKey}`];
+      return { ...row, creatorName: data.creators.find((creator) => creator.id === row.creatorId)?.name ?? row.creatorId, name: fan?.name ?? fan?.handle ?? chatName ?? row.fanKey, lifetimeCents: fan?.spentCents ?? null };
     });
 
   const revenue = timed.length > 0 ? grid() : null;
@@ -469,6 +658,7 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
   }
 
   return {
+    exactFromOnlyFans: exact != null,
     hasSales: inRange.length > 0,
     kpis: {
       total: channelKpi(),
@@ -479,9 +669,9 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
       referrals: channelKpi("referrals"),
       streams: channelKpi("streams"),
       activeFans: kpi(activeNow, activePrev, activeSpark),
-      newSubs: kpi(fansSynced ? newIn(start, end).length : null, fansSynced ? newIn(prevBounds.start, prevBounds.end).length : null, newSpark),
+      newSubs: kpi(newSource ? newIn(start, end).size : null, newSource ? newIn(prevBounds.start, prevBounds.end).size : null, newSpark),
       purchases: kpi(purchases(inRange), purchases(inPrev), purchaseSpark),
-      fansOnline: kpi(online, null, []),
+      fansOnline: kpi(online.now, null, []),
       messagesSent: kpi(hasMessages ? sent(start, end) : null, hasMessages ? sent(prevBounds.start, prevBounds.end) : null,
         hasMessages ? days.map((day) => sent(dayStart(day).getTime(), Math.min(dayStart(shiftDay(day, 1)).getTime(), end))) : days.map(() => null)),
     },
@@ -492,7 +682,8 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
     bestHour,
     clv,
     topFans,
-    heatmap: { revenue, activity },
+    heatmap: { revenue, activity, online: online.heatmap },
+    online,
   };
 }
 
@@ -622,11 +813,10 @@ export function creatorRowsOf(data: InsightData, query: InsightQuery, cutAt: Dat
     const money = (filter: (sale: Sale) => boolean) => (synced ? sumOf(sales.filter(filter), (sale) => pick(sale, query.basis)) : null);
     const total = money(() => true);
     const fans = data.fans.filter((fan) => fan.creatorId === creator.id);
-    const newFans = fans.filter((fan) => {
-      const at = fan.subscribedAt ? Date.parse(fan.subscribedAt) : NaN;
-      return Number.isFinite(at) && at >= bounds.start && at < bounds.end;
-    });
-    const newKeys = new Set(newFans.map((fan) => fan.fanKey));
+    const ownData = { ...data, fans, subEvents: (data.subEvents ?? []).filter((event) => event.creatorId === creator.id), fansSyncedCreatorIds: fansSynced ? [creator.id] : [] };
+    const newSource = hasNewSubSource(ownData);
+    const newAll = newSubKeys(ownData, bounds.start, bounds.end);
+    const newKeys = new Set([...newAll].map((key) => key.slice(key.indexOf("|") + 1)));
     const newSpend = sumOf(sales.filter((sale) => sale.fanKey && newKeys.has(sale.fanKey)), (sale) => pick(sale, query.basis));
     const newBuyers = new Set(sales.filter((sale) => sale.fanKey && newKeys.has(sale.fanKey) && sale.channel !== "subs").map((sale) => sale.fanKey)).size;
     const spenderKeys = new Set(sales.filter((sale) => sale.fanKey).map((sale) => sale.fanKey));
@@ -663,10 +853,10 @@ export function creatorRowsOf(data: InsightData, query: InsightQuery, cutAt: Dat
       following: latestSnapshotTotal(data.snapshots, "following", [creator.id], new Date(bounds.end)),
       renewOn: fansSynced && fans.some((fan) => fan.renewAuto != null) ? fans.filter((fan) => fan.status === "active" && fan.renewAuto === true).length : null,
       profileVisitors: snapshotSum(data.snapshots, "profile_visitors", creator.id, bounds.start, bounds.end),
-      newSubscribers: fansSynced ? newFans.length : null,
-      renewals: hasTx ? sales.filter((sale) => sale.kind === "renewal").length : null,
-      newSubLtv: fansSynced && hasTx && newFans.length > 0 ? Math.round(newSpend / newFans.length) : null,
-      newSubConversion: fansSynced && hasTx && newFans.length > 0 ? newBuyers / newFans.length : null,
+      newSubscribers: newSource ? newAll.size : null,
+      renewals: hasTx || (ownData.subEvents ?? []).some((event) => event.type === "renewal") ? renewalKeys({ ...ownData, transactions: data.transactions.filter((tx) => tx.creatorId === creator.id) }, bounds.start, bounds.end).size : null,
+      newSubLtv: newSource && hasTx && newAll.size > 0 ? Math.round(newSpend / newAll.size) : null,
+      newSubConversion: newSource && hasTx && newAll.size > 0 ? newBuyers / newAll.size : null,
       activeFans: active,
       expiredFans: fansSynced && fans.some((fan) => fan.expiresAt) ? fans.filter((fan) => fan.status === "expired" && fan.expiresAt && Date.parse(fan.expiresAt) >= bounds.start && Date.parse(fan.expiresAt) < bounds.end).length : null,
       totalFans: fansSynced ? fans.length : null,
@@ -755,7 +945,7 @@ export function dailyRowsOf(data: InsightData, query: InsightQuery, cutAt: Date,
   const today = dayKey(now);
   const synced = data.earningsSyncedCreatorIds.length > 0 || data.transactions.length > 0;
   const hasTx = data.transactions.length > 0;
-  const fansSynced = data.fansSyncedCreatorIds.length > 0;
+  const newSource = hasNewSubSource(data);
   const ids = data.creators.map((creator) => creator.id);
   return daysBetween(query.from, query.to).filter((day) => dayStart(day).getTime() < cutAt.getTime()).reverse().map((day) => {
     const sales = all.filter((sale) => sale.day === day);
@@ -764,7 +954,7 @@ export function dailyRowsOf(data: InsightData, query: InsightQuery, cutAt: Date,
     const msgs = money((sale) => sale.channel === "messages");
     const start = dayStart(day).getTime();
     const end = dayStart(shiftDay(day, 1)).getTime();
-    const newSubs = fansSynced ? data.fans.filter((fan) => fan.subscribedAt && Date.parse(fan.subscribedAt) >= start && Date.parse(fan.subscribedAt) < end).length : null;
+    const newSubs = newSource ? newSubKeys(data, start, end).size : null;
     const clickRows = ids.map((id) => snapshotSum(data.snapshots, "link_clicks", id, start, end)).filter((value): value is number => value != null);
     const clicks = clickRows.length > 0 ? sumOf(clickRows, (value) => value) : null;
     return {
@@ -796,6 +986,29 @@ export type ChatterRow = {
   fansChatted: number | null;
   messagesSent: number | null;
   shiftHours: number | null;
+  /** PPV vendidos en el rango: ventas de PPV o masivo atribuidas a esta persona. */
+  ppvSold: number | null;
+  /** Fans distintos que le compraron algo en el rango. */
+  buyers: number | null;
+  /** Facturación atribuida entre fans que compraron. */
+  avgPerFan: number | null;
+  /** Turno habitual: «Mañana · 08:00–16:00», «Tarde · …», «Noche · …» o «Sin turno». */
+  shift: string;
+  /** Puesto dentro de su turno (1 = mejor). Null sin ventas. */
+  shiftRank: number | null;
+};
+
+/** Leaderboard: puesto por facturación atribuida (y PPV vendidos para desempatar). */
+export type LeaderboardRow = {
+  position: number;
+  userId: string;
+  name: string;
+  shift: string;
+  self: boolean;
+  salesCents: number | null;
+  ppvSold: number | null;
+  conversion: number | null;
+  avgPerFan: number | null;
 };
 
 /** on: conectado en turno · late: más de 10 min sin entrar · idle: en turno sin conexión reciente · absent: turno de hoy acabado sin entrar. */
@@ -859,19 +1072,36 @@ export function chattersOf(data: InsightData, query: InsightQuery, cutAt: Date, 
     const bought = ppv.filter((message) => message.purchased === true).length;
     const replies = replyMinutes(msgs, userId);
     const person = data.staff.find((item) => item.id === userId);
+    const soldRows = mine.filter((row) => row.kind === "ppv" || row.kind === "mass");
+    const ppvSold = soldRows.length > 0 ? soldRows.length : bought > 0 ? bought : own.length > 0 || mine.length > 0 ? 0 : null;
+    const buyerKeys = new Set(mine.flatMap((row) => (row.fanKey ? [`${row.creatorId}|${row.fanKey}`] : [])));
+    const salesCents = mine.length > 0 ? sumOf(mine, amount) : null;
     return {
       userId,
       name: names.get(userId) ?? userId,
-      salesCents: mine.length > 0 ? sumOf(mine, amount) : null,
+      salesCents,
       ppvSent: own.length > 0 ? ppv.length : null,
       ppvBought: own.length > 0 ? bought : null,
-      conversion: ppv.length > 0 ? bought / ppv.length : null,
+      conversion: ppv.length > 0 && ppvSold != null ? Math.min(1, ppvSold / ppv.length) : null,
+      ppvSold,
+      buyers: mine.length > 0 ? buyerKeys.size : null,
+      avgPerFan: salesCents != null && buyerKeys.size > 0 ? Math.round(salesCents / buyerKeys.size) : null,
+      shift: person ? shiftGroupOf(person.week) : "Sin turno",
+      shiftRank: null as number | null,
       replyMinutes: replies.length > 0 ? Math.round(sumOf(replies, (value) => value) / replies.length) : null,
       fansChatted: own.length > 0 ? new Set(own.map((message) => message.fanKey ?? message.threadKey)).size : null,
       messagesSent: own.length > 0 ? own.length : null,
       shiftHours: person ? scheduledHours(person.week, query.from, query.to) : null,
     };
-  }).sort((a, b) => (b.salesCents ?? -1) - (a.salesCents ?? -1));
+  }).sort((a, b) => (b.salesCents ?? -1) - (a.salesCents ?? -1) || (b.ppvSold ?? -1) - (a.ppvSold ?? -1));
+  // Ranking por turno: dentro de cada turno, por facturación atribuida.
+  const byShift = new Map<string, number>();
+  for (const row of rows) {
+    if (row.salesCents == null) continue;
+    const next = (byShift.get(row.shift) ?? 0) + 1;
+    byShift.set(row.shift, next);
+    row.shiftRank = next;
+  }
   const series = days.map((day) => {
     const row: { label: string } & Record<string, number | string> = { label: day };
     for (const id of ids) row[id] = 0;
@@ -918,14 +1148,33 @@ export type NewSubsView = {
   purchase: { bought: number; notBought: number; ratio: number | null } | null;
   duration: { active: number[]; expired: number[]; buckets: string[] } | null;
   segments: Array<{ id: FanSegmentId; count: number }> | null;
+  flow: SubscriberFlow;
 };
 
 export const DURATION_BUCKETS = ["< 1 mes", "1–3 meses", "3–6 meses", "6–12 meses", "> 12 meses"];
 
 export function newSubsOf(data: InsightData, query: InsightQuery, cutAt: Date, now: Date): NewSubsView {
-  if (data.fansSyncedCreatorIds.length === 0) return { count: null, welcome: null, purchase: null, duration: null, segments: null };
+  const flow = subscriberFlowOf(data, query, cutAt);
+  if (!hasNewSubSource(data)) return { count: null, welcome: null, purchase: null, duration: null, segments: null, flow };
   const { start, end } = rangeBounds(query.from, query.to, cutAt);
-  const fresh = data.fans.filter((fan) => fan.subscribedAt && Date.parse(fan.subscribedAt) >= start && Date.parse(fan.subscribedAt) < end);
+  // Altas: fans de la lista con fecha en el rango y fans de los avisos de suscripción (con su fecha de alta).
+  const freshKeys = newSubKeys(data, start, end);
+  const byKey = new Map(data.fans.map((fan) => [`${fan.creatorId}|${fan.fanKey}`, fan]));
+  const eventAt = new Map<string, string>();
+  for (const event of data.subEvents ?? []) {
+    if (event.type !== "new") continue;
+    const key = `${event.creatorId}|${event.fanKey ?? `aviso:${event.key}`}`;
+    const prior = eventAt.get(key);
+    if (!prior || event.at < prior) eventAt.set(key, event.at);
+  }
+  const fresh: InsightFan[] = [...freshKeys].map((key) => {
+    const known = byKey.get(key);
+    const at = known?.subscribedAt && Date.parse(known.subscribedAt) >= start && Date.parse(known.subscribedAt) < end ? known.subscribedAt : eventAt.get(key) ?? known?.subscribedAt ?? null;
+    if (known) return { ...known, subscribedAt: at };
+    const creatorId = key.slice(0, key.indexOf("|"));
+    const fanKey = key.slice(key.indexOf("|") + 1);
+    return { creatorId, fanKey, name: data.fanNames?.[key] ?? null, handle: null, status: "active", subscribedAt: at, expiresAt: null, renewAuto: null, spentCents: null };
+  });
   let replied = 0;
   let waiting = 0;
   const minutes: number[] = [];
@@ -978,6 +1227,7 @@ export function newSubsOf(data: InsightData, query: InsightQuery, cutAt: Date, n
     purchase,
     duration: durationKnown ? { active, expired, buckets: DURATION_BUCKETS } : null,
     segments: anySpend ? FAN_SEGMENT_IDS.map((id) => ({ id, count: counts[id] })) : null,
+    flow,
   };
 }
 
@@ -1044,4 +1294,302 @@ export function insightAlertsOf(data: InsightData, query: InsightQuery, cutAt: D
   return alerts;
 }
 
+// ---------- turnos, leaderboard, PPV, segmentos y respuesta ----------
+
+/** Turno habitual según el horario semanal (la hora de entrada más repetida). */
+export function shiftGroupOf(week: readonly ShiftSlot[]): string {
+  const starts = new Map<number, { n: number; slot: ShiftSlot }>();
+  for (const slot of week) {
+    if (slot.off || slot.startMinutes == null) continue;
+    const prior = starts.get(slot.startMinutes);
+    starts.set(slot.startMinutes, { n: (prior?.n ?? 0) + 1, slot });
+  }
+  const best = [...starts.entries()].sort((a, b) => b[1].n - a[1].n || a[0] - b[0])[0];
+  if (!best) return "Sin turno";
+  const start = best[0];
+  const name = start < 6 * 60 || start >= 22 * 60 ? "Noche" : start < 14 * 60 ? "Mañana" : "Tarde";
+  return `${name} · ${shiftLabel(best[1].slot)}`;
+}
+
+/**
+ * Leaderboard de chatters. Con `selfId` (vista de chatter) solo se ven puesto, nombre y turno de los demás:
+ * sus importes, PPV y conversión van a null. Las cifras propias sí salen. Nunca hay totales de agencia.
+ */
+export function leaderboardOf(rows: readonly ChatterRow[], selfId?: string): LeaderboardRow[] {
+  const ranked = rows.filter((row) => row.salesCents != null || (row.ppvSold ?? 0) > 0);
+  return ranked.map((row, index) => {
+    const self = row.userId === selfId;
+    const hide = selfId != null && !self;
+    return {
+      position: index + 1,
+      userId: row.userId,
+      name: row.name,
+      shift: row.shift,
+      self,
+      salesCents: hide ? null : row.salesCents,
+      ppvSold: hide ? null : row.ppvSold,
+      conversion: hide ? null : row.conversion,
+      avgPerFan: hide ? null : row.avgPerFan,
+    };
+  });
+}
+
+export type PpvConversion = {
+  sent: number | null;
+  paid: number | null;
+  rate: number | null;
+  avgPaidCents: number | null;
+  /** De dónde sale «pagados»: la marca de compra del chat o, si el chat no la trae, las ventas de PPV. */
+  paidSource: "chat" | "ventas" | null;
+};
+
+/**
+ * Conversión de PPV en el rango: PPV enviados (mensajes de pago salientes, incluidos masivos), pagados,
+ * porcentaje y precio medio pagado (bruto o neto según el selector).
+ */
+export function ppvConversionOf(data: InsightData, query: InsightQuery, cutAt: Date): PpvConversion {
+  const { start, end } = rangeBounds(query.from, query.to, cutAt);
+  const sentRows = data.messages.filter((message) => {
+    const at = Date.parse(message.at);
+    return !message.fromFan && (message.priceCents ?? 0) > 0 && at >= start && at < end;
+  });
+  const sent = data.messages.length > 0 ? sentRows.length : null;
+  const price = (cents: number) => (query.basis === "gross" ? cents : Math.round(cents * OF_NET_SHARE));
+  const flagged = sentRows.filter((message) => message.purchased != null);
+  if (flagged.length > 0) {
+    const paidRows = sentRows.filter((message) => message.purchased === true);
+    return {
+      sent,
+      paid: paidRows.length,
+      rate: sentRows.length > 0 ? paidRows.length / sentRows.length : null,
+      avgPaidCents: paidRows.length > 0 ? Math.round(sumOf(paidRows, (row) => price(row.priceCents ?? 0)) / paidRows.length) : null,
+      paidSource: "chat",
+    };
+  }
+  const sales = salesOf(data, cutAt).filter((sale) => sale.at >= start && sale.at < end && (sale.kind === "ppv" || sale.kind === "mass" || (sale.kind === "message" && sale.fanKey)));
+  if (sales.length === 0 && !data.transactions.some((tx) => tx.kind === "ppv" || tx.kind === "message")) {
+    return { sent, paid: null, rate: null, avgPaidCents: null, paidSource: null };
+  }
+  return {
+    sent,
+    paid: sales.length,
+    rate: sent != null && sent > 0 ? Math.min(1, sales.length / sent) : null,
+    avgPaidCents: sales.length > 0 ? Math.round(sumOf(sales, (sale) => pick(sale, query.basis)) / sales.length) : null,
+    paidSource: "ventas",
+  };
+}
+
+export type SegmentRevenue = Array<{ id: FanSegmentId | "unknown"; fans: number; cents: number | null }>;
+
+/**
+ * Fans y facturación del rango por segmento. El segmento es el del gasto total del fan (y New si se suscribió
+ * en los últimos 30 días; New se suma a su tramo). «unknown»: fans sin gasto conocido y ventas sin fan identificado.
+ */
+export function segmentRevenueOf(data: InsightData, query: InsightQuery, cutAt: Date, now: Date): SegmentRevenue | null {
+  if (data.fansSyncedCreatorIds.length === 0) return null;
+  const { start, end } = rangeBounds(query.from, query.to, cutAt);
+  const counts = countSegments(data.fans, now);
+  const segOf = new Map(data.fans.map((fan) => [`${fan.creatorId}|${fan.fanKey}`, fanSegments(fan, now)]));
+  const synced = data.earningsSyncedCreatorIds.length > 0 || data.transactions.length > 0;
+  const cents: Record<FanSegmentId | "unknown", number> = { whale: 0, top: 0, spender: 0, low: 0, freeloader: 0, new: 0, unknown: 0 };
+  for (const sale of salesOf(data, cutAt)) {
+    if (sale.at < start || sale.at >= end) continue;
+    const value = pick(sale, query.basis);
+    const segs = sale.fanKey ? segOf.get(`${sale.creatorId}|${sale.fanKey}`) : undefined;
+    const tier = segs?.find((id) => id !== "new");
+    if (tier) cents[tier] += value;
+    else cents.unknown += value;
+    if (segs?.includes("new")) cents.new += value;
+  }
+  const ids: Array<FanSegmentId | "unknown"> = [...FAN_SEGMENT_IDS, "unknown"];
+  return ids.map((id) => ({ id, fans: counts[id], cents: synced ? cents[id] : null }));
+}
+
+export type ResponseView = {
+  avgMinutes: number | null;
+  medianMinutes: number | null;
+  replied: number;
+  unanswered: Array<{ creatorId: string; creatorName: string; fanKey: string | null; threadKey: string; name: string; waitingMinutes: number; since: string }>;
+  unansweredCount: number | null;
+};
+
+/**
+ * Tiempo de respuesta (del primer mensaje del fan a la respuesta) y chats sin contestar: hilos cuyo último
+ * mensaje es del fan. Sale de los chats sincronizados; sin chats es «Sin datos».
+ */
+export function responseOf(data: InsightData, query: InsightQuery, cutAt: Date, now: Date): ResponseView {
+  if (data.messages.length === 0) return { avgMinutes: null, medianMinutes: null, replied: 0, unanswered: [], unansweredCount: null };
+  const { start, end } = rangeBounds(query.from, query.to, cutAt);
+  const inRange = data.messages.filter((message) => {
+    const at = Date.parse(message.at);
+    return at >= start && at < end;
+  });
+  const minutes = replyMinutes(inRange).sort((a, b) => a - b);
+  const names = new Map(data.creators.map((creator) => [creator.id, creator.name]));
+  const fanName = new Map(data.fans.map((fan) => [`${fan.creatorId}|${fan.fanKey}`, fan.name ?? fan.handle ?? null]));
+  const last = new Map<string, InsightMessage>();
+  for (const message of data.messages) {
+    if (Date.parse(message.at) > now.getTime()) continue;
+    const key = `${message.creatorId}|${message.threadKey}`;
+    const prior = last.get(key);
+    if (!prior || prior.at < message.at) last.set(key, message);
+  }
+  const unanswered = [...last.values()]
+    .filter((message) => message.fromFan && Date.parse(message.at) >= start)
+    .map((message) => ({
+      creatorId: message.creatorId,
+      creatorName: names.get(message.creatorId) ?? message.creatorId,
+      fanKey: message.fanKey,
+      threadKey: message.threadKey,
+      name: (message.fanKey ? fanName.get(`${message.creatorId}|${message.fanKey}`) ?? data.fanNames?.[`${message.creatorId}|${message.fanKey}`] : null) ?? message.fanKey ?? message.threadKey,
+      waitingMinutes: Math.max(0, Math.round((now.getTime() - Date.parse(message.at)) / 60_000)),
+      since: message.at,
+    }))
+    .sort((a, b) => b.waitingMinutes - a.waitingMinutes);
+  const median = minutes.length === 0 ? null : minutes.length % 2 === 1 ? minutes[(minutes.length - 1) / 2]! : (minutes[minutes.length / 2 - 1]! + minutes[minutes.length / 2]!) / 2;
+  return {
+    avgMinutes: minutes.length > 0 ? Math.round(sumOf(minutes, (value) => value) / minutes.length) : null,
+    medianMinutes: median == null ? null : Math.round(median),
+    replied: minutes.length,
+    unanswered: unanswered.slice(0, 25),
+    unansweredCount: unanswered.length,
+  };
+}
+
 export { isNewFan };
+
+// ---------- cifras exactas de OnlyFans (Estadísticas > Estado de cuenta) ----------
+
+const EARN_CHANNEL: Record<string, Channel> = {
+  subscription: "subs",
+  renewal: "subs",
+  message: "messages",
+  ppv: "messages",
+  tip: "tips",
+  post: "posts",
+  stream: "streams",
+  referral: "referrals",
+};
+
+/** Canal de una clave de gráfico de OnlyFans (`subscribes`, `tips_chat`, `chat_messages`, `stream`…). */
+export function statChannelOf(rawKind: string): Channel | "total" | null {
+  const key = rawKind.toLowerCase();
+  if (key === "total" || key === "all") return "total";
+  if (/stream/.test(key)) return "streams";
+  if (/^ref/.test(key)) return "referrals";
+  if (/^subscri/.test(key)) return "subs";
+  if (/^tip/.test(key)) return "tips";
+  if (/message/.test(key)) return "messages";
+  if (/^post/.test(key)) return "posts";
+  return EARN_CHANNEL[key] ?? null;
+}
+
+export type ExactMoney = { total: number | null; byChannel: Partial<Record<Channel, number>>; capturedAt: string };
+
+/**
+ * Lo que OnlyFans dice para una creadora y ese periodo exacto (neto o bruto), sin cálculos propios.
+ * Los subtipos (`tips_chat`) no se suman si viene el tipo padre (`tips`).
+ */
+export function exactMoneyFor(data: InsightData, creatorId: string, from: string, to: string, basis: Basis): ExactMoney | null {
+  const prefix = `earn.${basis === "gross" ? "gross" : "net"}.`;
+  const rows = (data.statValues ?? []).filter((row) => row.creatorId === creatorId && row.startDay === from && row.endDay === to && row.key.startsWith(prefix));
+  if (rows.length === 0) return null;
+  const kinds = new Map(rows.map((row) => [row.key.slice(prefix.length), row]));
+  const byChannel: Partial<Record<Channel, number>> = {};
+  let total: number | null = null;
+  for (const [kind, row] of kinds) {
+    const channel = statChannelOf(kind);
+    if (!channel) continue;
+    if (channel === "total") {
+      total = row.value;
+      continue;
+    }
+    if ([...kinds.keys()].some((other) => other !== kind && kind.startsWith(`${other}_`))) continue;
+    byChannel[channel] = (byChannel[channel] ?? 0) + row.value;
+  }
+  const channels = Object.values(byChannel);
+  if (total == null && channels.length > 0) total = channels.reduce((sum, value) => sum + (value ?? 0), 0);
+  const capturedAt = rows.map((row) => row.capturedAt).sort().at(-1) ?? "";
+  return { total, byChannel, capturedAt };
+}
+
+/** Suma de las creadoras solo si TODAS tienen la lectura de OnlyFans de ese periodo exacto; si falta una, null. */
+export function exactMoneyOf(data: InsightData, from: string, to: string, basis: Basis): ExactMoney | null {
+  if (data.creators.length === 0) return null;
+  const per = data.creators.map((creator) => exactMoneyFor(data, creator.id, from, to, basis));
+  if (per.some((item) => item == null || item.total == null)) return null;
+  const byChannel: Partial<Record<Channel, number>> = {};
+  for (const item of per) for (const [channel, value] of Object.entries(item!.byChannel)) byChannel[channel as Channel] = (byChannel[channel as Channel] ?? 0) + (value ?? 0);
+  return {
+    total: per.reduce((sum, item) => sum + (item!.total ?? 0), 0),
+    byChannel,
+    capturedAt: per.map((item) => item!.capturedAt).sort()[0] ?? "",
+  };
+}
+
+/** Última cifra con nombre de OnlyFans para una creadora (saldos, ranking, visitantes…), del periodo exacto si lo hay. */
+export function statValueOf(data: InsightData, creatorId: string, key: string, from?: string, to?: string): InsightStatValue | null {
+  const rows = (data.statValues ?? []).filter((row) => row.creatorId === creatorId && row.key === key);
+  const exact = from && to ? rows.filter((row) => row.startDay === from && row.endDay === to) : rows;
+  return [...exact].sort((a, b) => a.capturedAt.localeCompare(b.capturedAt)).at(-1) ?? null;
+}
+
+export type OfStatsRow = {
+  creatorId: string;
+  creatorName: string;
+  /** Periodo que leyó OnlyFans. `exact` = coincide con el rango elegido. */
+  period: { startDay: string; endDay: string; exact: boolean } | null;
+  net: ExactMoney | null;
+  gross: ExactMoney | null;
+  balance: { current: number | null; pending: number | null };
+  ranking: number | null;
+  visitors: { total: number | null; guest: number | null; user: number | null; durationTotal: number | null; durationGuest: number | null; durationUser: number | null };
+  /** Principales países de Reach > Visitantes de perfil (invitados / usuarios / total), tal cual. */
+  countries: StatCountry[];
+  capturedAt: string | null;
+};
+
+export type StatCountry = { country: string; guest: number | null; user: number | null; total: number | null };
+
+/** La pantalla Estado de cuenta + Visitantes de perfil por creadora, tal cual la da OnlyFans. */
+export function ofStatsOf(data: InsightData, query: InsightQuery): OfStatsRow[] {
+  return data.creators.map((creator) => {
+    const own = (data.statValues ?? []).filter((row) => row.creatorId === creator.id && row.key.startsWith("earn."));
+    const exactNet = exactMoneyFor(data, creator.id, query.from, query.to, "net");
+    // Si no hay lectura del rango exacto, se enseña la última que haya, marcada con su periodo.
+    const latest = [...own].sort((a, b) => a.capturedAt.localeCompare(b.capturedAt)).at(-1) ?? null;
+    const period = exactNet
+      ? { startDay: query.from, endDay: query.to, exact: true }
+      : latest ? { startDay: latest.startDay, endDay: latest.endDay, exact: false } : null;
+    const from = period?.startDay;
+    const to = period?.endDay;
+    const visitor = (key: string) => (statValueOf(data, creator.id, key, query.from, query.to) ?? statValueOf(data, creator.id, key))?.value ?? null;
+    const ranking = statValueOf(data, creator.id, "of_ranking")?.value
+      ?? (() => {
+        const snap = data.snapshots.filter((row) => row.creatorId === creator.id && row.metric === "of_ranking").sort((a, b) => a.takenAt.localeCompare(b.takenAt)).at(-1);
+        return snap ? snap.value / 100 : null;
+      })();
+    return {
+      creatorId: creator.id,
+      creatorName: creator.name,
+      period,
+      net: from && to ? exactMoneyFor(data, creator.id, from, to, "net") : null,
+      gross: from && to ? exactMoneyFor(data, creator.id, from, to, "gross") : null,
+      balance: { current: statValueOf(data, creator.id, "balance.current")?.value ?? null, pending: statValueOf(data, creator.id, "balance.pending")?.value ?? null },
+      ranking,
+      visitors: {
+        total: visitor("visitors.total"),
+        guest: visitor("visitors.guest"),
+        user: visitor("visitors.user"),
+        durationTotal: visitor("visitors.duration.total"),
+        durationGuest: visitor("visitors.duration.guest"),
+        durationUser: visitor("visitors.duration.user"),
+      },
+      countries: (() => {
+        const row = statValueOf(data, creator.id, "visitors.countries", query.from, query.to) ?? statValueOf(data, creator.id, "visitors.countries");
+        return Array.isArray(row?.payload) ? (row.payload as StatCountry[]).slice(0, 20) : [];
+      })(),
+      capturedAt: latest?.capturedAt ?? null,
+    };
+  });
+}
