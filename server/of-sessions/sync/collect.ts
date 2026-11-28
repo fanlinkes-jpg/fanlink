@@ -261,7 +261,7 @@ async function openStatsPages(
     for (const url of urls) {
       await delay(Math.max(options.paceMs, 1_500));
       const before = notes.stats.length;
-      const redirected = await openPage(page, url, options, notes, pending, true, site, () => false, 12_000);
+      const redirected = await openPage(page, url, options, notes, pending, true, site, () => false, 12_000, false);
       console.info(`[fanlink:estadisticas] pantalla=${new URL(url).pathname} respuestas=${notes.stats.length - before}${redirected ? " login=sí" : ""}`);
       if (redirected) break;
     }
@@ -326,10 +326,11 @@ async function openPage(
   site: SiteAdapter,
   ready: () => boolean,
   budgetMs?: number,
+  sessionRedirect = true,
 ): Promise<boolean> {
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
   if (await loginVisible(page, site)) {
-    notes.redirected = true;
+    if (sessionRedirect) notes.redirected = true;
     return true;
   }
   await settleUntil({
@@ -345,7 +346,7 @@ async function openPage(
     drain: () => drain(pending),
   });
   const redirected = await loginVisible(page, site);
-  if (redirected) notes.redirected = true;
+  if (redirected && sessionRedirect) notes.redirected = true;
   if (scroll && !redirected && (notes.fansOutcome === "ok" || notes.fansOutcome === "empty")) {
     if (notes.fansOutcome === "empty" || notes.fans.length === 0) {
       notes.fanScrollStable = true;
@@ -369,6 +370,22 @@ async function openPage(
   return redirected;
 }
 
+
+/** Un users/me de invitado no desloguea una sesión ya confirmada (una página posterior no basta para caducarla). */
+export function applyUsersMe(notes: { sawLoggedIn: boolean; loginRequired: boolean }, keepsSession: boolean): void {
+  if (keepsSession) {
+    notes.sawLoggedIn = true;
+    notes.loginRequired = false;
+    return;
+  }
+  if (!notes.sawLoggedIn) notes.loginRequired = true;
+}
+
+/** Un reto de login solo marca la sesión si aún no se confirmó el usuario. */
+export function applyLoginChallenge(notes: { sawLoggedIn: boolean; loginRequired: boolean }): void {
+  if (!notes.sawLoggedIn) notes.loginRequired = true;
+}
+
 async function observe(
   response: { url(): string; status(): number; headers(): Record<string, string>; text(): Promise<string> },
   notes: ReadNotes,
@@ -379,7 +396,7 @@ async function observe(
     url = response.url();
     logApiResponse("lectura", url, response.status());
     noteApiPath(notes, url);
-    if (isLoginChallengeUrl(url)) notes.loginRequired = true;
+    if (isLoginChallengeUrl(url)) applyLoginChallenge(notes);
     const kind = classifyJsonPath(url);
     const type = (response.headers()["content-type"] ?? "").toLowerCase();
     const path = jsonUrlWithoutSecrets(url);
@@ -394,13 +411,7 @@ async function observe(
         const verdict = usersMeVerdict(parsedUser);
         const top = parsePerformerTop(parsedUser);
         if (top != null) notes.ofRanking = top;
-        if (usersMeKeepsSession(verdict)) {
-          notes.sawLoggedIn = true;
-          notes.loginRequired = false;
-        } else {
-          notes.sawLoggedIn = false;
-          notes.loginRequired = true;
-        }
+        applyUsersMe(notes, usersMeKeepsSession(verdict));
       }
       return;
     }

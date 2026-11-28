@@ -66,6 +66,7 @@ import { fetchSignedOnlineFans, readOnlineSubscribers, type OnlineFan, type Onli
 import {
   judgeStorageState,
   parseStorageState,
+  shouldPersistStorageState,
   type StorageCookie,
   type StorageStateFile,
 } from "./storage-state.ts";
@@ -1696,11 +1697,8 @@ export class SessionManager {
   private async rememberProfile(accountId: string, context: BrowserContext): Promise<void> {
     const sessionKey = this.options.config.sessionKey;
     if (!sessionKey) return;
-    if (this.liveContexts.has(context) && await this.contextShowsLogin(context)) {
-      console.info(`[fanlink:navegador] vista=live sesion=no-guardo`);
-      return;
-    }
-    if (this.liveContexts.has(context)) await this.markLiveSeen(accountId).catch(() => undefined);
+    const showsLogin = await this.contextShowsLogin(context);
+    if (this.liveContexts.has(context) && !showsLogin) await this.markLiveSeen(accountId).catch(() => undefined);
     let state: StorageStateFile;
     try {
       state = parseStorageState(await context.storageState());
@@ -1712,6 +1710,16 @@ export class SessionManager {
       throw error;
     }
     if (state.cookies.length === 0 && state.origins.length === 0) return;
+    const verdict = judgeStorageState(
+      state,
+      this.options.site.requiredCookies,
+      this.options.site.hostname,
+      this.now().getTime(),
+    );
+    if (!shouldPersistStorageState({ showsLogin, verdict })) {
+      console.info(`[fanlink:navegador] sesion=no-guardo motivo=${showsLogin ? "login-visible" : `estado-${verdict}`} cuenta=${accountId}`);
+      return;
+    }
     const storagePath = this.storagePath(accountId);
     await preparePrivateDir(path.dirname(storagePath));
     await writeEncryptedSession(storagePath, state, sessionKey);
