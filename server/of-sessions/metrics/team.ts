@@ -176,3 +176,43 @@ function firstReplies(messages: TeamMessage[], userId: string): number[] {
   }
   return minutes;
 }
+
+/** Aviso de compra de OnlyFans (notificación con importe). */
+export type NoticeSale = { key: string; creatorId: string; fanKey: string | null; at: string; grossCents: number; kind: "ppv" | "tip" | "subscription" | "renewal" };
+
+/**
+ * Ventas que solo se conocen por las notificaciones de compra, para atribuirlas a un chatter.
+ * No duplica: un PPV que ya consta como mensaje comprado (mismo fan, mismo precio, enviado antes) o una
+ * propina / suscripción que ya está en los movimientos (mismo fan e importe, ±10 min) no se vuelve a contar.
+ */
+export function noticeSales(notices: readonly NoticeSale[], messages: readonly TeamMessage[], sales: readonly TeamSale[]): TeamSale[] {
+  const usedMessages = new Set<string>();
+  const usedSales = new Set<number>();
+  const out: TeamSale[] = [];
+  const ordered = [...notices].filter((row) => row.grossCents > 0 && Number.isFinite(Date.parse(row.at))).sort((a, b) => a.at.localeCompare(b.at));
+  for (const notice of ordered) {
+    if (notice.kind === "ppv") {
+      const match = messages
+        .map((message, index) => ({ message, id: message.key ? `${message.creatorId}:${message.key}` : `i:${index}` }))
+        .filter(({ message, id }) => !usedMessages.has(id) && !message.fromFan && message.purchased === true && message.creatorId === notice.creatorId
+          && message.priceCents === notice.grossCents && message.at <= notice.at
+          && !(notice.fanKey && message.fanKey && message.fanKey !== notice.fanKey))
+        .sort((a, b) => b.message.at.localeCompare(a.message.at))[0];
+      if (match) {
+        usedMessages.add(match.id);
+        continue;
+      }
+    } else {
+      const at = Date.parse(notice.at);
+      const index = sales.findIndex((sale, i) => !usedSales.has(i) && sale.creatorId === notice.creatorId && sale.grossCents === notice.grossCents
+        && (sale.kind === notice.kind || (notice.kind !== "tip" && (sale.kind === "subscription" || sale.kind === "renewal")))
+        && !(notice.fanKey && sale.fanKey && sale.fanKey !== notice.fanKey) && Math.abs(Date.parse(sale.at) - at) <= 10 * 60_000);
+      if (index >= 0) {
+        usedSales.add(index);
+        continue;
+      }
+    }
+    out.push({ key: `notif:${notice.creatorId}:${notice.key}`, creatorId: notice.creatorId, fanKey: notice.fanKey, at: notice.at, grossCents: notice.grossCents, kind: notice.kind });
+  }
+  return out;
+}
