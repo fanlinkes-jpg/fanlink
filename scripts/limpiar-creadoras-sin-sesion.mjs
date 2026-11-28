@@ -7,11 +7,16 @@
  * en una transacción. No toca las de sesión caducada o rechazada, ni las que
  * sí tienen sesión (aunque no estén en la allowlist de lectura).
  *
+ * Con --cuenta <handle|id> (se puede repetir) la lista y el borrado se limitan
+ * a esas cuentas, aunque tengan sesión. Sin --borrar sigue siendo solo lista.
+ *
  * Hay que parar el servidor antes (Ctrl+C / SIGTERM). El script se niega si
  * detecta que pglite está en uso. No imprime cookies, sign, sess, x-bc ni tokens.
  *
  *   node scripts/limpiar-creadoras-sin-sesion.mjs
  *   node scripts/limpiar-creadoras-sin-sesion.mjs --borrar
+ *   node scripts/limpiar-creadoras-sin-sesion.mjs --cuenta 9ikis52
+ *   node scripts/limpiar-creadoras-sin-sesion.mjs --cuenta 9ikis52 --borrar
  *
  * Directorio: FANLINK_DATA_DIR (por defecto ./data) y FANLINK_PGLITE_DIR
  * (por defecto $FANLINK_DATA_DIR/pglite).
@@ -294,8 +299,9 @@ function firstText(...values) {
   return null;
 }
 
-export function formatList(rows) {
+export function formatList(rows, options = {}) {
   const lines = [];
+  const porCuenta = Boolean(options.porCuenta);
   lines.push("Cuentas de OnlyFans en Fanlink (sesión = hay fichero o has_storage_state).");
   lines.push("id cuenta                         creadora   handle              nombre                          sesión         asignaciones");
   for (const row of rows) {
@@ -308,7 +314,15 @@ export function formatList(rows) {
   const doomed = rows.filter((row) => row.delete);
   lines.push("");
   if (doomed.length === 0) {
-    lines.push("Ninguna cuenta está sin sesión guardada. No hay nada que borrar.");
+    lines.push(porCuenta
+      ? "Ninguna de las cuentas indicadas con --cuenta está en la base. No hay nada que borrar."
+      : "Ninguna cuenta está sin sesión guardada. No hay nada que borrar.");
+  } else if (porCuenta) {
+    lines.push(`Con --borrar se eliminarían ${doomed.length} cuenta(s) indicada(s) con --cuenta, aunque tengan sesión:`);
+    for (const row of doomed) {
+      lines.push(`  - ${row.accountId}  creadora=${row.creatorId ?? "—"}  ${row.visible}  @${row.handle}  sesión=${row.session}`);
+    }
+    lines.push("No se tocan las demás cuentas.");
   } else {
     lines.push(`Con --borrar se eliminarían ${doomed.length} cuenta(s) sin sesión guardada:`);
     for (const row of doomed) {
@@ -404,6 +418,7 @@ export function removeAccountFiles(dataDir, accountIds) {
     if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) continue;
     for (const rel of [
       path.join("profiles", id),
+      path.join("sessions", `${id}.json`),
       path.join("proxies", `${id}.bin`),
       path.join("live-ready", id),
     ]) {
@@ -416,14 +431,74 @@ export function removeAccountFiles(dataDir, accountIds) {
   return removed;
 }
 
-function parseArgs(argv) {
-  let borrar = false;
-  for (const arg of argv) {
-    if (arg === "--borrar") borrar = true;
-    else if (arg === "--help" || arg === "-h") return { help: true };
-    else throw new Error(`Argumento no reconocido: ${arg}`);
+export function normalizeCuenta(value) {
+  const text = String(value ?? "").trim().replace(/^@+/, "");
+  if (!text) throw new Error("Falta el handle o el id después de --cuenta.");
+  if (text.length > 200) throw new Error("El valor de --cuenta es demasiado largo.");
+  return text;
+}
+
+export function keysOfAccount(account, row) {
+  const keys = new Set();
+  const add = (value) => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim().replace(/^@+/, "");
+    if (!trimmed) return;
+    keys.add(trimmed);
+    keys.add(trimmed.toLowerCase());
+  };
+  add(account?.id);
+  add(account?.creator_id);
+  add(account?.identity_handle);
+  add(row?.accountId);
+  add(row?.creatorId);
+  add(row?.handle);
+  return keys;
+}
+
+export function resolveCuentas(accounts, rows, selectors) {
+  const doomed = [];
+  const seen = new Set();
+  for (const raw of selectors) {
+    const selector = normalizeCuenta(raw);
+    const matches = [];
+    for (let i = 0; i < accounts.length; i += 1) {
+      const keys = keysOfAccount(accounts[i], rows[i]);
+      if (keys.has(selector) || keys.has(selector.toLowerCase())) matches.push(rows[i]);
+    }
+    if (matches.length === 0) {
+      throw new Error(`No hay ninguna cuenta que coincida con --cuenta ${selector}.`);
+    }
+    if (matches.length > 1) {
+      const ids = matches.map((row) => row.accountId).join(", ");
+      throw new Error(`Varias cuentas coinciden con --cuenta ${selector}. Usa el id de la cuenta: ${ids}.`);
+    }
+    const row = matches[0];
+    if (!seen.has(row.accountId)) {
+      seen.add(row.accountId);
+      doomed.push(row);
+    }
   }
-  return { borrar };
+  return doomed;
+}
+
+export function parseArgs(argv) {
+  let borrar = false;
+  const cuentas = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--borrar") borrar = true;
+    else if (arg === "--help" || arg === "-h") return { help: true, borrar: false, cuentas: [] };
+    else if (arg === "--cuenta") {
+      const value = argv[i + 1];
+      if (!value || value.startsWith("-")) throw new Error("Falta el handle o el id después de --cuenta.");
+      cuentas.push(normalizeCuenta(value));
+      i += 1;
+    } else if (arg.startsWith("--cuenta=")) {
+      cuentas.push(normalizeCuenta(arg.slice("--cuenta=".length)));
+    } else throw new Error(`Argumento no reconocido: ${arg}`);
+  }
+  return { borrar, cuentas };
 }
 
 export async function run(options) {
@@ -442,16 +517,24 @@ export async function run(options) {
     ]);
     const grants = await grantCounts(pg, accounts.map((row) => row.creator_id).filter(Boolean));
     const rows = accounts.map((account) => describeRow(account, dataDir, workspace.state, grants));
-    return { rows, columns };
+    return { accounts, rows, columns };
   });
-  log(formatList(listed.rows));
-  const doomed = listed.rows.filter((row) => row.delete);
+  const selectors = (options.cuentas ?? []).map((value) => normalizeCuenta(value));
+  const porCuenta = selectors.length > 0;
+  const doomed = porCuenta
+    ? resolveCuentas(listed.accounts, listed.rows, selectors)
+    : listed.rows.filter((row) => row.delete);
+  if (porCuenta) {
+    const ids = new Set(doomed.map((row) => row.accountId));
+    for (const row of listed.rows) row.delete = ids.has(row.accountId);
+  }
+  log(formatList(listed.rows, { porCuenta }));
   if (!options.borrar) {
     log("Modo lista: no se ha escrito nada. Si cuadra, para el servidor y ejecuta lo mismo con --borrar.");
-    return { ok: true, borrar: false, rows: listed.rows, deleted: [] };
+    return { ok: true, borrar: false, rows: listed.rows, deleted: [], porCuenta };
   }
   if (doomed.length === 0) {
-    return { ok: true, borrar: true, rows: listed.rows, deleted: [] };
+    return { ok: true, borrar: true, rows: listed.rows, deleted: [], porCuenta };
   }
 
   // Copia con pglite cerrado, para no copiar una base a medio escribir.
@@ -483,8 +566,8 @@ export async function run(options) {
   }
   const files = removeAccountFiles(dataDir, accountIds);
   if (files.length > 0) log(`Archivos auxiliares quitados: ${files.join(", ")}`);
-  log(`Borradas ${doomed.length} cuenta(s) sin sesión guardada.`);
-  return { ok: true, borrar: true, rows: listed.rows, deleted: doomed, backupDir };
+  log(`Borradas ${doomed.length} cuenta(s)${porCuenta ? " indicada(s) con --cuenta" : " sin sesión guardada"}.`);
+  return { ok: true, borrar: true, rows: listed.rows, deleted: doomed, backupDir, porCuenta };
 }
 
 
@@ -517,14 +600,19 @@ async function main() {
   }
   if (args.help) {
     console.log(`Uso:
-  node scripts/limpiar-creadoras-sin-sesion.mjs           lista (no escribe)
-  node scripts/limpiar-creadoras-sin-sesion.mjs --borrar  copia pglite y borra solo las que no tienen sesión
+  node scripts/limpiar-creadoras-sin-sesion.mjs
+  node scripts/limpiar-creadoras-sin-sesion.mjs --borrar
+  node scripts/limpiar-creadoras-sin-sesion.mjs --cuenta 9ikis52
+  node scripts/limpiar-creadoras-sin-sesion.mjs --cuenta 9ikis52 --borrar
+
+Sin --borrar solo lista. --borrar copia pglite y borra, en una transacción, las cuentas sin sesión.
+--cuenta <handle|id> se puede repetir y limita el borrado a esas cuentas, aunque tengan sesión.
 
 El servidor tiene que estar parado. No se imprimen cookies ni tokens.`);
     return;
   }
   try {
-    await run({ borrar: args.borrar, cwd: process.cwd(), env: process.env });
+    await run({ borrar: args.borrar, cuentas: args.cuentas, cwd: process.cwd(), env: process.env });
   } catch (error) {
     console.error(scrubText(error instanceof Error ? error.message : String(error)));
     process.exit(1);
