@@ -1,6 +1,7 @@
 /**
  * PPV sugerido a partir de lo que los fans han pagado de verdad (mensaje de pago con `purchased = true`).
- * Sin compras no hay sugerencia: «Sin datos». Un PPV va de 3 a 200 USD, en dólares enteros.
+ * Orden: lo que pagó el propio fan, si no su segmento de gasto en esa creadora y si no la creadora entera.
+ * Sin ninguna compra real no hay sugerencia. Un PPV va de 3 a 200 USD, en dólares enteros.
  */
 export const PPV_MIN_CENTS = 300;
 export const PPV_MAX_CENTS = 20_000;
@@ -59,6 +60,24 @@ export function suggestForFan(paid: readonly PaidPpv[], fanKey: string): PpvSugg
   const prices = rows.map((row) => row.priceCents);
   const detail = stats(prices, 1);
   return { cents: clampDollars(detail.meanCents), ...detail };
+}
+
+export type PpvOrigin = "fan" | "segmento" | "creadora";
+
+export type PpvHint = { suggestion: PpvSuggestion | null; origin: PpvOrigin | null };
+
+/**
+ * Sugerido para un fan sin inventar cifras: 1) sus compras, 2) la mediana de los fans de su segmento de gasto,
+ * 3) la mediana de la creadora. `segmentKeys` son los fans del mismo segmento (null si no se sabe su gasto).
+ */
+export function suggestWithFallback(paid: readonly PaidPpv[], fanKey: string, segmentKeys: ReadonlySet<string> | null): PpvHint {
+  const own = suggestForFan(paid, fanKey);
+  if (own) return { suggestion: own, origin: "fan" };
+  const segment = segmentKeys ? suggestForGroup(paid, segmentKeys) : null;
+  if (segment) return { suggestion: segment, origin: "segmento" };
+  const creator = suggestForGroup(paid, null);
+  if (creator) return { suggestion: creator, origin: "creadora" };
+  return { suggestion: null, origin: null };
 }
 
 export function dollars(cents: number): string {
