@@ -20,7 +20,10 @@ import type { ReadSql } from "./store.ts";
  * - GET    /api2/v2/reports/reasons
  * - GET    /api2/v2/reports/reasons/{id}/details-options
  * - POST   /api2/v2/messages/{id}/report            cuerpo con reasonId, issues, issue, signature, username, withUserId
- * Escribir solo con FANLINK_ENABLE_SEND y la cuenta en FANLINK_SEND_ALLOW_ACCOUNTS.
+ * Escribir con el mismo gate que el envío 1:1 (encendido salvo FANLINK_ENABLE_SEND=false).
+ * Unsend: DELETE /api2/v2/messages/{id} con cuerpo { withUserId } (axios data), no query.
+ * Like: POST/DELETE /api2/v2/messages/{id}/like con cuerpo { withUserId }.
+ * OnlyFans solo deja anular mientras message.cancelSeconds > 0.
  */
 export const LIKE_ACTION = "like";
 export const UNLIKE_ACTION = "unlike";
@@ -227,6 +230,47 @@ export function messageActionPlan(request: MessageActionRequest): {
   return { ok: false, reason: "Próximamente" };
 }
 
+
+export function ofErrorText(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const row = data as Record<string, unknown>;
+  const error = row.error && typeof row.error === "object" && !Array.isArray(row.error)
+    ? row.error as Record<string, unknown>
+    : null;
+  const candidates = [row.message, error?.message, error?.text, typeof row.error === "string" ? row.error : null];
+  for (const value of candidates) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    const text = value.replace(/\s+/g, " ").trim();
+    if (/cookie|set-cookie|authorization|password|\bsess\b|x-bc|sign=|token/i.test(text)) continue;
+    return text.slice(0, 180);
+  }
+  return null;
+}
+
+/** Motivo seguro para la UI: el texto de OnlyFans si es limpio, si no el fallback. */
+export function publicOfActionReason(status: number | null, data: unknown, fallback: string): string {
+  const raw = ofErrorText(data);
+  if (raw) {
+    if (/cancel.?seconds|unsend|too late|no longer|ya no (se )?puede|expir/i.test(raw)) {
+      return "OnlyFans ya no permite anular este mensaje (se ha pasado el tiempo).";
+    }
+    return raw.slice(0, 180);
+  }
+  if (status === 401) return "OnlyFans ha rechazado la sesión. Pulsa Reconectar.";
+  if (status === 429) return "OnlyFans pide esperar. Inténtalo en unos minutos.";
+  return (fallback || "OnlyFans no ha aceptado la acción.").slice(0, 180);
+}
+
+/** El cliente web de OnlyFans solo da la acción por hecha si success no es false. */
+export function ofActionAccepted(status: number | null, data: unknown): boolean {
+  if (status == null || status < 200 || status >= 300) return false;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return true;
+  const row = data as Record<string, unknown>;
+  if (row.success === false) return false;
+  if (row.error != null && row.success !== true) return false;
+  return true;
+}
+
 async function call(
   state: StorageStateFile,
   deps: SignedChatDeps,
@@ -252,13 +296,27 @@ async function call(
     data = null;
   }
   if (response.status === 401) return { ok: false, status: 401, reason: "OnlyFans ha rechazado la sesión. Pulsa Reconectar.", data };
-  if (response.status === 400) return { ok: false, status: 400, reason: "OnlyFans rechazó la firma.", data };
   if (response.status === 429) return { ok: false, status: 429, reason: "OnlyFans pide esperar. Inténtalo en unos minutos.", data };
-  if (!response.ok) return { ok: false, status: response.status, reason: `OnlyFans respondió ${response.status}.`, data };
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: response.status,
+      reason: publicOfActionReason(response.status, data, `OnlyFans no ha aceptado la acción (${response.status}).`),
+      data,
+    };
+  }
+  if (!ofActionAccepted(response.status, data)) {
+    return {
+      ok: false,
+      status: response.status,
+      reason: publicOfActionReason(response.status, data, "OnlyFans no ha confirmado la acción."),
+      data,
+    };
+  }
   return { ok: true, status: response.status, reason: null, data };
 }
 
-/** Llama a OnlyFans si la acción está confirmada y el gate de envío está abierto. */
+/** Llama a OnlyFans si la acción está confirmada y el gate de envío no está en false. */
 export async function writeMessageAction(input: {
   flag: string | undefined;
   allowlist: string | undefined;
@@ -302,7 +360,7 @@ export function normalizeReportReasons(value: unknown): MessageReportReason[] {
   return out;
 }
 
-/** Motivos de reporte (GET). También va detrás del gate de envío. */
+/** Motivos de reporte (GET). Mismo gate que el envío 1:1. */
 export async function readReportReasons(input: {
   flag: string | undefined;
   allowlist: string | undefined;
@@ -361,6 +419,20 @@ export async function deleteChatMessage(sql: ReadSql, creatorId: string, message
   const rows = await sql.query<{ message_key: string }>(
     "delete from of_chat_message where creator_id = $1 and message_key = $2 returning message_key",
     [creatorId, messageId],
+  );
+  return rows.length > 0;
+}
+
+export async function markChatMessageUnsent(
+  sql: ReadSql,
+  input: { creatorId: string; messageId: string; byId: string; byName: string; at: string },
+): Promise<boolean> {
+  const rows = await sql.query<{ message_key: string }>(
+    `update of_chat_message
+     set unsended = true, unsended_by_id = $3, unsended_by_name = $4, unsended_at = $5::timestamptz
+     where creator_id = $1 and message_key = $2
+     returning message_key`,
+    [input.creatorId, input.messageId, input.byId, input.byName, input.at],
   );
   return rows.length > 0;
 }

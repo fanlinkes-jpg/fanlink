@@ -51,7 +51,7 @@ import { readChatVaultView as readVaultPage, type VaultPageResult, type VaultRea
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
 import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
-import { chatMessageExists, deleteChatMessage, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
+import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
 import { accountApiBusy, awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
@@ -836,6 +836,11 @@ export async function listCreatorChatViews(userId: string, open: { creatorId: st
       mediaPreview: message.mediaPreview ?? null,
       media: message.media ?? null,
       liked: message.liked ?? null,
+      pinned: message.pinned ?? null,
+      bookmarked: message.bookmarked ?? null,
+      unsended: message.unsended === true,
+      unsendedByName: message.unsendedByName ?? null,
+      unsendedAt: message.unsendedAt ?? null,
       replyBody: message.replyBody ?? null,
       eventKind: message.eventKind ?? null,
       eventCents: message.eventCents ?? null,
@@ -1706,11 +1711,13 @@ export type ChatMessageActionView = {
   pinned?: boolean;
   bookmarked?: boolean;
   unsended?: boolean;
+  unsendedByName?: string | null;
+  unsendedAt?: string | null;
 };
 
 /**
  * Menú ⋮ de un mensaje. Las rutas salen por la API firmada, con el mismo gate
- * y allowlist que el envío. Reportar exige el payload de confirmación.
+ * que el envío 1:1. Reportar exige el payload de confirmación.
  */
 export async function runChatMessageActionView(
   userId: string,
@@ -1722,7 +1729,17 @@ export async function runChatMessageActionView(
   }
   assertCreatorAccess(access, input.creatorId);
   const request = normalizeMessageActionRequest(input.request);
-  if (!request) return { ok: false, reason: "Próximamente", wrote: false, action: null };
+  if (!request) {
+    const row = input.request && typeof input.request === "object" && !Array.isArray(input.request)
+      ? input.request as Record<string, unknown>
+      : null;
+    const action = typeof row?.action === "string" ? row.action : null;
+    const reason = action === "like" || action === "unlike" || action === "unsend" || action === "hide"
+      || action === "pin" || action === "unpin" || action === "bookmark" || action === "unbookmark" || action === "report"
+      ? "Ese mensaje o ese fan no son válidos."
+      : "Esa acción no es válida.";
+    return { ok: false, reason, wrote: false, action: null };
+  }
   const sql = await getSql();
   const stored = await chatMessageExists(sql, input.creatorId, request.messageId);
   if (!stored) return { ok: false, reason: "Sin datos", wrote: false, action: request.action };
@@ -1778,8 +1795,16 @@ export async function runChatMessageActionView(
     return { ok: true, reason: null, wrote: true, action: request.action, bookmarked };
   }
   if (request.action === "unsend") {
-    await deleteChatMessage(sql, input.creatorId, request.messageId);
-    return { ok: true, reason: null, wrote: true, action: "unsend", unsended: true };
+    const unsendedAt = new Date().toISOString();
+    const unsendedByName = await staffDisplayName(sql, userId);
+    await markChatMessageUnsent(sql, {
+      creatorId: input.creatorId,
+      messageId: request.messageId,
+      byId: userId,
+      byName: unsendedByName,
+      at: unsendedAt,
+    });
+    return { ok: true, reason: null, wrote: true, action: "unsend", unsended: true, unsendedByName, unsendedAt };
   }
   return { ok: wrote.ok, reason: wrote.reason, wrote: wrote.wrote, action: request.action };
 }
@@ -1996,6 +2021,15 @@ export async function openLiveViewTicket(
     page: page?.id ?? null,
   });
   return { ok: true, ticket, reason: null };
+}
+
+async function staffDisplayName(sql: Awaited<ReturnType<typeof getSql>>, userId: string): Promise<string> {
+  const rows = await sql.query<{ display_name: string | null }>(
+    "select display_name from staff_profile where user_id = $1",
+    [userId],
+  );
+  const name = rows[0]?.display_name?.replace(/\s+/g, " ").trim();
+  return name || "un empleado";
 }
 
 function sendAccount(account: Account): SendAccount {

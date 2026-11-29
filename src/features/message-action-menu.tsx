@@ -21,6 +21,7 @@ export function MessageActionMenu({
   liked,
   pinned = false,
   bookmarked = false,
+  unsended = false,
   busy = false,
   onAction,
 }: {
@@ -28,12 +29,13 @@ export function MessageActionMenu({
   liked: boolean | null;
   pinned?: boolean | null;
   bookmarked?: boolean | null;
+  unsended?: boolean | null;
   busy?: boolean;
   onAction: (action: MessageMenuAction) => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const items = messageMenuItems({ fromFan, liked, pinned, bookmarked });
+  const items = messageMenuItems({ fromFan, liked, pinned, bookmarked, unsended });
 
   useEffect(() => {
     if (!open) return;

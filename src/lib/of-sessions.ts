@@ -174,6 +174,9 @@ export type CreatorChatList = {
     liked: boolean | null;
     pinned?: boolean | null;
     bookmarked?: boolean | null;
+    unsended?: boolean;
+    unsendedByName?: string | null;
+    unsendedAt?: string | null;
     replyBody: string | null;
     eventKind: "compra" | "propina" | null;
     eventCents: number | null;

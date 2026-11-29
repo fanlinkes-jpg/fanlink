@@ -24,27 +24,31 @@ export function accountOnAllowlist(raw: string | undefined, account: SendAccount
 }
 
 /**
- * El envío real solo sale si el flag está encendido y la cuenta está en la lista.
- * El resto se queda apagado aunque la petición llegue al servidor.
+ * Envío 1:1, PPV y acciones del menú: encendidos por defecto en todas las
+ * creadoras conectadas. Solo se apagan si FANLINK_ENABLE_SEND=false.
+ * La allowlist de cuentas de prueba ya no limita estas escrituras.
+ * Los masivos siguen detrás de massSendGate (FANLINK_ENABLE_MASS_SEND=false).
  */
 export function chatSendGate(
   flag: string | undefined,
-  allowlist: string | undefined,
-  account: SendAccount,
+  _allowlist?: string,
+  _account?: SendAccount,
 ): { allowed: boolean; reason: string } {
-  if (flag !== "true") return { allowed: false, reason: "Envío real desactivado" };
-  if (allowTokens(allowlist).length === 0) return { allowed: false, reason: "Envío real desactivado" };
-  if (!accountOnAllowlist(allowlist, account)) return { allowed: false, reason: "Esta cuenta no puede enviar." };
+  if (flag === "false") return { allowed: false, reason: "Envío real desactivado" };
   return { allowed: true, reason: "" };
 }
 
-/** Mismo criterio que el envío: flag encendido y la cuenta en la allowlist. */
+/**
+ * Marcar notificaciones como leídas en OnlyFans sigue siendo opt-in
+ * (FANLINK_NOTIF_MARK_READ=true). Ya no exige la allowlist de cuentas de prueba.
+ */
 export function notificationMarkReadGate(
   flag: string | undefined,
-  allowlist: string | undefined,
-  account: SendAccount,
+  _allowlist?: string,
+  _account?: SendAccount,
 ): { allowed: boolean; reason: string } {
-  return chatSendGate(flag, allowlist, account);
+  if (flag !== "true") return { allowed: false, reason: "Envío real desactivado" };
+  return { allowed: true, reason: "" };
 }
 
 export function sendPerMinute(raw: string | undefined): number {
