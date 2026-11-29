@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { FAN_CARD_TABS } from "@/lib/fan-card-tabs";
 import { fanInsightModel } from "@/lib/fan-insights";
+import { FanPpvHint } from "@/features/fan-ppv-hint";
 import { clipLabel, ppvDateLabel, ppvTimeline, type PpvRow, type PpvSource } from "@/lib/ppv-timeline";
 
 export type FanProfileFields = {
@@ -41,6 +42,8 @@ export type FanInsightProps = {
   subMonths?: number | null;
   lists?: string[] | null;
   profile?: FanProfileFields | null;
+  /** Fan y creadora para el PPV sugerido de la ficha. */
+  ppvFor?: { creatorId: string; fanKey: string } | null;
   onProfile?: (profile: FanProfileFields) => void;
   threadMessages?: PpvSource[];
   onCopyDraft?: (body: string, priceCents: number) => void;
@@ -92,6 +95,9 @@ export function FanInsights(props: FanInsightProps) {
               <Pair label="Propinas" value={model.tipTotal} />
               <Pair label="Propina media" value={model.tipAvg} />
               <Pair label="Gasto máximo" value={model.max} />
+            </Card>
+            <Card title="PPV sugerido">
+              <FanPpvHint creatorId={props.ppvFor?.creatorId ?? null} fanKey={props.ppvFor?.fanKey ?? null} />
             </Card>
             <Card title="Métricas">
               <Pair label="Poder de gasto" value={model.power} />

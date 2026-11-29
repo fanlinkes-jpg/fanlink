@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { BarChart3, DollarSign, TrendingUp, X } from "lucide-react";
 import { messagePriceCents, moneyLabel, priceChartLayout, type PpvPoint } from "@/lib/composer-tools";
 import { readFanPurchases } from "@/lib/of-sessions";
+import { ppvOriginLabel, useFanPpv } from "@/features/fan-ppv-hint";
+import { dollars } from "@/lib/ppv-suggest";
 
 type PurchaseSeries = { maxCents: number | null; avgCents: number | null; points: PpvPoint[] };
 
@@ -13,12 +15,14 @@ export function MessagePriceDialog({
   initial,
   creatorId,
   threadKey,
+  fanKey = null,
   onCancel,
   onSave,
 }: {
   initial: string;
   creatorId: string | null;
   threadKey: string | null;
+  fanKey?: string | null;
   onCancel: () => void;
   onSave: (cents: number | null) => void;
 }) {
@@ -27,6 +31,7 @@ export function MessagePriceDialog({
   const [series, setSeries] = useState<PurchaseSeries>(EMPTY_SERIES);
   const [ready, setReady] = useState(false);
   const shortcuts = useMemo(() => priceShortcuts(series), [series]);
+  const suggested = useFanPpv(creatorId, fanKey);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -111,6 +116,25 @@ export function MessagePriceDialog({
           <p className={`mt-2 text-xs ${parsed.ok ? "text-muted" : "font-medium text-danger"}`}>
             {parsed.ok ? "Mínimo $3 USD o gratis" : "Importe no válido: usa un número ≥ 3 o deja gratis"}
           </p>
+
+          {suggested ? (
+            <p className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="price-dialog-suggest">
+              {suggested.suggestion ? (
+                <>
+                  <span>PPV sugerido <strong className="text-fg">{dollars(suggested.suggestion.cents)}</strong> · {ppvOriginLabel(suggested)}</span>
+                  <button
+                    type="button"
+                    className="rounded-full border border-[#d7e8ff] bg-[#f4f8ff] px-3 py-1 font-semibold text-primary hover:bg-[#e8f0ff]"
+                    onClick={() => setRaw(((suggested.suggestion?.cents ?? 0) / 100).toFixed(2))}
+                  >
+                    Usar
+                  </button>
+                </>
+              ) : (
+                <span>PPV sugerido: Sin compras todavía</span>
+              )}
+            </p>
+          ) : null}
 
           {shortcuts.length > 0 ? (
             <div className="mt-3 flex flex-wrap gap-2">
