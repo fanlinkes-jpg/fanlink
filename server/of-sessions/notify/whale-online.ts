@@ -1,3 +1,4 @@
+import { shownSpendCents } from "../../../src/lib/row-spend.ts";
 import type { ReadSql } from "../sync/store.ts";
 
 /** Whale: más de 200 $ gastados (mismo corte que los segmentos: 20001 céntimos o más). */
@@ -44,10 +45,12 @@ const time = (value: Date | string | null): number | null => {
 };
 
 /**
+ * El gasto de OnlyFans viene en neto: se pasa al bruto que enseña el CRM (neto / 0,8) antes de compararlo con 201 $.
  * Se llama con cada lectura buena de «En línea» de una creadora (corte, entre cortes o panel de fans en línea).
  * No pide nada a OnlyFans: solo compara con la lectura anterior y guarda avisos para la campana.
  */
-export async function noteOnlineRead(sql: ReadSql, creatorId: string, fans: readonly OnlineSeenFan[], at: Date = new Date()): Promise<{ alerted: number }> {
+export async function noteOnlineRead(sql: ReadSql, creatorId: string, netFans: readonly OnlineSeenFan[], at: Date = new Date()): Promise<{ alerted: number }> {
+  const fans = netFans.map((fan) => ({ ...fan, spentCents: fan.spentCents == null ? null : shownSpendCents(fan.spentCents) }));
   const keys = [...new Set(fans.map((fan) => fan.fanKey))];
   const prev = await sql.query<{ read_at: Date | string }>("select read_at from of_online_read where creator_id = $1", [creatorId]);
   const seenRows = keys.length
@@ -68,7 +71,7 @@ export async function noteOnlineRead(sql: ReadSql, creatorId: string, fans: read
     now: at.getTime(),
     fans,
     seen: seenRows.map((row) => ({ fanKey: row.fan_key, lastSeenAt: time(row.last_seen_at), lastAlertAt: time(row.last_alert_at) })),
-    storedSpend: new Map(stored.map((row) => [row.fan_key, row.spent_cents == null ? null : Number(row.spent_cents)])),
+    storedSpend: new Map(stored.map((row) => [row.fan_key, row.spent_cents == null ? null : shownSpendCents(Number(row.spent_cents))])),
   });
 
   const stamp = at.toISOString();
