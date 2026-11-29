@@ -42,7 +42,19 @@ npm run db:migrate
 
 Tiene que listar las migraciones aplicadas, incluida `0019_chat_author.sql` y `0033_outbound_match_unique.sql`. `npm run db:migrate` es el paso que las aplica: la 0033 desempareja los borradores repetidos de un mismo mensaje y después crea el índice único. Los tests de la suite usan PGLite, que ejecuta los mismos SQL. Un test contra Postgres de verdad solo corre si `DATABASE_URL` apunta a una base vacía de pruebas: `node --experimental-strip-types --test server/of-sessions/test/postgres.test.ts`.
 
+## 2b. Primera cuenta Owner
+
+El registro está cerrado y las invitaciones no dan el rol Owner. En una base vacía, después de las migraciones, crea la primera cuenta así. La contraseña no se imprime; mínimo 12 caracteres:
+
+```bash
+# Dentro del contenedor de la app, o en el host con la base ya migrada:
+OWNER_PASSWORD='…' node scripts/create-owner.mjs --email duena@agencia.com --name "FANLINK"
+```
+
+Si no pones `OWNER_PASSWORD`, el script la pide por stdin y no la muestra. Si ya hay un owner, sale con error y no toca nada. Con PGlite, usa `FANLINK_PGLITE_DIR` en lugar de `DATABASE_URL` (no abre `data/pglite` por defecto).
+
 ## 3. Proxy por cuenta
+
 
 En Proxys, o en Administrar → Creadoras (Más), la dueña guarda un proxy `http://`, `https://` o `socks5://`. El usuario y la contraseña se cifran con `FANLINK_SESSION_KEY` en `data/proxies/<cuenta>.bin`. Chromium de esa cuenta lo usa al conectar, comprobar y sincronizar. La contraseña no vuelve a la pantalla ni al log.
 
