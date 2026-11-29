@@ -102,7 +102,7 @@ export function TranslateControl() {
   }, [open]);
   return (
     <div className="relative" ref={box}>
-      <div className="flex h-8 overflow-hidden rounded-lg">
+      <div className="flex h-8 overflow-hidden rounded-lg border border-line bg-raised">
         <button
           type="button"
           role="switch"
@@ -110,7 +110,7 @@ export function TranslateControl() {
           aria-label="Traducción automática"
           title="Traducción automática"
           onClick={() => setAutoTranslate(!auto)}
-          className={`grid w-8 place-items-center ${auto ? "bg-white text-[#1c2333]" : "bg-white/10"}`}
+          className={`grid w-8 place-items-center ${auto ? "bg-white text-fg shadow-[0_2px_8px_rgba(15,23,42,0.12)]" : "text-muted"}`}
         >
           <Languages className="h-4 w-4" aria-hidden />
         </button>
@@ -120,7 +120,7 @@ export function TranslateControl() {
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          className={`grid w-6 place-items-center border-l border-white/10 ${open ? "bg-white/25" : "bg-white/10"}`}
+          className={`grid w-6 place-items-center border-l border-line ${open ? "bg-white text-fg" : "text-muted"}`}
         >
           <ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden />
         </button>
