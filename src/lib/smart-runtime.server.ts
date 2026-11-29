@@ -7,9 +7,10 @@ import { ensureStaff } from "@/lib/workspace-store";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { loadAlertFeed } from "../../server/of-sessions/notify/live-feed.ts";
 import type { AlertFeed } from "@/lib/live-alerts";
-import { loadPaidPpv, loadSmartFans } from "../../server/of-sessions/campaigns/smart-data.ts";
+import { loadFanSpend, loadPaidPpv, loadSmartFans } from "../../server/of-sessions/campaigns/smart-data.ts";
 import { isSmartGroupId, INACTIVE_DEFAULT_DAYS, RECOVER_DEFAULT_DAYS, RENEWAL_DEFAULT_DAYS, countGroups, daysSince, fansInGroup, lastInteractionMs, priceTierOf, type PriceTier, type SmartFan, type SmartGroupId, type SmartOptions } from "@/lib/smart-lists";
-import { suggestForFan, type PpvSuggestion } from "@/lib/ppv-suggest";
+import { SPEND_SEGMENTS, spendSegmentOf } from "@/lib/fan-segments";
+import { suggestWithFallback, type PpvOrigin, type PpvSuggestion } from "@/lib/ppv-suggest";
 
 export const LIST_ROW_CAP = 300;
 
@@ -116,13 +117,21 @@ export async function smartListsView(userId: string, input: SmartListInput): Pro
 }
 
 /** PPV sugerido de un fan para el chat: su máximo y su media pagados de verdad. Solo con acceso a esa creadora. */
-export async function fanPpvView(userId: string, input: { creatorId: string; fanKey: string }): Promise<{ suggestion: PpvSuggestion | null }> {
+export async function fanPpvView(
+  userId: string,
+  input: { creatorId: string; fanKey: string },
+): Promise<{ suggestion: PpvSuggestion | null; origin: PpvOrigin | null; segment: string | null }> {
   const access = await accessFor(userId);
   if (!canAccessCreator(access, input.creatorId) || (access.role !== "owner" && !access.perms.includes("mensajes"))) {
     throw new WorkspaceAccessError("No tienes acceso a esa conversación.");
   }
-  if (!input.fanKey.trim()) return { suggestion: null };
-  return { suggestion: suggestForFan(await loadPaidPpv(await getSql(), input.creatorId), input.fanKey) };
+  if (!input.fanKey.trim()) return { suggestion: null, origin: null, segment: null };
+  const sql = await getSql();
+  const [paid, spend] = await Promise.all([loadPaidPpv(sql, input.creatorId), loadFanSpend(sql, input.creatorId)]);
+  const tier = spendSegmentOf(spend.get(input.fanKey));
+  const segmentKeys = tier ? new Set([...spend].filter(([, cents]) => spendSegmentOf(cents) === tier).map(([key]) => key)) : null;
+  const hint = suggestWithFallback(paid, input.fanKey, segmentKeys);
+  return { ...hint, segment: hint.origin === "segmento" && tier ? (SPEND_SEGMENTS.find((item) => item.id === tier)?.label ?? tier) : null };
 }
 
 // ───────── Plantillas de copy por servicio ─────────
