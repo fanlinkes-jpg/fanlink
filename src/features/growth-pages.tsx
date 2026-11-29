@@ -100,8 +100,7 @@ export function CampaignsPage() {
   return (
     <div className="space-y-4 p-4 md:p-6">
       <div>
-        <h1 className="font-display text-2xl font-semibold">Mensajes inteligentes</h1>
-        <div className="mt-3 flex gap-4 border-b border-line text-sm">
+        <div className="flex gap-4 border-b border-line text-sm">
           <span className="border-b-2 border-primary pb-2 font-medium text-primary">Mensajes masivos</span>
           <span className="pb-2 text-muted">Mensajes automáticos</span>
         </div>
