@@ -40,6 +40,7 @@ import { chatFanCardFor, fanCardTransactions } from "@/lib/chat-fan-cards";
 import { FanInsights } from "@/features/fan-insights";
 import { mergePpvSources } from "@/lib/ppv-timeline";
 import { MessagePriceDialog } from "@/features/message-price-dialog";
+import { fillFanTokens, hasFanTokens } from "@/lib/fan-name";
 import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, mentionToken, ppvPreviewMissing, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "@/lib/composer-tools";
 import { REAL_SEND_OFF_REASON } from "@/lib/chat-send-session";
 import { confirmedMatches, pendingForThread, unmatchedPending } from "@/lib/pending-thread";
@@ -1069,13 +1070,15 @@ export function RealChatsPage() {
     ? "Elige un hilo"
     : !draft.trim()
       ? "Escribe un mensaje"
-      : !realSend
-        ? REAL_SEND_OFF_REASON
-        : attachments.some((file) => file.kind !== "vault")
-          ? "Quita los archivos locales pendientes"
-          : ppvBlocked
-            ? "Falta una vista previa gratis"
-            : null;
+      : hasFanTokens(draft)
+        ? "Falta el nombre del fan: cambia la etiqueta entre llaves a mano"
+        : !realSend
+          ? REAL_SEND_OFF_REASON
+          : attachments.some((file) => file.kind !== "vault")
+            ? "Quita los archivos locales pendientes"
+            : ppvBlocked
+              ? "Falta una vista previa gratis"
+              : null;
   const threadCreator = chatVaultCreator(selected, inboxCreator);
   const vaultItems = rowsForCreator(vault, threadCreator);
   const tagCreators = creators.filter((creator) => creator.id !== selected?.creatorId && creator.handle.trim() !== "");
@@ -1154,6 +1157,10 @@ export function RealChatsPage() {
       return;
     }
     if (!selected && key === "Enter" && !shiftKey && !composing) return;
+    if (key === "Enter" && !shiftKey && !composing && hasFanTokens(draft)) {
+      setComposerError("Falta el nombre del fan: cambia la etiqueta entre llaves a mano antes de enviar.");
+      return;
+    }
     const localFiles = attachments.filter((file) => file.kind !== "vault");
     if (key === "Enter" && !shiftKey && !composing && localFiles.length > 0) {
       setComposerError("Los archivos locales siguen pendientes. El vault de OnlyFans sí se adjunta.");
@@ -1457,6 +1464,14 @@ export function RealChatsPage() {
   function fanNickname(creatorId: string, fanKey: string | null): string | null {
     if (!fanKey) return null;
     return (data?.profiles ?? []).find((item) => item.creatorId === creatorId && item.fanKey === fanKey)?.nickname ?? null;
+  }
+
+  /** Rellena {nombre}, {nombrecompleto} y {usuario} de un guion con los datos de este fan. Lo que falta se queda y se avisa. */
+  function fillScript(text: string, thread: { creatorId: string; fanKey: string | null; fanName: string | null; fanHandle: string | null } | null | undefined): string {
+    if (!thread) return text;
+    const filled = fillFanTokens(text, { nickname: fanNickname(thread.creatorId, thread.fanKey), name: thread.fanName, handle: thread.fanHandle });
+    setComposerError(filled.missing.length ? `Este fan no tiene ${filled.missing.join(" ni ")} guardado: cambia la etiqueta entre llaves a mano.` : null);
+    return filled.text;
   }
 
   function fanTitle(thread: { creatorId: string; fanKey: string | null; fanName: string | null; fanHandle: string | null }): string {
@@ -1842,7 +1857,7 @@ export function RealChatsPage() {
                   setPurchaseNote(null);
                   setNotesOpen(false);
                   requestAnimationFrame(() => {
-                    if (draftText.text) replaceDraft(draftText.text);
+                    if (draftText.text) replaceDraft(fillScript(draftText.text, thread));
                     draftBox.current?.focus();
                   });
                 }}
@@ -2253,7 +2268,7 @@ export function RealChatsPage() {
                   <a href="/funciones?tab=guiones" className="mb-2 block text-xs text-[#2456c7]">Biblioteca de guiones</a>
                   {scriptHits.length === 0 ? <p className="text-xs text-[#6d7585]">Sin datos</p> : scriptHits.map((hit) => (
                     <button key={hit.id} type="button" className="block w-full rounded px-2 py-1 text-left hover:bg-[#f4f7ff]" onClick={() => {
-                      replaceDraft(hit.text);
+                      replaceDraft(fillScript(hit.text, selected));
                       if (hit.priceCents != null) {
                         setDraftPrice(hit.priceCents);
                         setPriceLabel(`$${(hit.priceCents / 100).toFixed(2)}`);
