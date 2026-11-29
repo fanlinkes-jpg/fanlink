@@ -13,7 +13,7 @@ import { clearancePresent, liveRequestTrace, liveViewDebug, vaultCdnTrace, vault
 import { liveLaunchMode, liveVisibility } from "../live/headless.ts";
 import { profileSaveReason } from "../sessions/profile-owner.ts";
 import { hideLiveProcess, liveContextOpen, liveHideScript, tuckLiveWindow } from "../live/window.ts";
-import { LIVE_BASE_ARGS, LIVE_HEADLESS_ARGS, LIVE_IGNORED_DEFAULT_ARGS, LIVE_WINDOW_ARGS, persistentContextLaunchOptions } from "../sessions/browser-factory.ts";
+import { browserChannel, LIVE_BASE_ARGS, LIVE_HEADLESS_ARGS, LIVE_IGNORED_DEFAULT_ARGS, LIVE_WINDOW_ARGS, persistentContextLaunchOptions } from "../sessions/browser-factory.ts";
 import { chooseLiveChrome } from "../live/chrome.ts";
 import { minimizeLiveWindow } from "../live/window.ts";
 import { ProfileOwner } from "../sessions/profile-owner.ts";
@@ -86,6 +86,29 @@ test("la vista prefiere Chrome estable y no toca una ruta que no existe", () => 
   assert.equal(launched.executablePath, "/tmp/chrome");
   assert.equal(launched.channel, undefined);
   assert.equal(launched.userAgent?.includes("Chrome/131.0.0.0"), true);
+  const asked = chooseLiveChrome({ FANLINK_BROWSER_CHANNEL: "chrome" }, () => false);
+  assert.equal(asked.source, "estable");
+  assert.equal(asked.channel, "chrome");
+});
+
+test("FANLINK_BROWSER_CHANNEL=chrome lanza Chrome estable sin UA forzado ni headless=new", () => {
+  assert.equal(browserChannel({}), undefined);
+  assert.equal(browserChannel({ FANLINK_BROWSER_CHANNEL: "chrome" }), "chrome");
+  assert.equal(browserChannel({ FANLINK_BROWSER_CHANNEL: "Chrome" }), "chrome");
+  assert.equal(browserChannel({ FANLINK_BROWSER_CHANNEL: "chromium" }), undefined);
+  const work = persistentContextLaunchOptions({ headless: true, channel: "chrome" });
+  assert.equal(work.channel, "chrome");
+  assert.equal(work.userAgent, undefined);
+  assert.equal(work.headless, false);
+  assert.equal((work.args ?? []).join(" ").includes("headless=new"), false);
+  assert.equal(work.locale, "es-ES");
+  assert.equal(work.timezoneId, "Europe/Madrid");
+  const live = persistentContextLaunchOptions({ headless: false, live: "headless", channel: "chrome" });
+  assert.equal(live.channel, "chrome");
+  assert.equal(live.userAgent, undefined);
+  assert.equal(live.headless, false);
+  assert.equal((live.args ?? []).join(" ").includes("headless=new"), false);
+  assert.deepEqual(live.args, [...LIVE_WINDOW_ARGS]);
 });
 
 test("el ocultado recorre todos los Chromium y no solo el primero", () => {
