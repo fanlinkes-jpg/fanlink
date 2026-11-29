@@ -115,7 +115,7 @@ export function LiveAlerts() {
         title="Avisos en tiempo real"
         data-testid="live-alerts-button"
         onClick={() => { setOpen(!open); setUnread(0); }}
-        className="relative grid h-8 w-8 place-items-center rounded-lg bg-white/10"
+        className="relative grid h-8 w-8 place-items-center rounded-lg bg-raised text-muted hover:text-fg"
       >
         <Bell className="h-4 w-4" />
         {unread > 0 ? <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-[#e5484d] px-1 text-center text-[10px] font-semibold leading-4 text-white" data-testid="live-alerts-unread">{unread}</span> : null}

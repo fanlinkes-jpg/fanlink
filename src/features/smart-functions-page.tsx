@@ -26,13 +26,13 @@ export function SmartFunctionsPage({ tab }: { tab: FunctionTabId }) {
           <h1 className="font-display text-2xl font-semibold">Mensajes inteligentes</h1>
           <p className="text-sm text-muted">Masivos, listas, bóveda, guiones y enlaces en una sola sección.</p>
         </div>
-        <div className="flex max-w-full gap-1 overflow-auto rounded-md border border-line p-1">
+        <div className="flex max-w-full gap-1 overflow-auto rounded-[12px] bg-raised p-1">
           {FUNCTION_TABS.filter((item) => allowed.includes(item.id)).map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => void navigate({ to: "/funciones", search: { tab: item.id }, replace: true })}
-              className={`shrink-0 rounded-md px-3 py-1 text-sm ${current === item.id ? "bg-raised text-fg" : "text-muted"}`}
+              className={`shrink-0 rounded-[9px] px-3 py-2 font-display text-[13.5px] font-semibold ${current === item.id ? "bg-white text-fg shadow-[0_2px_8px_rgba(15,23,42,0.12)]" : "text-muted"}`}
             >
               {item.label}
             </button>
