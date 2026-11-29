@@ -409,15 +409,25 @@ test("la interfaz no pide la contraseña ni cicla un estado falso", async () => 
     path.join(root, "src/routes/conectar.tsx"),
     "utf8",
   );
-  const creadoras = await readFile(
+  const control = await readFile(
     path.join(root, "src/features/control-pages.tsx"),
+    "utf8",
+  );
+  const creadoras = await readFile(
+    path.join(root, "src/features/creators-page.tsx"),
+    "utf8",
+  );
+  const board = await readFile(
+    path.join(root, "src/lib/creator-board.ts"),
     "utf8",
   );
   const api = await readFile(path.join(root, "src/lib/of-sessions.ts"), "utf8");
   assert.equal(conectar.includes('type="password"'), false);
   assert.equal(conectar.includes("cycleSession"), false);
+  assert.equal(control.includes("cycleSession"), false);
   assert.equal(creadoras.includes("cycleSession"), false);
   assert.match(api, /authMiddleware/);
   assert.match(conectar, /no pide ni guarda la contraseña/);
   assert.match(creadoras, /Pendiente de login/);
+  assert.match(board, /Pendiente de login/);
 });

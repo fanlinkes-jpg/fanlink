@@ -451,7 +451,7 @@ test("con los flags encendidos la pieza de la bóveda abre el navegador", async 
     assert.equal(opened, true);
     opened = false;
     const off = await deliverChatSend({
-      flag: undefined,
+      flag: "false",
       allowlist: "9ikis52",
       perMinute: 4,
       account: { creatorId: "9ikis52", accountId: "acc-9", handle: "bigpoppa1111", userId: "42", label: "Prueba" },
@@ -471,7 +471,7 @@ test("con los flags encendidos la pieza de la bóveda abre el navegador", async 
   }
 });
 
-test("el envío individual y el masivo siguen apagados si los flags no están", async () => {
+test("el envío individual se apaga con el flag en false y el masivo sigue apagado si no está", async () => {
   const db = new PGlite();
   try {
     await applyNew(db);
@@ -479,7 +479,7 @@ test("el envío individual y el masivo siguen apagados si los flags no están", 
     const chat = await handleVaultSend(jsonRequest({ mode: "chat", creatorId: "9ikis52", accountId: "9ikis52", handle: "bigpoppa1111" }), {
       session: async () => chatter("chatter-a"),
       sql: asSql(db),
-      env: {},
+      env: { FANLINK_ENABLE_SEND: "false" },
       openChat: async () => {
         opened = true;
         return { messageId: "1", reason: null };
@@ -673,7 +673,7 @@ test("sendChatMessageView no abre con los flags apagados ni con NO VENDER", asyn
       sql,
       access,
       account,
-      env: {},
+      env: { FANLINK_ENABLE_SEND: "false" },
       open: async () => {
         opened = true;
         return { messageId: "1", reason: null };
