@@ -5,9 +5,9 @@ import { useCrm } from "@/lib/crm";
 import { useSmartCreator } from "@/features/smart-lists-panel";
 import { listOnlineFans } from "@/lib/of-sessions";
 import { campaignSendFlag, listRealCampaigns, type CampaignDraftView } from "@/lib/of-campaigns";
-import { loadCopyTemplates, previewMass, removeTemplate, saveMass, saveTemplate, type CopyTemplate, type MassPreviewView, type Service } from "@/lib/smart-lists-api";
+import { loadCopyTemplates, loadFanLists, type FanListCard, previewMass, removeTemplate, saveMass, saveTemplate, type CopyTemplate, type MassPreviewView, type Service } from "@/lib/smart-lists-api";
 import { takeMassPreset } from "@/lib/mass-preset";
-import { SMART_GROUPS, type SmartGroupId } from "@/lib/smart-lists";
+import type { MassGroupId } from "@/lib/smart-lists";
 import { tierLabel, type MassMode, type OnlineFanInput } from "@/lib/mass-plan";
 import { dollars } from "@/lib/ppv-suggest";
 
@@ -19,9 +19,9 @@ export function MassComposer() {
   const { creators, creatorId, setCreatorId } = useSmartCreator();
   const vault = useCrm((s) => s.vault);
   const [mode, setMode] = useState<MassMode>("general");
-  const [groups, setGroups] = useState<SmartGroupId[]>([]);
+  const [groups, setGroups] = useState<MassGroupId[]>([]);
   const [all, setAll] = useState(false);
-  const [recoverDays, setRecoverDays] = useState("14");
+  const [lists, setLists] = useState<FanListCard[]>([]);
   const [onlyActive, setOnlyActive] = useState(false);
   const [templates, setTemplates] = useState<CopyTemplate[]>([]);
   const [canEdit, setCanEdit] = useState(false);
@@ -45,7 +45,6 @@ export function MassComposer() {
     if (preset) {
       setCreatorId(preset.creatorId);
       setGroups(preset.groups);
-      if (preset.recoverDays) setRecoverDays(String(preset.recoverDays));
     }
     void loadCopyTemplates().then((result) => {
       setTemplates(result.templates);
@@ -62,10 +61,23 @@ export function MassComposer() {
     setVaultIds([]);
   }, [creatorId, mode]);
 
-  const recover = Number(recoverDays) || 14;
+  // Las listas de la creadora (base y propias) son los grupos de fans. Cada creadora tiene las suyas.
+  useEffect(() => {
+    if (!creatorId) return;
+    let alive = true;
+    setLists([]);
+    loadFanLists({ data: { creatorId } })
+      .then((view) => alive && setLists(view.lists))
+      .catch(() => alive && setLists([]));
+    return () => {
+      alive = false;
+    };
+  }, [creatorId]);
+
+  const listName = useMemo(() => new Map(lists.map((list) => [`list:${list.id}`, list.name])), [lists]);
   const request = useMemo(
-    () => ({ creatorId, mode, groups, all, recoverDays: recover, onlyActive, body, online: mode === "online" ? online ?? [] : undefined }),
-    [creatorId, mode, groups, all, recover, onlyActive, body, online],
+    () => ({ creatorId, mode, groups, all, onlyActive, body, online: mode === "online" ? online ?? [] : undefined }),
+    [creatorId, mode, groups, all, onlyActive, body, online],
   );
 
   useEffect(() => {
@@ -99,7 +111,7 @@ export function MassComposer() {
     }
   }
 
-  function toggle(group: SmartGroupId) {
+  function toggle(group: MassGroupId) {
     setAll(false);
     setGroups((current) => (current.includes(group) ? current.filter((item) => item !== group) : [...current, group]));
   }
@@ -185,10 +197,6 @@ export function MassComposer() {
               </button>
             ))}
           </div>
-          <label className="text-xs text-muted">
-            Días sin comprar ni escribir (A recuperar)
-            <Field value={recoverDays} onChange={(event) => setRecoverDays(event.target.value)} inputMode="numeric" className="mt-1 w-24" aria-label="Días para recuperar" />
-          </label>
           <label className="flex items-center gap-2 text-xs text-muted">
             <input type="checkbox" checked={onlyActive} onChange={(event) => setOnlyActive(event.target.checked)} />
             Solo suscripción activa
@@ -205,16 +213,17 @@ export function MassComposer() {
             <input type="checkbox" checked={all} onChange={(event) => { setAll(event.target.checked); if (event.target.checked) setGroups([]); }} />
             {mode === "online" ? "Todos los conectados" : "Todos los fans"}
           </label>
-          {SMART_GROUPS.map((group) => {
-            const count = preview?.groupCounts[group.id];
+          {lists.map((list) => {
+            const id: MassGroupId = `list:${list.id}`;
             return (
-              <label key={group.id} title={group.detail} className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-sm">
-                <input type="checkbox" checked={groups.includes(group.id)} onChange={() => toggle(group.id)} />
-                {group.label}
-                {count && mode === "general" ? <span className="text-xs text-muted">{count.count}</span> : null}
+              <label key={list.id} title={list.description} className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-sm">
+                <input type="checkbox" checked={groups.includes(id)} onChange={() => toggle(id)} />
+                {list.name}
+                {list.count != null && mode === "general" ? <span className="text-xs text-muted">{list.count}</span> : null}
               </label>
             );
           })}
+          {lists.length === 0 ? <span className="text-xs text-muted">Cargando las listas de esta creadora…</span> : null}
         </div>
         <p className="mt-2 text-sm">
           {previewError ? <span className="text-danger">{previewError}</span> : preview ? <>Destinatarios: <strong>{preview.recipients}</strong>{preview.onlineUnknown ? ` · ${preview.onlineUnknown} conectados aún sin sincronizar` : ""}</> : "Calculando…"}
@@ -324,7 +333,7 @@ export function MassComposer() {
                 {draft.audienceMode === "online" ? " · online" : ""}
               </p>
               <p className="text-xs text-muted">
-                {draft.groups?.length ? `Grupos: ${draft.groups.join(", ")}` : "Segmento antiguo"}
+                {draft.groups?.length ? `Listas: ${draft.groups.map((id) => listName.get(id) ?? (id.startsWith("list:") ? "lista de otra pantalla" : id)).join(", ")}` : "Segmento antiguo"}
                 {draft.prices && Object.keys(draft.prices).length ? ` · PPV: ${Object.entries(draft.prices).map(([tier, cents]) => `${tier} ${cents == null ? "sin PPV" : dollars(cents)}`).join(", ")}` : ""}
               </p>
               <p className="text-muted">{draft.body}</p>

@@ -28,7 +28,7 @@ export function ListsPage() {
     <div className="space-y-4 p-4 md:p-6">
       <div>
         <h1 className="font-display text-2xl font-semibold">Listas inteligentes</h1>
-        <p className="text-sm text-muted">Listas con los fans reales sincronizados de cada creadora. Abajo quedan las listas de ejemplo local.</p>
+        <p className="text-sm text-muted">Listas base ya creadas por creadora, con cifras editables, y las listas propias que crees. Salen de los fans reales sincronizados. Abajo quedan las listas de ejemplo local.</p>
       </div>
       <SmartListsPanel />
       <h2 className="pt-2 text-sm font-medium text-muted">Ejemplos locales (no son fans reales)</h2>
