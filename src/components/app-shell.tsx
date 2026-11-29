@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { DashboardMoneyIcon } from "@/components/icons/dashboard-money-icon";
+import { AppSidebar, useSidebarExpanded } from "@/components/app-sidebar";
 import { Toaster } from "sonner";
 import { LiveAlerts } from "@/features/live-alerts";
 import { FanlinkLogo } from "@/components/brand/FanlinkLogo";
@@ -25,7 +26,6 @@ import { useCrm } from "@/lib/crm";
 import {
   canAccessPath,
   navRoleFromAccess,
-  pathMatchesNavLink,
   visibleNavBlocks,
   type NavLink,
 } from "@/lib/nav-config";
@@ -156,11 +156,11 @@ function HeaderTools({ devMode, displayName }: { devMode: boolean; displayName: 
         aria-checked={sfw}
         aria-label="SFW"
         onClick={() => setSfwEnabled(!sfw)}
-        className={cn("h-8 rounded-lg px-2 text-xs font-semibold", sfw ? "bg-[#1f9d55] text-white" : "bg-white/10")}
+        className={cn("h-8 rounded-lg px-2 font-display text-xs font-semibold", sfw ? "bg-success text-white" : "bg-raised text-muted hover:text-fg")}
       >
         SFW
       </button>
-      <div className="rounded-lg bg-white px-2 py-0.5 text-[#1c2333]" title={devMode ? localHint : displayName}>
+      <div className="rounded-xl border border-line bg-white px-2 py-0.5 text-fg" title={devMode ? localHint : displayName}>
         <UserButton />
       </div>
     </div>
@@ -207,7 +207,7 @@ function UnreadBubble({ text, inline }: { text: string; inline?: boolean }) {
     <span
       aria-hidden="true"
       className={cn(
-        "grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#e5322d] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-surface",
+        "grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#ff5a7a] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-surface",
         inline ? "shrink-0" : "absolute -right-0.5 -top-0.5",
       )}
     >
@@ -235,7 +235,7 @@ function ShellFrame({
   path: string;
   creatorRail: boolean;
   workspaceNotice: string | null;
-  teamAccess: { displayName: string; devMode: boolean };
+  teamAccess: { displayName: string; devMode: boolean; role: "owner" | "member"; perms: string[] };
   blocks: NavLink[];
   currentOk: boolean;
 }) {
@@ -249,44 +249,30 @@ function ShellFrame({
     setTip({ label, left: box.right + 8, top: box.top + box.height / 2 });
   };
   const hideTip = () => setTip(null);
+  const [expanded, toggleSidebar] = useSidebarExpanded();
 
   return (
     <div className="flex h-dvh max-h-dvh min-h-0 overflow-hidden bg-bg text-fg">
-      <aside className="relative z-50 hidden w-14 shrink-0 flex-col items-center gap-1 border-r border-line bg-surface py-3 md:flex">
-        <FanlinkLogo className="mb-2" markClassName="h-8 w-8" />
-        {blocks.map((block) => {
-          const Icon = BLOCK_ICONS[block.id] ?? LayoutGrid;
-          const active = pathMatchesNavLink(path, block);
-          return (
-            <NavRouteLink
-              key={block.id}
-              item={block}
-              onPointerEnter={(event) => showTip(block.label, event.currentTarget)}
-              onPointerLeave={hideTip}
-              onFocus={(event) => showTip(block.label, event.currentTarget)}
-              onBlur={hideTip}
-              onClick={hideTip}
-              aria-label={block.id === "chat" && chatBubble ? `${block.label}, ${chatBubble} sin leer` : block.label}
-              className={cn(
-                "relative grid h-10 w-10 place-items-center rounded-xl",
-                active ? "bg-[#3b6cff] text-white" : "text-muted hover:bg-raised",
-              )}
-            >
-              <Icon className="h-5 w-5" />
-              {block.id === "chat" && chatBubble ? <UnreadBubble text={chatBubble} /> : null}
-            </NavRouteLink>
-          );
-        })}
-      </aside>
+      <AppSidebar
+        expanded={expanded}
+        onToggle={toggleSidebar}
+        path={path}
+        blocks={blocks}
+        chatBubble={chatBubble}
+        teamAccess={teamAccess}
+        navRole={navRoleFromAccess(teamAccess)}
+        onShowTip={showTip}
+        onHideTip={hideTip}
+      />
 
       <SidebarTooltip tip={tip} />
 
       {mobile && (
         <div className="fixed inset-0 z-40 md:hidden">
           <button className="absolute inset-0 bg-black/30" aria-label="Cerrar menú" onClick={() => setMobile(false)} />
-          <div className="absolute inset-y-0 left-0 w-[22rem] overflow-auto bg-[#f4f6f8] p-3 shadow-xl">
+          <div className="absolute inset-y-0 left-0 w-[22rem] overflow-auto bg-bg p-3 shadow-xl">
             <div className="mb-2 flex items-center justify-between">
-              <FanlinkLogo wordmark className="text-sm text-[#1c2333]" markClassName="h-7 w-7" />
+              <FanlinkLogo wordmark className="text-sm text-fg" markClassName="h-7 w-7" />
               <button onClick={() => setMobile(false)} aria-label="Cerrar"><X className="h-4 w-4" /></button>
             </div>
             {blocks.map((block) => {
@@ -296,14 +282,14 @@ function ShellFrame({
                   key={block.id}
                   item={block}
                   onClick={() => setMobile(false)}
-                  className="mb-1 flex items-center gap-3 rounded-xl border border-[#e6e8ee] bg-white px-3 py-2"
+                  className="mb-1 flex items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2"
                 >
-                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[#eef2ff] text-[#3b6cff]">
+                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-icon-bg text-primary">
                     <Icon className="h-4 w-4" />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold leading-tight text-[#1c2333]">{block.label}</span>
-                    <span className="block text-xs text-[#6d7585]">{block.hint}</span>
+                    <span className="block font-display text-sm font-semibold leading-tight text-fg">{block.label}</span>
+                    <span className="block text-xs text-muted">{block.hint}</span>
                   </span>
                   {block.id === "chat" && chatBubble ? <UnreadBubble text={chatBubble} inline /> : null}
                 </NavRouteLink>
@@ -314,11 +300,10 @@ function ShellFrame({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex shrink-0 items-center gap-2 bg-[#1d2433] px-2 py-1.5 text-white">
+        <header className="sticky top-0 z-40 flex min-h-[72px] shrink-0 items-center gap-3 border-b border-line bg-[rgba(255,255,255,0.9)] px-4 py-2 text-fg backdrop-blur-[14px]">
           <button className="rounded-md p-2 md:hidden" onClick={() => setMobile(true)} aria-label="Abrir menú">
             <Menu className="h-4 w-4" />
           </button>
-          <FanlinkLogo wordmark className="min-w-0 text-sm text-white" markClassName="h-6 w-6" />
           <span className="min-w-0 flex-1" />
           <HeaderTools devMode={teamAccess.devMode} displayName={teamAccess.displayName} />
         </header>

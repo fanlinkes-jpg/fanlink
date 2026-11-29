@@ -11,9 +11,9 @@ export function Button({
   return (
     <button
       className={cn(
-        "inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50",
-        variant === "primary" && "bg-primary text-primary-fg hover:bg-primary/90",
-        variant === "ghost" && "bg-transparent text-fg hover:bg-raised",
+        "inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 font-display text-sm font-semibold transition-colors disabled:opacity-50",
+        variant === "primary" && "bg-primary-d text-primary-fg shadow-[0_8px_24px_-8px_rgba(59,108,255,0.6)] hover:bg-primary-hover",
+        variant === "ghost" && "border border-line-strong bg-white text-fg hover:border-primary",
         variant === "soft" && "bg-raised text-fg hover:bg-line",
         variant === "danger" && "bg-danger/15 text-danger hover:bg-danger/25",
         className,
@@ -30,7 +30,7 @@ export function Field({
   return (
     <input
       className={cn(
-        "w-full rounded-md border border-line bg-bg px-3 py-2 text-sm text-fg placeholder:text-muted",
+        "w-full rounded-md border border-line-strong bg-surface px-3 py-2 text-sm text-fg placeholder:text-muted",
         className,
       )}
       {...props}
@@ -45,7 +45,7 @@ export function Select({
   return (
     <select
       className={cn(
-        "rounded-md border border-line bg-bg px-3 py-2 text-sm text-fg",
+        "rounded-md border border-line-strong bg-surface px-3 py-2 text-sm text-fg",
         className,
       )}
       {...props}
@@ -63,9 +63,9 @@ export function Badge({
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-medium",
+        "inline-flex items-center rounded-full px-2.5 py-0.5 font-display text-[11px] font-semibold",
         tone === "muted" && "bg-raised text-muted",
-        tone === "primary" && "bg-primary/15 text-primary",
+        tone === "primary" && "bg-icon-bg text-primary-d",
         tone === "gold" && "bg-gold/15 text-gold",
         tone === "danger" && "bg-danger/15 text-danger",
       )}
@@ -89,7 +89,7 @@ export function Panel({
   bodyClass?: string;
 }) {
   return (
-    <section className={cn("rounded-lg border border-line bg-surface", className)}>
+    <section className={cn("rounded-lg border border-line bg-surface shadow-[0_20px_40px_-28px_rgba(15,23,42,0.25)]", className)}>
       <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
         <h2 className="font-display text-sm font-semibold">{title}</h2>
         {action}
