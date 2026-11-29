@@ -1,16 +1,48 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
-import type { SmartListInput, SmartListsView } from "./smart-runtime.server";
+import type { FanListFansView, FanListsView } from "./fan-lists-runtime.server";
 import type { PpvOrigin, PpvSuggestion } from "./ppv-suggest";
 
-export type { SmartListsView, SmartFanRow } from "./smart-runtime.server";
+export type { FanListCard, FanListFanRow, FanListFansView, FanListsView } from "./fan-lists-runtime.server";
 
-export const loadSmartLists = createServerFn({ method: "POST" })
+export const loadFanLists = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: SmartListInput) => input)
-  .handler(async ({ context, data }): Promise<SmartListsView> => {
-    const { smartListsView } = await import("./smart-runtime.server");
-    return smartListsView(context.userId, data);
+  .validator((input: { creatorId: string; refresh?: boolean }) => input)
+  .handler(async ({ context, data }): Promise<FanListsView> => {
+    const { fanListsView } = await import("./fan-lists-runtime.server");
+    return fanListsView(context.userId, data);
+  });
+
+export const saveFanList = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; id?: string | null; name?: string; criteria: unknown }) => input)
+  .handler(async ({ context, data }): Promise<FanListsView> => {
+    const { saveFanListView } = await import("./fan-lists-runtime.server");
+    return saveFanListView(context.userId, data);
+  });
+
+export const resetFanList = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; id: string }) => input)
+  .handler(async ({ context, data }): Promise<FanListsView> => {
+    const { resetFanListView } = await import("./fan-lists-runtime.server");
+    return resetFanListView(context.userId, data);
+  });
+
+export const removeFanList = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; id: string }) => input)
+  .handler(async ({ context, data }): Promise<FanListsView> => {
+    const { deleteFanListView } = await import("./fan-lists-runtime.server");
+    return deleteFanListView(context.userId, data);
+  });
+
+export const loadFanListFans = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; listId: string }) => input)
+  .handler(async ({ context, data }): Promise<FanListFansView> => {
+    const { fanListFansView } = await import("./fan-lists-runtime.server");
+    return fanListFansView(context.userId, data);
   });
 
 export const loadFanPpv = createServerFn({ method: "POST" })
