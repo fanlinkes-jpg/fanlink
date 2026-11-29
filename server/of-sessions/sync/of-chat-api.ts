@@ -2,6 +2,7 @@ import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { domainMatches, isCookieUnexpired, type StorageCookie, type StorageStateFile } from "../sessions/storage-state.ts";
 import { backoffDelayMs } from "./backoff.ts";
 import { mergeMessages, mergeThreads, parseChatList, parseChatMessages, parsePreviewMessages, type ChatMessage, type ChatThread } from "./chats.ts";
+import { chatSearchPath } from "../../../src/lib/chat-list-search.ts";
 import { olderChatMessagesPath } from "./history.ts";
 import { collectFanSpend } from "./fan-spend.ts";
 import { awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "./api-list-pace.ts";
@@ -852,4 +853,47 @@ export function parseSetCookieLine(line: string, nowMs: number): StorageCookie |
   }
   if (!domainMatches(domain, HOST)) return null;
   return { name, value, domain, path, expires, httpOnly, secure, sameSite };
+}
+
+/** Búsqueda de la lista de chats. Solo lectura. Confirmada en el bundle, no probada en una cuenta real. */
+export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
+  fetch: typeof fetch;
+  now: () => number;
+  rules?: SignRules;
+}, input: { query: string; offset?: number }): Promise<{
+  threads: ChatThread[];
+  reason: string | null;
+  sessionRejected: boolean;
+  signatureRejected: boolean;
+  retryAfterMs: number;
+  status: number | null;
+}> {
+  const path = chatSearchPath(input.query, input.offset ?? 0);
+  if (!path) {
+    return { threads: [], reason: null, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
+  }
+  const auth = sessionForApi(state, deps.now());
+  if ("reason" in auth) {
+    return { threads: [], reason: auth.reason, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
+  }
+  const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
+  const page = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now());
+  if (!page.ok) {
+    return {
+      threads: [],
+      reason: page.reason,
+      sessionRejected: page.sessionRejected,
+      signatureRejected: page.signatureRejected,
+      retryAfterMs: page.retryAfterMs,
+      status: page.status,
+    };
+  }
+  return {
+    threads: parseChatList(page.body, auth.userId),
+    reason: null,
+    sessionRejected: false,
+    signatureRejected: false,
+    retryAfterMs: 0,
+    status: page.status,
+  };
 }
