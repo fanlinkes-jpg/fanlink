@@ -32,6 +32,10 @@ async function gap(page: Page, lastKey = "m149"): Promise<Gap> {
 }
 
 async function assertAtBottom(page: Page, lastKey: string, what: string): Promise<void> {
+  await page.waitForFunction(() => {
+    const list = document.querySelector("ol[data-thread-scroll]");
+    return Boolean(list && list.scrollHeight > list.clientHeight);
+  }, null, { timeout: 15_000 });
   const samples: Gap[] = [];
   for (const wait of [50, 400, 1200, 2500]) {
     await page.waitForTimeout(wait);
