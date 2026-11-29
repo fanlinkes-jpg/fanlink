@@ -5,7 +5,7 @@ import { money, pct } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { fansForList, useCrm, type Platform } from "@/lib/crm";
 import { Badge, Button, Field, Panel, Select } from "@/components/ui";
-import { CampaignDrafts } from "@/features/campaign-draft";
+import { MassComposer } from "@/features/mass-composer";
 import { SmartListsPanel } from "@/features/smart-lists-panel";
 import { VaultBrowser } from "@/features/vault-browser";
 
@@ -105,9 +105,9 @@ export function CampaignsPage() {
           <span className="border-b-2 border-primary pb-2 font-medium text-primary">Mensajes masivos</span>
           <span className="pb-2 text-muted">Mensajes automáticos</span>
         </div>
-        <p className="mt-3 text-sm text-muted">La tabla antigua no son envíos de OnlyFans. El borrador de arriba usa los fans sincronizados.</p>
+        <p className="mt-3 text-sm text-muted">Masivo general u online por grupos de fans sincronizados. Solo borrador o programado: no se envía nada. Abajo queda la tabla antigua de ejemplo.</p>
       </div>
-      <CampaignDrafts />
+      <MassComposer />
       <Panel title="Nueva campaña">
         <form
           className="grid gap-2 md:grid-cols-2"

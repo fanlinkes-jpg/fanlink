@@ -19,6 +19,11 @@ export type CampaignDraftView = {
   purchases: number | null;
   revenueCents: number | null;
   status: "draft" | "scheduled";
+  /** Masivo por grupos: modo, grupos y precio por tramo. Los borradores antiguos van como general sin grupos. */
+  audienceMode?: "general" | "online";
+  groups?: string[];
+  prices?: Record<string, number | null>;
+  service?: string | null;
 };
 
 const SEGMENTS: SegmentKind[] = ["active", "expired", "spent", "quiet", "whale", "risk", "asleep", "new"];
@@ -123,8 +128,12 @@ export async function listCampaignDraftViews(userId: string): Promise<CampaignDr
     status: string;
     purchases: number | null;
     revenue_cents: number | null;
+    audience_mode: string | null;
+    groups: string | null;
+    prices_json: string | null;
+    service: string | null;
   }>(`select d.id, d.creator_id, d.name, d.segment, d.body, d.price_cents, d.vault_ids, d.scheduled_at,
-            d.recipient_count, d.status, r.purchases, r.revenue_cents
+            d.recipient_count, d.status, r.purchases, r.revenue_cents, d.audience_mode, d.groups, d.prices_json, d.service
      from of_campaign_draft d
      left join of_campaign_result r on r.draft_id = d.id
      order by d.created_at desc`);
@@ -144,6 +153,10 @@ export async function listCampaignDraftViews(userId: string): Promise<CampaignDr
         purchases: canSeeAgencyEarnings(access) && row.purchases != null ? Number(row.purchases) : null,
         revenueCents: canSeeAgencyEarnings(access) && row.revenue_cents != null ? Number(row.revenue_cents) : null,
         status: row.status === "scheduled" ? "scheduled" : "draft",
+        audienceMode: row.audience_mode === "online" ? "online" : "general",
+        groups: row.groups ? row.groups.split(",").filter(Boolean) : [],
+        prices: parsePrices(row.prices_json),
+        service: row.service,
       },
     ];
   });
@@ -183,7 +196,18 @@ async function loadFans(creatorId: string) {
   }));
 }
 
+function parsePrices(raw: string | null): Record<string, number | null> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(parsed).map(([tier, value]) => [tier, typeof value === "number" ? value : null]));
+  } catch {
+    return {};
+  }
+}
+
 function parseSegment(value: string): SegmentKind {
+  if (value === "grupos") return "active";
   if (SEGMENTS.includes(value as SegmentKind)) return value as SegmentKind;
   throw new WorkspaceAccessError("El segmento no es válido.");
 }
