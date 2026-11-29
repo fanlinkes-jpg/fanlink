@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dollars, suggestForFan, suggestForGroup, type PaidPpv } from "./ppv-suggest.ts";
+import { dollars, suggestForFan, suggestForGroup, suggestWithFallback, type PaidPpv } from "./ppv-suggest.ts";
 
 const paid: PaidPpv[] = [
   { fanKey: "a", priceCents: 1000 },
@@ -39,4 +39,23 @@ test("por fan: media y máximo reales pagados", () => {
   assert.equal(suggestForFan(paid, "nadie"), null);
   assert.equal(dollars(1999), "$19.99");
   assert.equal(dollars(2000), "$20");
+});
+
+test("sugerencia con respaldo: fan, luego su segmento, luego la creadora, luego nada", () => {
+  const paid: PaidPpv[] = [
+    { fanKey: "a", priceCents: 1000 },
+    { fanKey: "b", priceCents: 3000 },
+    { fanKey: "c", priceCents: 5000 },
+  ];
+  const own = suggestWithFallback(paid, "a", new Set(["a", "b"]));
+  assert.equal(own.origin, "fan");
+  assert.equal(own.suggestion?.cents, 1000);
+  const seg = suggestWithFallback(paid, "z", new Set(["z", "b", "c"]));
+  assert.equal(seg.origin, "segmento");
+  assert.equal(seg.suggestion?.cents, 4000);
+  const creator = suggestWithFallback(paid, "z", new Set(["z", "y"]));
+  assert.equal(creator.origin, "creadora");
+  assert.equal(creator.suggestion?.cents, 3000);
+  assert.equal(suggestWithFallback(paid, "z", null).origin, "creadora");
+  assert.deepEqual(suggestWithFallback([], "z", new Set(["z"])), { suggestion: null, origin: null });
 });

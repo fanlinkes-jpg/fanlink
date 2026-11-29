@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadPaidPpv, loadSmartFans } from "../campaigns/smart-data.ts";
+import { loadFanSpend, loadPaidPpv, loadSmartFans } from "../campaigns/smart-data.ts";
 import { fansInGroup } from "../../../src/lib/smart-lists.ts";
 import { migratedDb } from "./pg-all.ts";
 
@@ -48,6 +48,16 @@ test("las listas leen la base y no mezclan creadoras", async () => {
     assert.deepEqual(fansInGroup(other, "recuperar", { now }).fans, []);
     assert.deepEqual(await loadPaidPpv(sql, "c-1"), [{ fanKey: "w1", priceCents: 1500 }]);
     assert.deepEqual(await loadPaidPpv(sql, "c-2"), []);
+    // El PPV propio sin marca de pagado en el chat (OnlyFans no la da) cuenta si hay un movimiento «message».
+    await sql.query(
+      "insert into of_transaction (creator_id, tx_key, occurred_at, gross_cents, kind, fan_key, currency, synced_at) values ('c-1','t3',$1,1477,'message','low','USD',now()), ('c-1','t4',$1,500,'tip','low','USD',now())",
+      [ago(2)],
+    );
+    const paid = (await loadPaidPpv(sql, "c-1")).sort((a, b) => a.priceCents - b.priceCents);
+    assert.deepEqual(paid, [{ fanKey: "low", priceCents: 1477 }, { fanKey: "w1", priceCents: 1500 }]);
+    const spend = await loadFanSpend(sql, "c-1");
+    assert.equal(spend.get("low"), 2000);
+    assert.equal(spend.has("zzz"), false);
   } finally {
     await db.close();
   }

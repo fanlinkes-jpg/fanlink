@@ -37,7 +37,6 @@ import { chatFanCardFor, fanCardTransactions } from "@/lib/chat-fan-cards";
 import { FanInsights } from "@/features/fan-insights";
 import { mergePpvSources } from "@/lib/ppv-timeline";
 import { MessagePriceDialog } from "@/features/message-price-dialog";
-import { FanPpvHint } from "@/features/fan-ppv-hint";
 import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, mentionToken, ppvPreviewMissing, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "@/lib/composer-tools";
 import { REAL_SEND_OFF_REASON } from "@/lib/chat-send-session";
 import { confirmedMatches, pendingForThread, unmatchedPending } from "@/lib/pending-thread";
@@ -2053,7 +2052,6 @@ export function RealChatsPage() {
                 </div>
               </div>
               <div className="my-2 border-t border-[#e6e8ee]" />
-              {selected ? <FanPpvHint creatorId={selected.creatorId} fanKey={selected.fanKey} onUse={(cents) => { setDraftPrice(cents); setPriceLabel(`$${(cents / 100).toFixed(2)}`); }} /> : null}
               {priceLabel ? <p className="mb-1 text-xs font-medium text-[#8a5a12]">Precio {priceLabel}</p> : null}
               {tagHandle ? <p className="mb-1 text-xs font-medium text-[#2456c7]">Etiqueta @{tagHandle}</p> : null}
               {attachments.some((file) => file.kind === "vault") ? (
@@ -2211,6 +2209,7 @@ export function RealChatsPage() {
           initial={draftPrice == null ? "" : (draftPrice / 100).toFixed(2)}
           creatorId={selected?.creatorId ?? null}
           threadKey={selected?.threadKey ?? null}
+          fanKey={selected?.fanKey ?? null}
           onCancel={() => {
             offerPriceId.current = null;
             setDialog(null);
@@ -2342,6 +2341,7 @@ function InsightPane({
         !message.fromFan && message.purchased === true && message.priceCents != null && message.priceCents > 0 ? [message.priceCents] : []
       ))}
       lists={thread.lists ?? null}
+      ppvFor={thread.fanKey ? { creatorId: thread.creatorId, fanKey: thread.fanKey } : null}
       profile={thread.fanKey ? profiles.find((item) => item.creatorId === thread.creatorId && item.fanKey === thread.fanKey) ?? { creatorId: thread.creatorId, fanKey: thread.fanKey, nickname: null, birthday: null, timezone: null, source: null, salaryCents: null, lastPayDate: null } : null}
       onProfile={onProfile}
       threadMessages={allPpvs}
