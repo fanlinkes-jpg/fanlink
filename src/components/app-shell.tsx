@@ -160,7 +160,7 @@ function HeaderTools({ devMode, displayName }: { devMode: boolean; displayName: 
       >
         SFW
       </button>
-      <div className="rounded-xl border border-line bg-white px-2 py-0.5 text-fg" title={devMode ? localHint : displayName}>
+      <div title={devMode ? localHint : displayName}>
         <UserButton />
       </div>
     </div>

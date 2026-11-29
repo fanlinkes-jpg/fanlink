@@ -41,7 +41,7 @@ const BLOCK_ICONS: Record<string, ComponentType<{ className?: string }>> = {
 };
 
 const MAIN_IDS = ["dashboard", "operativa", "chat", "funciones-inteligentes"] as const;
-const REST_IDS = ["proxys", "configuracion"] as const;
+const REST_IDS = ["proxys"] as const;
 
 export function readSidebarExpanded(): boolean {
   try {
@@ -214,6 +214,7 @@ export function AppSidebar({
   const byId = new Map(blocks.map((item) => [item.id, item]));
   const main = MAIN_IDS.map((id) => byId.get(id)).filter((item): item is NavLink => Boolean(item));
   const rest = REST_IDS.map((id) => byId.get(id)).filter((item): item is NavLink => Boolean(item));
+  const configuracion = byId.get("configuracion");
   const hasAdmin = blocks.some((item) => item.id === "administrar");
 
   return (
@@ -231,18 +232,6 @@ export function AppSidebar({
         ) : (
           <FanlinkLogo className="mb-1" markClassName="h-8 w-8" />
         )}
-        {expanded ? (
-          <button
-            type="button"
-            aria-label="Cerrar menú"
-            title="Cerrar menú"
-            data-testid="sidebar-toggle"
-            onClick={onToggle}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg"
-          >
-            <PanelLeft className="h-4 w-4" />
-          </button>
-        ) : null}
       </div>
 
       {expanded ? (
@@ -390,22 +379,34 @@ export function AppSidebar({
         })}
       </nav>
 
-      {!expanded ? (
-        <div className="flex shrink-0 flex-col items-center py-3">
-          <button
-            type="button"
-            aria-label="Ampliar menú"
-            title="Ampliar menú"
-            data-testid="sidebar-toggle"
-            onClick={onToggle}
-            className="grid h-10 w-10 place-items-center rounded-xl text-muted hover:bg-raised hover:text-fg"
-          >
-            <PanelLeft className="h-5 w-5 rotate-180" />
-          </button>
-        </div>
-      ) : (
-        <div className="h-3 shrink-0" />
-      )}
+      <div
+        className={cn(
+          "mt-auto flex shrink-0 flex-col gap-0.5 border-t border-line",
+          expanded ? "px-2 pb-3 pt-2" : "items-center px-2 pb-3 pt-2",
+        )}
+      >
+        {configuracion ? (
+          <div {...tipHandlers(configuracion.label)}>
+            <NavItem
+              expanded={expanded}
+              active={pathMatchesNavLink(path, configuracion)}
+              icon={Settings}
+              label={configuracion.label}
+              href={{ to: configuracion.to, search: configuracion.search }}
+            />
+          </div>
+        ) : null}
+        <button
+          type="button"
+          aria-label={expanded ? "Cerrar menú" : "Ampliar menú"}
+          title={expanded ? "Cerrar menú" : "Ampliar menú"}
+          data-testid="sidebar-toggle"
+          onClick={onToggle}
+          className="grid h-10 w-10 place-items-center rounded-xl text-muted hover:bg-raised hover:text-fg"
+        >
+          <PanelLeft className={cn("h-5 w-5", expanded ? undefined : "rotate-180")} />
+        </button>
+      </div>
     </aside>
   );
 }
