@@ -1,5 +1,6 @@
 import { initialOf } from "@/lib/initial";
 import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
+import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil } from "lucide-react";
@@ -203,6 +204,19 @@ function threadMark(creatorId: string, threadKey: string): string {
   return `${creatorId}:${threadKey}`;
 }
 
+function messageActionToast(action: MessageMenuAction): string {
+  if (action === "like") return "Me gusta enviado a OnlyFans.";
+  if (action === "unlike") return "Me gusta quitado en OnlyFans.";
+  if (action === "unsend") return "Mensaje anulado en OnlyFans.";
+  if (action === "pin") return "Mensaje anclado en OnlyFans.";
+  if (action === "unpin") return "Mensaje desanclado en OnlyFans.";
+  if (action === "bookmark") return "Marcador guardado en OnlyFans.";
+  if (action === "unbookmark") return "Marcador eliminado en OnlyFans.";
+  if (action === "hide") return "Mensaje ocultado en OnlyFans.";
+  if (action === "report") return "Reporte enviado a OnlyFans.";
+  return "Hecho.";
+}
+
 function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy, onMenuAction }: { watermark?: string | null; fanLanguage?: string | null; message: {
   creatorId: string;
   threadKey: string;
@@ -220,6 +234,9 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   liked?: boolean | null;
   pinned?: boolean | null;
   bookmarked?: boolean | null;
+  unsended?: boolean | null;
+  unsendedByName?: string | null;
+  unsendedAt?: string | null;
   replyBody?: string | null;
   fanKey?: string | null;
 }; find?: { query: string; active: boolean; flash: boolean }; menuBusy?: boolean; onMenuAction?: (action: MessageMenuAction) => void }) {
@@ -266,10 +283,10 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
     ? { title: text.title ? done.texts[0] ?? null : null, paragraphs: done.texts.slice(text.title ? 1 : 0) }
     : text;
   return (
-    <li data-message-id={message.messageKey} className={message.fromFan ? "" : "text-right"} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"}>
+    <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} ${message.unsended ? "opacity-60" : ""}`} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
       <div className={`group relative inline-flex max-w-full items-start gap-1 ${message.fromFan ? "" : "flex-row-reverse"}`}>
       {hasBubble ? (
-      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
+      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${message.unsended ? "italic text-[#6d7585]" : ""} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
         {message.replyBody ? <MessageReplyQuote body={message.replyBody} /> : null}
         {slides.length > 0 ? (
           <MessageMedia
@@ -332,7 +349,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
       ) : null}
       {onMenuAction ? (
         <div className="mt-1 shrink-0">
-          <MessageActionMenu fromFan={message.fromFan} liked={message.liked ?? null} pinned={message.pinned ?? null} bookmarked={message.bookmarked ?? null} busy={menuBusy} onAction={onMenuAction} />
+          <MessageActionMenu fromFan={message.fromFan} liked={message.liked ?? null} pinned={message.pinned ?? null} bookmarked={message.bookmarked ?? null} unsended={message.unsended ?? false} busy={menuBusy} onAction={onMenuAction} />
         </div>
       ) : null}
       </div>
@@ -343,6 +360,11 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
           {message.liked ? <span className="text-[#e11d48]" aria-label="Me gusta">♥</span> : null}
           <span data-testid="message-author" title={who} className="min-w-0 max-w-[12rem] truncate font-medium text-[#1d9bf0]">{who}</span>
         </div>
+      ) : null}
+      {message.unsended ? (
+        <p data-testid="message-unsended" className={`${message.fromFan ? "" : "ml-auto text-right"} mt-1 max-w-[70%] px-1 text-[12px] italic text-[#6d7585]`}>
+          Mensaje anulado por {message.unsendedByName?.trim() || "un empleado"}
+        </p>
       ) : null}
     </li>
   );
@@ -424,6 +446,7 @@ export function RealChatsPage() {
   const [likedOverride, setLikedOverride] = useState<Record<string, boolean>>({});
   const [pinnedOverride, setPinnedOverride] = useState<Record<string, boolean>>({});
   const [bookmarkedOverride, setBookmarkedOverride] = useState<Record<string, boolean>>({});
+  const [unsendedOverride, setUnsendedOverride] = useState<Record<string, { name: string; at: string }>>({});
   const [unsendTarget, setUnsendTarget] = useState<{ creatorId: string; threadKey: string; messageKey: string; fanKey?: string | null } | null>(null);
   const [reportTarget, setReportTarget] = useState<{ creatorId: string; threadKey: string; messageKey: string; fanKey?: string | null; username: string } | null>(null);
   const [reportReasons, setReportReasons] = useState<Array<{ id: string; label: string }>>([]);
@@ -907,12 +930,16 @@ export function RealChatsPage() {
     const liked = likedOverride[key];
     const pinned = pinnedOverride[key];
     const bookmarked = bookmarkedOverride[key];
-    if (liked === undefined && pinned === undefined && bookmarked === undefined) return message;
+    const unsended = unsendedOverride[key];
+    if (liked === undefined && pinned === undefined && bookmarked === undefined && unsended === undefined) return message;
     return {
       ...message,
       liked: liked === undefined ? message.liked : liked,
       pinned: pinned === undefined ? message.pinned : pinned,
       bookmarked: bookmarked === undefined ? message.bookmarked : bookmarked,
+      unsended: unsended ? true : message.unsended,
+      unsendedByName: unsended ? unsended.name : message.unsendedByName,
+      unsendedAt: unsended ? unsended.at : message.unsendedAt,
     };
   });
   const historyDone = storedHistory?.done === true;
@@ -1544,16 +1571,26 @@ export function RealChatsPage() {
         },
       });
       if (!result.ok) {
-        setComposerError(result.reason ?? "No se pudo completar.");
+        const reason = result.reason ?? "No se pudo completar.";
+        setComposerError(reason);
+        toast.error(reason);
         return;
       }
       if (result.liked !== undefined) setLikedOverride((current) => ({ ...current, [key]: result.liked === true }));
       if (result.hidden) setHiddenKeys((current) => ({ ...current, [key]: true }));
       if (result.pinned !== undefined) setPinnedOverride((current) => ({ ...current, [key]: result.pinned === true }));
       if (result.bookmarked !== undefined) setBookmarkedOverride((current) => ({ ...current, [key]: result.bookmarked === true }));
-      if (result.unsended) setHiddenKeys((current) => ({ ...current, [key]: true }));
+      if (result.unsended) {
+        setUnsendedOverride((current) => ({
+          ...current,
+          [key]: { name: result.unsendedByName?.trim() || "un empleado", at: result.unsendedAt ?? new Date().toISOString() },
+        }));
+      }
+      toast.success(messageActionToast(action));
     } catch (error) {
-      setComposerError(sessionErrorText(error));
+      const reason = sessionErrorText(error);
+      setComposerError(reason);
+      toast.error(reason);
     } finally {
       setMenuBusyKey(null);
     }
@@ -2316,8 +2353,7 @@ export function RealChatsPage() {
                 onConfirm={() => {
                   if (!unsendTarget) return;
                   const target = unsendTarget;
-                  setUnsendTarget(null);
-                  void submitMessageAction(target, "unsend");
+                  void submitMessageAction(target, "unsend").finally(() => setUnsendTarget(null));
                 }}
               />
               <MessageReportDialog

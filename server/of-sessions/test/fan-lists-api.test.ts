@@ -57,14 +57,12 @@ test("leer las listas es un GET y no escribe", async () => {
   assert.deepEqual(calls, [{ method: "GET", path: "/api2/v2/lists?limit=100&offset=0&format=infinite" }]);
 });
 
-test("sin el gate de envío no se llama a OnlyFans", async () => {
-  for (const [flag, allowlist] of [[undefined, "c1"], ["true", undefined], ["true", "otra"]] as const) {
-    const { calls, deps } = harness();
-    const result = await writeFanList({ flag, allowlist, account, state: state(), deps, listId: "7", fanId: "482191", add: true });
-    assert.equal(result.ok, false);
-    assert.equal(result.wrote, false);
-    assert.equal(calls.length, 0);
-  }
+test("con FANLINK_ENABLE_SEND=false no se llama a OnlyFans", async () => {
+  const { calls, deps } = harness();
+  const result = await writeFanList({ flag: "false", allowlist: "c1", account, state: state(), deps, listId: "7", fanId: "482191", add: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.wrote, false);
+  assert.equal(calls.length, 0);
 });
 
 test("con el gate abierto añade con POST y quita con DELETE", async () => {

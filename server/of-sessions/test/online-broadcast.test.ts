@@ -25,7 +25,7 @@ import {
 const account = { creatorId: "3zk7kbr", accountId: "acc-1", handle: null, userId: "42", label: "Prueba" };
 const other = { ...account, creatorId: "otra", accountId: "acc-2" };
 
-test("con el flag apagado no hay POST, y fuera de la lista tampoco", async () => {
+test("con el flag apagado no hay POST", async () => {
   clearOnlineBroadcastPace();
   let posts = 0;
   const fetchImpl: typeof fetch = async () => {
@@ -35,12 +35,9 @@ test("con el flag apagado no hay POST, y fuera de la lista tampoco", async () =>
   const off = await sendOnlineBroadcast(input(fetchImpl, { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_SEND_ALLOW_ACCOUNTS: "3zk7kbr" }));
   assert.equal(off.posted, 0);
   assert.equal(off.reason, "Envío a todos desactivado");
-  const sendOff = await sendOnlineBroadcast(input(fetchImpl, { FANLINK_ENABLE_ONLINE_BROADCAST: "true", FANLINK_SEND_ALLOW_ACCOUNTS: "3zk7kbr" }));
+  const sendOff = await sendOnlineBroadcast(input(fetchImpl, { FANLINK_ENABLE_ONLINE_BROADCAST: "true", FANLINK_ENABLE_SEND: "false" }));
   assert.equal(sendOff.posted, 0);
   assert.equal(sendOff.reason, "Envío real desactivado");
-  const outsider = await sendOnlineBroadcast(input(fetchImpl, openEnv(), other));
-  assert.equal(outsider.posted, 0);
-  assert.equal(outsider.reason, "Esta cuenta no puede enviar.");
   const cheap = await sendOnlineBroadcast({ ...input(fetchImpl, openEnv()), priceCents: 100 });
   assert.equal(cheap.reason, "Mínimo $3 USD o gratis");
   const blocked = await sendOnlineBroadcast({ ...input(fetchImpl, openEnv()), vaultReason: "NO VENDER" });

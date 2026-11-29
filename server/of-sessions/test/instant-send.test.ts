@@ -73,7 +73,7 @@ test("con los flags apagados no se abre el navegador y ninguna fila queda enviad
     }, hooks(sql, async () => {
       opened = true;
       return { messageId: "no", reason: null };
-    }, {}));
+    }, { FANLINK_ENABLE_SEND: "false" }));
     assert.equal(result.sent, false);
     assert.equal(result.reason, "Envío real desactivado");
     assert.equal(opened, false);

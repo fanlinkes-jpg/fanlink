@@ -1,9 +1,9 @@
 /**
  * El único POST de marcar leído. Sale al abrir un hilo en el CRM, dentro de
- * `withAccountApi`, y solo si FANLINK_CHAT_MARK_READ=true y la cuenta está
- * en FANLINK_SEND_ALLOW_ACCOUNTS. La ruta masiva no se usa.
+ * `withAccountApi`, y solo si FANLINK_CHAT_MARK_READ=true. Ya no exige la
+ * allowlist de cuentas de prueba. La ruta masiva no se usa.
  */
-import { accountOnAllowlist, type SendAccount } from "../send/gate.ts";
+import type { SendAccount } from "../send/gate.ts";
 import { backoffDelayMs, pauseAccountFor } from "./backoff.ts";
 import type { ReadSql } from "./store.ts";
 import { awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "./api-list-pace.ts";
@@ -22,11 +22,10 @@ export function clearMarkReadJobs(): void {
 
 export function markReadGate(
   flag: string | undefined,
-  allowlist: string | undefined,
-  account: SendAccount,
+  _allowlist?: string,
+  _account?: SendAccount,
 ): { allowed: boolean } {
   if (flag !== "true") return { allowed: false };
-  if (!accountOnAllowlist(allowlist, account)) return { allowed: false };
   return { allowed: true };
 }
 
