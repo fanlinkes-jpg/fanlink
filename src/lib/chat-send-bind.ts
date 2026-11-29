@@ -19,6 +19,7 @@ export function installChatSendTransport(): void {
             : [],
           tagHandle: job.tagHandle,
           clientId: job.clientId,
+          replyToMessageId: job.replyToMessageId ?? null,
         },
       });
       return { sent: result.sent, reason: result.reason, messageId: result.messageId };
