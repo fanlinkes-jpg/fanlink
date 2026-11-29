@@ -27,7 +27,7 @@ test("pickWhaleAlerts: línea base, corte en 201 $, ya en línea y gasto descono
 test("noteOnlineRead: la primera lectura no avisa, el whale que aparece sí, una sola vez, y solo ve su creadora quien la tiene", async () => {
   const { db, sql } = await migratedDb();
   try {
-    const whale = { fanKey: "w1", fanName: "Gran Whale", spentCents: 45_000 };
+    const whale = { fanKey: "w1", fanName: "Gran Whale", spentCents: 36_000 }; // neto; el CRM enseña 450 $
     const low = { fanKey: "l1", fanName: "Low", spentCents: 1_500 };
     assert.equal((await noteOnlineRead(sql, "c-1", [whale, low], T0)).alerted, 0);
     // Sigue en línea: nada nuevo.
@@ -39,9 +39,9 @@ test("noteOnlineRead: la primera lectura no avisa, el whale que aparece sí, una
     await noteOnlineRead(sql, "c-1", [], min(40));
     assert.equal((await noteOnlineRead(sql, "c-1", [whale], min(50))).alerted, 0);
     // Otra creadora tiene su propia línea base.
-    assert.equal((await noteOnlineRead(sql, "c-2", [{ fanKey: "x", fanName: "X", spentCents: 99_000 }], min(60))).alerted, 0);
+    assert.equal((await noteOnlineRead(sql, "c-2", [{ fanKey: "x", fanName: "X", spentCents: 79_200 }], min(60))).alerted, 0);
     await noteOnlineRead(sql, "c-2", [], min(61));
-    assert.equal((await noteOnlineRead(sql, "c-2", [{ fanKey: "x", fanName: "X", spentCents: 99_000 }], min(62))).alerted, 1);
+    assert.equal((await noteOnlineRead(sql, "c-2", [{ fanKey: "x", fanName: "X", spentCents: 79_200 }], min(62))).alerted, 1);
 
     const since = new Date(Date.now() - 60_000).toISOString();
     const rows = await sql.query<{ creator_id: string }>("select creator_id from of_whale_alert order by id");
@@ -62,7 +62,7 @@ test("noteOnlineRead: la primera lectura no avisa, el whale que aparece sí, una
 test("noteOnlineRead usa el gasto guardado si la lectura no lo trae y no avisa sin ningún gasto", async () => {
   const { db, sql } = await migratedDb();
   try {
-    await sql.query("insert into of_fan_read (creator_id, fan_key, handle, display_name, status, spent_cents, synced_at) values ('c-1','a','a','Con gasto','active',30000,now()), ('c-1','b','b','Sin gasto','active',null,now())");
+    await sql.query("insert into of_fan_read (creator_id, fan_key, handle, display_name, status, spent_cents, synced_at) values ('c-1','a','a','Con gasto','active',24000,now()), ('c-1','b','b','Sin gasto','active',null,now())");
     await noteOnlineRead(sql, "c-1", [], T0);
     const fans = [
       { fanKey: "a", fanName: "Con gasto", spentCents: null },
