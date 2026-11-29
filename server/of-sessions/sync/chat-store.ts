@@ -67,6 +67,7 @@ export async function saveChatRead(
   try {
     const keepSeen = await threadHasColumn(sql, "last_seen_at");
     const keepSub = await threadHasColumn(sql, "sub_started_at");
+    const keepHidden = await messageHasColumn(sql, "hidden");
     for (const thread of read.threads) {
       await sql.query(
         `insert into of_chat_thread (
@@ -163,7 +164,7 @@ export async function saveChatRead(
            liked = excluded.liked,
            reply_body = excluded.reply_body,
            event_kind = excluded.event_kind,
-           event_cents = excluded.event_cents`,
+           event_cents = excluded.event_cents${keepHidden ? ",\n           hidden = of_chat_message.hidden" : ""}`,
         [
           creatorId,
           message.messageKey,
@@ -272,6 +273,18 @@ async function threadHasColumn(sql: ReadSql, column: string): Promise<boolean> {
   return rows.length > 0;
 }
 
+async function messageHasColumn(sql: ReadSql, column: string): Promise<boolean> {
+  const rows = await sql.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_name = 'of_chat_message' and column_name = $1",
+    [column],
+  );
+  return rows.length > 0;
+}
+
+async function hiddenMessageFilter(sql: ReadSql): Promise<string> {
+  return (await messageHasColumn(sql, "hidden")) ? " and coalesce(m.hidden, false) = false" : "";
+}
+
 export async function saveFanCards(sql: ReadSql, creatorId: string, users: ChatUser[]): Promise<void> {
   const keepSeen = await threadHasColumn(sql, "last_seen_at");
   const keepSub = await threadHasColumn(sql, "sub_started_at");
@@ -346,6 +359,7 @@ export async function listChats(
     creatorIds,
   );
   const mode = options.messages ?? "full";
+  const hiddenFilter = await hiddenMessageFilter(sql);
   const messages = mode === "none" ? [] : mode === "digest"
     ? await sql.query<MessageRow>(
       `select creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, price_cents, purchased, synced_at,
@@ -366,7 +380,7 @@ export async function listChats(
                   row_number() over (partition by m.creator_id, m.thread_key, m.from_fan order by m.sent_at desc) as own_rank,
                   row_number() over (partition by m.creator_id, m.thread_key, (m.event_kind is not null) order by m.sent_at desc) as event_rank
            from of_chat_message m
-           where m.creator_id in (${filter})
+           where m.creator_id in (${filter})${hiddenFilter}
          ) m
          left join staff_profile p on p.user_id = m.author_id
        ) recent
@@ -388,7 +402,7 @@ export async function listChats(
               row_number() over (partition by m.creator_id, m.thread_key order by m.sent_at desc) as recent_rank
        from of_chat_message m
        left join staff_profile p on p.user_id = m.author_id
-       where m.creator_id in (${filter})
+       where m.creator_id in (${filter})${hiddenFilter}
      ) recent
      where recent_rank <= ${RECENT_MESSAGES}
      order by sent_at`,
@@ -1101,13 +1115,14 @@ export async function listThreadHistory(sql: ReadSql, creatorId: string, threadK
     [creatorId, threadKey],
   );
   const done = flag[0]?.history_done === true || flag[0]?.history_done === "t" || flag[0]?.history_done === "true";
+  const hiddenFilter = await hiddenMessageFilter(sql);
   const rows = await sql.query<MessageRow>(
     `select m.creator_id, m.message_key, m.thread_key, m.fan_key, m.from_fan, m.body, m.sent_at, m.price_cents, m.purchased, m.synced_at,
             m.author_id, coalesce(p.display_name, m.author_name) as author_name, m.seen, m.automatic, m.media_count, m.media_seconds, m.media_preview,
             m.media_json, m.liked, m.reply_body, m.event_kind, m.event_cents
      from of_chat_message m
      left join staff_profile p on p.user_id = m.author_id
-     where m.creator_id = $1 and m.thread_key = $2
+     where m.creator_id = $1 and m.thread_key = $2${hiddenFilter}
      order by m.sent_at asc
      limit 2000`,
     [creatorId, threadKey],
