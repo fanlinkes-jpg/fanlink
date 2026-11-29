@@ -35,6 +35,8 @@ test("Personal › Creadoras: tabla estilo Infloww, empleados de creator_grant y
 
     const francia = page.getByTestId("creator-row").filter({ hasText: "Francia Elena Valencia" });
     await francia.waitFor();
+    // Las asignaciones llegan después de pintar la tabla (empieza en «Sin asignar»).
+    await francia.getByTestId("creator-employees").waitFor({ timeout: 15_000 });
     const franciaText = await francia.innerText();
     assert.match(franciaText, /Jose/);
     assert.match(franciaText, /Allison Miller/);
