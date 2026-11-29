@@ -14,7 +14,8 @@ function iso(value: Date | string): string {
 /**
  * Avisos nuevos desde `since` para las creadoras indicadas (null: todas, para la dueña).
  * Sin `since` solo devuelve la hora del servidor: la primera lectura es la línea base y no avisa de lo viejo.
- * Fuentes: filas nuevas de notificaciones de OnlyFans (compra, suscripción, propina) y mensajes nuevos de fans.
+ * Fuentes: filas nuevas de notificaciones de OnlyFans (compra, suscripción, propina), mensajes nuevos de fans
+ * y whales que aparecen en la lectura de «En línea» (el importe de un whale es su gasto total en esa creadora).
  */
 export async function loadAlertFeed(
   sql: ReadSql,
@@ -45,9 +46,19 @@ export async function loadAlertFeed(
       )
     : [];
 
+  const whales = input.allowMessages
+    ? await sql.query<Row>(
+        `select 'w:' || id as id, 'whale' as kind, creator_id, fan_key, fan_name, fan_key as thread_key, spent_cents as amount_cents, null as excerpt, created_at as at
+         from of_whale_alert
+         where created_at > $1 ${scope}
+         order by created_at desc limit ${FEED_LIMIT}`,
+        params,
+      )
+    : [];
+
   const events: AlertEvent[] = [];
-  for (const row of [...notifications, ...messages]) {
-    const kind = row.kind === "mensaje" ? "mensaje" : alertKindOfNotification(row.kind);
+  for (const row of [...notifications, ...messages, ...whales]) {
+    const kind = row.kind === "mensaje" || row.kind === "whale" ? row.kind : alertKindOfNotification(row.kind);
     if (!kind) continue;
     events.push({
       id: row.id,
