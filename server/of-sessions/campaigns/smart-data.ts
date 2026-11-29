@@ -62,12 +62,34 @@ export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<Sm
   }));
 }
 
-/** PPV que el fan pagó de verdad en los chats de esta creadora. */
+/**
+ * PPV que los fans pagaron de verdad en los chats de esta creadora.
+ * Fuente principal: movimientos «message» de OnlyFans (lo que el fan pagó). Un PPV propio solo queda marcado
+ * como pagado en el chat si OnlyFans lo da como abierto, así que esa marca es la fuente de apoyo y solo se usa
+ * para los fans sin movimientos (para no contar dos veces la misma compra).
+ */
 export async function loadPaidPpv(sql: ReadSql, creatorId: string): Promise<PaidPpv[]> {
-  const rows = await sql.query<{ fan_key: string; price_cents: number | string }>(
-    `select fan_key, price_cents from of_chat_message
-     where creator_id = $1 and from_fan = false and purchased = true and price_cents > 0 and fan_key is not null`,
+  const [moves, chats] = await Promise.all([
+    sql.query<{ fan_key: string; price_cents: number | string }>(
+      `select fan_key, gross_cents as price_cents from of_transaction
+       where creator_id = $1 and kind = 'message' and gross_cents > 0 and fan_key is not null`,
+      [creatorId],
+    ),
+    sql.query<{ fan_key: string; price_cents: number | string }>(
+      `select fan_key, price_cents from of_chat_message
+       where creator_id = $1 and from_fan = false and purchased = true and price_cents > 0 and fan_key is not null`,
+      [creatorId],
+    ),
+  ]);
+  const withMoves = new Set(moves.map((row) => row.fan_key));
+  return [...moves, ...chats.filter((row) => !withMoves.has(row.fan_key))].map((row) => ({ fanKey: row.fan_key, priceCents: Number(row.price_cents) }));
+}
+
+/** Gasto total (céntimos) que OnlyFans da para cada fan de la creadora. Null si no lo dio. */
+export async function loadFanSpend(sql: ReadSql, creatorId: string): Promise<Map<string, number | null>> {
+  const rows = await sql.query<{ fan_key: string; spent_cents: number | string | null }>(
+    "select fan_key, spent_cents from of_fan_read where creator_id = $1",
     [creatorId],
   );
-  return rows.map((row) => ({ fanKey: row.fan_key, priceCents: Number(row.price_cents) }));
+  return new Map(rows.map((row) => [row.fan_key, row.spent_cents == null ? null : Number(row.spent_cents)]));
 }
