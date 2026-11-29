@@ -69,14 +69,14 @@ function ResetPage() {
   }
 
   return (
-    <main className="grid min-h-dvh place-items-center bg-[#f4f6f8] px-5 text-[#1c2333]">
-      <div className="w-full max-w-sm rounded-2xl border border-[#e6e8ee] bg-white p-6">
+    <main className="grid min-h-dvh place-items-center bg-bg px-5 text-fg">
+      <div className="w-full max-w-sm rounded-lg border border-line bg-surface p-8 shadow-[0_20px_40px_-28px_rgba(15,23,42,0.25)]">
         <FanlinkLogo wordmark className="text-2xl" markClassName="h-10 w-10" />
-        {preview.state === "loading" && <p className="mt-4 text-sm text-[#6d7585]">Comprobando el enlace…</p>}
+        {preview.state === "loading" && <p className="mt-4 text-sm text-muted">Comprobando el enlace…</p>}
         {preview.state === "ok" && !done && (
           <form onSubmit={(event) => void submit(event)} className="mt-4 space-y-3">
             <p className="font-display text-2xl font-semibold">Nueva contraseña</p>
-            <p className="text-sm text-[#6d7585]">{preview.name ? `Hola, ${preview.name}. ` : ""}Elige la contraseña con la que vas a entrar.</p>
+            <p className="text-sm text-muted">{preview.name ? `Hola, ${preview.name}. ` : ""}Elige la contraseña con la que vas a entrar.</p>
             <label className="block text-sm">
               <span className="mb-1 block font-medium">Contraseña</span>
               <input
@@ -87,7 +87,7 @@ function ResetPage() {
                 required
                 minLength={MIN_LENGTH}
                 aria-label="Contraseña"
-                className="w-full rounded-xl border border-[#e6e8ee] px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-line-strong px-3 py-2 text-sm"
               />
             </label>
             <label className="block text-sm">
@@ -99,11 +99,11 @@ function ResetPage() {
                 onChange={(event) => setRepeat(event.target.value)}
                 required
                 aria-label="Repite la contraseña"
-                className="w-full rounded-xl border border-[#e6e8ee] px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-line-strong px-3 py-2 text-sm"
               />
             </label>
             {error && <p role="alert" className="text-sm text-[#c0392b]">{error}</p>}
-            <button type="submit" disabled={busy} className="w-full rounded-xl bg-[#3b6cff] px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60">
+            <button type="submit" disabled={busy} className="w-full rounded-xl bg-primary-d px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60">
               {busy ? "Guardando…" : "Cambiar contraseña"}
             </button>
           </form>
@@ -111,14 +111,14 @@ function ResetPage() {
         {preview.state === "ok" && done && (
           <div className="mt-4 space-y-3">
             <p className="font-display text-xl font-semibold">Contraseña cambiada</p>
-            <p className="text-sm text-[#6d7585]">Ya puedes entrar con tu correo y la contraseña nueva.</p>
+            <p className="text-sm text-muted">Ya puedes entrar con tu correo y la contraseña nueva.</p>
             <Link to="/login" className="inline-block text-sm text-[#3b6cff]">Ir a entrar</Link>
           </div>
         )}
         {(preview.state === "invalid" || preview.state === "expired" || preview.state === "used" || preview.state === "revoked") && (
           <div className="mt-4 space-y-3">
             <p className="font-display text-xl font-semibold">Enlace no disponible</p>
-            <p role="alert" className="text-sm text-[#6d7585]">{preview.message}</p>
+            <p role="alert" className="text-sm text-muted">{preview.message}</p>
             <Link to="/login" className="inline-block text-sm text-[#3b6cff]">Ir a entrar</Link>
           </div>
         )}

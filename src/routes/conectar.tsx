@@ -56,15 +56,15 @@ function ConnectPage() {
   }
 
   return (
-    <div className="grid min-h-full place-items-center bg-[#f4f6f8] p-6 text-[#1c2333]">
-      <div className="w-full max-w-md rounded-2xl border border-[#e6e8ee] bg-white p-6">
+    <div className="grid min-h-full place-items-center bg-bg p-6 text-fg">
+      <div className="w-full max-w-md rounded-lg border border-line bg-surface p-6 shadow-[0_20px_40px_-28px_rgba(15,23,42,0.25)]">
         <p className="font-display text-2xl font-semibold">Conectar OnlyFans</p>
-        <p className="mt-2 text-sm text-[#6d7585]">
+        <p className="mt-2 text-sm text-muted">
           La dueña entra en una ventana de Chromium en el equipo donde corre
           Fanlink. El captcha y el doble factor se resuelven ahí. Esta pantalla
           no pide ni guarda la contraseña.
         </p>
-        <p className="mt-2 text-sm text-[#6d7585]">
+        <p className="mt-2 text-sm text-muted">
           Entrar en Fanlink es la sesión del equipo. No tiene nada que ver con
           la cuenta de OnlyFans.
         </p>
@@ -88,7 +88,7 @@ function ConnectPage() {
           <div className="mt-5 space-y-3">
             <p className="text-sm">
               <span className="font-medium">{creator.name}</span>
-              <span className="text-[#6d7585]"> · {creator.handle}</span>
+              <span className="text-muted"> · {creator.handle}</span>
             </p>
             <p>
               {live || (sessions.ready && !sessions.error) ? (
@@ -102,7 +102,7 @@ function ConnectPage() {
                   Sin datos de sesión
                 </span>
               ) : (
-                <span className="text-xs text-[#6d7585]">
+                <span className="text-xs text-muted">
                   Cargando el estado…
                 </span>
               )}
@@ -120,7 +120,7 @@ function ConnectPage() {
                   : "Abrir ventana de OnlyFans"}
             </button>
             {busy && (
-              <p className="text-sm text-[#6d7585]">
+              <p className="text-sm text-muted">
                 Mira el escritorio del servidor. Cuando la página llegue al
                 feed, esta ficha pasará a activa y las cookies quedarán
                 cifradas.
@@ -165,7 +165,7 @@ function CreatorPicker({
   );
   if (onlyFans.length === 0) {
     return (
-      <p className="mt-5 text-sm text-[#6d7585]">
+      <p className="mt-5 text-sm text-muted">
         Añade una creadora de OnlyFans en Administrar creadoras y vuelve para
         abrir la ventana.
       </p>
@@ -178,10 +178,10 @@ function CreatorPicker({
           <Link
             to="/conectar"
             search={{ creadora: creator.id }}
-            className="flex items-center justify-between rounded-xl border border-[#e6e8ee] px-3 py-2 text-sm hover:bg-[#f4f6f8]"
+            className="flex items-center justify-between rounded-xl border border-line px-3 py-2 text-sm hover:bg-bg"
           >
             <span>{creator.name}</span>
-            <span className="text-[#6d7585]">{creator.handle}</span>
+            <span className="text-muted">{creator.handle}</span>
           </Link>
         </li>
       ))}

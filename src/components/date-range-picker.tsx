@@ -68,7 +68,7 @@ export function DateRangePicker({
         aria-expanded={open}
         data-testid="range-button"
         onClick={openPanel}
-        className="inline-flex h-9 items-center gap-2 rounded-md border border-line bg-surface px-3 text-sm tabular-nums hover:border-primary/60"
+        className="inline-flex h-9 items-center gap-2 rounded-md border border-line-strong bg-surface px-3 text-sm tabular-nums hover:border-primary"
       >
         <span aria-hidden>📅</span>
         <span>{shortDayLabel(from)}{times ? ` ${times.from}` : ""}</span>
@@ -76,7 +76,7 @@ export function DateRangePicker({
         <span>{shortDayLabel(to)}{times ? ` ${times.to}` : ""}</span>
       </button>
       {open ? (
-        <div role="dialog" aria-label="Elegir rango de fechas" data-testid="range-panel" className="absolute left-0 z-40 mt-1 flex max-w-[95vw] overflow-hidden rounded-lg border border-line bg-surface shadow-xl">
+        <div role="dialog" aria-label="Elegir rango de fechas" data-testid="range-panel" className="absolute left-0 z-40 mt-1 flex max-w-[95vw] overflow-hidden rounded-xl border border-line bg-surface shadow-[0_20px_40px_-28px_rgba(15,23,42,0.25)]">
           <ul className="max-h-80 w-44 shrink-0 overflow-y-auto border-r border-line py-1 text-sm" data-testid="range-shortcuts">
             <ShortcutItem label="Personalizado" active={selected === "custom"} onClick={() => setCustom(true)} />
             {shortcuts.map((item) => (
@@ -106,7 +106,7 @@ export function DateRangePicker({
             <div className="flex flex-col gap-4 sm:flex-row">
               {months.map((month) => (
                 <div key={`${month.year}-${month.month}`} className="w-60" data-testid="range-month">
-                  <p className="mb-1 text-center text-sm font-medium">{MONTHS_ES[month.month]} {month.year}</p>
+                  <p className="mb-1 text-center font-display text-sm font-semibold">{MONTHS_ES[month.month]} {month.year}</p>
                   <table className="w-full table-fixed text-center text-xs">
                     <thead className="text-muted">
                       <tr>{WEEKDAYS_ES.map((day) => <th key={day} className="py-1 font-normal">{day}</th>)}</tr>

@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { DashboardMoneyIcon } from "@/components/icons/dashboard-money-icon";
+import { AppSidebar, useSidebarExpanded } from "@/components/app-sidebar";
 import { Toaster } from "sonner";
 import { LiveAlerts } from "@/features/live-alerts";
 import { FanlinkLogo } from "@/components/brand/FanlinkLogo";
@@ -25,7 +26,6 @@ import { useCrm } from "@/lib/crm";
 import {
   canAccessPath,
   navRoleFromAccess,
-  pathMatchesNavLink,
   visibleNavBlocks,
   type NavLink,
 } from "@/lib/nav-config";
@@ -207,7 +207,7 @@ function UnreadBubble({ text, inline }: { text: string; inline?: boolean }) {
     <span
       aria-hidden="true"
       className={cn(
-        "grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#e5322d] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-surface",
+        "grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#ff5a7a] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-surface",
         inline ? "shrink-0" : "absolute -right-0.5 -top-0.5",
       )}
     >
@@ -235,7 +235,7 @@ function ShellFrame({
   path: string;
   creatorRail: boolean;
   workspaceNotice: string | null;
-  teamAccess: { displayName: string; devMode: boolean };
+  teamAccess: { displayName: string; devMode: boolean; role: "owner" | "member"; perms: string[] };
   blocks: NavLink[];
   currentOk: boolean;
 }) {
@@ -249,35 +249,21 @@ function ShellFrame({
     setTip({ label, left: box.right + 8, top: box.top + box.height / 2 });
   };
   const hideTip = () => setTip(null);
+  const [expanded, toggleSidebar] = useSidebarExpanded();
 
   return (
     <div className="flex h-dvh max-h-dvh min-h-0 overflow-hidden bg-bg text-fg">
-      <aside className="relative z-50 hidden w-14 shrink-0 flex-col items-center gap-1 border-r border-line bg-surface py-3 md:flex">
-        <FanlinkLogo className="mb-2" markClassName="h-8 w-8" />
-        {blocks.map((block) => {
-          const Icon = BLOCK_ICONS[block.id] ?? LayoutGrid;
-          const active = pathMatchesNavLink(path, block);
-          return (
-            <NavRouteLink
-              key={block.id}
-              item={block}
-              onPointerEnter={(event) => showTip(block.label, event.currentTarget)}
-              onPointerLeave={hideTip}
-              onFocus={(event) => showTip(block.label, event.currentTarget)}
-              onBlur={hideTip}
-              onClick={hideTip}
-              aria-label={block.id === "chat" && chatBubble ? `${block.label}, ${chatBubble} sin leer` : block.label}
-              className={cn(
-                "relative grid h-10 w-10 place-items-center rounded-xl",
-                active ? "bg-[#3b6cff] text-white" : "text-muted hover:bg-raised",
-              )}
-            >
-              <Icon className="h-5 w-5" />
-              {block.id === "chat" && chatBubble ? <UnreadBubble text={chatBubble} /> : null}
-            </NavRouteLink>
-          );
-        })}
-      </aside>
+      <AppSidebar
+        expanded={expanded}
+        onToggle={toggleSidebar}
+        path={path}
+        blocks={blocks}
+        chatBubble={chatBubble}
+        teamAccess={teamAccess}
+        navRole={navRoleFromAccess(teamAccess)}
+        onShowTip={showTip}
+        onHideTip={hideTip}
+      />
 
       <SidebarTooltip tip={tip} />
 
@@ -318,7 +304,6 @@ function ShellFrame({
           <button className="rounded-md p-2 md:hidden" onClick={() => setMobile(true)} aria-label="Abrir menú">
             <Menu className="h-4 w-4" />
           </button>
-          <FanlinkLogo wordmark className="min-w-0 text-[15px] text-fg" markClassName="h-7 w-7" />
           <span className="min-w-0 flex-1" />
           <HeaderTools devMode={teamAccess.devMode} displayName={teamAccess.displayName} />
         </header>

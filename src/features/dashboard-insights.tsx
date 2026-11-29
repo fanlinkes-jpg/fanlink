@@ -531,13 +531,13 @@ export function OfStatsPanel({ rows, basis }: { rows: NonNullable<DashboardInsig
       <p className="mb-2 text-[11px] text-muted">Cifras de OnlyFans (Estado de cuenta y Reach), leídas en cada corte, sin cálculos propios. {basis === "gross" ? "Bruto." : "Neto."}</p>
       {rows.length === 0 ? <Empty /> : (
         <div className="overflow-x-auto">
-          <table className="w-full text-sm" data-testid="of-stats">
+          <table className="w-full min-w-[1180px] text-sm" data-testid="of-stats">
             <thead className="text-left text-xs text-muted">
               <tr>
-                <th className="pb-2">Creadora</th><th className="pb-2">Periodo</th>
-                <th className="pb-2 text-right">Total</th><th className="pb-2 text-right">Suscripciones</th><th className="pb-2 text-right">Propinas</th><th className="pb-2 text-right">Mensajes</th><th className="pb-2 text-right">Directos</th>
-                <th className="pb-2 text-right">Saldo actual</th><th className="pb-2 text-right">Saldo pendiente</th><th className="pb-2 text-right">Ranking</th>
-                <th className="pb-2 text-right">Visitantes (inv. / usu. / total)</th><th className="pb-2 text-right">Duración</th>
+                <th className="whitespace-nowrap px-2 pb-2 font-sans font-semibold">Creadora</th><th className="whitespace-nowrap px-2 pb-2 font-sans font-semibold">Periodo</th>
+                <th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Total</th><th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Suscripciones</th><th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Propinas</th><th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Mensajes</th><th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Directos</th>
+                <th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Saldo actual</th><th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Saldo pendiente</th><th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Ranking</th>
+                <th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Visitantes (inv. / usu. / total)</th><th className="whitespace-nowrap px-2 pb-2 text-right font-sans font-semibold">Duración</th>
               </tr>
             </thead>
             <tbody>
@@ -820,7 +820,7 @@ export function CreadorasScreen({ view, config, audience, filters }: { view: Das
             </div>
           ) : null}
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] text-sm" data-testid="creator-stats">
+            <table className="w-full min-w-[920px] text-sm" data-testid="creator-stats">
               <thead className="text-left text-xs text-muted">
                 <tr>
                   <SortHeader label="Creadora" active={sort.id === "name"} dir={sort.dir} onClick={() => setSort({ id: "name", dir: sort.id === "name" ? (sort.dir === 1 ? -1 : 1) : 1 })} />
@@ -858,7 +858,7 @@ export function CreadorasScreen({ view, config, audience, filters }: { view: Das
           ))}>Exportar CSV</Button>}
         >
           <div className="max-h-[420px] overflow-auto">
-            <table className="w-full min-w-[820px] text-sm" data-testid="daily-table">
+            <table className="w-full min-w-[920px] text-sm" data-testid="daily-table">
               <thead className="sticky top-0 bg-surface text-left text-xs text-muted">
                 <tr>
                   {["Fecha", "Total", "Subs nuevas", "Ingresos subs nuevas", "Recurrentes", "Propinas", "Mensajes", "Chat vs subs", "Clics", "Conversión"].map((label, index) => (
@@ -1027,7 +1027,7 @@ export function ChattersScreen({ view, config, audience }: { view: DashboardInsi
         <Panel title={view.agency ? "Ventas por chatter" : "Tus cifras"}>
           {c.rows.length === 0 ? <Empty /> : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[860px] text-sm" data-testid="chatter-ranking">
+              <table className="w-full min-w-[960px] text-sm" data-testid="chatter-ranking">
                 <thead className="text-left text-xs text-muted">
                   <tr>
                     <th className="pb-2">#</th><th className="pb-2">Chatter</th>

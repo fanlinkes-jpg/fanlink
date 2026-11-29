@@ -63,7 +63,7 @@ export function PurchaseMessageDialog({
         role="dialog"
         aria-modal="true"
         aria-label="Message details"
-        className="max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-4 shadow-xl"
+        className="max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-[0_20px_40px_-28px_rgba(15,23,42,0.25)]"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="flex items-center gap-2">

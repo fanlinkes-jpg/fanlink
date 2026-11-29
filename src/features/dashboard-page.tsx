@@ -74,7 +74,7 @@ export function DashboardPage() {
             type="button"
             onClick={() => open(id)}
             aria-current={current === id ? "page" : undefined}
-            className={`rounded-md px-3 py-2 text-left text-sm ${current === id ? "bg-primary text-primary-fg" : "text-muted hover:bg-raised"}`}
+            className={`rounded-xl px-3 py-2 text-left text-[15px] ${current === id ? "bg-raised font-medium text-fg" : "text-muted hover:bg-raised/70 hover:text-fg"}`}
           >
             {screenLabel(id)}
           </button>
