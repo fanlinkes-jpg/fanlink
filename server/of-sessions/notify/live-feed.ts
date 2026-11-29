@@ -1,0 +1,66 @@
+import { alertKindOfNotification, type AlertEvent, type AlertFeed } from "../../../src/lib/live-alerts.ts";
+import type { ReadSql } from "../sync/store.ts";
+
+/** Lo más atrás que mira una consulta: una pestaña que estuvo cerrada no recibe un alud de avisos viejos. */
+export const FEED_MAX_AGE_MS = 10 * 60_000;
+export const FEED_LIMIT = 50;
+
+type Row = { id: string; kind: string; creator_id: string; fan_key: string | null; fan_name: string | null; thread_key: string | null; amount_cents: number | string | null; excerpt: string | null; at: Date | string };
+
+function iso(value: Date | string): string {
+  return (value instanceof Date ? value : new Date(value)).toISOString();
+}
+
+/**
+ * Avisos nuevos desde `since` para las creadoras indicadas (null: todas, para la dueña).
+ * Sin `since` solo devuelve la hora del servidor: la primera lectura es la línea base y no avisa de lo viejo.
+ * Fuentes: filas nuevas de notificaciones de OnlyFans (compra, suscripción, propina) y mensajes nuevos de fans.
+ */
+export async function loadAlertFeed(
+  sql: ReadSql,
+  input: { creatorIds: readonly string[] | null; since: string | null; allowMessages: boolean },
+): Promise<AlertFeed> {
+  const nowRow = await sql.query<{ now: Date | string }>("select now() as now");
+  const now = iso(nowRow[0]!.now);
+  const sinceMs = input.since ? Date.parse(input.since) : NaN;
+  if (!Number.isFinite(sinceMs) || (input.creatorIds && input.creatorIds.length === 0)) return { now, events: [] };
+  const since = new Date(Math.max(sinceMs, Date.parse(now) - FEED_MAX_AGE_MS)).toISOString();
+  const scope = input.creatorIds ? "and creator_id = any($2::text[])" : "";
+  const params: unknown[] = input.creatorIds ? [since, [...input.creatorIds]] : [since];
+
+  const notifications = await sql.query<Row>(
+    `select 'n:' || creator_id || ':' || notification_key as id, kind, creator_id, fan_key, fan_name, thread_key, amount_cents, null as excerpt, first_seen_at as at
+     from of_notification
+     where first_seen_at > $1 and kind in ('ppv', 'subscription', 'tip') ${scope}
+     order by first_seen_at desc limit ${FEED_LIMIT}`,
+    params,
+  );
+  const messages = input.allowMessages
+    ? await sql.query<Row>(
+        `select 'm:' || id as id, 'mensaje' as kind, creator_id, fan_key, fan_name, fan_key as thread_key, null as amount_cents, excerpt, created_at as at
+         from of_fan_message_event
+         where created_at > $1 ${scope}
+         order by created_at desc limit ${FEED_LIMIT}`,
+        params,
+      )
+    : [];
+
+  const events: AlertEvent[] = [];
+  for (const row of [...notifications, ...messages]) {
+    const kind = row.kind === "mensaje" ? "mensaje" : alertKindOfNotification(row.kind);
+    if (!kind) continue;
+    events.push({
+      id: row.id,
+      kind,
+      creatorId: row.creator_id,
+      fanKey: row.fan_key,
+      fanName: row.fan_name,
+      threadKey: row.thread_key,
+      amountCents: kind === "mensaje" || row.amount_cents == null ? null : Number(row.amount_cents),
+      excerpt: row.excerpt ? row.excerpt.slice(0, 80) : null,
+      at: iso(row.at),
+    });
+  }
+  events.sort((a, b) => a.at.localeCompare(b.at));
+  return { now, events: events.slice(-FEED_LIMIT) };
+}

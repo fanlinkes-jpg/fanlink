@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { DashboardMoneyIcon } from "@/components/icons/dashboard-money-icon";
 import { Toaster } from "sonner";
+import { LiveAlerts } from "@/features/live-alerts";
 import { FanlinkLogo } from "@/components/brand/FanlinkLogo";
 import { cn } from "@/lib/cn";
 import { useCrm } from "@/lib/crm";
@@ -147,6 +148,7 @@ function HeaderTools({ devMode, displayName }: { devMode: boolean; displayName: 
   const localHint = "Modo local de un solo operador. Solo vale en localhost y no aísla a un equipo.";
   return (
     <div className="flex shrink-0 items-center gap-2">
+      <LiveAlerts />
       <TranslateControl />
       <button
         type="button"

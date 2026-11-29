@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
-import { canAccessCreator, canOperateCreator, canSeeAgencyEarnings, hasPerm, WorkspaceAccessError, type TeamAccess } from "@/lib/access-policy";
+import { canAccessCreator, canOperateCreator, canSeeAgencyEarnings, hasPerm, seesAllCreators, WorkspaceAccessError, type TeamAccess } from "@/lib/access-policy";
 import type { CampaignDraftView } from "@/lib/campaign-runtime.server";
 import { checkTierPrices, planMass, type MassMode, type MassPlan, type OnlineFanInput, type TierPlan } from "@/lib/mass-plan";
 import { ensureStaff } from "@/lib/workspace-store";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
+import { loadAlertFeed } from "../../server/of-sessions/notify/live-feed.ts";
+import type { AlertFeed } from "@/lib/live-alerts";
 import { loadPaidPpv, loadSmartFans } from "../../server/of-sessions/campaigns/smart-data.ts";
 import { isSmartGroupId, INACTIVE_DEFAULT_DAYS, RECOVER_DEFAULT_DAYS, RENEWAL_DEFAULT_DAYS, countGroups, daysSince, fansInGroup, lastInteractionMs, priceTierOf, type PriceTier, type SmartFan, type SmartGroupId, type SmartOptions } from "@/lib/smart-lists";
 import { suggestForFan, type PpvSuggestion } from "@/lib/ppv-suggest";
@@ -258,4 +260,14 @@ export async function saveMassView(
     recipientCount: plan.recipients.length, purchases: null, revenueCents: null, status,
     audienceMode: input.mode, groups: input.all ? ["todos"] : groups, prices: checked.prices as Record<string, number | null>, service,
   };
+}
+
+// ───────── Avisos en la campana ─────────
+
+export async function alertFeedView(userId: string, input: { since: string | null }): Promise<AlertFeed> {
+  const access = await accessFor(userId);
+  const sql = await getSql();
+  const allowed = hasPerm(access, "mensajes");
+  const creatorIds = seesAllCreators(access) ? null : access.creatorIds;
+  return loadAlertFeed(sql, { creatorIds: allowed ? creatorIds : [], since: input.since, allowMessages: allowed });
 }

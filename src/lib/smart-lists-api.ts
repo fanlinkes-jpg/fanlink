@@ -65,3 +65,13 @@ export const saveMass = createServerFn({ method: "POST" })
     const { saveMassView } = await import("./smart-runtime.server");
     return saveMassView(context.userId, data);
   });
+
+import type { AlertFeed } from "./live-alerts";
+
+export const loadAlertFeedFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { since: string | null }) => input)
+  .handler(async ({ context, data }): Promise<AlertFeed> => {
+    const { alertFeedView } = await import("./smart-runtime.server");
+    return alertFeedView(context.userId, data);
+  });

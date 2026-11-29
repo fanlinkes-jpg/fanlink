@@ -1,0 +1,160 @@
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { Bell } from "lucide-react";
+import { toast } from "sonner";
+import { loadAlertFeedFn } from "@/lib/smart-lists-api";
+import { useCrm } from "@/lib/crm";
+import { rememberOpenThread } from "@/lib/open-thread";
+import { ALERT_KINDS, ALERT_LABELS, ALERT_PREFS_KEY, alertTitle, freshAlerts, parseAlertPrefs, summarizeAlerts, type AlertEvent, type AlertPrefs } from "@/lib/live-alerts";
+
+const POLL_MS = 20_000;
+const POLL_HIDDEN_MS = 60_000;
+const RECENT_MAX = 15;
+
+function beep() {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.25);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.25);
+    setTimeout(() => void ctx.close(), 400);
+  } catch {
+    // Sin audio: el aviso sigue saliendo en pantalla.
+  }
+}
+
+/**
+ * Campana de avisos de la cabecera: fan escribe, compra, suscripción nueva y propina.
+ * Lee cada 20 s lo que el CRM ya sincronizó de OnlyFans (no es instantáneo) y solo de las creadoras del usuario.
+ * Pantalla, sonido y notificación del sistema se eligen aquí; las preferencias se guardan en este navegador.
+ */
+export function LiveAlerts() {
+  const navigate = useNavigate();
+  const creators = useCrm((s) => s.creators);
+  const [prefs, setPrefs] = useState<AlertPrefs>(() => parseAlertPrefs(typeof localStorage === "undefined" ? null : localStorage.getItem(ALERT_PREFS_KEY)));
+  const [open, setOpen] = useState(false);
+  const [recent, setRecent] = useState<AlertEvent[]>([]);
+  const [unread, setUnread] = useState(0);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const seen = useRef(new Set<string>());
+  const since = useRef<string | null>(null);
+
+  function nameOf(creatorId: string): string {
+    return creators.find((creator) => creator.id === creatorId)?.name ?? "";
+  }
+
+  function openChat(event: AlertEvent) {
+    rememberOpenThread({ creatorId: event.creatorId, threadKey: event.threadKey, fanKey: event.fanKey });
+    void navigate({ to: "/mensajes" });
+    setOpen(false);
+  }
+
+  useEffect(() => {
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function pull() {
+      try {
+        const feed = await loadAlertFeedFn({ data: { since: since.current } });
+        if (stop) return;
+        const first = since.current == null;
+        since.current = feed.now;
+        if (first) return; // La primera lectura es la línea base: no avisa de lo que ya había.
+        const fresh = freshAlerts(seen.current, feed.events, prefsRef.current);
+        if (fresh.length === 0) return;
+        setRecent((current) => [...fresh.reverse(), ...current].slice(0, RECENT_MAX));
+        setUnread((count) => count + fresh.length);
+        if (prefsRef.current.sound) beep();
+        for (const item of summarizeAlerts(fresh.slice().reverse())) {
+          toast(item.title, item.event ? { description: nameOf(item.event.creatorId) || undefined, action: { label: "Abrir chat", onClick: () => openChat(item.event!) } } : undefined);
+          if (prefsRef.current.system && typeof Notification !== "undefined" && Notification.permission === "granted") {
+            new Notification(item.title, { body: item.event ? nameOf(item.event.creatorId) : undefined, tag: item.event?.id });
+          }
+        }
+      } catch {
+        // Sin sesión o sin red: se vuelve a intentar en el siguiente ciclo.
+      } finally {
+        if (!stop) timer = setTimeout(() => void pull(), document.visibilityState === "hidden" ? POLL_HIDDEN_MS : POLL_MS);
+      }
+    }
+    void pull();
+    return () => {
+      stop = true;
+      if (timer) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function update(next: AlertPrefs) {
+    setPrefs(next);
+    localStorage.setItem(ALERT_PREFS_KEY, JSON.stringify(next));
+  }
+
+  async function enableSystem() {
+    if (typeof Notification === "undefined") {
+      toast.error("Este navegador no admite notificaciones del sistema");
+      return;
+    }
+    const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+    update({ ...prefs, system: permission === "granted" });
+    if (permission !== "granted") toast.error("El navegador no ha dado permiso");
+  }
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        aria-label="Avisos"
+        title="Avisos en tiempo real"
+        data-testid="live-alerts-button"
+        onClick={() => { setOpen(!open); setUnread(0); }}
+        className="relative grid h-8 w-8 place-items-center rounded-lg bg-white/10"
+      >
+        <Bell className="h-4 w-4" />
+        {unread > 0 ? <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-[#e5484d] px-1 text-center text-[10px] font-semibold leading-4 text-white" data-testid="live-alerts-unread">{unread}</span> : null}
+      </button>
+      {open ? (
+        <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl border border-[#e6e8ee] bg-white p-3 text-sm text-[#1c2333] shadow-lg" data-testid="live-alerts-panel">
+          <p className="font-semibold">Avisos</p>
+          <p className="mb-2 text-xs text-[#6d7585]">Se leen cada 20 s de lo que el CRM sincroniza de OnlyFans. Solo de tus creadoras.</p>
+          <div className="space-y-1">
+            {ALERT_KINDS.map((kind) => (
+              <label key={kind} className="flex items-center gap-2">
+                <input type="checkbox" checked={prefs.kinds[kind]} onChange={(event) => update({ ...prefs, kinds: { ...prefs.kinds, [kind]: event.target.checked } })} />
+                {ALERT_LABELS[kind]}
+              </label>
+            ))}
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={prefs.sound} onChange={(event) => update({ ...prefs, sound: event.target.checked })} />
+              Sonido
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={prefs.system} onChange={(event) => (event.target.checked ? void enableSystem() : update({ ...prefs, system: false }))} />
+              Notificación del navegador
+            </label>
+          </div>
+          <p className="mb-1 mt-3 text-xs font-medium text-[#6d7585]">Últimos avisos</p>
+          <ul className="max-h-64 space-y-1 overflow-auto">
+            {recent.map((event) => (
+              <li key={event.id} className="flex items-center justify-between gap-2 rounded-md bg-[#f4f6fa] px-2 py-1">
+                <span className="min-w-0 text-xs">
+                  <span className="block truncate">{alertTitle(event)}</span>
+                  <span className="block text-[#6d7585]">{nameOf(event.creatorId)}{event.excerpt ? ` · ${event.excerpt}` : ""}</span>
+                </span>
+                <button type="button" className="shrink-0 text-xs text-[#2456c7] underline" onClick={() => openChat(event)}>Abrir chat</button>
+              </li>
+            ))}
+            {recent.length === 0 ? <li className="text-xs text-[#6d7585]">Sin avisos desde que abriste la app.</li> : null}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
