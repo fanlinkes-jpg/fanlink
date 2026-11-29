@@ -12,6 +12,7 @@ import {
   cancelOnlineBroadcast,
   clearOnlineBroadcastPace,
   onlineChatId,
+  buildTextReplyPost,
   onlineMessageBody,
   onlineMessagePath,
   onlineRecipients,
@@ -470,3 +471,18 @@ function input(
     },
   };
 }
+
+
+test("el cuerpo de un mensaje citado incluye replyToMessageId y no aparece si falta", () => {
+  const plain = onlineMessageBody({ text: "hola", mediaIds: [44], price: 9.6 });
+  assert.equal("replyToMessageId" in plain, false);
+  const reply = onlineMessageBody({ text: "hola", mediaIds: [], price: 0, replyToMessageId: "9001" });
+  assert.equal(reply.replyToMessageId, 9001);
+  const built = buildTextReplyPost({ fanId: "2", text: "hola", priceCents: null, replyToMessageId: "9001" });
+  assert.equal(built.ok, true);
+  if (built.ok) {
+    assert.equal(built.path, "/api2/v2/chats/2/messages");
+    assert.equal(built.body.replyToMessageId, 9001);
+  }
+  assert.equal(buildTextReplyPost({ fanId: "fan", text: "hola", priceCents: null, replyToMessageId: "9001" }).ok, false);
+});

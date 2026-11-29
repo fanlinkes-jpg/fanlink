@@ -22,6 +22,7 @@ export type OutboundSend = SendJob & {
   messageId: string | null;
   reason: string | null;
   tagHandle: string | null;
+  replyToMessageId?: string | null;
 };
 
 export type ComposerDraft = {
