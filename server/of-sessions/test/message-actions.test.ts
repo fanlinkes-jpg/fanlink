@@ -13,6 +13,9 @@ import {
   messageUnsendPath,
   normalizeMessageActionRequest,
   normalizeReportReasons,
+  ofActionAccepted,
+  ofErrorText,
+  publicOfActionReason,
   readReportReasons,
   reportReasonsPath,
   writeMessageAction,
@@ -137,21 +140,46 @@ test("solo se aceptan peticiones con ids numéricos y una acción conocida", () 
   assert.equal(normalizeMessageActionRequest(null), null);
 });
 
-test("sin el gate de envío no se llama a OnlyFans", async () => {
-  for (const [flag, allowlist] of [[undefined, "c1"], ["true", undefined], ["true", "otra"]] as const) {
+test("con FANLINK_ENABLE_SEND=false no se llama a OnlyFans; sin allowlist sí", async () => {
+  const closed = harness();
+  const denied = await writeMessageAction({
+    flag: "false",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: closed.deps,
+    request: { action: "like", messageId: "9", fanId: "2" },
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.wrote, false);
+  assert.equal(closed.calls.length, 0);
+
+  for (const allowlist of [undefined, "otra", "c1"] as const) {
     const { calls, deps } = harness();
     const result = await writeMessageAction({
-      flag,
+      flag: "true",
       allowlist,
       account,
       state: state(),
       deps,
       request: { action: "like", messageId: "9", fanId: "2" },
     });
-    assert.equal(result.ok, false);
-    assert.equal(result.wrote, false);
-    assert.equal(calls.length, 0);
+    assert.equal(result.ok, true);
+    assert.equal(result.wrote, true);
+    assert.equal(calls.length, 1);
   }
+
+  const implicit = harness();
+  const opened = await writeMessageAction({
+    flag: undefined,
+    allowlist: undefined,
+    account,
+    state: state(),
+    deps: implicit.deps,
+    request: { action: "like", messageId: "9", fanId: "2" },
+  });
+  assert.equal(opened.ok, true);
+  assert.equal(implicit.calls.length, 1);
 });
 
 test("con el gate abierto las acciones confirmadas del bundle llaman a OnlyFans", async () => {
@@ -239,7 +267,7 @@ test("un reporte sin confirmación ni motivo no llama a OnlyFans aunque el gate 
 test("los motivos de reporte se leen por GET y también respetan el gate", async () => {
   const closed = harness(200, { list: [{ id: "12", name: "Spam" }] });
   const denied = await readReportReasons({
-    flag: undefined,
+    flag: "false",
     allowlist: "c1",
     account,
     state: state(),
@@ -279,4 +307,45 @@ test("un rechazo de OnlyFans no se da por hecho", async () => {
   assert.equal(result.wrote, false);
   assert.match(result.reason ?? "", /sesión/);
   assert.equal(calls.length, 1);
+});
+
+test("un 400 de negocio no se confunde con un rechazo de firma", async () => {
+  const { deps, calls } = harness(400, { error: { message: "This message can no longer be unsent" } });
+  const result = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps,
+    request: { action: "unsend", messageId: "9", fanId: "2" },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.wrote, false);
+  assert.match(result.reason ?? "", /ya no permite anular|tiempo/i);
+  assert.doesNotMatch(result.reason ?? "", /firma/);
+  assert.equal(calls.length, 1);
+});
+
+test("si OnlyFans devuelve success false no se da la acción por hecha", async () => {
+  const { deps } = harness(200, { success: false, error: { message: "Daily limit exceeded" } });
+  const result = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps,
+    request: { action: "like", messageId: "9", fanId: "2" },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.wrote, false);
+  assert.match(result.reason ?? "", /Daily limit exceeded/);
+});
+
+test("ofActionAccepted y el motivo público no filtran secretos", () => {
+  assert.equal(ofActionAccepted(200, { success: true }), true);
+  assert.equal(ofActionAccepted(204, null), true);
+  assert.equal(ofActionAccepted(200, { success: false }), false);
+  assert.equal(ofActionAccepted(400, { error: { message: "no" } }), false);
+  assert.equal(ofErrorText({ error: { message: "sess=abc token" } }), null);
+  assert.equal(publicOfActionReason(400, { error: { message: "Nope" } }, "fallback"), "Nope");
 });

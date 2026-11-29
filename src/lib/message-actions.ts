@@ -32,37 +32,47 @@ export function messageMenuItems(input: {
   liked: boolean | null;
   pinned?: boolean | null;
   bookmarked?: boolean | null;
+  unsended?: boolean | null;
 }): MessageMenuItem[] {
   const liked = input.liked === true;
   const pinned = input.pinned === true;
   const bookmarked = input.bookmarked === true;
+  const unsended = input.unsended === true;
+  const writeHint = unsended ? "Este mensaje está anulado." : null;
   const items: MessageMenuItem[] = [
     { action: "copy", label: "Copiar", enabled: true, hint: null },
     {
       action: liked ? "unlike" : "like",
       label: liked ? "Quitar me gusta" : "Me gusta",
-      enabled: true,
-      hint: null,
+      enabled: !unsended,
+      hint: writeHint,
     },
-    { action: "reply", label: "Contestar", enabled: true, hint: null },
+    { action: "reply", label: "Contestar", enabled: !unsended, hint: writeHint },
     {
       action: bookmarked ? "unbookmark" : "bookmark",
       label: bookmarked ? "Eliminar marcador" : "Marcador",
-      enabled: true,
-      hint: null,
+      enabled: !unsended,
+      hint: writeHint,
     },
     {
       action: pinned ? "unpin" : "pin",
       label: pinned ? "Desanclar" : "Pin",
-      enabled: true,
-      hint: null,
+      enabled: !unsended,
+      hint: writeHint,
     },
   ];
   if (input.fromFan) {
-    items.push({ action: "hide", label: "Ocultar", enabled: true, hint: null, danger: true, separatorBefore: true });
-    items.push({ action: "report", label: "Reportar", enabled: true, hint: null, danger: true });
+    items.push({ action: "hide", label: "Ocultar", enabled: !unsended, hint: writeHint, danger: true, separatorBefore: true });
+    items.push({ action: "report", label: "Reportar", enabled: !unsended, hint: writeHint, danger: true });
   } else {
-    items.push({ action: "unsend", label: "Cancelar envío", enabled: true, hint: null, danger: true, separatorBefore: true });
+    items.push({
+      action: "unsend",
+      label: "Cancelar envío",
+      enabled: !unsended,
+      hint: unsended ? "Este mensaje ya está anulado." : null,
+      danger: true,
+      separatorBefore: true,
+    });
   }
   return items;
 }

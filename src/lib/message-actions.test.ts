@@ -37,3 +37,12 @@ test("la barra de respuesta usa el nombre, Hoy y la hora de Madrid", () => {
   const yesterday = "2026-11-28T09:01:00.000+01:00";
   assert.equal(replyQuoteWhen(yesterday, now), "Ayer 09:01");
 });
+
+test("un mensaje anulado no deja volver a anular ni escribir en OnlyFans", () => {
+  const items = messageMenuItems({ fromFan: false, liked: false, unsended: true });
+  const unsend = items.find((item) => item.action === "unsend");
+  const like = items.find((item) => item.action === "like");
+  if (!unsend || !like) throw new Error("faltan acciones");
+  assert.equal(unsend.enabled, false);
+  assert.equal(like.enabled, false);
+});
