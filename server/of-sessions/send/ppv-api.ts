@@ -15,6 +15,7 @@ export function buildPpvPost(input: {
   priceCents: number | null;
   mediaIds: readonly string[];
   previewIds: readonly string[];
+  replyToMessageId?: string | null;
 }): { ok: true; path: string; body: PpvApiBody } | { ok: false; reason: string } {
   const fanId = onlineChatId(input.fanId);
   if (!fanId) return { ok: false, reason: "Sin datos" };
@@ -32,7 +33,7 @@ export function buildPpvPost(input: {
   return {
     ok: true,
     path: onlineMessagePath(fanId),
-    body: { ...onlineMessageBody({ text, mediaIds: mediaFiles, price }), previews },
+    body: { ...onlineMessageBody({ text, mediaIds: mediaFiles, price, replyToMessageId: input.replyToMessageId }), previews },
   };
 }
 
@@ -50,6 +51,7 @@ export async function deliverPpvPost(input: {
   priceCents: number | null;
   mediaIds: readonly string[];
   previewIds: readonly string[];
+  replyToMessageId?: string | null;
   dryRun: boolean;
   request: (path: string, body: PpvApiBody) => Promise<{ status: number; json: unknown; retryAfterMs: number }>;
   log?: (line: string) => void;

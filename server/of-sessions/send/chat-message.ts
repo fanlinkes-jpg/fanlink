@@ -90,7 +90,9 @@ export type SendChatHooks = {
   } | null;
   env: NodeJS.ProcessEnv;
   open: () => Promise<{ messageId: string | null; reason: string | null; awaitingId?: boolean; attachedIds?: string[] }>;
-  postPpv?: (input: { fanId: string; text: string; priceCents: number | null; mediaIds: string[]; previewIds: string[] }) => Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }>;
+  postPpv?: (input: { fanId: string; text: string; priceCents: number | null; mediaIds: string[]; previewIds: string[]; replyToMessageId?: string | null }) => Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }>;
+  /** Texto (y respuesta citada) por la API firmada, el mismo cliente que el masivo en línea. */
+  postSigned?: (input: { fanId: string; text: string; priceCents: number | null; replyToMessageId: string }) => Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }>;
   /** Lo rellena el envío real, solo con ids ya comprobados, justo antes de abrir OnlyFans. */
   vaultPieces?: VaultSendPiece[];
 };
@@ -105,6 +107,7 @@ type SendInput = {
   previewIds?: string[];
   tagHandle?: string | null;
   clientId?: string | null;
+  replyToMessageId?: string | null;
 };
 
 export async function sendChatMessageView(
@@ -221,6 +224,9 @@ export async function sendChatMessageView(
       sales: planned.sales,
       outboundMedia: vaultItemIds.length > 0 ? { sql, outboundId: id } : null,
       open: async () => {
+        const replyToMessageId = typeof input.replyToMessageId === "string" && /^\d{1,18}$/.test(input.replyToMessageId)
+          ? input.replyToMessageId
+          : null;
         if (planned.pieces.length > 0 && prepared.postPpv) {
           const posted = await prepared.postPpv({
             fanId: fanKey ?? threadKey,
@@ -228,6 +234,7 @@ export async function sendChatMessageView(
             priceCents,
             mediaIds: planned.pieces.map((piece) => piece.id),
             previewIds: planned.pieces.filter((piece) => piece.free === true).map((piece) => piece.id),
+            replyToMessageId,
           });
           if (posted.dryRun) return { messageId: null, reason: posted.reason ?? "Envío en seco" };
           return {
@@ -236,6 +243,16 @@ export async function sendChatMessageView(
             awaitingId: posted.reason === "Pendiente de confirmar",
             attachedIds: posted.messageId ? planned.pieces.map((piece) => piece.id) : [],
           };
+        }
+        if (replyToMessageId && prepared.postSigned) {
+          const posted = await prepared.postSigned({
+            fanId: fanKey ?? threadKey,
+            text: body,
+            priceCents,
+            replyToMessageId,
+          });
+          if (posted.dryRun) return { messageId: null, reason: posted.reason ?? "Envío en seco" };
+          return { messageId: posted.messageId, reason: posted.reason, awaitingId: posted.reason === "Pendiente de confirmar" };
         }
         browserOpened = true;
         return prepared.open();
