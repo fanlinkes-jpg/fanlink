@@ -31,6 +31,9 @@ export function chooseLiveChrome(
     if (exists(custom)) return { source: "ruta", executablePath: custom, missingPath: false };
     return { source: "testing", missingPath: true };
   }
+  if (env.FANLINK_BROWSER_CHANNEL?.trim().toLowerCase() === "chrome") {
+    return { source: "estable", channel: "chrome", missingPath: false };
+  }
   if (LIVE_CHROME_CANDIDATES.some((path) => exists(path))) {
     return { source: "estable", channel: "chrome", missingPath: false };
   }

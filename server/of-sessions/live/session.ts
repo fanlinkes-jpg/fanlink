@@ -7,7 +7,7 @@ import { hideLiveProcess, liveProcessHideEnabled, tuckLiveWindow } from "./windo
 import { deskCommand, LIVE_BLOCKED_NOTICE, liveCastFps, liveCastQuality, liveCastStall, liveControlAllowed, liveFrameAllowed, liveFps, liveDeskPresentationSource, liveHistoryGuardSource, liveLog, liveOpenPageAllowed, livePageMetrics, liveQuality, liveSocketGuardSource, liveThreadClick, liveTypingEnabled, mapPointer, type DeskInput } from "./desk.ts";
 import { lastLivePage, rememberLivePage, safeLivePage } from "./last-page.ts";
 import { deskPageOpenPrefix, deskPagePathMatches, deskPageUrl, liveSectionPageUrl, parseDeskPage, type DeskPage, type DeskPageId, type LiveSection } from "./sections.ts";
-import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
+import { BROWSER_FINGERPRINT, browserChannel } from "../sessions/browser-factory.ts";
 import { isLiveChallengeText, isLiveLoginText, LIVE_CHALLENGE_NOTICE, LIVE_LOGIN_NOTICE } from "./challenge.ts";
 import { loginUserAgentOverride } from "./fingerprint.ts";
 import { isTargetClosedMessage, LIVE_CLOSED_NOTICE } from "./closed.ts";
@@ -199,7 +199,10 @@ export async function startLiveCast(input: {
   };
   page.on("response", onResponse);
   const hints = await input.context.newCDPSession(page);
-  await hints.send("Emulation.setUserAgentOverride", loginUserAgentOverride() as never).catch(() => undefined);
+  // Con FANLINK_BROWSER_CHANNEL=chrome se deja el UA nativo de Chrome estable.
+  if (!browserChannel()) {
+    await hints.send("Emulation.setUserAgentOverride", loginUserAgentOverride() as never).catch(() => undefined);
+  }
   let hiddenLogged = false;
   let windowWatch: ReturnType<typeof setInterval> | null = null;
   let tuckChain: Promise<void> = Promise.resolve();

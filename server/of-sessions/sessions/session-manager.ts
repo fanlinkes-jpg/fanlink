@@ -35,6 +35,7 @@ import {
   SessionPendingError,
 } from "../types.ts";
 import {
+  browserChannel,
   explainLaunchError,
   type BrowserFactory,
   type ManagedBrowser,
@@ -1463,7 +1464,7 @@ export class SessionManager {
       this.openContexts.add(context);
       this.liveContexts.add(context);
       const origen = liveChromeOrigin();
-      console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=si oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
+      console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=${browserChannel() ? "no" : "si"} oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
       if (choice.visibility === "minimized") {
         const hidden = await this.minimizeLive(context);
         const dock = origen === "testing" && hidden ? await hideLiveProcess(this.options.displayEnv.platform) : false;

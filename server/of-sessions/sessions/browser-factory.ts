@@ -38,6 +38,14 @@ export interface PersistentLaunchOptions {
   executablePath?: string;
 }
 
+/**
+ * Playwright lanza Google Chrome estable cuando FANLINK_BROWSER_CHANNEL=chrome.
+ * En el contenedor va por defecto. En el Mac no se define, para no cambiar el arranque ni la huella.
+ */
+export function browserChannel(env: NodeJS.ProcessEnv = process.env): "chrome" | undefined {
+  return env.FANLINK_BROWSER_CHANNEL?.trim().toLowerCase() === "chrome" ? "chrome" : undefined;
+}
+
 /** Quita navigator.webdriver. Va en todos los modos de la vista, también la ventana. */
 export const LIVE_BASE_ARGS = ["--disable-blink-features=AutomationControlled"] as const;
 
@@ -65,14 +73,17 @@ export function persistentContextLaunchOptions(options: PersistentLaunchOptions)
   channel?: "chrome";
   executablePath?: string;
 } {
-  const live = options.live;
+  const useChrome = options.channel === "chrome" && !options.executablePath;
+  // Chrome estable va con su UA nativo y nunca con --headless=new (dispara el reto de OnlyFans).
+  // En el contenedor hay Xvfb (DISPLAY=:99); en un Mac este canal no se activa solo.
+  const live = useChrome && options.live === "headless" ? "offscreen" : options.live;
   const isLive = live === "headless" || live === "offscreen" || live === "window";
   const windowArgs = options.minimized === false ? [...LIVE_BASE_ARGS] : [...LIVE_WINDOW_ARGS];
   const args = live === "headless" ? LIVE_HEADLESS_ARGS : isLive ? windowArgs : undefined;
   return {
-    headless: isLive ? false : options.headless,
+    headless: useChrome ? false : isLive ? false : options.headless,
     ...(isLive ? { ignoreDefaultArgs: [...LIVE_IGNORED_DEFAULT_ARGS], args: args ? [...args] : [] } : {}),
-    userAgent: BROWSER_FINGERPRINT.userAgent,
+    ...(useChrome ? {} : { userAgent: BROWSER_FINGERPRINT.userAgent }),
     viewport: BROWSER_FINGERPRINT.viewport,
     locale: BROWSER_FINGERPRINT.locale,
     timezoneId: BROWSER_FINGERPRINT.timezoneId,
@@ -93,15 +104,24 @@ export interface BrowserFactory {
 export function createPlaywrightFactory(): BrowserFactory {
   return {
     async launchPersistentContext(userDataDir, options) {
-      return chromium.launchPersistentContext(userDataDir, persistentContextLaunchOptions(options));
+      const channel = options.channel ?? browserChannel();
+      return chromium.launchPersistentContext(
+        userDataDir,
+        persistentContextLaunchOptions({ ...options, ...(channel ? { channel } : {}) }),
+      );
     },
     async launch() {
-      const browser = await chromium.launch({ headless: true });
+      const channel = browserChannel();
+      const browser = await chromium.launch({
+        // Chrome estable en el contenedor va con Xvfb, no con --headless=new.
+        headless: channel === "chrome" ? false : true,
+        ...(channel ? { channel } : {}),
+      });
       return {
         newContext(options) {
           return browser.newContext({
             storageState: options.storageState,
-            userAgent: BROWSER_FINGERPRINT.userAgent,
+            ...(channel === "chrome" ? {} : { userAgent: BROWSER_FINGERPRINT.userAgent }),
             viewport: BROWSER_FINGERPRINT.viewport,
             locale: BROWSER_FINGERPRINT.locale,
             timezoneId: BROWSER_FINGERPRINT.timezoneId,
