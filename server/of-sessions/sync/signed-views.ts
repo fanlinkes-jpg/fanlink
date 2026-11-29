@@ -14,6 +14,7 @@ import { SESSION_EXPIRED_LABEL, signedReadsBlocked } from "./session-link.ts";
 import type { ReadSql } from "./store.ts";
 import { parseCreatorId, type Account } from "../types.ts";
 import { saveSnapshot } from "../metrics/insights-store.ts";
+import { noteOnlineRead } from "../notify/whale-online.ts";
 import { blockedVisibleSpend, canReadFanSpend, runVisibleFanSpend, spendReadsBlocked } from "./visible-spend.ts";
 
 type StaffAccess = {
@@ -46,6 +47,16 @@ export function onlineCountUsable(read: { fans: unknown[]; reason: string | null
   if (read.status === 401 || read.status === 429) return false;
   if (read.fans.length > 0) return true;
   return read.reason == null || read.reason === "Nadie en línea";
+}
+
+/** Guarda la lectura buena de «En línea» para el aviso de whale. Nunca rompe la lectura ni pide nada a OnlyFans. */
+export async function recordOnlineWhales(sql: ReadSql, creatorId: string, read: { fans: OnlineFan[]; reason: string | null; status?: number | null }): Promise<void> {
+  if (!onlineCountUsable(read)) return;
+  try {
+    await noteOnlineRead(sql, creatorId, read.fans.map((fan) => ({ fanKey: fan.fanKey, fanName: fan.fanName, spentCents: fan.spentCents })));
+  } catch (error) {
+    console.warn(`[fanlink:whale] no se pudo guardar la lectura de ${creatorId}: ${error instanceof Error ? error.message.slice(0, 80) : "error"}`);
+  }
 }
 
 function sendAccount(account: Account): SendAccount {
@@ -83,6 +94,7 @@ export async function listOnlineFansView(userId: string, input: { creatorId: str
       }
       const read = await sessions.readOnlineFans(account.id);
       console.info(`[fanlink:online] cuenta=${creatorId} fans=${read.fans.length} motivo=${read.reason ?? "ok"} status=${read.status ?? "sin"}`);
+      await recordOnlineWhales(await kit.sql(), creatorId, read);
       reads.push({ creatorId, fans: read.fans, reason: read.reason, status: read.status });
     }
     const merged = mergeOnlineAccounts(reads);
@@ -113,6 +125,7 @@ export async function listOnlineFansView(userId: string, input: { creatorId: str
   if (onlineCountUsable(read)) {
     await saveSnapshot(await kit.sql(), { creatorId: input.creatorId, metric: "online", takenAt: new Date(), value: read.fans.length }).catch(() => undefined);
   }
+  await recordOnlineWhales(await kit.sql(), input.creatorId, read);
   return { fans: read.fans, reason: read.reason, notices, cap: ONLINE_FAN_CAP, send };
 }
 
