@@ -172,6 +172,8 @@ export type CreatorChatList = {
     mediaPreview: string | null;
     media: Array<{ kind: "foto" | "video" | "audio" | null; seconds: number | null; preview: string | null; full: string | null; locked: boolean | null; priceCents: number | null; paid: boolean | null; opened: boolean | null; tags?: Array<{ name: string | null; username: string | null }> }> | null;
     liked: boolean | null;
+    pinned?: boolean | null;
+    bookmarked?: boolean | null;
     replyBody: string | null;
     eventKind: "compra" | "propina" | null;
     eventCents: number | null;
@@ -458,6 +460,15 @@ export const runChatMessageAction = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { runChatMessageActionView } = await import("./of-sessions-runtime.server");
     return runChatMessageActionView(context.userId, data);
+  });
+
+export const listChatMessageReportReasons = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string }) => input)
+  .handler(async ({ context, data }) => {
+    const { listMessageReportReasonsView } = await import("./of-sessions-runtime.server");
+    const listed = await listMessageReportReasonsView(context.userId, data);
+    return { ok: listed.ok, reason: listed.reason, reasons: listed.reasons };
   });
 
 export const queryVaultMirror = createServerFn({ method: "POST" })

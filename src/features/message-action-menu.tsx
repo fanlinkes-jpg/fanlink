@@ -8,7 +8,9 @@ const ICONS: Record<MessageMenuAction, typeof Copy> = {
   unlike: Heart,
   reply: Reply,
   bookmark: Bookmark,
+  unbookmark: Bookmark,
   pin: Pin,
+  unpin: Pin,
   hide: EyeOff,
   report: Flag,
   unsend: Undo2,
@@ -17,17 +19,21 @@ const ICONS: Record<MessageMenuAction, typeof Copy> = {
 export function MessageActionMenu({
   fromFan,
   liked,
+  pinned = false,
+  bookmarked = false,
   busy = false,
   onAction,
 }: {
   fromFan: boolean;
   liked: boolean | null;
+  pinned?: boolean | null;
+  bookmarked?: boolean | null;
   busy?: boolean;
   onAction: (action: MessageMenuAction) => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const items = messageMenuItems({ fromFan, liked });
+  const items = messageMenuItems({ fromFan, liked, pinned, bookmarked });
 
   useEffect(() => {
     if (!open) return;
@@ -84,7 +90,7 @@ export function MessageActionMenu({
                     onAction(item.action);
                   }}
                 >
-                  <Icon className={`h-4 w-4 shrink-0 ${item.action === "unlike" ? "fill-current text-[#e11d48]" : ""}`} aria-hidden />
+                  <Icon className={`h-4 w-4 shrink-0 ${item.action === "unlike" ? "fill-current text-[#e11d48]" : item.action === "unbookmark" || item.action === "unpin" ? "fill-current" : ""}`} aria-hidden />
                   <span className="flex-1">{item.label}</span>
                   {!item.enabled ? <span className="text-[11px] text-[#9aa3b2]">{item.hint}</span> : null}
                 </button>
@@ -131,5 +137,151 @@ export function MessageReplyQuote({ body }: { body: string }): ReactNode {
     <p data-testid="message-reply-quote" className="border-l-2 border-[#9db8f5] px-3 py-1.5 text-[13px] italic text-[#3c4a66]">
       “{text}
     </p>
+  );
+}
+
+
+export type MessageReportReasonOption = { id: string; label: string };
+
+export function MessageUnsendDialog({
+  open,
+  busy = false,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  busy?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-[#1d2433]/40 px-4" role="presentation" onClick={onCancel}>
+      <div
+        role="dialog"
+        aria-labelledby="unsend-title"
+        data-testid="unsend-dialog"
+        className="w-full max-w-md rounded-2xl bg-white p-5 shadow-[0_16px_40px_-16px_rgba(29,36,51,0.45)]"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <h2 id="unsend-title" className="text-[16px] font-semibold text-[#1d2433]">¿Estás seguro de que desea anular el envío de este mensaje?</h2>
+        <p className="mt-2 text-[13px] text-[#6d7585]">Solo se puede cancelar un envío propio, como en OnlyFans. Esta acción no se puede deshacer.</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" className="rounded-full px-4 py-2 text-[13px] text-[#6d7585] hover:bg-[#f1f4fa]" onClick={onCancel}>Cancelar</button>
+          <button
+            type="button"
+            disabled={busy}
+            data-testid="unsend-confirm"
+            className="rounded-full bg-[#c0392b] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#a33025] disabled:opacity-60"
+            onClick={onConfirm}
+          >
+            Sí, anular envío
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function MessageReportDialog({
+  open,
+  busy = false,
+  reasons,
+  loadingReasons = false,
+  reasonError = null,
+  username,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  busy?: boolean;
+  reasons: MessageReportReasonOption[];
+  loadingReasons?: boolean;
+  reasonError?: string | null;
+  username: string;
+  onCancel: () => void;
+  onConfirm: (input: { reasonId: string; issue: string; signature: boolean; username: string }) => void;
+}) {
+  const [reasonId, setReasonId] = useState(reasons[0]?.id ?? "");
+  const [issue, setIssue] = useState("");
+  const [signature, setSignature] = useState(false);
+  const [reported, setReported] = useState(username);
+
+  useEffect(() => {
+    if (!open) return;
+    setReasonId(reasons[0]?.id ?? "");
+    setIssue("");
+    setSignature(false);
+    setReported(username);
+  }, [open, reasons, username]);
+
+  if (!open) return null;
+  const canSubmit = Boolean(reasonId) && issue.trim().length > 0 && signature && reported.trim().length > 0 && !busy && !loadingReasons;
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-[#1d2433]/40 px-4" role="presentation" onClick={onCancel}>
+      <div
+        role="dialog"
+        aria-labelledby="report-title"
+        data-testid="report-dialog"
+        className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-[0_16px_40px_-16px_rgba(29,36,51,0.45)]"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <h2 id="report-title" className="text-[16px] font-semibold text-[#1d2433]">Reportar mensaje</h2>
+        <p className="mt-2 text-[13px] text-[#6d7585]">Esto se envía a OnlyFans y afecta a un fan real. Revisa el motivo antes de confirmar.</p>
+        {loadingReasons ? <p className="mt-3 text-[13px] text-[#6d7585]">Cargando motivos…</p> : null}
+        {reasonError ? <p className="mt-3 text-[13px] text-[#c0392b]">{reasonError}</p> : null}
+        {reasons.length > 0 ? (
+          <label className="mt-4 block text-[12px] font-medium text-[#6d7585]">
+            Motivo
+            <select
+              className="mt-1 w-full rounded-xl border border-[#eceff5] bg-white px-3 py-2 text-[14px] text-[#1d2433]"
+              value={reasonId}
+              onChange={(event) => setReasonId(event.target.value)}
+              data-testid="report-reason"
+            >
+              {reasons.map((reason) => (
+                <option key={reason.id} value={reason.id}>{reason.label}</option>
+              ))}
+            </select>
+          </label>
+        ) : !loadingReasons && !reasonError ? (
+          <p className="mt-3 text-[13px] text-[#c0392b]">No se pudieron cargar los motivos. No se enviará el reporte.</p>
+        ) : null}
+        <label className="mt-3 block text-[12px] font-medium text-[#6d7585]">
+          Usuario reportado
+          <input
+            className="mt-1 w-full rounded-xl border border-[#eceff5] px-3 py-2 text-[14px] text-[#1d2433]"
+            value={reported}
+            onChange={(event) => setReported(event.target.value)}
+          />
+        </label>
+        <label className="mt-3 block text-[12px] font-medium text-[#6d7585]">
+          Describe brevemente el problema
+          <textarea
+            className="mt-1 min-h-[96px] w-full rounded-xl border border-[#eceff5] px-3 py-2 text-[14px] text-[#1d2433]"
+            value={issue}
+            onChange={(event) => setIssue(event.target.value)}
+            data-testid="report-issue"
+          />
+        </label>
+        <label className="mt-3 flex items-start gap-2 text-[13px] text-[#1d2433]">
+          <input type="checkbox" className="mt-1" checked={signature} onChange={(event) => setSignature(event.target.checked)} data-testid="report-signature" />
+          <span>Creo de buena fe que la información y las alegaciones que proporciono son precisas y completas.</span>
+        </label>
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" className="rounded-full px-4 py-2 text-[13px] text-[#6d7585] hover:bg-[#f1f4fa]" onClick={onCancel}>Cancelar</button>
+          <button
+            type="button"
+            disabled={!canSubmit}
+            data-testid="report-confirm"
+            className="rounded-full bg-[#c0392b] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#a33025] disabled:cursor-not-allowed disabled:opacity-60"
+            onClick={() => onConfirm({ reasonId, issue: issue.trim(), signature, username: reported.trim() })}
+          >
+            Confirmar y reportar
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
