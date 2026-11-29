@@ -9,7 +9,9 @@ import type { OnlineFanRow } from "@/lib/online-fan-row";
 import { applyFlagOverrides, flagKey, patchedFlag } from "../../server/of-sessions/sync/fan-flags.ts";
 import { ChatGalleryPanel } from "@/features/chat-gallery-panel";
 import { ChatFindBar } from "@/features/chat-find-bar";
+import { ChatListSearch } from "@/features/chat-list-search";
 import { findMessages, highlightParts, stepMatch } from "@/lib/chat-find";
+import { filterChatFans } from "@/lib/chat-list-search";
 import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
@@ -436,6 +438,7 @@ export function RealChatsPage() {
   const [flagOverrides, setFlagOverrides] = useState<Record<string, import("../../server/of-sessions/sync/fan-flags.ts").FanFlag>>({});
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
+  const [listQuery, setListQuery] = useState("");
   const [findIndex, setFindIndex] = useState(0);
   const [flashKey, setFlashKey] = useState<string | null>(null);
   const [tagHandle, setTagHandle] = useState<string | null>(null);
@@ -452,6 +455,9 @@ export function RealChatsPage() {
   const [fanBusy, setFanBusy] = useState(false);
   const [fanActionError, setFanActionError] = useState<string | null>(null);
   const [fanLists, setFanLists] = useState<Array<{ id: string; name: string }>>([]);
+  useEffect(() => {
+    setListQuery("");
+  }, [inboxCreator]);
   const [notesOpen, setNotesOpen] = useState(false);
   const [noteFilter, setNoteFilter] = useState<NotificationTab>("all");
   const [noteCursor, setNoteCursor] = useState<string | null>(null);
@@ -1403,6 +1409,14 @@ export function RealChatsPage() {
   function fanTitle(thread: { creatorId: string; fanKey: string | null; fanName: string | null; fanHandle: string | null }): string {
     return fanNickname(thread.creatorId, thread.fanKey) || thread.fanName || thread.fanHandle || "Fan";
   }
+  const searchingFans = listQuery.trim().length > 0;
+  const listed = searchingFans
+    ? filterChatFans(
+      threads.map((thread) => ({ ...thread, nickname: fanNickname(thread.creatorId, thread.fanKey) })),
+      listQuery,
+      inboxCreator,
+    ).filter((thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)))
+    : visible;
 
   function messageAuthorName(message: { fromFan: boolean; authorName: string | null }): string {
     if (message.fromFan) return selected ? fanTitle(selected) : "Fan";
@@ -1591,7 +1605,12 @@ export function RealChatsPage() {
     <div className="absolute inset-0 flex min-h-0 overflow-hidden bg-white text-[#1c2333]">
       <section className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden border-r border-[#e6e8ee] md:w-[340px] md:shrink-0">
         <div className="shrink-0 space-y-3 border-b border-[#e6e8ee] px-3 py-3">
-          <h1 className="truncate text-sm font-semibold uppercase tracking-wide">{creatorName}</h1>
+          <ChatListSearch
+            key={inboxCreator ?? "none"}
+            creatorName={creatorName}
+            query={listQuery}
+            onQuery={setListQuery}
+          />
           <div className="flex gap-2">
             <div className="relative">
               <button type="button" onClick={() => void toggleOnline()} className={`rounded-lg px-3 py-1.5 text-xs font-medium ${onlineOpen ? "bg-[#3b6cff] text-white" : "bg-[#eef2ff] text-[#2456c7]"}`}>Fans en línea{onlineCount == null ? "" : ` ${onlineCount}`}</button>
@@ -1731,11 +1750,11 @@ export function RealChatsPage() {
             listLock.current = false;
           });
         }}>
-        {visible.length === 0 ? (
-          <p className="px-4 py-8 text-sm text-[#6d7585]">{viewBlocked ? SESSION_EXPIRED_LABEL : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
+        {listed.length === 0 ? (
+          <p className="px-4 py-8 text-sm text-[#6d7585]">{searchingFans ? "Sin resultados" : viewBlocked ? SESSION_EXPIRED_LABEL : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
         ) : (
           <ul>
-            {visible.map((thread) => {
+            {listed.map((thread) => {
               const unread = unreadChatRow(thread.unread);
               const online = fanShowsOnline(thread.online, thread.lastSeenAt, presenceNow, fanListedOnline(onlineKeys, thread.fanKey, thread.threadKey));
               const seen = lastSeenLabel(thread.lastSeenAt, presenceNow, online);
