@@ -15,7 +15,6 @@ export const Route = createRootRoute({
       { name: "description", content: "CRM de Fanlink para creadoras: mensajes, vault, equipo y conversión." },
     ],
     links: [
-      { rel: "icon", href: "/favicon.ico" },
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg", media: "(prefers-color-scheme: light)" },
       { rel: "icon", type: "image/svg+xml", href: "/favicon-dark.svg", media: "(prefers-color-scheme: dark)" },
       { rel: "stylesheet", href: appCss },
