@@ -1,26 +1,90 @@
 services:
   postgres:
     image: postgres:16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-fanlink}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-fanlink}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   app:
     build: .
+    restart: unless-stopped
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
+    # Chromium en Docker necesita /dev/shm mayor de 64 MB. No se usa ipc: host.
+    shm_size: "2gb"
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-fanlink}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fanlink}
       FANLINK_SESSION_KEY: ${FANLINK_SESSION_KEY:?set FANLINK_SESSION_KEY}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:?set BETTER_AUTH_URL}
       VITE_AUTH_ENABLED: "true"
       HOST: 0.0.0.0
       PORT: 8080
+      DISPLAY: ":99"
+      # El código solo envía si el valor es exactamente "true". Explícito en el VPS.
+      FANLINK_ENABLE_SEND: ${FANLINK_ENABLE_SEND:-false}
+      FANLINK_ENABLE_MASS_SEND: ${FANLINK_ENABLE_MASS_SEND:-false}
+    expose:
+      - "8080"
+      - "6080"
     ports:
-      - "8080:8080"
+      # noVNC solo en loopback del VPS (túnel SSH o Tailscale). No publicar 8080.
+      - "127.0.0.1:6080:6080"
     volumes:
       - fanlink-data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8080/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      FANLINK_DOMAIN: ${FANLINK_DOMAIN:?set FANLINK_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # Opcional: docker compose --profile observability up -d
+  kuma:
+    image: louislam/uptime-kuma:1
+    restart: unless-stopped
+    profiles: ["observability"]
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - kuma-data:/app/data
+
 volumes:
   pgdata:
   fanlink-data:
+  caddy-data:
+  caddy-config:
+  kuma-data:

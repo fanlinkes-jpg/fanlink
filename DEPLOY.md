@@ -18,6 +18,13 @@ export POSTGRES_PASSWORD="una clave solo de esta base"
 docker compose up --build
 ```
 
+Si aplicas el complemento de `deploy/` (Caddy, entrypoint, `shm_size`, `/api/health`):
+hace falta también `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` y `FANLINK_DOMAIN` en `.env`.
+El entrypoint corre `npm run db:migrate` al arrancar. Caddy no debe bufferizar el SSE
+(`deploy/Caddyfile` usa `flush_interval -1`). `FANLINK_ENABLE_SEND` y
+`FANLINK_ENABLE_MASS_SEND` quedan en `false` salvo que las pongas a `true` a propósito.
+El 8080 ya no se publica; noVNC queda en `127.0.0.1:6080`.
+
 - Postgres queda en el volumen `pgdata` y no publica el puerto 5432 al host.
 - La contraseña sale de `POSTGRES_PASSWORD`. No hay una clave fija en el compose.
 - `VITE_AUTH_ENABLED` queda en `true`. Con `DATABASE_URL`, apagar el acceso dejaría la app cerrada a propósito.
