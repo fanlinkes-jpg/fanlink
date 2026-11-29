@@ -31,6 +31,7 @@ import { Route as ProxysRouteImport } from './routes/proxys'
 import { Route as VaultRouteImport } from './routes/vault'
 import { Route as ApiChatLiveRouteImport } from './routes/api/chat-live'
 import { Route as ApiChatMediaRouteImport } from './routes/api/chat-media'
+import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiInvitationRouteImport } from './routes/api/invitation'
 import { Route as ApiPasswordResetRouteImport } from './routes/api/password-reset'
 import { Route as ApiStaffLoginRouteImport } from './routes/api/staff-login'
@@ -152,6 +153,11 @@ const ApiChatMediaRoute = ApiChatMediaRouteImport.update({
   path: '/api/chat-media',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiHealthRoute = ApiHealthRouteImport.update({
+  id: '/api/health',
+  path: '/api/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiInvitationRoute = ApiInvitationRouteImport.update({
   id: '/api/invitation',
   path: '/api/invitation',
@@ -226,6 +232,7 @@ export interface FileRoutesByFullPath {
   '/vault': typeof VaultRoute
   '/api/chat-live': typeof ApiChatLiveRoute
   '/api/chat-media': typeof ApiChatMediaRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/invitation': typeof ApiInvitationRoute
   '/api/password-reset': typeof ApiPasswordResetRoute
   '/api/staff-login': typeof ApiStaffLoginRoute
@@ -260,6 +267,7 @@ export interface FileRoutesByTo {
   '/vault': typeof VaultRoute
   '/api/chat-live': typeof ApiChatLiveRoute
   '/api/chat-media': typeof ApiChatMediaRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/invitation': typeof ApiInvitationRoute
   '/api/password-reset': typeof ApiPasswordResetRoute
   '/api/staff-login': typeof ApiStaffLoginRoute
@@ -295,6 +303,7 @@ export interface FileRoutesById {
   '/vault': typeof VaultRoute
   '/api/chat-live': typeof ApiChatLiveRoute
   '/api/chat-media': typeof ApiChatMediaRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/invitation': typeof ApiInvitationRoute
   '/api/password-reset': typeof ApiPasswordResetRoute
   '/api/staff-login': typeof ApiStaffLoginRoute
@@ -331,6 +340,7 @@ export interface FileRouteTypes {
     | '/vault'
     | '/api/chat-live'
     | '/api/chat-media'
+    | '/api/health'
     | '/api/invitation'
     | '/api/password-reset'
     | '/api/staff-login'
@@ -365,6 +375,7 @@ export interface FileRouteTypes {
     | '/vault'
     | '/api/chat-live'
     | '/api/chat-media'
+    | '/api/health'
     | '/api/invitation'
     | '/api/password-reset'
     | '/api/staff-login'
@@ -399,6 +410,7 @@ export interface FileRouteTypes {
     | '/vault'
     | '/api/chat-live'
     | '/api/chat-media'
+    | '/api/health'
     | '/api/invitation'
     | '/api/password-reset'
     | '/api/staff-login'
@@ -434,6 +446,7 @@ export interface RootRouteChildren {
   VaultRoute: typeof VaultRoute
   ApiChatLiveRoute: typeof ApiChatLiveRoute
   ApiChatMediaRoute: typeof ApiChatMediaRoute
+  ApiHealthRoute: typeof ApiHealthRoute
   ApiInvitationRoute: typeof ApiInvitationRoute
   ApiPasswordResetRoute: typeof ApiPasswordResetRoute
   ApiStaffLoginRoute: typeof ApiStaffLoginRoute
@@ -602,6 +615,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiChatMediaRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/health': {
+      id: '/api/health'
+      path: '/api/health'
+      fullPath: '/api/health'
+      preLoaderRoute: typeof ApiHealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/invitation': {
       id: '/api/invitation'
       path: '/api/invitation'
@@ -698,6 +718,7 @@ const rootRouteChildren: RootRouteChildren = {
   VaultRoute: VaultRoute,
   ApiChatLiveRoute: ApiChatLiveRoute,
   ApiChatMediaRoute: ApiChatMediaRoute,
+  ApiHealthRoute: ApiHealthRoute,
   ApiInvitationRoute: ApiInvitationRoute,
   ApiPasswordResetRoute: ApiPasswordResetRoute,
   ApiStaffLoginRoute: ApiStaffLoginRoute,
@@ -712,12 +733,3 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-  }
-}
