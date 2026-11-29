@@ -30,9 +30,20 @@ function beep() {
   }
 }
 
+/** Registro del service worker (public/sw.js). Sin él, los avisos del sistema salen igual con la pestaña abierta. */
+async function systemWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator) || !window.isSecureContext) return null;
+  try {
+    return await navigator.serviceWorker.register("/sw.js");
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Campana de avisos de la cabecera: fan escribe, compra, suscripción nueva y propina.
  * Lee cada 20 s lo que el CRM ya sincronizó de OnlyFans (no es instantáneo) y solo de las creadoras del usuario.
+ * El aviso de whale en línea sale cuando el CRM lee «En línea» (cortes, intervalo opcional o el panel de fans en línea).
  * Pantalla, sonido y notificación del sistema se eligen aquí; las preferencias se guardan en este navegador.
  */
 export function LiveAlerts() {
@@ -45,6 +56,7 @@ export function LiveAlerts() {
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const seen = useRef(new Set<string>());
+  const worker = useRef<ServiceWorkerRegistration | null>(null);
   const since = useRef<string | null>(null);
 
   function nameOf(creatorId: string): string {
@@ -56,6 +68,27 @@ export function LiveAlerts() {
     void navigate({ to: "/mensajes" });
     setOpen(false);
   }
+
+
+  // Con el permiso dado, el aviso del sistema sale por el service worker: también con la pestaña en segundo plano
+  // y al pulsarlo abre el chat. Solo con la app abierta en algún navegador: no es un push con la app cerrada.
+  useEffect(() => {
+    if (!prefs.system) return;
+    let alive = true;
+    void systemWorker().then((registration) => { if (alive) worker.current = registration; });
+    const onMessage = (message: MessageEvent) => {
+      const data = message.data as { type?: string; creatorId?: string | null; threadKey?: string | null; fanKey?: string | null } | null;
+      if (data?.type !== "fanlink:open-chat" || !data.creatorId) return;
+      rememberOpenThread({ creatorId: data.creatorId, threadKey: data.threadKey ?? null, fanKey: data.fanKey ?? null });
+      void navigate({ to: "/mensajes" });
+    };
+    navigator.serviceWorker?.addEventListener("message", onMessage);
+    return () => {
+      alive = false;
+      navigator.serviceWorker?.removeEventListener("message", onMessage);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefs.system]);
 
   useEffect(() => {
     let stop = false;
@@ -75,7 +108,10 @@ export function LiveAlerts() {
         for (const item of summarizeAlerts(fresh.slice().reverse())) {
           toast(item.title, item.event ? { description: nameOf(item.event.creatorId) || undefined, action: { label: "Abrir chat", onClick: () => openChat(item.event!) } } : undefined);
           if (prefsRef.current.system && typeof Notification !== "undefined" && Notification.permission === "granted") {
-            new Notification(item.title, { body: item.event ? nameOf(item.event.creatorId) : undefined, tag: item.event?.id });
+            const body = item.event ? nameOf(item.event.creatorId) : undefined;
+            const data = item.event ? { creatorId: item.event.creatorId, threadKey: item.event.threadKey, fanKey: item.event.fanKey } : undefined;
+            if (worker.current) void worker.current.showNotification(item.title, { body, tag: item.event?.id, data });
+            else new Notification(item.title, { body, tag: item.event?.id });
           }
         }
       } catch {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { defaultNickname, fillFanTokens, firstWord, nombreOf } from "./fan-name.ts";
+import { defaultNickname, fillFanTokens, firstWord, hasFanTokens, nombreOf } from "./fan-name.ts";
 
 test("{nombre} es la primera palabra del apodo y, sin apodo, del nombre", () => {
   assert.equal(nombreOf({ nickname: "Juanito Pérez", name: "Juan" }), "Juanito");
@@ -23,4 +23,11 @@ test("el apodo por defecto es el nombre de OnlyFans y vacío no cuenta", () => {
   assert.equal(defaultNickname(" Ana 🔥 "), "Ana 🔥");
   assert.equal(defaultNickname("   "), null);
   assert.equal(defaultNickname(null), null);
+});
+
+test("hasFanTokens detecta etiquetas sin rellenar", () => {
+  assert.equal(hasFanTokens("Hola {nombre}"), true);
+  assert.equal(hasFanTokens("Mira {usuario}, {nombrecompleto}"), true);
+  assert.equal(hasFanTokens("Hola Willy"), false);
+  assert.equal(hasFanTokens("{otro}"), false);
 });
