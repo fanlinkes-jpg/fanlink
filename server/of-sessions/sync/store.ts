@@ -1,5 +1,6 @@
 import { publicSyncReason } from "../messages.ts";
 import type { EarningRow, FanRow, TransactionRow } from "./parse.ts";
+import { fillDefaultNicknames } from "./fan-profile.ts";
 
 export type ReadSql = {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
@@ -209,6 +210,12 @@ export async function saveCreatorRead(
   } catch (error) {
     await sql.query("rollback").catch(() => undefined);
     throw error;
+  }
+  // Apodo por defecto: fuera de la transacción y sin romper la lectura si falla. Solo escribe en el CRM.
+  if (read.fansCaptured) {
+    await fillDefaultNicknames(sql, creatorId, read.fans).catch((error: unknown) => {
+      console.warn(`[fanlink:lectura] apodos por defecto no guardados: ${error instanceof Error ? error.message : "error"}`);
+    });
   }
 }
 

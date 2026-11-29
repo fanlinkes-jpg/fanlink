@@ -1,3 +1,4 @@
+import { nombreOf } from "../fan-name.ts";
 import { TEXT_MARKS, type TextMark, type TextRun } from "./types.ts";
 
 const MARKERS: Record<string, TextMark> = {
@@ -47,7 +48,7 @@ export function formattedText(runs: readonly TextRun[]): string {
 
 export function personalize(
   runs: readonly TextRun[],
-  fan: { name: string | null; handle: string | null },
+  fan: { name: string | null; handle: string | null; nickname?: string | null },
 ): { runs: TextRun[]; gaps: string[] } {
   const gaps: string[] = [];
   const next = runs.map((run) => ({ ...run, text: fill(run.text, fan, gaps) }));
@@ -60,16 +61,17 @@ export function knownMark(value: string): value is TextMark {
 
 function fill(
   text: string,
-  fan: { name: string | null; handle: string | null },
+  fan: { name: string | null; handle: string | null; nickname?: string | null },
   gaps: string[],
 ): string {
   let out = text;
   if (out.includes("{nombrecompleto}")) {
-    if (fan.name) out = out.replaceAll("{nombrecompleto}", fan.name);
+    const full = fan.nickname?.trim() || fan.name;
+    if (full) out = out.replaceAll("{nombrecompleto}", full);
     else if (!gaps.includes("nombre")) gaps.push("nombre");
   }
   if (out.includes("{nombre}")) {
-    const first = fan.name?.split(" ")[0];
+    const first = nombreOf(fan);
     if (first) out = out.replaceAll("{nombre}", first);
     else if (!gaps.includes("nombre")) gaps.push("nombre");
   }
