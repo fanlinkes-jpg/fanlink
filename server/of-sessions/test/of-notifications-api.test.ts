@@ -359,7 +359,7 @@ test("marcar leídas firma el POST y relee el contador; apagado no llama", async
   const urls: string[] = [];
   const methods: string[] = [];
   const off = await dispatchNotificationMark({
-    flag: undefined,
+    flag: "false",
     allowlist: "3zk7kbr",
     account: { creatorId: "3zk7kbr", accountId: "acc", handle: null, userId: null, label: null },
     state: state(),
@@ -371,7 +371,7 @@ test("marcar leídas firma el POST y relee el contador; apagado no llama", async
   assert.equal(urls.length, 0);
   assert.equal(methods.some((method) => method === "POST" || method === "PUT"), false);
   const outside = await dispatchNotificationMark({
-    flag: "true",
+    flag: "false",
     allowlist: "otra",
     account: { creatorId: "3zk7kbr", accountId: "acc", handle: null, userId: null, label: null },
     state: state(),

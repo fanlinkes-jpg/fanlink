@@ -1,15 +1,18 @@
 import { initialOf } from "@/lib/initial";
 import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
+import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil } from "lucide-react";
-import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listCreatorChats, listOnlineFans, loadMoreChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
+import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
 import { applyFlagOverrides, flagKey, patchedFlag } from "../../server/of-sessions/sync/fan-flags.ts";
 import { ChatGalleryPanel } from "@/features/chat-gallery-panel";
 import { ChatFindBar } from "@/features/chat-find-bar";
+import { ChatListSearch } from "@/features/chat-list-search";
 import { findMessages, highlightParts, stepMatch } from "@/lib/chat-find";
+import { canSearchChatsOnOnlyFans, filterChatFans, mergeChatSearchHits } from "@/lib/chat-list-search";
 import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
@@ -37,6 +40,7 @@ import { chatFanCardFor, fanCardTransactions } from "@/lib/chat-fan-cards";
 import { FanInsights } from "@/features/fan-insights";
 import { mergePpvSources } from "@/lib/ppv-timeline";
 import { MessagePriceDialog } from "@/features/message-price-dialog";
+import { fillFanTokens, hasFanTokens } from "@/lib/fan-name";
 import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, mentionToken, ppvPreviewMissing, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "@/lib/composer-tools";
 import { REAL_SEND_OFF_REASON } from "@/lib/chat-send-session";
 import { confirmedMatches, pendingForThread, unmatchedPending } from "@/lib/pending-thread";
@@ -59,7 +63,7 @@ import { useStickToBottom } from "@/features/use-stick-to-bottom";
 import { MessageMedia, type MessageSlide } from "@/features/message-media";
 import { bubbleBlocks, bubbleText, mediaTags, pricePill, readState, tagLine } from "@/lib/chat-bubble";
 import { withDateSeparators } from "@/lib/chat-dates";
-import { MessageActionMenu, MessageReplyQuote, ReplyComposeBar } from "@/features/message-action-menu";
+import { MessageActionMenu, MessageReplyQuote, MessageReportDialog, MessageUnsendDialog, ReplyComposeBar } from "@/features/message-action-menu";
 import { replyBarTitle, replyQuoteText, type MessageMenuAction, type ReplyTarget } from "@/lib/message-actions";
 import { mergeHistoryMessages, rememberThreadMessages } from "@/lib/chat-history";
 import { VAULT_THUMB_MISSING, vaultMediaSrc } from "@/lib/chat-media";
@@ -201,6 +205,19 @@ function threadMark(creatorId: string, threadKey: string): string {
   return `${creatorId}:${threadKey}`;
 }
 
+function messageActionToast(action: MessageMenuAction): string {
+  if (action === "like") return "Me gusta enviado a OnlyFans.";
+  if (action === "unlike") return "Me gusta quitado en OnlyFans.";
+  if (action === "unsend") return "Mensaje anulado en OnlyFans.";
+  if (action === "pin") return "Mensaje anclado en OnlyFans.";
+  if (action === "unpin") return "Mensaje desanclado en OnlyFans.";
+  if (action === "bookmark") return "Marcador guardado en OnlyFans.";
+  if (action === "unbookmark") return "Marcador eliminado en OnlyFans.";
+  if (action === "hide") return "Mensaje ocultado en OnlyFans.";
+  if (action === "report") return "Reporte enviado a OnlyFans.";
+  return "Hecho.";
+}
+
 function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy, onMenuAction }: { watermark?: string | null; fanLanguage?: string | null; message: {
   creatorId: string;
   threadKey: string;
@@ -216,6 +233,11 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   sentAt?: string;
   seen?: boolean | null;
   liked?: boolean | null;
+  pinned?: boolean | null;
+  bookmarked?: boolean | null;
+  unsended?: boolean | null;
+  unsendedByName?: string | null;
+  unsendedAt?: string | null;
   replyBody?: string | null;
   fanKey?: string | null;
 }; find?: { query: string; active: boolean; flash: boolean }; menuBusy?: boolean; onMenuAction?: (action: MessageMenuAction) => void }) {
@@ -262,10 +284,10 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
     ? { title: text.title ? done.texts[0] ?? null : null, paragraphs: done.texts.slice(text.title ? 1 : 0) }
     : text;
   return (
-    <li data-message-id={message.messageKey} className={message.fromFan ? "" : "text-right"} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"}>
+    <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} ${message.unsended ? "opacity-60" : ""}`} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
       <div className={`group relative inline-flex max-w-full items-start gap-1 ${message.fromFan ? "" : "flex-row-reverse"}`}>
       {hasBubble ? (
-      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
+      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${message.unsended ? "italic text-[#6d7585]" : ""} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
         {message.replyBody ? <MessageReplyQuote body={message.replyBody} /> : null}
         {slides.length > 0 ? (
           <MessageMedia
@@ -328,7 +350,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
       ) : null}
       {onMenuAction ? (
         <div className="mt-1 shrink-0">
-          <MessageActionMenu fromFan={message.fromFan} liked={message.liked ?? null} busy={menuBusy} onAction={onMenuAction} />
+          <MessageActionMenu fromFan={message.fromFan} liked={message.liked ?? null} pinned={message.pinned ?? null} bookmarked={message.bookmarked ?? null} unsended={message.unsended ?? false} busy={menuBusy} onAction={onMenuAction} />
         </div>
       ) : null}
       </div>
@@ -339,6 +361,11 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
           {message.liked ? <span className="text-[#e11d48]" aria-label="Me gusta">♥</span> : null}
           <span data-testid="message-author" title={who} className="min-w-0 max-w-[12rem] truncate font-medium text-[#1d9bf0]">{who}</span>
         </div>
+      ) : null}
+      {message.unsended ? (
+        <p data-testid="message-unsended" className={`${message.fromFan ? "" : "ml-auto text-right"} mt-1 max-w-[70%] px-1 text-[12px] italic text-[#6d7585]`}>
+          Mensaje anulado por {message.unsendedByName?.trim() || "un empleado"}
+        </p>
       ) : null}
     </li>
   );
@@ -418,6 +445,15 @@ export function RealChatsPage() {
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [hiddenKeys, setHiddenKeys] = useState<Record<string, true>>({});
   const [likedOverride, setLikedOverride] = useState<Record<string, boolean>>({});
+  const [pinnedOverride, setPinnedOverride] = useState<Record<string, boolean>>({});
+  const [bookmarkedOverride, setBookmarkedOverride] = useState<Record<string, boolean>>({});
+  const [unsendedOverride, setUnsendedOverride] = useState<Record<string, { name: string; at: string }>>({});
+  const [unsendTarget, setUnsendTarget] = useState<{ creatorId: string; threadKey: string; messageKey: string; fanKey?: string | null } | null>(null);
+  const [reportTarget, setReportTarget] = useState<{ creatorId: string; threadKey: string; messageKey: string; fanKey?: string | null; username: string } | null>(null);
+  const [reportReasons, setReportReasons] = useState<Array<{ id: string; label: string }>>([]);
+  const [reportReasonsError, setReportReasonsError] = useState<string | null>(null);
+  const [reportReasonsLoading, setReportReasonsLoading] = useState(false);
+
   const [menuBusyKey, setMenuBusyKey] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [filter, setFilter] = useState<InboxPill>("todos");
@@ -436,6 +472,11 @@ export function RealChatsPage() {
   const [flagOverrides, setFlagOverrides] = useState<Record<string, import("../../server/of-sessions/sync/fan-flags.ts").FanFlag>>({});
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
+  const [listQuery, setListQuery] = useState("");
+  const [ofHits, setOfHits] = useState<Array<{ creatorId: string; threadKey: string; fanKey: string | null; fanHandle: string | null; fanName: string | null; lastMessageAt: string | null; excerpt: string | null; unread: number | null; avatarUrl: string | null; online: boolean | null; lastSeenAt: string | null; spentCents: number | null }>>([]);
+  const [ofBusy, setOfBusy] = useState(false);
+  const [ofNote, setOfNote] = useState<string | null>(null);
+  const ofTriedQuery = useRef("");
   const [findIndex, setFindIndex] = useState(0);
   const [flashKey, setFlashKey] = useState<string | null>(null);
   const [tagHandle, setTagHandle] = useState<string | null>(null);
@@ -452,6 +493,12 @@ export function RealChatsPage() {
   const [fanBusy, setFanBusy] = useState(false);
   const [fanActionError, setFanActionError] = useState<string | null>(null);
   const [fanLists, setFanLists] = useState<Array<{ id: string; name: string }>>([]);
+  useEffect(() => {
+    setListQuery("");
+    setOfHits([]);
+    setOfNote(null);
+    ofTriedQuery.current = "";
+  }, [inboxCreator]);
   const [notesOpen, setNotesOpen] = useState(false);
   const [noteFilter, setNoteFilter] = useState<NotificationTab>("all");
   const [noteCursor, setNoteCursor] = useState<string | null>(null);
@@ -880,8 +927,21 @@ export function RealChatsPage() {
     (data?.messages ?? []).filter((message) => message.creatorId === selected?.creatorId && message.threadKey === selected?.threadKey),
     storedHistory?.messages ?? [],
   ).filter((message) => !hiddenKeys[`${message.creatorId}:${message.messageKey}`]).map((message) => {
-    const liked = likedOverride[`${message.creatorId}:${message.messageKey}`];
-    return liked === undefined ? message : { ...message, liked };
+    const key = `${message.creatorId}:${message.messageKey}`;
+    const liked = likedOverride[key];
+    const pinned = pinnedOverride[key];
+    const bookmarked = bookmarkedOverride[key];
+    const unsended = unsendedOverride[key];
+    if (liked === undefined && pinned === undefined && bookmarked === undefined && unsended === undefined) return message;
+    return {
+      ...message,
+      liked: liked === undefined ? message.liked : liked,
+      pinned: pinned === undefined ? message.pinned : pinned,
+      bookmarked: bookmarked === undefined ? message.bookmarked : bookmarked,
+      unsended: unsended ? true : message.unsended,
+      unsendedByName: unsended ? unsended.name : message.unsendedByName,
+      unsendedAt: unsended ? unsended.at : message.unsendedAt,
+    };
   });
   const historyDone = storedHistory?.done === true;
   const fanTexts = messages.filter((message) => message.fromFan && message.body.trim() !== "").map((message) => message.body);
@@ -1010,13 +1070,15 @@ export function RealChatsPage() {
     ? "Elige un hilo"
     : !draft.trim()
       ? "Escribe un mensaje"
-      : !realSend
-        ? REAL_SEND_OFF_REASON
-        : attachments.some((file) => file.kind !== "vault")
-          ? "Quita los archivos locales pendientes"
-          : ppvBlocked
-            ? "Falta una vista previa gratis"
-            : null;
+      : hasFanTokens(draft)
+        ? "Falta el nombre del fan: cambia la etiqueta entre llaves a mano"
+        : !realSend
+          ? REAL_SEND_OFF_REASON
+          : attachments.some((file) => file.kind !== "vault")
+            ? "Quita los archivos locales pendientes"
+            : ppvBlocked
+              ? "Falta una vista previa gratis"
+              : null;
   const threadCreator = chatVaultCreator(selected, inboxCreator);
   const vaultItems = rowsForCreator(vault, threadCreator);
   const tagCreators = creators.filter((creator) => creator.id !== selected?.creatorId && creator.handle.trim() !== "");
@@ -1095,6 +1157,10 @@ export function RealChatsPage() {
       return;
     }
     if (!selected && key === "Enter" && !shiftKey && !composing) return;
+    if (key === "Enter" && !shiftKey && !composing && hasFanTokens(draft)) {
+      setComposerError("Falta el nombre del fan: cambia la etiqueta entre llaves a mano antes de enviar.");
+      return;
+    }
     const localFiles = attachments.filter((file) => file.kind !== "vault");
     if (key === "Enter" && !shiftKey && !composing && localFiles.length > 0) {
       setComposerError("Los archivos locales siguen pendientes. El vault de OnlyFans sí se adjunta.");
@@ -1400,9 +1466,54 @@ export function RealChatsPage() {
     return (data?.profiles ?? []).find((item) => item.creatorId === creatorId && item.fanKey === fanKey)?.nickname ?? null;
   }
 
+  /** Rellena {nombre}, {nombrecompleto} y {usuario} de un guion con los datos de este fan. Lo que falta se queda y se avisa. */
+  function fillScript(text: string, thread: { creatorId: string; fanKey: string | null; fanName: string | null; fanHandle: string | null } | null | undefined): string {
+    if (!thread) return text;
+    const filled = fillFanTokens(text, { nickname: fanNickname(thread.creatorId, thread.fanKey), name: thread.fanName, handle: thread.fanHandle });
+    setComposerError(filled.missing.length ? `Este fan no tiene ${filled.missing.join(" ni ")} guardado: cambia la etiqueta entre llaves a mano.` : null);
+    return filled.text;
+  }
+
   function fanTitle(thread: { creatorId: string; fanKey: string | null; fanName: string | null; fanHandle: string | null }): string {
     return fanNickname(thread.creatorId, thread.fanKey) || thread.fanName || thread.fanHandle || "Fan";
   }
+  const searchingFans = listQuery.trim().length > 0;
+  const localHits = searchingFans
+    ? filterChatFans(
+      threads.map((thread) => ({ ...thread, nickname: fanNickname(thread.creatorId, thread.fanKey) })),
+      listQuery,
+      inboxCreator,
+    ).filter((thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)))
+    : visible;
+  const listed = searchingFans
+    ? mergeChatSearchHits(localHits, ofHits, threads, inboxCreator, (thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)))
+    : visible;
+
+  function searchOnOf() {
+    const creator = inboxCreator;
+    if (!creator || ofBusy || !canSearchChatsOnOnlyFans(listQuery)) return;
+    ofTriedQuery.current = listQuery.trim();
+    setOfBusy(true);
+    setOfNote(null);
+    void searchCreatorChats({ data: { creatorId: creator, query: listQuery } }).then((result) => {
+      if (creator !== inboxCreator) return;
+      setOfHits(result.hits.filter((hit) => hit.creatorId === creator));
+      setOfNote(result.reason ?? (result.hits.length === 0 ? "Sin resultados en OnlyFans. Sin probar en real." : "Resultados de OnlyFans. Sin probar en real."));
+      if (result.ok && result.hits.length > 0) void refresh();
+    }).catch((err: unknown) => {
+      if (creator !== inboxCreator) return;
+      setOfNote(sessionErrorText(err));
+    }).finally(() => {
+      if (creator === inboxCreator) setOfBusy(false);
+    });
+  }
+
+  useEffect(() => {
+    if (!searchingFans || localHits.length > 0 || !canSearchChatsOnOnlyFans(listQuery) || !inboxCreator) return;
+    if (ofTriedQuery.current === listQuery.trim()) return;
+    const timer = setTimeout(() => searchOnOf(), 500);
+    return () => clearTimeout(timer);
+  }, [listQuery, localHits.length, inboxCreator, searchingFans]);
 
   function messageAuthorName(message: { fromFan: boolean; authorName: string | null }): string {
     if (message.fromFan) return selected ? fanTitle(selected) : "Fan";
@@ -1434,6 +1545,34 @@ export function RealChatsPage() {
       draftBox.current?.focus();
       return;
     }
+    if (action === "unsend") {
+      setUnsendTarget({ creatorId: message.creatorId, threadKey: message.threadKey, messageKey: message.messageKey, fanKey: message.fanKey });
+      return;
+    }
+    if (action === "report") {
+      const username = (selected ? fanTitle(selected) : message.authorName) || "Fan";
+      setReportTarget({ creatorId: message.creatorId, threadKey: message.threadKey, messageKey: message.messageKey, fanKey: message.fanKey, username });
+      setReportReasons([]);
+      setReportReasonsError(null);
+      setReportReasonsLoading(true);
+      void listChatMessageReportReasons({ data: { creatorId: message.creatorId } }).then((result) => {
+        setReportReasons(result.reasons ?? []);
+        setReportReasonsError(result.ok ? null : (result.reason ?? "No se pudieron cargar los motivos."));
+      }).catch((error) => {
+        setReportReasonsError(sessionErrorText(error));
+      }).finally(() => setReportReasonsLoading(false));
+      return;
+    }
+    if (!selected) return;
+    await submitMessageAction(message, action);
+  }
+
+  async function submitMessageAction(message: {
+    creatorId: string;
+    threadKey: string;
+    messageKey: string;
+    fanKey?: string | null;
+  }, action: MessageMenuAction, extra?: Record<string, unknown>) {
     if (!selected) return;
     const key = `${message.creatorId}:${message.messageKey}`;
     setMenuBusyKey(key);
@@ -1443,17 +1582,30 @@ export function RealChatsPage() {
         data: {
           creatorId: message.creatorId,
           threadKey: message.threadKey,
-          request: { action, messageId: message.messageKey, fanId: message.fanKey || selected.fanKey || "" },
+          request: { action, messageId: message.messageKey, fanId: message.fanKey || selected.fanKey || "", ...extra },
         },
       });
       if (!result.ok) {
-        setComposerError(result.reason ?? "No se pudo completar.");
+        const reason = result.reason ?? "No se pudo completar.";
+        setComposerError(reason);
+        toast.error(reason);
         return;
       }
       if (result.liked !== undefined) setLikedOverride((current) => ({ ...current, [key]: result.liked === true }));
       if (result.hidden) setHiddenKeys((current) => ({ ...current, [key]: true }));
+      if (result.pinned !== undefined) setPinnedOverride((current) => ({ ...current, [key]: result.pinned === true }));
+      if (result.bookmarked !== undefined) setBookmarkedOverride((current) => ({ ...current, [key]: result.bookmarked === true }));
+      if (result.unsended) {
+        setUnsendedOverride((current) => ({
+          ...current,
+          [key]: { name: result.unsendedByName?.trim() || "un empleado", at: result.unsendedAt ?? new Date().toISOString() },
+        }));
+      }
+      toast.success(messageActionToast(action));
     } catch (error) {
-      setComposerError(sessionErrorText(error));
+      const reason = sessionErrorText(error);
+      setComposerError(reason);
+      toast.error(reason);
     } finally {
       setMenuBusyKey(null);
     }
@@ -1591,7 +1743,15 @@ export function RealChatsPage() {
     <div className="absolute inset-0 flex min-h-0 overflow-hidden bg-white text-[#1c2333]">
       <section className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden border-r border-[#e6e8ee] md:w-[340px] md:shrink-0">
         <div className="shrink-0 space-y-3 border-b border-[#e6e8ee] px-3 py-3">
-          <h1 className="truncate text-sm font-semibold uppercase tracking-wide">{creatorName}</h1>
+          <ChatListSearch
+            key={inboxCreator ?? "none"}
+            creatorName={creatorName}
+            query={listQuery}
+            onQuery={(value) => { setListQuery(value); setOfHits([]); setOfNote(null); ofTriedQuery.current = ""; }}
+            ofBusy={ofBusy}
+            ofNote={ofNote}
+            onSearchOf={inboxCreator ? searchOnOf : undefined}
+          />
           <div className="flex gap-2">
             <div className="relative">
               <button type="button" onClick={() => void toggleOnline()} className={`rounded-lg px-3 py-1.5 text-xs font-medium ${onlineOpen ? "bg-[#3b6cff] text-white" : "bg-[#eef2ff] text-[#2456c7]"}`}>Fans en línea{onlineCount == null ? "" : ` ${onlineCount}`}</button>
@@ -1697,7 +1857,7 @@ export function RealChatsPage() {
                   setPurchaseNote(null);
                   setNotesOpen(false);
                   requestAnimationFrame(() => {
-                    if (draftText.text) replaceDraft(draftText.text);
+                    if (draftText.text) replaceDraft(fillScript(draftText.text, thread));
                     draftBox.current?.focus();
                   });
                 }}
@@ -1731,11 +1891,11 @@ export function RealChatsPage() {
             listLock.current = false;
           });
         }}>
-        {visible.length === 0 ? (
-          <p className="px-4 py-8 text-sm text-[#6d7585]">{viewBlocked ? SESSION_EXPIRED_LABEL : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
+        {listed.length === 0 ? (
+          <p className="px-4 py-8 text-sm text-[#6d7585]">{searchingFans ? (ofBusy ? "Buscando en OnlyFans…" : "Sin resultados") : viewBlocked ? SESSION_EXPIRED_LABEL : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
         ) : (
           <ul>
-            {visible.map((thread) => {
+            {listed.map((thread) => {
               const unread = unreadChatRow(thread.unread);
               const online = fanShowsOnline(thread.online, thread.lastSeenAt, presenceNow, fanListedOnline(onlineKeys, thread.fanKey, thread.threadKey));
               const seen = lastSeenLabel(thread.lastSeenAt, presenceNow, online);
@@ -2108,7 +2268,7 @@ export function RealChatsPage() {
                   <a href="/funciones?tab=guiones" className="mb-2 block text-xs text-[#2456c7]">Biblioteca de guiones</a>
                   {scriptHits.length === 0 ? <p className="text-xs text-[#6d7585]">Sin datos</p> : scriptHits.map((hit) => (
                     <button key={hit.id} type="button" className="block w-full rounded px-2 py-1 text-left hover:bg-[#f4f7ff]" onClick={() => {
-                      replaceDraft(hit.text);
+                      replaceDraft(fillScript(hit.text, selected));
                       if (hit.priceCents != null) {
                         setDraftPrice(hit.priceCents);
                         setPriceLabel(`$${(hit.priceCents / 100).toFixed(2)}`);
@@ -2201,6 +2361,31 @@ export function RealChatsPage() {
                   onCancel={() => setReplyTarget(null)}
                 />
               ) : null}
+              <MessageUnsendDialog
+                open={Boolean(unsendTarget)}
+                busy={Boolean(unsendTarget && menuBusyKey === `${unsendTarget.creatorId}:${unsendTarget.messageKey}`)}
+                onCancel={() => setUnsendTarget(null)}
+                onConfirm={() => {
+                  if (!unsendTarget) return;
+                  const target = unsendTarget;
+                  void submitMessageAction(target, "unsend").finally(() => setUnsendTarget(null));
+                }}
+              />
+              <MessageReportDialog
+                open={Boolean(reportTarget)}
+                busy={Boolean(reportTarget && menuBusyKey === `${reportTarget.creatorId}:${reportTarget.messageKey}`)}
+                reasons={reportReasons}
+                loadingReasons={reportReasonsLoading}
+                reasonError={reportReasonsError}
+                username={reportTarget?.username ?? ""}
+                onCancel={() => setReportTarget(null)}
+                onConfirm={(payload) => {
+                  if (!reportTarget) return;
+                  const target = reportTarget;
+                  setReportTarget(null);
+                  void submitMessageAction(target, "report", { report: payload });
+                }}
+              />
               <div className="relative">
                 {draft === "" ? <span className="pointer-events-none absolute left-3 top-2 text-sm text-[#9aa1b1]">Pulsa / + palabra para buscar guiones</span> : null}
                 <div

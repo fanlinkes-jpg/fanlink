@@ -6,7 +6,9 @@ export type MessageMenuAction =
   | "unlike"
   | "reply"
   | "bookmark"
+  | "unbookmark"
   | "pin"
+  | "unpin"
   | "hide"
   | "report"
   | "unsend";
@@ -22,33 +24,55 @@ export type MessageMenuItem = {
 };
 
 /**
- * Rutas confirmadas en documentación pública (theonlyapi / contrato OF de FansMetric):
- * - Me gusta: POST /api2/v2/messages/{id}/like
- * - Quitar me gusta: DELETE /api2/v2/messages/{id}/like
- * - Ocultar: PUT /api2/v2/messages/{id}/hide
- * Copiar y Contestar son locales. Pin, Marcador, Reportar y Cancelar envío no tienen
- * ruta de OnlyFans confirmada (los envoltorios no coinciden en el path): salen desactivadas.
+ * Rutas confirmadas en el JS público de OnlyFans (bundle 202611271546-053fafb120).
+ * Copiar y Contestar son locales. Reportar abre un diálogo de confirmación antes de llamar.
  */
-const COMING_SOON = "Próximamente";
-
-export function messageMenuItems(input: { fromFan: boolean; liked: boolean | null }): MessageMenuItem[] {
+export function messageMenuItems(input: {
+  fromFan: boolean;
+  liked: boolean | null;
+  pinned?: boolean | null;
+  bookmarked?: boolean | null;
+  unsended?: boolean | null;
+}): MessageMenuItem[] {
   const liked = input.liked === true;
+  const pinned = input.pinned === true;
+  const bookmarked = input.bookmarked === true;
+  const unsended = input.unsended === true;
+  const writeHint = unsended ? "Este mensaje está anulado." : null;
   const items: MessageMenuItem[] = [
     { action: "copy", label: "Copiar", enabled: true, hint: null },
     {
       action: liked ? "unlike" : "like",
       label: liked ? "Quitar me gusta" : "Me gusta",
-      enabled: true,
-      hint: null,
+      enabled: !unsended,
+      hint: writeHint,
     },
-    { action: "reply", label: "Contestar", enabled: true, hint: null },
-    { action: "bookmark", label: "Marcador", enabled: false, hint: COMING_SOON },
-    { action: "pin", label: "Pin", enabled: false, hint: COMING_SOON },
-    { action: "hide", label: "Ocultar", enabled: true, hint: null, danger: true, separatorBefore: true },
-    { action: "report", label: "Reportar", enabled: false, hint: COMING_SOON, danger: true },
+    { action: "reply", label: "Contestar", enabled: !unsended, hint: writeHint },
+    {
+      action: bookmarked ? "unbookmark" : "bookmark",
+      label: bookmarked ? "Eliminar marcador" : "Marcador",
+      enabled: !unsended,
+      hint: writeHint,
+    },
+    {
+      action: pinned ? "unpin" : "pin",
+      label: pinned ? "Desanclar" : "Pin",
+      enabled: !unsended,
+      hint: writeHint,
+    },
   ];
-  if (!input.fromFan) {
-    items.push({ action: "unsend", label: "Cancelar envío", enabled: false, hint: COMING_SOON, danger: true });
+  if (input.fromFan) {
+    items.push({ action: "hide", label: "Ocultar", enabled: !unsended, hint: writeHint, danger: true, separatorBefore: true });
+    items.push({ action: "report", label: "Reportar", enabled: !unsended, hint: writeHint, danger: true });
+  } else {
+    items.push({
+      action: "unsend",
+      label: "Cancelar envío",
+      enabled: !unsended,
+      hint: unsended ? "Este mensaje ya está anulado." : null,
+      danger: true,
+      separatorBefore: true,
+    });
   }
   return items;
 }

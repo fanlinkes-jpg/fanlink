@@ -6,34 +6,82 @@ import { loadSignRules } from "./of-sign.ts";
 import type { ReadSql } from "./store.ts";
 
 /**
- * Acciones del menú ⋮ de un mensaje. Rutas confirmadas en documentación pública:
- * - POST   /api2/v2/messages/{id}/like     (theonlyapi + contrato OF de FansMetric, cuerpo { withUserId })
- * - DELETE /api2/v2/messages/{id}/like     (FansMetric, mismo path que el like)
- * - PUT    /api2/v2/messages/{id}/hide     (theonlyapi, cuerpo {})
- * Pin, marcador, reportar y cancelar envío no tienen path de OnlyFans confirmado:
- * los envoltorios públicos no coinciden, así que no se llama a nada.
- * Escribir solo con FANLINK_ENABLE_SEND y la cuenta en FANLINK_SEND_ALLOW_ACCOUNTS.
+ * Acciones del menú ⋮ de un mensaje. Rutas leídas del JS público de OnlyFans
+ * (static/prod/f/202611271546-053fafb120, módulos 204607, 458723 y 156591,
+ * y el menú en 13560.js):
+ * - POST   /api2/v2/messages/{id}/like              cuerpo { withUserId }
+ * - DELETE /api2/v2/messages/{id}/like              cuerpo { withUserId }
+ * - PUT    /api2/v2/messages/{id}/hide              cuerpo { withUserId }
+ * - POST   /api2/v2/messages/{id}/pin/user/{fanId}  Pin
+ * - DELETE /api2/v2/messages/{id}/pin/user/{fanId}  Desanclar
+ * - POST   /api2/v2/posts/{id}/bookmarks            Marcador (el cliente web usa /posts incluso en mensajes)
+ * - DELETE /api2/v2/posts/{id}/bookmarks            Eliminar marcador; si hay queueId, cuerpo { chat_group_id }
+ * - DELETE /api2/v2/messages/{id}                   Cancelar envío, cuerpo { withUserId }
+ * - GET    /api2/v2/reports/reasons
+ * - GET    /api2/v2/reports/reasons/{id}/details-options
+ * - POST   /api2/v2/messages/{id}/report            cuerpo con reasonId, issues, issue, signature, username, withUserId
+ * Escribir con el mismo gate que el envío 1:1 (encendido salvo FANLINK_ENABLE_SEND=false).
+ * Unsend: DELETE /api2/v2/messages/{id} con cuerpo { withUserId } (axios data), no query.
+ * Like: POST/DELETE /api2/v2/messages/{id}/like con cuerpo { withUserId }.
+ * OnlyFans solo deja anular mientras message.cancelSeconds > 0.
  */
 export const LIKE_ACTION = "like";
 export const UNLIKE_ACTION = "unlike";
 export const HIDE_ACTION = "hide";
+export const PIN_ACTION = "pin";
+export const UNPIN_ACTION = "unpin";
+export const BOOKMARK_ACTION = "bookmark";
+export const UNBOOKMARK_ACTION = "unbookmark";
+export const REPORT_ACTION = "report";
+export const UNSEND_ACTION = "unsend";
 
-export type ConfirmedMessageAction = typeof LIKE_ACTION | typeof UNLIKE_ACTION | typeof HIDE_ACTION;
-export type DisabledMessageAction = "pin" | "bookmark" | "report" | "unsend";
-export type MessageActionName = ConfirmedMessageAction | DisabledMessageAction;
+export type MessageActionName =
+  | typeof LIKE_ACTION
+  | typeof UNLIKE_ACTION
+  | typeof HIDE_ACTION
+  | typeof PIN_ACTION
+  | typeof UNPIN_ACTION
+  | typeof BOOKMARK_ACTION
+  | typeof UNBOOKMARK_ACTION
+  | typeof REPORT_ACTION
+  | typeof UNSEND_ACTION;
 
-export type MessageActionRequest = { action: MessageActionName; messageId: string; fanId: string };
+export type MessageReportPayload = {
+  reasonId: string;
+  issue: string;
+  signature: boolean;
+  username: string;
+  name?: string;
+  email?: string;
+};
+
+export type MessageActionRequest = {
+  action: MessageActionName;
+  messageId: string;
+  fanId: string;
+  queueId?: string | null;
+  report?: MessageReportPayload;
+};
 
 export type MessageActionResult = { ok: boolean; reason: string | null; wrote: boolean; action: MessageActionName | null };
 
-const COMING_SOON = "Próximamente";
-const DISABLED = new Set<DisabledMessageAction>(["pin", "bookmark", "report", "unsend"]);
-const CONFIRMED = new Set<ConfirmedMessageAction>([LIKE_ACTION, UNLIKE_ACTION, HIDE_ACTION]);
+export type MessageReportReason = { id: string; label: string };
+
+const ACTIONS = new Set<MessageActionName>([
+  LIKE_ACTION, UNLIKE_ACTION, HIDE_ACTION, PIN_ACTION, UNPIN_ACTION,
+  BOOKMARK_ACTION, UNBOOKMARK_ACTION, REPORT_ACTION, UNSEND_ACTION,
+]);
 
 export function numericId(value: string | null | undefined): string | null {
   if (!value) return null;
   const id = value.trim();
   return /^\d{1,18}$/.test(id) ? id : null;
+}
+
+export function reasonIdValue(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const id = value.trim();
+  return /^[\w.-]{1,64}$/.test(id) ? id : null;
 }
 
 export function messageLikePath(messageId: string): string | null {
@@ -46,21 +94,84 @@ export function messageHidePath(messageId: string): string | null {
   return id ? `/api2/v2/messages/${id}/hide` : null;
 }
 
+export function messagePinPath(messageId: string, fanId: string): string | null {
+  const id = numericId(messageId);
+  const user = numericId(fanId);
+  return id && user ? `/api2/v2/messages/${id}/pin/user/${user}` : null;
+}
+
+export function messageUnsendPath(messageId: string): string | null {
+  const id = numericId(messageId);
+  return id ? `/api2/v2/messages/${id}` : null;
+}
+
+export function messageBookmarkPath(messageId: string): string | null {
+  const id = numericId(messageId);
+  return id ? `/api2/v2/posts/${id}/bookmarks` : null;
+}
+
+export function messageReportPath(messageId: string): string | null {
+  const id = numericId(messageId);
+  return id ? `/api2/v2/messages/${id}/report` : null;
+}
+
+export function reportReasonsPath(): string {
+  return "/api2/v2/reports/reasons";
+}
+
+export function reportReasonDetailsPath(reasonId: string): string | null {
+  const id = reasonIdValue(reasonId);
+  return id ? `/api2/v2/reports/reasons/${encodeURIComponent(id)}/details-options` : null;
+}
+
 export function likeBody(fanId: string): { withUserId: number } | null {
   const id = numericId(fanId);
   if (!id) return null;
   return { withUserId: Number(id) };
 }
 
+export function bookmarkBody(queueId: string | null | undefined): { chat_group_id: number } | null {
+  const id = numericId(queueId ?? undefined);
+  if (!id) return null;
+  return { chat_group_id: Number(id) };
+}
+
+export function normalizeReportPayload(value: unknown): MessageReportPayload | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const reasonId = typeof row.reasonId === "string" || typeof row.reasonId === "number" ? reasonIdValue(String(row.reasonId)) : null;
+  if (!reasonId) return null;
+  if (typeof row.issue !== "string" || !row.issue.trim()) return null;
+  if (row.signature !== true) return null;
+  if (typeof row.username !== "string" || !row.username.trim()) return null;
+  const payload: MessageReportPayload = {
+    reasonId,
+    issue: row.issue.trim(),
+    signature: true,
+    username: row.username.trim(),
+  };
+  if (typeof row.name === "string" && row.name.trim()) payload.name = row.name.trim();
+  if (typeof row.email === "string" && row.email.trim()) payload.email = row.email.trim();
+  return payload;
+}
+
 export function normalizeMessageActionRequest(value: unknown): MessageActionRequest | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
   if (typeof row.action !== "string" || typeof row.messageId !== "string" || typeof row.fanId !== "string") return null;
-  if (!CONFIRMED.has(row.action as ConfirmedMessageAction) && !DISABLED.has(row.action as DisabledMessageAction)) return null;
+  if (!ACTIONS.has(row.action as MessageActionName)) return null;
   const messageId = numericId(row.messageId);
   const fanId = numericId(row.fanId);
   if (!messageId || !fanId) return null;
-  return { action: row.action as MessageActionName, messageId, fanId };
+  const request: MessageActionRequest = { action: row.action as MessageActionName, messageId, fanId };
+  const queueId = numericId(typeof row.queueId === "string" || typeof row.queueId === "number" ? String(row.queueId) : null);
+  if (queueId) request.queueId = queueId;
+  if (request.action === REPORT_ACTION) {
+    const report = normalizeReportPayload(row.report);
+    if (!report) return null;
+    request.report = report;
+  }
+  return request;
 }
 
 export function messageActionPlan(request: MessageActionRequest): {
@@ -69,27 +180,106 @@ export function messageActionPlan(request: MessageActionRequest): {
   path: string;
   body: Record<string, unknown> | null;
 } | { ok: false; reason: string } {
-  if (DISABLED.has(request.action as DisabledMessageAction)) return { ok: false, reason: COMING_SOON };
+  const withUser = likeBody(request.fanId);
   if (request.action === HIDE_ACTION) {
     const path = messageHidePath(request.messageId);
-    if (!path) return { ok: false, reason: "Ese mensaje no es válido." };
-    return { ok: true, method: "PUT", path, body: {} };
+    if (!path || !withUser) return { ok: false, reason: "Ese mensaje o ese fan no son válidos." };
+    return { ok: true, method: "PUT", path, body: withUser };
   }
-  const path = messageLikePath(request.messageId);
-  const body = likeBody(request.fanId);
-  if (!path || !body) return { ok: false, reason: "Ese mensaje o ese fan no son válidos." };
-  return { ok: true, method: request.action === UNLIKE_ACTION ? "DELETE" : "POST", path, body };
+  if (request.action === LIKE_ACTION || request.action === UNLIKE_ACTION) {
+    const path = messageLikePath(request.messageId);
+    if (!path || !withUser) return { ok: false, reason: "Ese mensaje o ese fan no son válidos." };
+    return { ok: true, method: request.action === UNLIKE_ACTION ? "DELETE" : "POST", path, body: withUser };
+  }
+  if (request.action === PIN_ACTION || request.action === UNPIN_ACTION) {
+    const path = messagePinPath(request.messageId, request.fanId);
+    if (!path) return { ok: false, reason: "Ese mensaje o ese fan no son válidos." };
+    return { ok: true, method: request.action === UNPIN_ACTION ? "DELETE" : "POST", path, body: null };
+  }
+  if (request.action === BOOKMARK_ACTION || request.action === UNBOOKMARK_ACTION) {
+    const path = messageBookmarkPath(request.messageId);
+    if (!path) return { ok: false, reason: "Ese mensaje no es válido." };
+    return {
+      ok: true,
+      method: request.action === UNBOOKMARK_ACTION ? "DELETE" : "POST",
+      path,
+      body: bookmarkBody(request.queueId),
+    };
+  }
+  if (request.action === UNSEND_ACTION) {
+    const path = messageUnsendPath(request.messageId);
+    if (!path || !withUser) return { ok: false, reason: "Ese mensaje o ese fan no son válidos." };
+    return { ok: true, method: "DELETE", path, body: withUser };
+  }
+  if (request.action === REPORT_ACTION) {
+    const path = messageReportPath(request.messageId);
+    const report = request.report;
+    if (!path || !withUser || !report) return { ok: false, reason: "Confirma el reporte y el motivo." };
+    const body: Record<string, unknown> = {
+      issues: ["other"],
+      reasonId: report.reasonId,
+      issue: report.issue,
+      signature: report.signature,
+      username: report.username,
+      withUserId: withUser.withUserId,
+    };
+    if (report.name) body.name = report.name;
+    if (report.email) body.email = report.email;
+    return { ok: true, method: "POST", path, body };
+  }
+  return { ok: false, reason: "Próximamente" };
+}
+
+
+export function ofErrorText(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const row = data as Record<string, unknown>;
+  const error = row.error && typeof row.error === "object" && !Array.isArray(row.error)
+    ? row.error as Record<string, unknown>
+    : null;
+  const candidates = [row.message, error?.message, error?.text, typeof row.error === "string" ? row.error : null];
+  for (const value of candidates) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    const text = value.replace(/\s+/g, " ").trim();
+    if (/cookie|set-cookie|authorization|password|\bsess\b|x-bc|sign=|token/i.test(text)) continue;
+    return text.slice(0, 180);
+  }
+  return null;
+}
+
+/** Motivo seguro para la UI: el texto de OnlyFans si es limpio, si no el fallback. */
+export function publicOfActionReason(status: number | null, data: unknown, fallback: string): string {
+  const raw = ofErrorText(data);
+  if (raw) {
+    if (/cancel.?seconds|unsend|too late|no longer|ya no (se )?puede|expir/i.test(raw)) {
+      return "OnlyFans ya no permite anular este mensaje (se ha pasado el tiempo).";
+    }
+    return raw.slice(0, 180);
+  }
+  if (status === 401) return "OnlyFans ha rechazado la sesión. Pulsa Reconectar.";
+  if (status === 429) return "OnlyFans pide esperar. Inténtalo en unos minutos.";
+  return (fallback || "OnlyFans no ha aceptado la acción.").slice(0, 180);
+}
+
+/** El cliente web de OnlyFans solo da la acción por hecha si success no es false. */
+export function ofActionAccepted(status: number | null, data: unknown): boolean {
+  if (status == null || status < 200 || status >= 300) return false;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return true;
+  const row = data as Record<string, unknown>;
+  if (row.success === false) return false;
+  if (row.error != null && row.success !== true) return false;
+  return true;
 }
 
 async function call(
   state: StorageStateFile,
   deps: SignedChatDeps,
   path: string,
-  method: "POST" | "PUT" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   body: Record<string, unknown> | null,
-): Promise<{ ok: boolean; status: number | null; reason: string | null }> {
+): Promise<{ ok: boolean; status: number | null; reason: string | null; data: unknown }> {
   const auth = sessionForApi(state, deps.now());
-  if ("reason" in auth) return { ok: false, status: null, reason: "La sesión de OnlyFans no está lista." };
+  if ("reason" in auth) return { ok: false, status: null, reason: "La sesión de OnlyFans no está lista.", data: null };
   const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
   if (deps.accountId && deps.sleep) await awaitAccountGap(deps.accountId, deps.now, deps.sleep, deps.minGapMs ?? REQUEST_GAP_MS);
   const headers: Record<string, string> = { ...signedHeaders(rules, path, auth, deps.now()) };
@@ -99,14 +289,34 @@ async function call(
     headers,
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (response.status === 401) return { ok: false, status: 401, reason: "OnlyFans ha rechazado la sesión. Pulsa Reconectar." };
-  if (response.status === 400) return { ok: false, status: 400, reason: "OnlyFans rechazó la firma." };
-  if (response.status === 429) return { ok: false, status: 429, reason: "OnlyFans pide esperar. Inténtalo en unos minutos." };
-  if (!response.ok) return { ok: false, status: response.status, reason: `OnlyFans respondió ${response.status}.` };
-  return { ok: true, status: response.status, reason: null };
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (response.status === 401) return { ok: false, status: 401, reason: "OnlyFans ha rechazado la sesión. Pulsa Reconectar.", data };
+  if (response.status === 429) return { ok: false, status: 429, reason: "OnlyFans pide esperar. Inténtalo en unos minutos.", data };
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: response.status,
+      reason: publicOfActionReason(response.status, data, `OnlyFans no ha aceptado la acción (${response.status}).`),
+      data,
+    };
+  }
+  if (!ofActionAccepted(response.status, data)) {
+    return {
+      ok: false,
+      status: response.status,
+      reason: publicOfActionReason(response.status, data, "OnlyFans no ha confirmado la acción."),
+      data,
+    };
+  }
+  return { ok: true, status: response.status, reason: null, data };
 }
 
-/** Llama a OnlyFans si la acción está confirmada y el gate de envío está abierto. */
+/** Llama a OnlyFans si la acción está confirmada y el gate de envío no está en false. */
 export async function writeMessageAction(input: {
   flag: string | undefined;
   allowlist: string | undefined;
@@ -123,9 +333,59 @@ export async function writeMessageAction(input: {
   return { ok: page.ok, reason: page.reason, wrote: page.ok, action: input.request.action };
 }
 
+export function normalizeReportReasons(value: unknown): MessageReportReason[] {
+  const rows = Array.isArray(value)
+    ? value
+    : value && typeof value === "object"
+      ? (() => {
+          const row = value as Record<string, unknown>;
+          for (const key of ["list", "items", "reasons", "data"]) {
+            if (Array.isArray(row[key])) return row[key] as unknown[];
+          }
+          return [];
+        })()
+      : [];
+  const out: MessageReportReason[] = [];
+  const seen = new Set<string>();
+  for (const item of rows) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    const rawId = row.id ?? row.reasonId ?? row.value;
+    const id = typeof rawId === "string" || typeof rawId === "number" ? reasonIdValue(String(rawId)) : null;
+    if (!id || seen.has(id)) continue;
+    const labelSource = [row.name, row.title, row.label, row.text, row.description].find((entry) => typeof entry === "string" && entry.trim());
+    seen.add(id);
+    out.push({ id, label: typeof labelSource === "string" ? labelSource.trim() : id });
+  }
+  return out;
+}
+
+/** Motivos de reporte (GET). Mismo gate que el envío 1:1. */
+export async function readReportReasons(input: {
+  flag: string | undefined;
+  allowlist: string | undefined;
+  account: SendAccount;
+  state: StorageStateFile;
+  deps: SignedChatDeps;
+  reasonId?: string | null;
+}): Promise<{ ok: boolean; reason: string | null; reasons: MessageReportReason[]; details: unknown }> {
+  const gate = chatSendGate(input.flag, input.allowlist, input.account);
+  if (!gate.allowed) return { ok: false, reason: gate.reason, reasons: [], details: null };
+  const path = input.reasonId ? reportReasonDetailsPath(input.reasonId) : reportReasonsPath();
+  if (!path) return { ok: false, reason: "Ese motivo no es válido.", reasons: [], details: null };
+  const page = await call(input.state, input.deps, path, "GET", null);
+  if (!page.ok) return { ok: false, reason: page.reason, reasons: [], details: null };
+  return {
+    ok: true,
+    reason: null,
+    reasons: input.reasonId ? [] : normalizeReportReasons(page.data),
+    details: input.reasonId ? page.data : null,
+  };
+}
+
 export async function patchChatMessageFlags(
   sql: ReadSql,
-  input: { creatorId: string; messageId: string; liked?: boolean; hidden?: boolean },
+  input: { creatorId: string; messageId: string; liked?: boolean; hidden?: boolean; pinned?: boolean; bookmarked?: boolean },
 ): Promise<boolean> {
   const sets: string[] = [];
   const values: unknown[] = [input.creatorId, input.messageId];
@@ -137,12 +397,42 @@ export async function patchChatMessageFlags(
     values.push(input.hidden);
     sets.push(`hidden = $${values.length}`);
   }
+  if (input.pinned !== undefined) {
+    values.push(input.pinned);
+    sets.push(`pinned = $${values.length}`);
+  }
+  if (input.bookmarked !== undefined) {
+    values.push(input.bookmarked);
+    sets.push(`bookmarked = $${values.length}`);
+  }
   if (sets.length === 0) return false;
   const rows = await sql.query<{ message_key: string }>(
     `update of_chat_message set ${sets.join(", ")}
      where creator_id = $1 and message_key = $2
      returning message_key`,
     values,
+  );
+  return rows.length > 0;
+}
+
+export async function deleteChatMessage(sql: ReadSql, creatorId: string, messageId: string): Promise<boolean> {
+  const rows = await sql.query<{ message_key: string }>(
+    "delete from of_chat_message where creator_id = $1 and message_key = $2 returning message_key",
+    [creatorId, messageId],
+  );
+  return rows.length > 0;
+}
+
+export async function markChatMessageUnsent(
+  sql: ReadSql,
+  input: { creatorId: string; messageId: string; byId: string; byName: string; at: string },
+): Promise<boolean> {
+  const rows = await sql.query<{ message_key: string }>(
+    `update of_chat_message
+     set unsended = true, unsended_by_id = $3, unsended_by_name = $4, unsended_at = $5::timestamptz
+     where creator_id = $1 and message_key = $2
+     returning message_key`,
+    [input.creatorId, input.messageId, input.byId, input.byName, input.at],
   );
   return rows.length > 0;
 }

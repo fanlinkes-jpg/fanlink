@@ -47,3 +47,8 @@ export function defaultNickname(name: string | null | undefined): string | null 
   const text = name?.trim() ?? "";
   return text ? text : null;
 }
+
+/** Queda alguna etiqueta {nombre}, {nombrecompleto} o {usuario} sin rellenar. */
+export function hasFanTokens(text: string): boolean {
+  return /\{(nombre|nombrecompleto|usuario)\}/.test(text);
+}

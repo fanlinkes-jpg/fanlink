@@ -7,13 +7,15 @@ import type { SessionManager } from "../sessions/session-manager.ts";
 import { accountPause, noteAccountBlock } from "./backoff.ts";
 import { withAccountApi } from "./api-list-pace.ts";
 import { markOpenedChat, markOpenRejected, markReadGate } from "./mark-read.ts";
-import { sessionForApi } from "./of-chat-api.ts";
+import { fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
 import { loadSignRules } from "./of-sign.ts";
 import { mergeOnlineAccounts, type OnlineFan } from "./online-fans.ts";
 import { SESSION_EXPIRED_LABEL, signedReadsBlocked } from "./session-link.ts";
+import { saveChatRead } from "./chat-store.ts";
 import type { ReadSql } from "./store.ts";
 import { parseCreatorId, type Account } from "../types.ts";
 import { saveSnapshot } from "../metrics/insights-store.ts";
+import { noteOnlineRead } from "../notify/whale-online.ts";
 import { blockedVisibleSpend, canReadFanSpend, runVisibleFanSpend, spendReadsBlocked } from "./visible-spend.ts";
 
 type StaffAccess = {
@@ -46,6 +48,16 @@ export function onlineCountUsable(read: { fans: unknown[]; reason: string | null
   if (read.status === 401 || read.status === 429) return false;
   if (read.fans.length > 0) return true;
   return read.reason == null || read.reason === "Nadie en línea";
+}
+
+/** Guarda la lectura buena de «En línea» para el aviso de whale. Nunca rompe la lectura ni pide nada a OnlyFans. */
+export async function recordOnlineWhales(sql: ReadSql, creatorId: string, read: { fans: OnlineFan[]; reason: string | null; status?: number | null }): Promise<void> {
+  if (!onlineCountUsable(read)) return;
+  try {
+    await noteOnlineRead(sql, creatorId, read.fans.map((fan) => ({ fanKey: fan.fanKey, fanName: fan.fanName, spentCents: fan.spentCents })));
+  } catch (error) {
+    console.warn(`[fanlink:whale] no se pudo guardar la lectura de ${creatorId}: ${error instanceof Error ? error.message.slice(0, 80) : "error"}`);
+  }
 }
 
 function sendAccount(account: Account): SendAccount {
@@ -83,6 +95,7 @@ export async function listOnlineFansView(userId: string, input: { creatorId: str
       }
       const read = await sessions.readOnlineFans(account.id);
       console.info(`[fanlink:online] cuenta=${creatorId} fans=${read.fans.length} motivo=${read.reason ?? "ok"} status=${read.status ?? "sin"}`);
+      await recordOnlineWhales(await kit.sql(), creatorId, read);
       reads.push({ creatorId, fans: read.fans, reason: read.reason, status: read.status });
     }
     const merged = mergeOnlineAccounts(reads);
@@ -113,6 +126,7 @@ export async function listOnlineFansView(userId: string, input: { creatorId: str
   if (onlineCountUsable(read)) {
     await saveSnapshot(await kit.sql(), { creatorId: input.creatorId, metric: "online", takenAt: new Date(), value: read.fans.length }).catch(() => undefined);
   }
+  await recordOnlineWhales(await kit.sql(), input.creatorId, read);
   return { fans: read.fans, reason: read.reason, notices, cap: ONLINE_FAN_CAP, send };
 }
 
@@ -205,3 +219,87 @@ export async function markChatOpenedView(userId: string, input: { creatorId: str
   });
   return { marked: result.status != null && result.status >= 200 && result.status < 300 };
 }
+
+export type ChatSearchHit = {
+  creatorId: string;
+  threadKey: string;
+  fanKey: string | null;
+  fanHandle: string | null;
+  fanName: string | null;
+  lastMessageAt: string | null;
+  excerpt: string | null;
+  unread: number | null;
+  avatarUrl: string | null;
+  online: boolean | null;
+  lastSeenAt: string | null;
+  spentCents: number | null;
+};
+
+/**
+ * Búsqueda remota de la lista, solo lectura, en la sesión de esa creadora.
+ * Ruta confirmada en el JS público de OnlyFans. No está probada en una cuenta real.
+ */
+export async function searchChatsView(userId: string, input: { creatorId: string; query: string }): Promise<{
+  ok: boolean;
+  hits: ChatSearchHit[];
+  reason: string | null;
+  untested: true;
+}> {
+  const kit = bound();
+  const access = await kit.accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para leer los chats.");
+  }
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorAccess(access, creatorId);
+  const sessions = await kit.sessions();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false, hits: [], reason: "Sin datos", untested: true };
+  if (signedReadsBlocked(account)) {
+    return { ok: false, hits: [], reason: SESSION_EXPIRED_LABEL, untested: true };
+  }
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, hits: [], reason: "No se pudo leer.", untested: true };
+  }
+  const read = await withAccountApi(account.id, () => fetchSignedChatSearch(state, { fetch, now: () => Date.now() }, { query: input.query, offset: 0 }));
+  if (read.sessionRejected) {
+    const epoch = sessions.sessionGeneration(account.id);
+    sessions.noteApiSessionRejected(account.id, epoch);
+    return { ok: false, hits: [], reason: read.reason ?? SESSION_EXPIRED_LABEL, untested: true };
+  }
+  if (read.retryAfterMs > 0) {
+    noteAccountBlock(account.id, "429");
+    return { ok: false, hits: [], reason: read.reason, untested: true };
+  }
+  if (read.reason && read.threads.length === 0) {
+    return { ok: false, hits: [], reason: read.reason, untested: true };
+  }
+  if (read.threads.length > 0) {
+    await saveChatRead(await kit.sql(), creatorId, {
+      threads: read.threads,
+      messages: [],
+      reason: null,
+      jsonPaths: [],
+      list: "head",
+    });
+  }
+  const hits = read.threads.map((thread) => ({
+    creatorId,
+    threadKey: thread.threadKey,
+    fanKey: thread.fanKey,
+    fanHandle: thread.fanHandle,
+    fanName: thread.fanName,
+    lastMessageAt: thread.lastMessageAt,
+    excerpt: thread.excerpt,
+    unread: thread.unread,
+    avatarUrl: thread.avatarUrl,
+    online: thread.online,
+    lastSeenAt: thread.lastSeenAt ?? null,
+    spentCents: thread.spentCents,
+  }));
+  return { ok: true, hits, reason: null, untested: true };
+}
+

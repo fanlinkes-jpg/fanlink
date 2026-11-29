@@ -19,10 +19,10 @@ test("el texto y el precio se confirman con el id y un fallo no se reintenta", a
   const browser = await chromium.launch({ headless: true });
   try {
     const denied = await deliverChatSend({
-      flag: "true",
+      flag: "false",
       allowlist: "9ikis52,@bigpoppa1111",
       perMinute: 4,
-      account: { ...account, creatorId: "otra", accountId: "acc-otra", handle: "otra", userId: "1", label: "Otra" },
+      account,
       now: () => Date.now(),
       sleep: async () => undefined,
       open: async () => { throw new Error("no debía abrir"); },

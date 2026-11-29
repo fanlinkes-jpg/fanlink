@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { canSearchChatsOnOnlyFans, chatFanMatches, chatSearchPath, encodeChatSearchQuery, filterChatFans, foldFanQuery, mergeChatSearchHits } from "./chat-list-search.ts";
+
+const jose = { creatorId: "jose", fanName: "Juan Pérez", fanHandle: "@juan_p", nickname: "el cliente" };
+const other = { creatorId: "allison", fanName: "Juan Pérez", fanHandle: "@juan_p", nickname: "el cliente" };
+const rabbit = { creatorId: "jose", fanName: "María", fanHandle: "maria_of", nickname: null };
+const unnamed = { creatorId: "jose", fanName: null, fanHandle: null, nickname: null };
+
+test("encuentra por nombre, apodo o usuario, con o sin @, sin mayúsculas ni acentos", () => {
+  assert.equal(foldFanQuery(" @Juán "), "juan");
+  assert.equal(chatFanMatches(jose, "juan"), true);
+  assert.equal(chatFanMatches(jose, "@JUAN_P"), true);
+  assert.equal(chatFanMatches(jose, "pérez"), true);
+  assert.equal(chatFanMatches(jose, "cliente"), true);
+  assert.equal(chatFanMatches(rabbit, "maria_of"), true);
+  assert.equal(chatFanMatches(jose, "zzz"), false);
+  assert.equal(chatFanMatches(unnamed, "juan"), false);
+});
+
+test("solo busca en la creadora elegida y no mezcla cuentas", () => {
+  const hits = filterChatFans([jose, other, rabbit], "juan", "jose");
+  assert.deepEqual(hits, [jose]);
+  assert.deepEqual(filterChatFans([jose, other], "juan", "allison"), [other]);
+  assert.deepEqual(filterChatFans([jose, other], "juan", "nadie"), []);
+});
+
+test("sin texto devuelve los chats de esa creadora, no los de las demás", () => {
+  assert.deepEqual(filterChatFans([jose, other, rabbit], "  ", "jose"), [jose, rabbit]);
+});
+
+
+test("la ruta remota es la de la lupa de OnlyFans y exige tres letras", () => {
+  assert.equal(chatSearchPath("ju"), null);
+  assert.equal(canSearchChatsOnOnlyFans("ju"), false);
+  assert.equal(
+    chatSearchPath("juan"),
+    "/api2/v2/chats?limit=10&offset=0&skip_users=all&order=recent&query=juan",
+  );
+  assert.equal(
+    chatSearchPath("  Juan Pérez  ", 20),
+    "/api2/v2/chats?limit=10&offset=20&skip_users=all&order=recent&query=Juan%20P%C3%A9rez",
+  );
+  assert.equal(encodeChatSearchQuery("a(b)"), "a%28b%29");
+  assert.equal(canSearchChatsOnOnlyFans("juan"), true);
+});
+
+
+test("une resultados remotos de esa creadora y no mezcla cuentas", () => {
+  const local = [{ creatorId: "jose", threadKey: "1", fanName: "A" }];
+  const remote = [
+    { creatorId: "jose", threadKey: "1", fanName: "A" },
+    { creatorId: "jose", threadKey: "9", fanName: "Nuevo" },
+    { creatorId: "allison", threadKey: "9", fanName: "Ajeno" },
+  ];
+  const all = [...remote];
+  assert.deepEqual(mergeChatSearchHits(local, remote, all, "jose").map((row) => row.threadKey), ["1", "9"]);
+});

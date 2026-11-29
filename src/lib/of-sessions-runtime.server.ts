@@ -51,14 +51,14 @@ import { readChatVaultView as readVaultPage, type VaultPageResult, type VaultRea
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
 import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
-import { chatMessageExists, normalizeMessageActionRequest, patchChatMessageFlags, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
+import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
 import { accountApiBusy, awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import { shouldKickCreatorRead } from "./first-sync.ts";
-import { bindSignedViews, listOnlineFansView, markChatOpenedView, readVisibleFanSpendView } from "../../server/of-sessions/sync/signed-views.ts";
+import { bindSignedViews, listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
 
-export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView };
+export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView };
 import { loadSignRules } from "../../server/of-sessions/sync/of-sign.ts";
 import { prepareVaultSend } from "../../server/of-sessions/sync/vault-store.ts";
 import { canSeeOnlineFans, cancelOnlineBroadcast, deliverTextReplyPost, emptyOnlineBroadcast, onlineBroadcastGate, refuseOnlineBroadcast, sendOnlineBroadcast, type OnlineBroadcastResult } from "../../server/of-sessions/send/online-broadcast.ts";
@@ -81,7 +81,7 @@ import { cutHoursFromEnv, lastCut, nextCut, onlineSnapshotMinFromEnv } from "@/l
 import { lastFinishedCut, loadInsightData, noteCut, saveSnapshot } from "../../server/of-sessions/metrics/insights-store.ts";
 import { buildInsightsView, insightSince, normalizeInsightRequest, type DashboardInsightsView, type InsightRequest } from "../../server/of-sessions/metrics/insights-view.ts";
 import { accountOnAllowlist, allowTokens } from "../../server/of-sessions/send/gate.ts";
-import { onlineCountUsable } from "../../server/of-sessions/sync/signed-views.ts";
+import { onlineCountUsable, recordOnlineWhales } from "../../server/of-sessions/sync/signed-views.ts";
 import { notificationSyncState, saveNotificationRead } from "../../server/of-sessions/sync/notification-store.ts";
 import {
   listCreatorReads,
@@ -256,6 +256,7 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
     if (onlineCountUsable(read)) {
       await saveSnapshot(await getSql(), { creatorId, metric: "online", takenAt: new Date(), value: read.fans.length });
     }
+    await recordOnlineWhales(await getSql(), creatorId, read);
     console.info(`[fanlink:corte] online cuenta=${creatorId} fans=${read.fans.length} motivo=${read.reason ?? "ok"}`);
   };
   return startCutLoop({
@@ -836,6 +837,11 @@ export async function listCreatorChatViews(userId: string, open: { creatorId: st
       mediaPreview: message.mediaPreview ?? null,
       media: message.media ?? null,
       liked: message.liked ?? null,
+      pinned: message.pinned ?? null,
+      bookmarked: message.bookmarked ?? null,
+      unsended: message.unsended === true,
+      unsendedByName: message.unsendedByName ?? null,
+      unsendedAt: message.unsendedAt ?? null,
       replyBody: message.replyBody ?? null,
       eventKind: message.eventKind ?? null,
       eventCents: message.eventCents ?? null,
@@ -1700,14 +1706,19 @@ export type ChatMessageActionView = {
   ok: boolean;
   reason: string | null;
   wrote: boolean;
-  action: "like" | "unlike" | "hide" | "pin" | "bookmark" | "report" | "unsend" | null;
+  action: "like" | "unlike" | "hide" | "pin" | "unpin" | "bookmark" | "unbookmark" | "report" | "unsend" | null;
   liked?: boolean;
   hidden?: boolean;
+  pinned?: boolean;
+  bookmarked?: boolean;
+  unsended?: boolean;
+  unsendedByName?: string | null;
+  unsendedAt?: string | null;
 };
 
 /**
- * Menú ⋮ de un mensaje. Like, quitar like y ocultar salen por la API firmada,
- * con el mismo gate y allowlist que el envío. El resto queda en «Próximamente».
+ * Menú ⋮ de un mensaje. Las rutas salen por la API firmada, con el mismo gate
+ * que el envío 1:1. Reportar exige el payload de confirmación.
  */
 export async function runChatMessageActionView(
   userId: string,
@@ -1719,7 +1730,17 @@ export async function runChatMessageActionView(
   }
   assertCreatorAccess(access, input.creatorId);
   const request = normalizeMessageActionRequest(input.request);
-  if (!request) return { ok: false, reason: "Próximamente", wrote: false, action: null };
+  if (!request) {
+    const row = input.request && typeof input.request === "object" && !Array.isArray(input.request)
+      ? input.request as Record<string, unknown>
+      : null;
+    const action = typeof row?.action === "string" ? row.action : null;
+    const reason = action === "like" || action === "unlike" || action === "unsend" || action === "hide"
+      || action === "pin" || action === "unpin" || action === "bookmark" || action === "unbookmark" || action === "report"
+      ? "Ese mensaje o ese fan no son válidos."
+      : "Esa acción no es válida.";
+    return { ok: false, reason, wrote: false, action: null };
+  }
   const sql = await getSql();
   const stored = await chatMessageExists(sql, input.creatorId, request.messageId);
   if (!stored) return { ok: false, reason: "Sin datos", wrote: false, action: request.action };
@@ -1740,6 +1761,12 @@ export async function runChatMessageActionView(
     minGapMs: 1_500,
     accountId: account.id,
   };
+  if (request.action === "unsend" && stored.fromFan) {
+    return { ok: false, reason: "Solo se puede cancelar un envío propio.", wrote: false, action: request.action };
+  }
+  if (request.action === "report" && !stored.fromFan) {
+    return { ok: false, reason: "Solo se puede reportar un mensaje del fan.", wrote: false, action: request.action };
+  }
   const wrote = await withAccountApi(account.id, () => writeMessageAction({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
@@ -1758,7 +1785,68 @@ export async function runChatMessageActionView(
     await patchChatMessageFlags(sql, { creatorId: input.creatorId, messageId: request.messageId, hidden: true });
     return { ok: true, reason: null, wrote: true, action: "hide", hidden: true };
   }
+  if (request.action === "pin" || request.action === "unpin") {
+    const pinned = request.action === "pin";
+    await patchChatMessageFlags(sql, { creatorId: input.creatorId, messageId: request.messageId, pinned }).catch(() => false);
+    return { ok: true, reason: null, wrote: true, action: request.action, pinned };
+  }
+  if (request.action === "bookmark" || request.action === "unbookmark") {
+    const bookmarked = request.action === "bookmark";
+    await patchChatMessageFlags(sql, { creatorId: input.creatorId, messageId: request.messageId, bookmarked }).catch(() => false);
+    return { ok: true, reason: null, wrote: true, action: request.action, bookmarked };
+  }
+  if (request.action === "unsend") {
+    const unsendedAt = new Date().toISOString();
+    const unsendedByName = await staffDisplayName(sql, userId);
+    await markChatMessageUnsent(sql, {
+      creatorId: input.creatorId,
+      messageId: request.messageId,
+      byId: userId,
+      byName: unsendedByName,
+      at: unsendedAt,
+    });
+    return { ok: true, reason: null, wrote: true, action: "unsend", unsended: true, unsendedByName, unsendedAt };
+  }
   return { ok: wrote.ok, reason: wrote.reason, wrote: wrote.wrote, action: request.action };
+}
+
+function messageActionDeps(accountId: string) {
+  return {
+    fetch: globalThis.fetch,
+    now: () => Date.now(),
+    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    minGapMs: 1_500,
+    accountId,
+  };
+}
+
+export async function listMessageReportReasonsView(
+  userId: string,
+  input: { creatorId: string; reasonId?: string | null },
+): Promise<{ ok: boolean; reason: string | null; reasons: Array<{ id: string; label: string }> }> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  assertCreatorAccess(access, input.creatorId);
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
+  if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para este chat.", reasons: [] };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, reason: "La sesión de OnlyFans no está lista.", reasons: [] };
+  }
+  const listed = await withAccountApi(account.id, () => readReportReasons({
+    flag: process.env.FANLINK_ENABLE_SEND,
+    allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+    account: sendAccount(account),
+    state,
+    deps: messageActionDeps(account.id),
+    reasonId: input.reasonId ?? null,
+  }));
+  return { ok: listed.ok, reason: listed.reason, reasons: listed.reasons };
 }
 
 const noticeTabAt = new Map<string, number>();
@@ -1934,6 +2022,15 @@ export async function openLiveViewTicket(
     page: page?.id ?? null,
   });
   return { ok: true, ticket, reason: null };
+}
+
+async function staffDisplayName(sql: Awaited<ReturnType<typeof getSql>>, userId: string): Promise<string> {
+  const rows = await sql.query<{ display_name: string | null }>(
+    "select display_name from staff_profile where user_id = $1",
+    [userId],
+  );
+  const name = rows[0]?.display_name?.replace(/\s+/g, " ").trim();
+  return name || "un empleado";
 }
 
 function sendAccount(account: Account): SendAccount {
