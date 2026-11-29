@@ -40,3 +40,12 @@ test("las preferencias guardadas se leen con valores por defecto si faltan o est
   assert.equal(p.sound, false);
   assert.equal(p.system, false);
 });
+
+test("el aviso de whale lleva el nombre y su gasto, y se puede apagar", () => {
+  const event = { id: "w:1", kind: "whale" as const, creatorId: "c-1", fanKey: "f", fanName: "Gran Whale", threadKey: "f", amountCents: 45_000, excerpt: null, at: "2026-11-30T10:00:00Z" };
+  assert.equal(alertTitle(event), "Whale en línea: Gran Whale ($450.00 gastados)");
+  assert.equal(alertTitle({ ...event, fanName: null, amountCents: null }), "Whale en línea: Un fan");
+  const off = { ...DEFAULT_ALERT_PREFS, kinds: { ...DEFAULT_ALERT_PREFS.kinds, whale: false } };
+  assert.deepEqual(freshAlerts(new Set(), [event], off), []);
+  assert.equal(freshAlerts(new Set(), [event], DEFAULT_ALERT_PREFS).length, 1);
+});

@@ -3,7 +3,7 @@
  * La fuente son las lecturas que el CRM ya hace de OnlyFans (notificaciones cada 45 s y chats cada 15 s).
  * No es instantáneo: el retraso real es de unos 15–45 s.
  */
-export const ALERT_KINDS = ["mensaje", "compra", "suscripcion", "propina"] as const;
+export const ALERT_KINDS = ["mensaje", "compra", "suscripcion", "propina", "whale"] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 
 export const ALERT_LABELS: Record<AlertKind, string> = {
@@ -11,6 +11,7 @@ export const ALERT_LABELS: Record<AlertKind, string> = {
   compra: "Un fan compra",
   suscripcion: "Suscripción nueva",
   propina: "Propina",
+  whale: "Whale en línea (201 $ o más)",
 };
 
 export type AlertEvent = {
@@ -20,7 +21,7 @@ export type AlertEvent = {
   fanKey: string | null;
   fanName: string | null;
   threadKey: string | null;
-  /** Solo compra, propina y suscripción. Nunca un total de la agencia. */
+  /** Compra, propina y suscripción; en un whale, su gasto total en esa creadora. Nunca un total de la agencia. */
   amountCents: number | null;
   excerpt: string | null;
   at: string;
@@ -36,7 +37,7 @@ export type AlertPrefs = {
 };
 
 export const DEFAULT_ALERT_PREFS: AlertPrefs = {
-  kinds: { mensaje: true, compra: true, suscripcion: true, propina: true },
+  kinds: { mensaje: true, compra: true, suscripcion: true, propina: true, whale: true },
   sound: true,
   system: false,
 };
@@ -91,6 +92,8 @@ export function alertTitle(event: AlertEvent): string {
       return `${who} se ha suscrito${event.amountCents != null ? ` (${money(event.amountCents)})` : ""}`;
     case "propina":
       return `${who} ha dado una propina${event.amountCents != null ? ` de ${money(event.amountCents)}` : ""}`;
+    case "whale":
+      return `Whale en línea: ${who}${event.amountCents != null ? ` (${money(event.amountCents)} gastados)` : ""}`;
   }
 }
 

@@ -81,7 +81,7 @@ import { cutHoursFromEnv, lastCut, nextCut, onlineSnapshotMinFromEnv } from "@/l
 import { lastFinishedCut, loadInsightData, noteCut, saveSnapshot } from "../../server/of-sessions/metrics/insights-store.ts";
 import { buildInsightsView, insightSince, normalizeInsightRequest, type DashboardInsightsView, type InsightRequest } from "../../server/of-sessions/metrics/insights-view.ts";
 import { accountOnAllowlist, allowTokens } from "../../server/of-sessions/send/gate.ts";
-import { onlineCountUsable } from "../../server/of-sessions/sync/signed-views.ts";
+import { onlineCountUsable, recordOnlineWhales } from "../../server/of-sessions/sync/signed-views.ts";
 import { notificationSyncState, saveNotificationRead } from "../../server/of-sessions/sync/notification-store.ts";
 import {
   listCreatorReads,
@@ -256,6 +256,7 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
     if (onlineCountUsable(read)) {
       await saveSnapshot(await getSql(), { creatorId, metric: "online", takenAt: new Date(), value: read.fans.length });
     }
+    await recordOnlineWhales(await getSql(), creatorId, read);
     console.info(`[fanlink:corte] online cuenta=${creatorId} fans=${read.fans.length} motivo=${read.reason ?? "ok"}`);
   };
   return startCutLoop({
