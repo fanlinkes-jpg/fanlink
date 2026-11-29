@@ -37,6 +37,7 @@ import { chatFanCardFor, fanCardTransactions } from "@/lib/chat-fan-cards";
 import { FanInsights } from "@/features/fan-insights";
 import { mergePpvSources } from "@/lib/ppv-timeline";
 import { MessagePriceDialog } from "@/features/message-price-dialog";
+import { FanPpvHint } from "@/features/fan-ppv-hint";
 import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, mentionToken, ppvPreviewMissing, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "@/lib/composer-tools";
 import { REAL_SEND_OFF_REASON } from "@/lib/chat-send-session";
 import { confirmedMatches, pendingForThread, unmatchedPending } from "@/lib/pending-thread";
@@ -615,18 +616,6 @@ export function RealChatsPage() {
     return () => clearInterval(timer);
   }, [inboxCreator, creators.length]);
 
-  useEffect(() => {
-    const pending = peekOpenThread();
-    if (!pending || !data) return;
-    const thread = data.threads.find((row) => row.creatorId === pending.creatorId && (
-      (pending.threadKey != null && row.threadKey === pending.threadKey)
-      || (pending.fanKey != null && (row.fanKey === pending.fanKey || row.threadKey === pending.fanKey))
-    ));
-    if (!thread) return;
-    clearOpenThread();
-    chooseThread(thread);
-  }, [data]);
-
   function markNotes(rows: NoteRow[]) {
     const unread = rows.filter((item) => !item.seen);
     if (unread.length === 0) return;
@@ -779,6 +768,20 @@ export function RealChatsPage() {
     },
   });
   const selected = inbox.selected;
+
+  // «Abrir chat» desde otra pantalla: se elige cuando el hilo ya está en la lista filtrada por creadora.
+  // Si se elegía antes, la selección volvía al primer hilo y abría otro fan.
+  useEffect(() => {
+    const pending = peekOpenThread();
+    if (!pending) return;
+    const thread = threads.find((row) => row.creatorId === pending.creatorId && (
+      (pending.threadKey != null && row.threadKey === pending.threadKey)
+      || (pending.fanKey != null && (row.fanKey === pending.fanKey || row.threadKey === pending.fanKey))
+    ));
+    if (!thread) return;
+    clearOpenThread();
+    chooseThread(thread);
+  }, [threads]);
   const threadVaultId = selected ? `${selected.creatorId}:${selected.threadKey}` : null;
   if (threadVaultId !== vaultThread.current) {
     const nextCreator = chatVaultCreator(selected, inboxCreator);
@@ -2050,6 +2053,7 @@ export function RealChatsPage() {
                 </div>
               </div>
               <div className="my-2 border-t border-[#e6e8ee]" />
+              {selected ? <FanPpvHint creatorId={selected.creatorId} fanKey={selected.fanKey} onUse={(cents) => { setDraftPrice(cents); setPriceLabel(`$${(cents / 100).toFixed(2)}`); }} /> : null}
               {priceLabel ? <p className="mb-1 text-xs font-medium text-[#8a5a12]">Precio {priceLabel}</p> : null}
               {tagHandle ? <p className="mb-1 text-xs font-medium text-[#2456c7]">Etiqueta @{tagHandle}</p> : null}
               {attachments.some((file) => file.kind === "vault") ? (
