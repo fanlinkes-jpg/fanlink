@@ -53,7 +53,20 @@ OWNER_PASSWORD='…' node scripts/create-owner.mjs --email duena@agencia.com --n
 
 Si no pones `OWNER_PASSWORD`, el script la pide por stdin y no la muestra. Si ya hay un owner, sale con error y no toca nada. Con PGlite, usa `FANLINK_PGLITE_DIR` en lugar de `DATABASE_URL` (no abre `data/pglite` por defecto).
 
+## 2c. Chrome estable
+
+La imagen x86 instala Google Chrome estable del repositorio oficial de Google. Playwright lo lanza con `channel: "chrome"` porque `FANLINK_BROWSER_CHANNEL=chrome` va por defecto en el contenedor (Dockerfile y compose). No se fuerza un user agent: se deja el UA nativo de ese Chrome. En el Mac no definas esa variable, para no cambiar el arranque ni la huella de las sesiones.
+
+La versión mayor de Chrome en el servidor tiene que coincidir con la del Mac. En el contenedor:
+
+```bash
+docker compose exec app google-chrome --version
+```
+
+En el Mac, abre Chrome → Acerca de Google Chrome, o en una terminal `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version`. Si la mayor no coincide, actualiza Chrome en el Mac o reconstruye la imagen para que instalen la misma estable. No se usa `--headless=new`: en el VPS el navegador va con Xvfb (`DISPLAY=:99`).
+
 ## 3. Proxy por cuenta
+
 
 
 En Proxys, o en Administrar → Creadoras (Más), la dueña guarda un proxy `http://`, `https://` o `socks5://`. El usuario y la contraseña se cifran con `FANLINK_SESSION_KEY` en `data/proxies/<cuenta>.bin`. Chromium de esa cuenta lo usa al conectar, comprobar y sincronizar. La contraseña no vuelve a la pantalla ni al log.

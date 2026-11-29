@@ -14,13 +14,21 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=Europe/Madrid
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends xvfb x11vnc novnc websockify tzdata \
+    && apt-get install -y --no-install-recommends xvfb x11vnc novnc websockify tzdata wget gnupg ca-certificates \
     && ln -fs /usr/share/zoneinfo/Europe/Madrid /etc/localtime \
+    && if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
+         wget -qO- https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
+         && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list \
+         && apt-get update \
+         && apt-get install -y --no-install-recommends google-chrome-stable; \
+       fi \
     && rm -rf /var/lib/apt/lists/*
 
 ENV HOST=0.0.0.0
 ENV PORT=8080
 ENV DISPLAY=:99
+# Google Chrome estable en x86. Playwright lo lanza con channel=chrome. El Mac no define esta variable.
+ENV FANLINK_BROWSER_CHANNEL=chrome
 VOLUME ["/app/data"]
 COPY deploy/docker-entrypoint.sh /app/deploy/docker-entrypoint.sh
 RUN chmod +x /app/deploy/docker-entrypoint.sh
