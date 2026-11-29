@@ -34,7 +34,7 @@ Una pantalla: creadora, modo (general u online), grupos de fans, copy por servic
 
 ## PPV sugerido por fan (chat)
 
-Encima del compositor: «PPV sugerido $X · máx. $Y · media $Z (n compras)» con botón «Usar». Sale de los PPV con `purchased = true` de ese fan. Sin compras: «Sin datos».
+En la ficha del fan («PPV sugerido») y en el diálogo del precio del mensaje, con «Usar». Orden: compras del fan, si no las de su segmento de gasto y si no las de la creadora (se indica el origen). Sin ninguna compra: «Sin compras todavía».
 
 ## Avisos en la campana
 
@@ -44,7 +44,25 @@ Campana en la cabecera. Avisa de: fan escribe, compra, suscripción nueva y prop
 - La primera lectura al abrir la app es la línea base: no avisa de lo viejo. Se pregunta cada 20 s (60 s con la pestaña oculta).
 - Cada persona recibe solo los avisos de sus creadoras y necesita el permiso `mensajes`.
 
+### Whale en línea
+
+Aviso «Whale en línea: Nombre ($X gastados)» cuando un fan con 201 $ o más aparece en la lista «En línea» de una creadora.
+
+- Fuente: cada lectura buena de «En línea» (los cortes, el intervalo opcional `FANLINK_ONLINE_SNAPSHOT_MIN` entre cortes y el panel de fans en línea del chat). No se añade ninguna petición nueva a OnlyFans.
+- Por defecto solo se lee en los cortes (00:00, 08:00 y 16:00) y cuando alguien abre «En línea»: el aviso llega con ese retraso. Para avisar más a menudo hay que poner `FANLINK_ONLINE_SNAPSHOT_MIN` (por ejemplo 10), que añade una lectura por cuenta cada ese número de minutos.
+- Avisa si el fan no estaba en la lectura anterior y no se le avisó en las últimas 4 horas. La primera lectura de cada creadora es línea base y no avisa.
+- El gasto es el que da la lectura «En línea»; si falta, el último guardado en la ficha. Sin gasto no se avisa.
+- Tablas: `of_online_read`, `of_online_seen`, `of_whale_alert` (migración 0075). Cada persona recibe solo sus creadoras y necesita el permiso `mensajes`.
+
+### {nombre} en guiones
+
+Al elegir un guion en el chat (panel Guiones o `/palabra`) se rellenan `{nombre}`, `{nombrecompleto}` y `{usuario}` con los datos de ese fan. Si falta el dato, la etiqueta se queda en el texto y el chat avisa; no se puede enviar con una etiqueta sin rellenar.
+
+### Notificaciones del sistema (service worker)
+
+Con «Notificación del navegador» activada, los avisos salen por el service worker (`public/sw.js`): se ven aunque la pestaña esté en segundo plano y al pulsarlos se abre el chat. Hace falta tener la app abierta en algún navegador; no es un push con la app cerrada.
+
 ### Pendiente para avisos
 
-- Whale online: leer «En línea» en bucle a ritmo bajo y avisar solo al pasar de desconectado a conectado.
-- Push con la pestaña cerrada (PWA con service worker) y canal WhatsApp o Telegram (el envío de WhatsApp ya existe en `server/of-sessions/notify`).
+- Push con la app cerrada (Web Push con claves VAPID y suscripciones guardadas en servidor).
+- Canal WhatsApp o Telegram (el envío de WhatsApp ya existe en `server/of-sessions/notify`).
