@@ -65,3 +65,10 @@ test("los precios por tramo son vacío o de 3 a 200 $", () => {
   assert.equal(checkTierPrices({ whale: 1050.5 }).ok, false);
   assert.equal(checkTierPrices({ rey: 1000 }).ok, false);
 });
+
+test("una lista de fans sirve de segmento en el masivo, con su propio precio por tramo y sin mezclar listas de otra creadora", () => {
+  const lists = new Map([["l-a", { spendOverCents: 2_500 }]]);
+  const plan = planMass({ mode: "general", fans, paid, groups: ["list:l-a", "list:de-otra-creadora"], options: { now, lists, paymentsSinceMs: null }, body: "Hola {nombre}" });
+  assert.deepEqual(plan.recipients.map((f) => f.fanKey), ["w", "t", "l2"]);
+  assert.equal(plan.tiers.find((t) => t.tier === "whale")?.suggestion?.cents, 6000);
+});
