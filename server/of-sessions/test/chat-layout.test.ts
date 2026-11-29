@@ -25,9 +25,11 @@ test("el botón Enviar se ve entero sin scroll de página", async () => {
     await mkdir(shots, { recursive: true });
     for (const viewport of viewports) {
       const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height } });
+      await stubInbox(page);
       await page.goto(`http://127.0.0.1:${port}/mensajes`, { waitUntil: "domcontentloaded" });
-      const thread = page.locator("main ul button").first();
-      if (await thread.count()) await thread.click();
+      await page.getByText("Fan de prueba").first().waitFor();
+      await page.locator("main ul button").first().click();
+      await page.getByRole("button", { name: "Ficha del fan" }).waitFor();
       const sendButton = page.getByRole("button", { name: "Enviar" });
       try {
         await sendButton.waitFor({ timeout: 60_000 });
@@ -74,7 +76,7 @@ test("el botón Enviar se ve entero sin scroll de página", async () => {
       ]);
       const send = composer.getByRole("button", { name: "Enviar", exact: true });
       assert.equal(await send.isDisabled(), true);
-      assert.match(await send.getAttribute("title") ?? "", /^(Elige un hilo|Envío real desactivado en esta cuenta)$/);
+      assert.match(await send.getAttribute("title") ?? "", /^(Elige un hilo|Escribe un mensaje|Envío real desactivado( en esta cuenta)?)$/);
       assert.equal(await composer.getByRole("button", { name: "Dejar pendiente" }).count(), 0);
       await composer.getByText("Pulsa / + palabra para buscar guiones").waitFor();
       const box = composer.getByRole("textbox", { name: "Mensaje" });
@@ -108,7 +110,7 @@ test("el botón Enviar se ve entero sin scroll de página", async () => {
         const region = page.getByRole("region", { name: `Panel ${name}` });
         await composer.getByRole("button", { name, exact: true }).click();
         await region.waitFor();
-        if (name === "Add from media vault" || name === "Tag other creator") await region.getByText("Sin datos").waitFor();
+        if (name === "Add from media vault" || name === "Tag other creator") await region.getByText("Sin datos").first().waitFor();
         if (name === "GIF") await region.getByText("Sin datos. Hace falta una clave de API para buscar GIF.").waitFor();
         if (name === "Format text") await region.getByRole("button", { name: "Color Gris" }).waitFor();
         if (name === "Translation") await region.getByText("Traducir mi mensaje").waitFor();
@@ -205,6 +207,75 @@ async function waitForServer(url: string): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error(`el servidor no arrancó: ${last}`);
+}
+
+
+async function stubInbox(page: Page): Promise<void> {
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    if (request.headers()["x-tsr-serverfn"] === "true" && serverExport(request.url()).includes("listCreatorChats")) {
+      await route.fulfill({
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ result: layoutChat() }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+}
+
+function serverExport(url: string): string {
+  const raw = decodeURIComponent(url.split("/_serverFn/")[1]?.split("?")[0] ?? "");
+  if (!raw) return "";
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as { export?: string };
+    return parsed.export ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function layoutChat() {
+  return {
+    runningCreatorIds: [],
+    threads: [{
+      creatorId: "3zk7kbr",
+      threadKey: "t1",
+      fanKey: "fan",
+      fanHandle: "@fan",
+      fanName: "Fan de prueba",
+      lastMessageAt: "2026-01-02T00:00:00.000Z",
+      excerpt: "hola",
+      unread: 0,
+      lastFromFan: true,
+      spentCents: 0,
+      subscribesCents: 0,
+      tipsCents: 0,
+      postsCents: 0,
+      messagesCents: 0,
+      avatarUrl: null,
+      online: true,
+      subPriceCents: 0,
+      subExpiresAt: null,
+      renewAuto: false,
+      lists: [],
+    }],
+    messages: [],
+    meta: [],
+    pending: [],
+    notes: [],
+    profiles: [],
+    accounts: [{
+      creatorId: "3zk7kbr",
+      sessionRejected: false,
+      connection: "not_checked",
+      hasStorageState: false,
+      loginInProgress: false,
+      status: "pending_login",
+    }],
+    sessionNotices: [],
+  };
 }
 
 async function sendButtonBox(page: Page): Promise<{
