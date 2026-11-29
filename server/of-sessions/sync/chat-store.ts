@@ -68,6 +68,11 @@ export async function saveChatRead(
     const keepSeen = await threadHasColumn(sql, "last_seen_at");
     const keepSub = await threadHasColumn(sql, "sub_started_at");
     const keepHidden = await messageHasColumn(sql, "hidden");
+    const keepPinned = await messageHasColumn(sql, "pinned");
+    const keepBookmarked = await messageHasColumn(sql, "bookmarked");
+    const flagInsert = `${keepPinned ? ", pinned" : ""}${keepBookmarked ? ", bookmarked" : ""}`;
+    const flagValues = `${keepPinned ? ", $22" : ""}${keepBookmarked ? (keepPinned ? ", $23" : ", $22") : ""}`;
+    const flagUpdate = `${keepPinned ? ",\n           pinned = coalesce(excluded.pinned, of_chat_message.pinned)" : ""}${keepBookmarked ? ",\n           bookmarked = coalesce(excluded.bookmarked, of_chat_message.bookmarked)" : ""}`;
     for (const thread of read.threads) {
       await sql.query(
         `insert into of_chat_thread (
@@ -145,8 +150,8 @@ export async function saveChatRead(
       await sql.query(
         `insert into of_chat_message (
            creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, price_cents, purchased, synced_at, origin, author_id, seen, automatic,
-           media_count, media_seconds, media_preview, media_json, liked, reply_body, event_kind, event_cents
-         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, null, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+           media_count, media_seconds, media_preview, media_json, liked, reply_body, event_kind, event_cents${flagInsert}
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, null, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21${flagValues})
          on conflict (creator_id, message_key) do update set
            body = excluded.body,
            from_fan = excluded.from_fan,
@@ -164,7 +169,7 @@ export async function saveChatRead(
            liked = excluded.liked,
            reply_body = excluded.reply_body,
            event_kind = excluded.event_kind,
-           event_cents = excluded.event_cents${keepHidden ? ",\n           hidden = of_chat_message.hidden" : ""}`,
+           event_cents = excluded.event_cents${keepHidden ? ",\n           hidden = of_chat_message.hidden" : ""}${flagUpdate}`,
         [
           creatorId,
           message.messageKey,
@@ -187,6 +192,8 @@ export async function saveChatRead(
           message.replyBody ?? null,
           message.eventKind ?? null,
           message.eventCents ?? null,
+          ...(keepPinned ? [message.pinned === true] : []),
+          ...(keepBookmarked ? [message.bookmarked === true] : []),
         ],
       );
     }
@@ -285,6 +292,12 @@ async function hiddenMessageFilter(sql: ReadSql): Promise<string> {
   return (await messageHasColumn(sql, "hidden")) ? " and coalesce(m.hidden, false) = false" : "";
 }
 
+async function messageMenuFlagSelect(sql: ReadSql): Promise<string> {
+  const pinned = await messageHasColumn(sql, "pinned");
+  const bookmarked = await messageHasColumn(sql, "bookmarked");
+  return `${pinned ? ", m.pinned" : ", null::boolean as pinned"}${bookmarked ? ", m.bookmarked" : ", null::boolean as bookmarked"}`;
+}
+
 export async function saveFanCards(sql: ReadSql, creatorId: string, users: ChatUser[]): Promise<void> {
   const keepSeen = await threadHasColumn(sql, "last_seen_at");
   const keepSub = await threadHasColumn(sql, "sub_started_at");
@@ -360,18 +373,19 @@ export async function listChats(
   );
   const mode = options.messages ?? "full";
   const hiddenFilter = await hiddenMessageFilter(sql);
+  const flagSelect = await messageMenuFlagSelect(sql);
   const messages = mode === "none" ? [] : mode === "digest"
     ? await sql.query<MessageRow>(
       `select creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, price_cents, purchased, synced_at,
               author_id, author_name, seen, automatic, media_count, media_seconds, media_preview,
-              media_json, liked, reply_body, event_kind, event_cents
+              media_json, liked, reply_body, event_kind, event_cents, pinned, bookmarked
        from (
          select m.creator_id, m.message_key, m.thread_key, m.fan_key, m.from_fan,
                 case when is_open then m.body else left(m.body, ${DIGEST_BODY_CHARS}) end as body,
                 m.sent_at, m.price_cents, m.purchased, m.synced_at,
                 m.author_id, coalesce(p.display_name, m.author_name) as author_name, m.seen, m.automatic, m.media_count, m.media_seconds, m.media_preview,
                 case when is_open then m.media_json else null end as media_json,
-                m.liked, m.reply_body, m.event_kind, m.event_cents,
+                m.liked, m.reply_body, m.event_kind, m.event_cents${flagSelect},
                 recent_rank, own_rank, event_rank, is_open
          from (
            select m.*,
@@ -394,11 +408,11 @@ export async function listChats(
     : await sql.query<MessageRow>(
     `select creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, price_cents, purchased, synced_at,
             author_id, author_name, seen, automatic, media_count, media_seconds, media_preview,
-            media_json, liked, reply_body, event_kind, event_cents
+            media_json, liked, reply_body, event_kind, event_cents, pinned, bookmarked
      from (
        select m.creator_id, m.message_key, m.thread_key, m.fan_key, m.from_fan, m.body, m.sent_at, m.price_cents, m.purchased, m.synced_at,
               m.author_id, coalesce(p.display_name, m.author_name) as author_name, m.seen, m.automatic, m.media_count, m.media_seconds, m.media_preview,
-              m.media_json, m.liked, m.reply_body, m.event_kind, m.event_cents,
+              m.media_json, m.liked, m.reply_body, m.event_kind, m.event_cents${flagSelect},
               row_number() over (partition by m.creator_id, m.thread_key order by m.sent_at desc) as recent_rank
        from of_chat_message m
        left join staff_profile p on p.user_id = m.author_id
@@ -461,6 +475,8 @@ export async function listChats(
       mediaPreview: row.media_preview,
       media: decodeMedia(row.media_json),
       liked: flagOrNull(row.liked),
+      pinned: flagOrNull(row.pinned ?? null),
+      bookmarked: flagOrNull(row.bookmarked ?? null),
       replyBody: row.reply_body,
       eventKind: row.event_kind === "compra" || row.event_kind === "propina" ? row.event_kind : null,
       eventCents: row.event_cents == null ? null : Number(row.event_cents),
@@ -538,6 +554,8 @@ type MessageRow = {
   media_preview: string | null;
   media_json: string | null;
   liked: boolean | string | null;
+  pinned?: boolean | string | null;
+  bookmarked?: boolean | string | null;
   reply_body: string | null;
   event_kind: string | null;
   event_cents: number | string | null;
@@ -1116,10 +1134,11 @@ export async function listThreadHistory(sql: ReadSql, creatorId: string, threadK
   );
   const done = flag[0]?.history_done === true || flag[0]?.history_done === "t" || flag[0]?.history_done === "true";
   const hiddenFilter = await hiddenMessageFilter(sql);
+  const flagSelect = await messageMenuFlagSelect(sql);
   const rows = await sql.query<MessageRow>(
     `select m.creator_id, m.message_key, m.thread_key, m.fan_key, m.from_fan, m.body, m.sent_at, m.price_cents, m.purchased, m.synced_at,
             m.author_id, coalesce(p.display_name, m.author_name) as author_name, m.seen, m.automatic, m.media_count, m.media_seconds, m.media_preview,
-            m.media_json, m.liked, m.reply_body, m.event_kind, m.event_cents
+            m.media_json, m.liked, m.reply_body, m.event_kind, m.event_cents${flagSelect}
      from of_chat_message m
      left join staff_profile p on p.user_id = m.author_id
      where m.creator_id = $1 and m.thread_key = $2${hiddenFilter}
@@ -1151,6 +1170,8 @@ function storedMessage(row: MessageRow): Awaited<ReturnType<typeof listChats>>["
     mediaPreview: row.media_preview,
     media: decodeMedia(row.media_json),
     liked: flagOrNull(row.liked),
+    pinned: flagOrNull(row.pinned ?? null),
+    bookmarked: flagOrNull(row.bookmarked ?? null),
     replyBody: row.reply_body,
     eventKind: row.event_kind === "compra" || row.event_kind === "propina" ? row.event_kind : null,
     eventCents: row.event_cents == null ? null : Number(row.event_cents),

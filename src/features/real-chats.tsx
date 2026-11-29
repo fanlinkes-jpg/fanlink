@@ -3,7 +3,7 @@ import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil } from "lucide-react";
-import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listCreatorChats, listOnlineFans, loadMoreChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
+import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
 import { applyFlagOverrides, flagKey, patchedFlag } from "../../server/of-sessions/sync/fan-flags.ts";
@@ -59,7 +59,7 @@ import { useStickToBottom } from "@/features/use-stick-to-bottom";
 import { MessageMedia, type MessageSlide } from "@/features/message-media";
 import { bubbleBlocks, bubbleText, mediaTags, pricePill, readState, tagLine } from "@/lib/chat-bubble";
 import { withDateSeparators } from "@/lib/chat-dates";
-import { MessageActionMenu, MessageReplyQuote, ReplyComposeBar } from "@/features/message-action-menu";
+import { MessageActionMenu, MessageReplyQuote, MessageReportDialog, MessageUnsendDialog, ReplyComposeBar } from "@/features/message-action-menu";
 import { replyBarTitle, replyQuoteText, type MessageMenuAction, type ReplyTarget } from "@/lib/message-actions";
 import { mergeHistoryMessages, rememberThreadMessages } from "@/lib/chat-history";
 import { VAULT_THUMB_MISSING, vaultMediaSrc } from "@/lib/chat-media";
@@ -216,6 +216,8 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   sentAt?: string;
   seen?: boolean | null;
   liked?: boolean | null;
+  pinned?: boolean | null;
+  bookmarked?: boolean | null;
   replyBody?: string | null;
   fanKey?: string | null;
 }; find?: { query: string; active: boolean; flash: boolean }; menuBusy?: boolean; onMenuAction?: (action: MessageMenuAction) => void }) {
@@ -328,7 +330,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
       ) : null}
       {onMenuAction ? (
         <div className="mt-1 shrink-0">
-          <MessageActionMenu fromFan={message.fromFan} liked={message.liked ?? null} busy={menuBusy} onAction={onMenuAction} />
+          <MessageActionMenu fromFan={message.fromFan} liked={message.liked ?? null} pinned={message.pinned ?? null} bookmarked={message.bookmarked ?? null} busy={menuBusy} onAction={onMenuAction} />
         </div>
       ) : null}
       </div>
@@ -418,6 +420,14 @@ export function RealChatsPage() {
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
   const [hiddenKeys, setHiddenKeys] = useState<Record<string, true>>({});
   const [likedOverride, setLikedOverride] = useState<Record<string, boolean>>({});
+  const [pinnedOverride, setPinnedOverride] = useState<Record<string, boolean>>({});
+  const [bookmarkedOverride, setBookmarkedOverride] = useState<Record<string, boolean>>({});
+  const [unsendTarget, setUnsendTarget] = useState<{ creatorId: string; threadKey: string; messageKey: string; fanKey?: string | null } | null>(null);
+  const [reportTarget, setReportTarget] = useState<{ creatorId: string; threadKey: string; messageKey: string; fanKey?: string | null; username: string } | null>(null);
+  const [reportReasons, setReportReasons] = useState<Array<{ id: string; label: string }>>([]);
+  const [reportReasonsError, setReportReasonsError] = useState<string | null>(null);
+  const [reportReasonsLoading, setReportReasonsLoading] = useState(false);
+
   const [menuBusyKey, setMenuBusyKey] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [filter, setFilter] = useState<InboxPill>("todos");
@@ -880,8 +890,17 @@ export function RealChatsPage() {
     (data?.messages ?? []).filter((message) => message.creatorId === selected?.creatorId && message.threadKey === selected?.threadKey),
     storedHistory?.messages ?? [],
   ).filter((message) => !hiddenKeys[`${message.creatorId}:${message.messageKey}`]).map((message) => {
-    const liked = likedOverride[`${message.creatorId}:${message.messageKey}`];
-    return liked === undefined ? message : { ...message, liked };
+    const key = `${message.creatorId}:${message.messageKey}`;
+    const liked = likedOverride[key];
+    const pinned = pinnedOverride[key];
+    const bookmarked = bookmarkedOverride[key];
+    if (liked === undefined && pinned === undefined && bookmarked === undefined) return message;
+    return {
+      ...message,
+      liked: liked === undefined ? message.liked : liked,
+      pinned: pinned === undefined ? message.pinned : pinned,
+      bookmarked: bookmarked === undefined ? message.bookmarked : bookmarked,
+    };
   });
   const historyDone = storedHistory?.done === true;
   const fanTexts = messages.filter((message) => message.fromFan && message.body.trim() !== "").map((message) => message.body);
@@ -1434,6 +1453,34 @@ export function RealChatsPage() {
       draftBox.current?.focus();
       return;
     }
+    if (action === "unsend") {
+      setUnsendTarget({ creatorId: message.creatorId, threadKey: message.threadKey, messageKey: message.messageKey, fanKey: message.fanKey });
+      return;
+    }
+    if (action === "report") {
+      const username = (selected ? fanTitle(selected) : message.authorName) || "Fan";
+      setReportTarget({ creatorId: message.creatorId, threadKey: message.threadKey, messageKey: message.messageKey, fanKey: message.fanKey, username });
+      setReportReasons([]);
+      setReportReasonsError(null);
+      setReportReasonsLoading(true);
+      void listChatMessageReportReasons({ data: { creatorId: message.creatorId } }).then((result) => {
+        setReportReasons(result.reasons ?? []);
+        setReportReasonsError(result.ok ? null : (result.reason ?? "No se pudieron cargar los motivos."));
+      }).catch((error) => {
+        setReportReasonsError(sessionErrorText(error));
+      }).finally(() => setReportReasonsLoading(false));
+      return;
+    }
+    if (!selected) return;
+    await submitMessageAction(message, action);
+  }
+
+  async function submitMessageAction(message: {
+    creatorId: string;
+    threadKey: string;
+    messageKey: string;
+    fanKey?: string | null;
+  }, action: MessageMenuAction, extra?: Record<string, unknown>) {
     if (!selected) return;
     const key = `${message.creatorId}:${message.messageKey}`;
     setMenuBusyKey(key);
@@ -1443,7 +1490,7 @@ export function RealChatsPage() {
         data: {
           creatorId: message.creatorId,
           threadKey: message.threadKey,
-          request: { action, messageId: message.messageKey, fanId: message.fanKey || selected.fanKey || "" },
+          request: { action, messageId: message.messageKey, fanId: message.fanKey || selected.fanKey || "", ...extra },
         },
       });
       if (!result.ok) {
@@ -1452,6 +1499,9 @@ export function RealChatsPage() {
       }
       if (result.liked !== undefined) setLikedOverride((current) => ({ ...current, [key]: result.liked === true }));
       if (result.hidden) setHiddenKeys((current) => ({ ...current, [key]: true }));
+      if (result.pinned !== undefined) setPinnedOverride((current) => ({ ...current, [key]: result.pinned === true }));
+      if (result.bookmarked !== undefined) setBookmarkedOverride((current) => ({ ...current, [key]: result.bookmarked === true }));
+      if (result.unsended) setHiddenKeys((current) => ({ ...current, [key]: true }));
     } catch (error) {
       setComposerError(sessionErrorText(error));
     } finally {
@@ -2201,6 +2251,32 @@ export function RealChatsPage() {
                   onCancel={() => setReplyTarget(null)}
                 />
               ) : null}
+              <MessageUnsendDialog
+                open={Boolean(unsendTarget)}
+                busy={Boolean(unsendTarget && menuBusyKey === `${unsendTarget.creatorId}:${unsendTarget.messageKey}`)}
+                onCancel={() => setUnsendTarget(null)}
+                onConfirm={() => {
+                  if (!unsendTarget) return;
+                  const target = unsendTarget;
+                  setUnsendTarget(null);
+                  void submitMessageAction(target, "unsend");
+                }}
+              />
+              <MessageReportDialog
+                open={Boolean(reportTarget)}
+                busy={Boolean(reportTarget && menuBusyKey === `${reportTarget.creatorId}:${reportTarget.messageKey}`)}
+                reasons={reportReasons}
+                loadingReasons={reportReasonsLoading}
+                reasonError={reportReasonsError}
+                username={reportTarget?.username ?? ""}
+                onCancel={() => setReportTarget(null)}
+                onConfirm={(payload) => {
+                  if (!reportTarget) return;
+                  const target = reportTarget;
+                  setReportTarget(null);
+                  void submitMessageAction(target, "report", { report: payload });
+                }}
+              />
               <div className="relative">
                 {draft === "" ? <span className="pointer-events-none absolute left-3 top-2 text-sm text-[#9aa1b1]">Pulsa / + palabra para buscar guiones</span> : null}
                 <div
