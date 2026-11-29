@@ -5,7 +5,8 @@ import { money, pct } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { fansForList, useCrm, type Platform } from "@/lib/crm";
 import { Badge, Button, Field, Panel, Select } from "@/components/ui";
-import { CampaignDrafts } from "@/features/campaign-draft";
+import { MassComposer } from "@/features/mass-composer";
+import { SmartListsPanel } from "@/features/smart-lists-panel";
 import { VaultBrowser } from "@/features/vault-browser";
 
 export function ListsPage() {
@@ -27,8 +28,10 @@ export function ListsPage() {
     <div className="space-y-4 p-4 md:p-6">
       <div>
         <h1 className="font-display text-2xl font-semibold">Listas inteligentes</h1>
-        <p className="text-sm text-muted">Estas listas son de ejemplo local. Los destinatarios de un masivo salen de los fans sincronizados, en Campañas.</p>
+        <p className="text-sm text-muted">Listas con los fans reales sincronizados de cada creadora. Abajo quedan las listas de ejemplo local.</p>
       </div>
+      <SmartListsPanel />
+      <h2 className="pt-2 text-sm font-medium text-muted">Ejemplos locales (no son fans reales)</h2>
       <Panel title="Nueva lista por gasto">
         <form
           className="flex flex-col gap-2 sm:flex-row"
@@ -102,9 +105,9 @@ export function CampaignsPage() {
           <span className="border-b-2 border-primary pb-2 font-medium text-primary">Mensajes masivos</span>
           <span className="pb-2 text-muted">Mensajes automáticos</span>
         </div>
-        <p className="mt-3 text-sm text-muted">La tabla antigua no son envíos de OnlyFans. El borrador de arriba usa los fans sincronizados.</p>
+        <p className="mt-3 text-sm text-muted">Masivo general u online por grupos de fans sincronizados. Solo borrador o programado: no se envía nada. Abajo queda la tabla antigua de ejemplo.</p>
       </div>
-      <CampaignDrafts />
+      <MassComposer />
       <Panel title="Nueva campaña">
         <form
           className="grid gap-2 md:grid-cols-2"
