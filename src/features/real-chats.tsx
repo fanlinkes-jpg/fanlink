@@ -3,13 +3,15 @@ import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil } from "lucide-react";
-import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
+import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
 import { applyFlagOverrides, flagKey, patchedFlag } from "../../server/of-sessions/sync/fan-flags.ts";
 import { ChatGalleryPanel } from "@/features/chat-gallery-panel";
 import { ChatFindBar } from "@/features/chat-find-bar";
+import { ChatListSearch } from "@/features/chat-list-search";
 import { findMessages, highlightParts, stepMatch } from "@/lib/chat-find";
+import { canSearchChatsOnOnlyFans, filterChatFans, mergeChatSearchHits } from "@/lib/chat-list-search";
 import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
@@ -446,6 +448,11 @@ export function RealChatsPage() {
   const [flagOverrides, setFlagOverrides] = useState<Record<string, import("../../server/of-sessions/sync/fan-flags.ts").FanFlag>>({});
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
+  const [listQuery, setListQuery] = useState("");
+  const [ofHits, setOfHits] = useState<Array<{ creatorId: string; threadKey: string; fanKey: string | null; fanHandle: string | null; fanName: string | null; lastMessageAt: string | null; excerpt: string | null; unread: number | null; avatarUrl: string | null; online: boolean | null; lastSeenAt: string | null; spentCents: number | null }>>([]);
+  const [ofBusy, setOfBusy] = useState(false);
+  const [ofNote, setOfNote] = useState<string | null>(null);
+  const ofTriedQuery = useRef("");
   const [findIndex, setFindIndex] = useState(0);
   const [flashKey, setFlashKey] = useState<string | null>(null);
   const [tagHandle, setTagHandle] = useState<string | null>(null);
@@ -462,6 +469,12 @@ export function RealChatsPage() {
   const [fanBusy, setFanBusy] = useState(false);
   const [fanActionError, setFanActionError] = useState<string | null>(null);
   const [fanLists, setFanLists] = useState<Array<{ id: string; name: string }>>([]);
+  useEffect(() => {
+    setListQuery("");
+    setOfHits([]);
+    setOfNote(null);
+    ofTriedQuery.current = "";
+  }, [inboxCreator]);
   const [notesOpen, setNotesOpen] = useState(false);
   const [noteFilter, setNoteFilter] = useState<NotificationTab>("all");
   const [noteCursor, setNoteCursor] = useState<string | null>(null);
@@ -1422,6 +1435,43 @@ export function RealChatsPage() {
   function fanTitle(thread: { creatorId: string; fanKey: string | null; fanName: string | null; fanHandle: string | null }): string {
     return fanNickname(thread.creatorId, thread.fanKey) || thread.fanName || thread.fanHandle || "Fan";
   }
+  const searchingFans = listQuery.trim().length > 0;
+  const localHits = searchingFans
+    ? filterChatFans(
+      threads.map((thread) => ({ ...thread, nickname: fanNickname(thread.creatorId, thread.fanKey) })),
+      listQuery,
+      inboxCreator,
+    ).filter((thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)))
+    : visible;
+  const listed = searchingFans
+    ? mergeChatSearchHits(localHits, ofHits, threads, inboxCreator, (thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)))
+    : visible;
+
+  function searchOnOf() {
+    const creator = inboxCreator;
+    if (!creator || ofBusy || !canSearchChatsOnOnlyFans(listQuery)) return;
+    ofTriedQuery.current = listQuery.trim();
+    setOfBusy(true);
+    setOfNote(null);
+    void searchCreatorChats({ data: { creatorId: creator, query: listQuery } }).then((result) => {
+      if (creator !== inboxCreator) return;
+      setOfHits(result.hits.filter((hit) => hit.creatorId === creator));
+      setOfNote(result.reason ?? (result.hits.length === 0 ? "Sin resultados en OnlyFans. Sin probar en real." : "Resultados de OnlyFans. Sin probar en real."));
+      if (result.ok && result.hits.length > 0) void refresh();
+    }).catch((err: unknown) => {
+      if (creator !== inboxCreator) return;
+      setOfNote(sessionErrorText(err));
+    }).finally(() => {
+      if (creator === inboxCreator) setOfBusy(false);
+    });
+  }
+
+  useEffect(() => {
+    if (!searchingFans || localHits.length > 0 || !canSearchChatsOnOnlyFans(listQuery) || !inboxCreator) return;
+    if (ofTriedQuery.current === listQuery.trim()) return;
+    const timer = setTimeout(() => searchOnOf(), 500);
+    return () => clearTimeout(timer);
+  }, [listQuery, localHits.length, inboxCreator, searchingFans]);
 
   function messageAuthorName(message: { fromFan: boolean; authorName: string | null }): string {
     if (message.fromFan) return selected ? fanTitle(selected) : "Fan";
@@ -1641,7 +1691,15 @@ export function RealChatsPage() {
     <div className="absolute inset-0 flex min-h-0 overflow-hidden bg-white text-[#1c2333]">
       <section className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden border-r border-[#e6e8ee] md:w-[340px] md:shrink-0">
         <div className="shrink-0 space-y-3 border-b border-[#e6e8ee] px-3 py-3">
-          <h1 className="truncate text-sm font-semibold uppercase tracking-wide">{creatorName}</h1>
+          <ChatListSearch
+            key={inboxCreator ?? "none"}
+            creatorName={creatorName}
+            query={listQuery}
+            onQuery={(value) => { setListQuery(value); setOfHits([]); setOfNote(null); ofTriedQuery.current = ""; }}
+            ofBusy={ofBusy}
+            ofNote={ofNote}
+            onSearchOf={inboxCreator ? searchOnOf : undefined}
+          />
           <div className="flex gap-2">
             <div className="relative">
               <button type="button" onClick={() => void toggleOnline()} className={`rounded-lg px-3 py-1.5 text-xs font-medium ${onlineOpen ? "bg-[#3b6cff] text-white" : "bg-[#eef2ff] text-[#2456c7]"}`}>Fans en línea{onlineCount == null ? "" : ` ${onlineCount}`}</button>
@@ -1781,11 +1839,11 @@ export function RealChatsPage() {
             listLock.current = false;
           });
         }}>
-        {visible.length === 0 ? (
-          <p className="px-4 py-8 text-sm text-[#6d7585]">{viewBlocked ? SESSION_EXPIRED_LABEL : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
+        {listed.length === 0 ? (
+          <p className="px-4 py-8 text-sm text-[#6d7585]">{searchingFans ? (ofBusy ? "Buscando en OnlyFans…" : "Sin resultados") : viewBlocked ? SESSION_EXPIRED_LABEL : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
         ) : (
           <ul>
-            {visible.map((thread) => {
+            {listed.map((thread) => {
               const unread = unreadChatRow(thread.unread);
               const online = fanShowsOnline(thread.online, thread.lastSeenAt, presenceNow, fanListedOnline(onlineKeys, thread.fanKey, thread.threadKey));
               const seen = lastSeenLabel(thread.lastSeenAt, presenceNow, online);
