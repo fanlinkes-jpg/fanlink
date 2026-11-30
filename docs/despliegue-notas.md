@@ -52,9 +52,9 @@ Después de desplegar el SHA de esta rama en `feat/despliegue-servidor` (nunca e
 
 1. Confirmar variables en el contenedor: `FANLINK_BROWSER_SUPERVISOR=true`, `FANLINK_BROWSER_CHANNEL=chrome`, `DISPLAY=:99`. No hace falta tocar el puerto 8080.
 2. Escribir, si aún no existen, los tres `data/proxies/<accountId>.bin` con los puertos de arriba. Sin fichero, esa cuenta no abre Chrome y el dashboard muestra el aviso de proxy.
-3. Reiniciar la app con SIGTERM (`docker compose up -d --build` o `stop`/`up`). Tras el health 200, en los logs debe verse `supervisor=encendido` y `supervisor perfil=<id> estado=abierto` por cada cuenta conectada. `google-chrome --version` sigue siendo la estable de la imagen.
+3. Reiniciar la app con SIGTERM (`docker compose up -d --build` o `stop`/`up`). No hace falta `--force-recreate`: el entrypoint quita un `/tmp/.X99-lock` huérfano (y los pid de x11vnc/noVNC) si el proceso ya no es un Xvfb vivo, espera a que el display :99 responda y entonces arranca la app y el supervisor. Tras el health 200, en los logs debe verse `supervisor=encendido` y `supervisor perfil=<id> estado=abierto` por cada cuenta conectada. `google-chrome --version` sigue siendo la estable de la imagen.
 4. Comprobar en noVNC que hay un Chrome headed por cuenta, con su perfil, no headless.
-5. Un `docker compose stop` y `up` debe reabrir los mismos perfiles sin pedir login (si la sesión de OnlyFans sigue viva).
+5. Un `docker compose stop` y `up` (sin `--force-recreate`) debe arrancar Xvfb otra vez, sin quedarse en «Server is already active for display 99», y reabrir los mismos perfiles sin pedir login (si la sesión de OnlyFans sigue viva).
 6. Si se mata solo el proceso de Chrome (no la app), el supervisor lo relanza en segundo plano con backoff y el mismo perfil/proxy. En el log sale `estado=cerrado` / `estado=reintento`. El dashboard no avisa.
 7. Un login real de OnlyFans (navegación a `/login` o 401 de `users/me` / chats / keep-alive) avisa solo a la dueña o a un admin: «sesión caducada. Pulsa Reconectar.» Un reto transitorio no avisa; en el log sale `estado=reto`.
 8. Entrar como chatter o como un rol de agencia que no sea admin: no debe verse Reconectar, Conectar, Operaciones ni avisos de sesión/proxy. Entrar como dueña o admin: sí.
