@@ -31,6 +31,8 @@ ENV DISPLAY=:99
 ENV FANLINK_BROWSER_CHANNEL=chrome
 # Chrome 24/7 de las cuentas conectadas. En el Mac no se define (queda apagado).
 ENV FANLINK_BROWSER_SUPERVISOR=true
+# Envío a OnlyFans apagado en la imagen. El .env/compose del servidor lo pone a true.
+ENV FANLINK_ENABLE_SEND=false
 VOLUME ["/app/data"]
 COPY deploy/docker-entrypoint.sh /app/deploy/docker-entrypoint.sh
 RUN chmod +x /app/deploy/docker-entrypoint.sh
