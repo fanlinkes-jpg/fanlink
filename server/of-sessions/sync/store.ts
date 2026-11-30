@@ -4,7 +4,30 @@ import { fillDefaultNicknames } from "./fan-profile.ts";
 
 export type ReadSql = {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
+  /** Una conexión dedicada. En el pool de Postgres reserva un cliente; en PGlite es la misma. */
+  isolate?<T>(fn: (sql: ReadSql) => Promise<T>): Promise<T>;
 };
+
+/**
+ * begin/commit/rollback en la misma conexión.
+ * Con `sql.query("begin")` sobre el pool, cada sentencia puede ir a otra conexión
+ * y la transacción no cubre los inserts (o deja un BEGIN colgado en el pool).
+ */
+export async function withSqlTransaction<T>(sql: ReadSql, fn: (tx: ReadSql) => Promise<T>): Promise<T> {
+  const run = async (pinned: ReadSql): Promise<T> => {
+    await pinned.query("begin");
+    try {
+      const result = await fn(pinned);
+      await pinned.query("commit");
+      return result;
+    } catch (error) {
+      await pinned.query("rollback").catch(() => undefined);
+      throw error;
+    }
+  };
+  if (typeof sql.isolate === "function") return sql.isolate(run);
+  return run(sql);
+}
 
 export type StoredEarning = EarningRow & { syncedAt: string };
 export type StoredFan = FanRow & { syncedAt: string };
@@ -76,8 +99,7 @@ export async function saveCreatorRead(
 ): Promise<void> {
   const syncedAt = now.toISOString();
   let fanWarning: string | null = null;
-  await sql.query("begin");
-  try {
+  await withSqlTransaction(sql, async (sql) => {
     if (read.earningsCaptured) {
       await sql.query("delete from of_earning where creator_id = $1", [creatorId]);
       for (const row of read.earnings) {
@@ -206,11 +228,7 @@ export async function saveCreatorRead(
         [creatorId, newest.at, newest.key],
       );
     }
-    await sql.query("commit");
-  } catch (error) {
-    await sql.query("rollback").catch(() => undefined);
-    throw error;
-  }
+  });
   // Apodo por defecto: fuera de la transacción y sin romper la lectura si falla. Solo escribe en el CRM.
   if (read.fansCaptured) {
     await fillDefaultNicknames(sql, creatorId, read.fans).catch((error: unknown) => {

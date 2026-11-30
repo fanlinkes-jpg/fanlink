@@ -4,7 +4,7 @@ import { normalizeOutboundText, outboundTextDelta, OUTBOUND_TIE_MS, type Outboun
 import { ONLINE_STALE_REASON } from "../send/online-claim.ts";
 import { newFanEvents, collapseFans, type ChatMessage, type ChatThread, type ChatUser, type FanMessageEvent } from "./chats.ts";
 import { decodeMedia, encodeMedia, oldestCursor } from "./history.ts";
-import type { ReadSql } from "./store.ts";
+import { withSqlTransaction, type ReadSql } from "./store.ts";
 
 const ORIGIN = "onlyfans";
 const RECENT_MESSAGES = 60;
@@ -63,8 +63,7 @@ export async function saveChatRead(
     [creatorId],
   );
   const failures = failed ? Number(previous[0]?.chat_failures ?? 0) + 1 : 0;
-  await sql.query("begin");
-  try {
+  await withSqlTransaction(sql, async (sql) => {
     const keepSeen = await threadHasColumn(sql, "last_seen_at");
     const keepSub = await threadHasColumn(sql, "sub_started_at");
     for (const thread of read.threads) {
@@ -249,11 +248,7 @@ export async function saveChatRead(
          chat_reason = excluded.chat_reason`,
       [creatorId, ORIGIN, syncedAt, syncedAt, failures, failed ? "error" : "ok", clean(read.reason)],
     );
-    await sql.query("commit");
-  } catch (error) {
-    await sql.query("rollback").catch(() => undefined);
-    throw error;
-  }
+  });
   if (liveViewDebug()) {
     for (const event of events) {
       const fan = vaultFolderMark(event.fanKey ?? event.fanName ?? "fan");
