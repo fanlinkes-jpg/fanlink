@@ -14,6 +14,7 @@ import { loadMediaDetail } from "../../../server/of-sessions/sync/vault-detail.t
 import { loadSignRules } from "../../../server/of-sessions/sync/of-sign.ts";
 import { loadFreshPreview, normalizeVaultOffset, reloadVaultPreview, signedUrlExpired } from "../../../server/of-sessions/sync/vault-thumbs.ts";
 import { openProfileThumbs } from "../../../server/of-sessions/sync/vault-owner.ts";
+import { vaultAccountProblem, vaultDiag } from "../../../server/of-sessions/sync/vault-diag.ts";
 import { playbackUrl, reuseOrRefreshVideo, saveVaultPreview, storedVaultMediaUrls, storedVaultPage } from "../../../server/of-sessions/sync/vault-store.ts";
 
 export const Route = createFileRoute("/api/vault-media")({
@@ -275,15 +276,22 @@ async function reloadPreview(
     pick,
     loadPage: async (list, skip) => {
       const sessions = await getOfSessionManager();
-      const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId && item.status === "active" && item.hasStorageState);
-      if (!account) return [];
+      const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+      const problem = vaultAccountProblem(account);
+      if (!account || problem) {
+        vaultDiag(`miniatura relectura=no creator=${creatorId} motivo=${problem ?? "sin-cuenta"}`);
+        return [];
+      }
       const read = await fetchSignedVault(await sessions.readStorageState(account.id), {
         fetch,
         now: () => Date.now(),
         accountId: account.id,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       }, list, skip, { includeLists: false });
-      if (read.sessionRejected || read.signatureRejected || read.retryAfterMs > 0) return [];
+      if (read.sessionRejected || read.signatureRejected || read.retryAfterMs > 0) {
+        vaultDiag(`miniatura relectura=no creator=${creatorId} status=${read.status ?? "sin"} sesion=${read.sessionRejected ? "rechazada" : "ok"} firma=${read.signatureRejected ? "rechazada" : "ok"}`);
+        return [];
+      }
       return read.payloads.flatMap((payload) => parseVaultBundle(payload).items);
     },
     savePreview: (preview) => saveVaultPreview(sql, creatorId, mediaId, preview, { listId, offset }),
