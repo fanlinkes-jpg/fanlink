@@ -1,6 +1,11 @@
 import { chromium, type BrowserContext } from "playwright";
 import type { LiveLaunchMode } from "../live/headless.ts";
+import path from "node:path";
 import { messages } from "../messages.ts";
+import { releaseStaleProfileLock } from "./profile-lock.ts";
+import { chromeLaunchErrorSummary } from "./launch-log.ts";
+
+export { chromeLaunchErrorSummary, redactLaunchText } from "./launch-log.ts";
 
 /**
  * La misma huella en Conectar, Comprobar, Sincronizar y Chats.
@@ -117,10 +122,24 @@ export function createPlaywrightFactory(): BrowserFactory {
   return {
     async launchPersistentContext(userDataDir, options) {
       const channel = options.channel ?? browserChannel();
-      return chromium.launchPersistentContext(
-        userDataDir,
-        persistentContextLaunchOptions({ ...options, ...(channel ? { channel } : {}) }),
-      );
+      const perfil = path.basename(userDataDir);
+      // Perfil copiado del Mac o de un contenedor anterior: Chrome no abre con su cerrojo.
+      const lock = await releaseStaleProfileLock(userDataDir).catch(() => "sin-cerrojo" as const);
+      if (lock !== "sin-cerrojo" && lock !== "vivo") {
+        console.info(`[fanlink:navegador] perfil=${perfil} cerrojo=limpiado motivo=${lock}`);
+      }
+      try {
+        return await chromium.launchPersistentContext(
+          userDataDir,
+          persistentContextLaunchOptions({ ...options, ...(channel ? { channel } : {}) }),
+        );
+      } catch (error) {
+        const origen = options.executablePath ? "ruta" : channel ?? "testing";
+        console.error(
+          `[fanlink:navegador] chrome-no-arranca perfil=${perfil} origen=${origen} sandbox=${chromeSandboxEnabled() ? "si" : "no"} cerrojo=${lock}\n${chromeLaunchErrorSummary(error)}`,
+        );
+        throw error;
+      }
     },
     async launch() {
       const channel = browserChannel();

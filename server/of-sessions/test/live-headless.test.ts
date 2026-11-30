@@ -195,7 +195,7 @@ test("un Chromium vivo bloquea el perfil y uno muerto se puede soltar", async ()
   try {
     await symlink("mac.local-4242", path.join(dir, "SingletonLock"));
     assert.equal((await readProfileLock(dir))?.pid, 4242);
-    assert.equal(await waitForProfileLock(dir, () => true, 0), "ajeno");
+    assert.equal(await waitForProfileLock(dir, () => true, 0, { hostname: "mac.local" }), "ajeno");
     assert.equal(await readlink(path.join(dir, "SingletonLock")), "mac.local-4242");
     assert.equal(await waitForProfileLock(dir, () => false, 0), "libre");
     await assert.rejects(() => readlink(path.join(dir, "SingletonLock")));
@@ -422,4 +422,59 @@ test("FANLINK_CHROME_SANDBOX=true quita el --no-sandbox de Playwright; sin ella 
     if (before === undefined) delete process.env.FANLINK_CHROME_SANDBOX;
     else process.env.FANLINK_CHROME_SANDBOX = before;
   }
+});
+
+test("el cerrojo de otro equipo (perfil del Mac o contenedor anterior) se limpia en Linux; uno vivo no", async () => {
+  const { isProfileLockStale, releaseStaleProfileLock } = await import("../sessions/profile-lock.ts");
+  const dir = await mkdtemp(path.join(tmpdir(), "fanlink-lock-"));
+  const linux = { hostname: "abc123", platform: "linux" as const };
+  try {
+    const lock = { pid: 77, host: "MacBook-Air-de-Jose-2" };
+    assert.equal(isProfileLockStale(lock, dir, { ...linux, alive: () => false, cmdline: () => null }), true);
+    assert.equal(isProfileLockStale(lock, dir, { ...linux, alive: () => true, cmdline: () => "node server.mjs" }), true);
+    assert.equal(isProfileLockStale(lock, dir, { ...linux, alive: () => true, cmdline: () => `/opt/google/chrome/chrome --user-data-dir=${dir}` }), false);
+    assert.equal(isProfileLockStale({ pid: 77, host: "abc123" }, dir, { ...linux, alive: () => true, cmdline: () => null }), false);
+    // En el Mac un hostname distinto no basta: el pid vivo manda.
+    assert.equal(isProfileLockStale(lock, dir, { hostname: "otro", platform: "darwin", alive: () => true, cmdline: () => null }), false);
+
+    await symlink("MacBook-Air-de-Jose-2-77", path.join(dir, "SingletonLock"));
+    await symlink("/var/folders/xx/SingletonSocket", path.join(dir, "SingletonSocket"));
+    assert.equal(await releaseStaleProfileLock(dir, { ...linux, alive: () => true, cmdline: () => "sh" }), "otro-equipo");
+    await assert.rejects(() => readlink(path.join(dir, "SingletonLock")));
+    await assert.rejects(() => readlink(path.join(dir, "SingletonSocket")));
+    assert.equal(await releaseStaleProfileLock(dir), "sin-cerrojo");
+
+    await symlink("abc123-77", path.join(dir, "SingletonLock"));
+    assert.equal(await releaseStaleProfileLock(dir, { ...linux, alive: () => true, cmdline: () => null }), "vivo");
+    assert.equal(await readlink(path.join(dir, "SingletonLock")), "abc123-77");
+    await rm(path.join(dir, "SingletonLock"));
+
+    // Un copiado que desreferenció el enlace deja un fichero: Chrome no arranca con él.
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(path.join(dir, "SingletonLock"), "x");
+    assert.equal(await releaseStaleProfileLock(dir), "roto");
+    assert.equal(await waitForProfileLock(dir, () => true, 0), "libre");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("el resumen del fallo de Chrome guarda stderr y quita credenciales y argumentos", async () => {
+  const { chromeLaunchErrorSummary, launchErrorHeadline } = await import("../sessions/launch-log.ts");
+  const error = new Error([
+    "browserType.launchPersistentContext: Target page, context or browser has been closed",
+    "Browser logs:",
+    "<launching> /opt/google/chrome/chrome --proxy-server=http://10.0.0.1:3128 --user-data-dir=/app/data/profiles/x",
+    "<launched> pid=42",
+    "[pid=42][err] ERROR:process_singleton_posix.cc:367] The profile appears to be in use by another Google Chrome process (4242) on another computer (MacBook-Air-de-Jose-2).",
+    "[pid=42][err] proxy http://user:s3cret@10.0.0.1:3128 password=hunter2",
+    "[pid=42] <process did exit: exitCode=21, signal=null>",
+  ].join("\n"));
+  const summary = chromeLaunchErrorSummary(error);
+  assert.match(summary, /Target page, context or browser has been closed/);
+  assert.match(summary, /another computer/);
+  assert.match(summary, /exitCode=21/);
+  assert.doesNotMatch(summary, /launching/);
+  assert.doesNotMatch(summary, /s3cret|hunter2|10\.0\.0\.1:3128 --/);
+  assert.equal(launchErrorHeadline(error), "browserType.launchPersistentContext: Target page, context or browser has been closed");
 });
