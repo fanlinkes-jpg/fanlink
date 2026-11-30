@@ -79,8 +79,9 @@ export function SmartListsPanel() {
       setBusy(true);
       setError(null);
       try {
-        setView(await loadFanLists({ data: { creatorId, refresh } }));
-        if (refresh) toast.success("Listas actualizadas");
+        const next = await loadFanLists({ data: { creatorId, refresh } });
+        setView(next);
+        if (refresh) toast.success(next.ofRead?.running ? "Listas recalculadas · leyendo las listas de OnlyFans en segundo plano" : "Listas actualizadas");
       } catch (err) {
         setError(err instanceof Error ? err.message : "No se han podido cargar las listas");
       } finally {
@@ -96,6 +97,24 @@ export function SmartListsPanel() {
     setFansOf(null);
     void load(false);
   }, [load]);
+
+  // Mientras se leen las listas de OnlyFans (solo la dueña lo ve), se consulta el progreso cada 4 s y al acabar se recalcula.
+  const reading = view?.ofRead?.running === true;
+  const wasReading = useRef(false);
+  useEffect(() => {
+    if (!reading || !creatorId) {
+      if (wasReading.current && creatorId) {
+        wasReading.current = false;
+        void loadFanLists({ data: { creatorId, refresh: false } }).then(setView).catch(() => undefined);
+      }
+      return;
+    }
+    wasReading.current = true;
+    const timer = window.setInterval(() => {
+      void loadFanLists({ data: { creatorId, refresh: false } }).then(setView).catch(() => undefined);
+    }, 4_000);
+    return () => window.clearInterval(timer);
+  }, [reading, creatorId]);
 
   async function run(action: () => Promise<FanListsView>, ok: string, closeEditor = true) {
     setBusy(true);
@@ -192,7 +211,7 @@ export function SmartListsPanel() {
         </p>
         {gaps && gaps.fans > 0 ? <GapsNote gaps={gaps} /> : null}
         {gaps && gaps.fans === 0 ? <p className="mt-2 text-xs text-muted">Esta creadora todavía no tiene fans sincronizados: las listas estarán vacías hasta la primera lectura.</p> : null}
-        {gaps ? <OfSyncStatus gaps={gaps} /> : null}
+        {gaps ? <OfSyncStatus gaps={gaps} ofRead={view?.ofRead ?? null} /> : null}
         {error ? <p className="mt-2 text-sm text-danger">{error}</p> : null}
       </Panel>
 
@@ -342,12 +361,39 @@ function GapsNote({ gaps }: { gaps: NonNullable<FanListsView["gaps"]> }) {
   return <p className="mt-2 rounded-md bg-raised px-3 py-2 text-xs text-muted">De {gaps.fans} fans: {notes.join(" · ")}. Esos fans salen como «Sin datos» en las listas que dependen de ese dato.</p>;
 }
 
-function OfSyncStatus({ gaps }: { gaps: NonNullable<FanListsView["gaps"]> }) {
+/** Progreso y errores de la lectura de listas de OnlyFans. Solo llega a la dueña (para el resto `ofRead` es null). */
+function OfReadAdmin({ ofRead }: { ofRead: NonNullable<FanListsView["ofRead"]> }) {
+  const failed = ofRead.done.filter((item) => !item.complete);
+  return (
+    <div className="mt-2 rounded-md border border-dashed border-line px-2.5 py-2 text-[11px]" aria-label="Estado de la lectura (solo admin)">
+      <p className="flex items-center gap-1 font-medium text-muted"><ShieldAlert className="h-3 w-3" aria-hidden />Solo admin</p>
+      {ofRead.running && ofRead.current ? (
+        <p className="mt-1 flex items-center gap-1 text-ink">
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+          Leyendo {ofRead.current.label}… {ofRead.current.read}{ofRead.current.total != null ? `/${ofRead.current.total}` : ""} fans (página {ofRead.current.pages})
+        </p>
+      ) : ofRead.running ? (
+        <p className="mt-1 flex items-center gap-1 text-ink"><Loader2 className="h-3 w-3 animate-spin" aria-hidden />Preparando la lectura…</p>
+      ) : ofRead.finishedAt ? (
+        <p className="mt-1 text-muted">Última lectura terminada: {stamp(ofRead.finishedAt)}</p>
+      ) : null}
+      {ofRead.done.length ? (
+        <p className="mt-1 text-muted">{ofRead.done.map((item) => `${item.label}: ${item.complete ? `${item.fans} ✓` : `${item.reason ?? "incompleta"}`}`).join(" · ")}</p>
+      ) : null}
+      {ofRead.error ? <p className="mt-1 text-danger">{ofRead.error}</p> : null}
+      {ofRead.kickReason ? <p className="mt-1 text-danger">{ofRead.kickReason}</p> : null}
+      {failed.length && !ofRead.error ? <p className="mt-1 text-danger">{failed.map((item) => item.reason ?? `${item.label} incompleta`).join(" · ")}</p> : null}
+    </div>
+  );
+}
+
+function OfSyncStatus({ gaps, ofRead }: { gaps: NonNullable<FanListsView["gaps"]>; ofRead: FanListsView["ofRead"] }) {
   const order = ["active", "expired", "following", "rebill_on", "rebill_off"] as const;
   const byKey = new Map(gaps.ofLists.map((item) => [item.key, item]));
   return (
     <div className="mt-3 rounded-lg border border-line bg-raised/60 px-3 py-2.5" aria-label="Lectura de las listas de OnlyFans">
       <p className="flex items-center gap-1.5 text-xs font-medium"><Info className="h-3.5 w-3.5 text-primary-d" aria-hidden />Lectura de las listas de OnlyFans</p>
+      {ofRead ? <OfReadAdmin ofRead={ofRead} /> : null}
       <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
         {order.map((key) => {
           const item = byKey.get(key);
@@ -355,13 +401,13 @@ function OfSyncStatus({ gaps }: { gaps: NonNullable<FanListsView["gaps"]> }) {
           return (
             <li key={key}>
               <span className="font-medium text-ink">{label}:</span>{" "}
-              {item ? (item.complete ? `${item.fans} (completa, ${stamp(item.syncedAt)})` : `incompleta${item.reason ? `: ${item.reason}` : ""}`) : "sin leer todavía"}
+              {item ? (item.complete ? `${item.fans} (completa, ${stamp(item.syncedAt)})${item.reason ? ` · último intento: ${item.reason}` : ""}` : `incompleta${item.reason ? `: ${item.reason}` : ""}`) : "sin leer todavía"}
             </li>
           );
         })}
       </ul>
       {order.some((key) => !byKey.get(key)?.complete) ? (
-        <p className="mt-1.5 text-[11px] text-muted">Las listas que dependen de una lectura incompleta enseñan «Sin datos» hasta que OnlyFans entregue la lista entera (se reintenta en cada corte).</p>
+        <p className="mt-1.5 text-[11px] text-muted">Las listas que dependen de una lectura incompleta enseñan «Sin datos» hasta que OnlyFans entregue la lista entera. Se reintenta en cada corte y al pulsar «Actualizar».</p>
       ) : null}
     </div>
   );
