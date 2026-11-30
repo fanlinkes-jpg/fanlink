@@ -1,3 +1,4 @@
+import { sendFlagEnabled } from "../send/gate.ts";
 import { deskPagePathMatches, liveSectionPrefixes, liveSectionPathAllowed, type DeskPage, type LiveSection } from "./sections.ts";
 
 export type LiveRole = "control" | "view";
@@ -495,7 +496,7 @@ export function liveLog(kind: "inicio" | "fin" | "control" | "error", fields: { 
 
 /** Teclear y subir archivos solo si el envío real está encendido. */
 export function liveTypingEnabled(flag: string | undefined = process.env.FANLINK_ENABLE_SEND): boolean {
-  return flag === "true";
+  return sendFlagEnabled(flag);
 }
 
 export const LIVE_MAX_VIEWERS = 4;

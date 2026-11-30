@@ -23,16 +23,21 @@ export function accountOnAllowlist(raw: string | undefined, account: SendAccount
   return tokens.some((token) => values.includes(token));
 }
 
+/** El envío real solo sale si FANLINK_ENABLE_SEND vale true (mayúsculas y espacios no cuentan). Si falta, queda apagado. */
+export function sendFlagEnabled(flag: string | undefined): boolean {
+  return (flag ?? "").trim().toLowerCase() === "true";
+}
+
 /**
- * El envío real solo sale si el flag está encendido y la cuenta está en la lista.
- * El resto se queda apagado aunque la petición llegue al servidor.
+ * El envío real solo sale si FANLINK_ENABLE_SEND vale true y la cuenta está en la lista.
+ * Si la variable falta, está vacía o no vale true, no se escribe en OnlyFans.
  */
 export function chatSendGate(
   flag: string | undefined,
   allowlist: string | undefined,
   account: SendAccount,
 ): { allowed: boolean; reason: string } {
-  if (flag !== "true") return { allowed: false, reason: "Envío real desactivado" };
+  if (!sendFlagEnabled(flag)) return { allowed: false, reason: "Envío real desactivado" };
   if (allowTokens(allowlist).length === 0) return { allowed: false, reason: "Envío real desactivado" };
   if (!accountOnAllowlist(allowlist, account)) return { allowed: false, reason: "Esta cuenta no puede enviar." };
   return { allowed: true, reason: "" };
