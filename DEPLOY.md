@@ -59,7 +59,11 @@ Si no pones `OWNER_PASSWORD`, el script la pide por stdin y no la muestra. Si ya
 
 ## 2c. Chrome estable
 
-La imagen x86 instala Google Chrome estable del repositorio oficial de Google. Playwright lo lanza con `channel: "chrome"` porque `FANLINK_BROWSER_CHANNEL=chrome` va por defecto en el contenedor (Dockerfile y compose). No se fuerza un user agent: se deja el UA nativo de ese Chrome. En el Mac no definas esa variable, para no cambiar el arranque ni la huella de las sesiones.
+La imagen x86 instala Google Chrome estable del repositorio oficial de Google. Playwright lo lanza con `channel: "chrome"` porque `FANLINK_BROWSER_CHANNEL=chrome` va por defecto en el contenedor (Dockerfile y compose). Se fuerza la huella fija del Mac (como en Operativa nativa, 894e1ed): UA Chrome/131 macOS, brands Google Chrome/131, `platform=MacIntel`, es-ES, Europe/Madrid, viewport 1440x900 y DPR 1, en **cada pestaña** de cada contexto (vista, supervisor, lecturas y login). Antes (5f5a6e4) el contenedor dejaba el UA nativo de Linux en el navegador mientras las lecturas api2 iban con el UA del Mac: dos huellas para la misma `sess`. Log: `vista=live … ua-forzado=si`. En el Mac no definas `FANLINK_BROWSER_CHANNEL`.
+
+Vista nativa en el servidor: el viewport queda fijo en 1440x900 (el visor escala en el cliente; ya no se ve `viewport=746x851`), en Linux no se minimiza la ventana (Xvfb no tiene gestor de ventanas y el bucle «reoculto motivo=vigia» cada segundo desaparece; log `ventana=sin-ocultar motivo=linux`) y una página quieta ya no reinicia el screencast cada 10 s. Con la pantalla quieta se manda una captura nítida a 2x (`clip.scale=2`) sin cambiar `devicePixelRatio`.
+
+Una sola fuente de sesión: antes de cada lectura api2, si el Chrome de la cuenta está abierto, sus cookies de onlyfans.com pasan al JSON cifrado (log `[fanlink:sesion] cookies=sincronizadas cambiadas=<nombres>`; nunca valores). Nunca se llama a logout.
 
 Chrome y Node corren como `pwuser` (uid 1000, el usuario de la imagen Playwright) para poder usar el sandbox. El entrypoint arranca como root, hace `chown -R pwuser:pwuser /app/data` y `chmod 700` en `profiles`, `sessions` y `proxies`, y entonces baja a `pwuser`. No se cambia el UA ni la huella.
 

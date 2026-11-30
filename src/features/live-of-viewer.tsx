@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent, type WheelEvent } from "react";
 import { ComingSoonPage } from "@/features/coming-soon-page";
+import { createMoveThrottle, type MoveThrottle } from "@/lib/move-throttle";
 import { containedCanvasPoint } from "@/lib/live-pointer";
 import { openLiveView } from "@/lib/of-sessions";
 
@@ -27,9 +28,10 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
           const bitmap = await createImageBitmap(new Blob([data], { type: "image/jpeg" }));
           const canvas = canvasRef.current;
           if (canvas && !cancelled) {
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+            // Buffer = fotograma real. A 1x se ve 1:1 CSS; la captura nítida (2x) llena los píxeles Retina.
+            if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+            if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+            canvas.getContext("2d", { alpha: false })?.drawImage(bitmap, 0, 0);
             if (!readyOnce.current) {
               readyOnce.current = true;
               setReady(true);
@@ -124,8 +126,11 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
     const publishSize = () => {
       if (!box || !socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) return;
-      const width = Math.round(box.clientWidth);
-      const height = Math.round(box.clientHeight);
+      // Se mide el canvas, no la caja: así el viewport coincide con el área visible y el
+      // fotograma se pinta 1:1 en CSS (sin reescalado fraccionario que emborrona el texto).
+      const area = canvasRef.current ?? box;
+      const width = Math.floor(area.clientWidth);
+      const height = Math.floor(area.clientHeight);
       if (width < 320 || height < 240) return;
       socketRef.current.send(JSON.stringify({ type: "resize", width, height }));
     };
@@ -135,6 +140,7 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
     };
     const observer = box ? new ResizeObserver(() => scheduleSize()) : null;
     if (box && observer) observer.observe(box);
+    if (canvasRef.current && observer) observer.observe(canvasRef.current);
     void start().then(() => publishSize());
     return () => {
       cancelled = true;
@@ -150,11 +156,16 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
 
-  const sendInput = (payload: Record<string, unknown>) => {
+  const rawSend = (payload: Record<string, unknown>) => {
     const socket = socketRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     socket.send(JSON.stringify(payload));
   };
+  const throttleRef = useRef<MoveThrottle | null>(null);
+  if (!throttleRef.current) throttleRef.current = createMoveThrottle((payload) => rawSend(payload));
+  useEffect(() => () => throttleRef.current?.cancel(), []);
+  const sendInput = (payload: Record<string, unknown>) => throttleRef.current?.send(payload);
+  const sendMove = (payload: Record<string, unknown>) => throttleRef.current?.move(payload);
 
   const point = (event: MouseEvent<HTMLCanvasElement> | WheelEvent<HTMLCanvasElement>) => {
     const canvas = event.currentTarget;
@@ -202,7 +213,7 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
         ref={canvasRef}
         tabIndex={0}
         aria-label="Página de OnlyFans"
-        className="min-h-0 w-full flex-1 cursor-default bg-black outline-none"
+        className="min-h-0 w-full flex-1 cursor-default bg-black object-contain outline-none"
         onMouseDown={(event) => {
           event.preventDefault();
           event.currentTarget.focus();
@@ -211,10 +222,10 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
         onMouseUp={(event) => sendInput({ type: "mouse", action: "up", button: "left", ...point(event) })}
         onMouseMove={(event) => {
           if (event.buttons === 0) {
-            sendInput({ type: "mouse", action: "move", ...point(event) });
+            sendMove({ type: "mouse", action: "move", ...point(event) });
             return;
           }
-          sendInput({ type: "mouse", action: "move", button: "left", ...point(event) });
+          sendMove({ type: "mouse", action: "move", button: "left", ...point(event) });
         }}
         onWheel={(event) => {
           event.preventDefault();

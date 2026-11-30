@@ -220,13 +220,13 @@ export function VaultBrowser({
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white text-[#1c2333]">
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <aside className="flex w-80 shrink-0 flex-col border-r border-[#eceff3]">
-            <div className="flex items-center gap-2 border-b border-[#eceff3] px-4 py-3">
+          <aside data-vault-lists className="flex w-[300px] min-w-[280px] max-w-[320px] shrink-0 flex-col border-r border-[#eceff3] bg-white">
+            <div className="flex items-center gap-3 border-b border-[#eceff3] px-4 py-3">
               <p className="text-sm font-semibold tracking-wide">BÓVEDA</p>
               <input aria-label="Buscar listas" value={listText} placeholder="Buscar" onChange={(event) => setListText(event.target.value)} className="ml-auto h-8 w-28 rounded-full border border-[#e6e8ee] px-3 text-xs" />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              <p className="px-4 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[#8a96a3]">DEFAULT</p>
+            <div className="min-h-0 flex-1 overflow-y-auto py-2">
+              <p className="px-4 pb-2 pt-2 text-[11px] font-semibold tracking-wide text-[#8a96a3]">DEFAULT</p>
               <VaultFolder
                 name="Todos los medios"
                 active={query.scope !== "carpeta"}
@@ -872,10 +872,11 @@ function VaultFolder({
     ownItems: items.map((item) => ({ id: item.id, kind: item.kind })),
   });
   return (
-    <button type="button" onClick={onClick} className={`flex w-full flex-col gap-2 px-4 py-3 text-left ${active ? "bg-[#f4f7fb]" : "hover:bg-[#fafbfc]"}`}>
-      <span className="min-w-0">
-        <span className="line-clamp-2 block text-sm font-semibold">{name}</span>
-        <span className="block text-xs text-[#8a96a3]">{column.label}</span>
+    <button type="button" title={name} onClick={onClick} className={`flex w-full flex-col gap-2 px-4 py-3 text-left ${active ? "bg-[#f4f7fb]" : "hover:bg-[#fafbfc]"}`}>
+      <span className="block min-w-0 w-full">
+        {/* Hasta 2 líneas, cortando entre palabras (break-words solo parte una palabra más ancha que la columna). */}
+        <span className="line-clamp-2 block break-words text-sm font-semibold leading-5 [hyphens:none]">{name}</span>
+        <span className="mt-1 block text-[13px] leading-5 tabular-nums text-[#5c6570]">{column.label}</span>
       </span>
       {column.coverIds.length > 0 ? (
         <span className="flex gap-1">
