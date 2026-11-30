@@ -8,24 +8,70 @@ import type { ReadSql } from "./store.ts";
 /**
  * Lectura completa de las listas de OnlyFans. Solo GET.
  * Rutas sacadas del bundle público de la web de OnlyFans (app.js y los trozos lists-subscribers y lists-subscribes):
- * - GET /api2/v2/subscriptions/subscribers?type=active|expired&limit=10&offset=N&format=infinite → {list, hasMore}
- * - GET /api2/v2/lists/{id}/users?limit=10&offset=N&format=infinite → {list, hasMore}
- *   Ids de las listas por defecto de OnlyFans: fans, following, rebill_on (Renew On), rebill_off (Renew Off), recent, tagged, purchased.
+ * - Activos / Caducados: GET /api2/v2/subscriptions/subscribers?type=active|expired&limit=10&offset=N&format=infinite → {list, hasMore}
+ * - Seguidos (Following): la página «Following» de la web NO lee /lists/following/users: lee
+ *   GET /api2/v2/subscriptions/subscribes?limit=10&offset=N&format=infinite&type=all → {list, hasMore}
+ * - Renew On / Renew Off: GET /api2/v2/lists/{id}/users?offset=N&limit=10&format=infinite. El id real de la lista del sistema
+ *   se busca en GET /api2/v2/lists (la web busca por `type`); si no aparece se prueba con el tipo tal cual (rebill_on, rebill_off).
  * 10 es el tamaño de página que usa la propia web. Entre dos peticiones de la misma cuenta pasa el hueco normal (1,5 s).
- * Si OnlyFans responde 429, 401 o 400 la lectura se para y se marca como incompleta: nunca se da por completa una lista cortada.
+ * 401 y 429 paran toda la lectura. Un 400/403/404 en una lista la deja incompleta con su código y se sigue con la siguiente.
+ * Nunca se da por completa una lista cortada.
  */
 export const OF_PAGE_SIZE = 10;
 export const OF_PAGE_CAP = 1_500;
 
 export type OfListKey = "active" | "expired" | "following" | "rebill_on" | "rebill_off";
 
-export const OF_LIST_PATHS: Record<OfListKey, (offset: number) => string> = {
-  active: (offset) => `/api2/v2/subscriptions/subscribers?type=active&limit=${OF_PAGE_SIZE}&offset=${offset}&format=infinite`,
-  expired: (offset) => `/api2/v2/subscriptions/subscribers?type=expired&limit=${OF_PAGE_SIZE}&offset=${offset}&format=infinite`,
-  following: (offset) => `/api2/v2/lists/following/users?limit=${OF_PAGE_SIZE}&offset=${offset}&format=infinite`,
-  rebill_on: (offset) => `/api2/v2/lists/rebill_on/users?limit=${OF_PAGE_SIZE}&offset=${offset}&format=infinite`,
-  rebill_off: (offset) => `/api2/v2/lists/rebill_off/users?limit=${OF_PAGE_SIZE}&offset=${offset}&format=infinite`,
+export const OF_LIST_NAMES: Record<OfListKey, string> = {
+  active: "Activos",
+  expired: "Caducados",
+  following: "Seguidos",
+  rebill_on: "Renew On",
+  rebill_off: "Renew Off",
 };
+
+export const OF_LISTS_INDEX_PATH = "/api2/v2/lists?limit=100&offset=0&format=infinite";
+
+/** Id real de cada lista del sistema (rebill_on, rebill_off) en la cuenta. Si no se conoce, el tipo tal cual. */
+export type OfListIds = Partial<Record<"rebill_on" | "rebill_off", string>>;
+
+export function ofListPath(key: OfListKey, offset: number, ids: OfListIds = {}): string {
+  switch (key) {
+    case "active":
+    case "expired":
+      return `/api2/v2/subscriptions/subscribers?type=${key}&limit=${OF_PAGE_SIZE}&offset=${offset}&format=infinite`;
+    case "following":
+      return `/api2/v2/subscriptions/subscribes?limit=${OF_PAGE_SIZE}&offset=${offset}&format=infinite&type=all`;
+    default:
+      return `/api2/v2/lists/${encodeURIComponent(ids[key] ?? key)}/users?offset=${offset}&limit=${OF_PAGE_SIZE}&format=infinite`;
+  }
+}
+
+/** Compatibilidad: rutas por lista con los ids por defecto. */
+export const OF_LIST_PATHS: Record<OfListKey, (offset: number) => string> = {
+  active: (offset) => ofListPath("active", offset),
+  expired: (offset) => ofListPath("expired", offset),
+  following: (offset) => ofListPath("following", offset),
+  rebill_on: (offset) => ofListPath("rebill_on", offset),
+  rebill_off: (offset) => ofListPath("rebill_off", offset),
+};
+
+/** Busca en la respuesta de /lists el id y el total de las listas del sistema por su `type`. */
+export function systemListsOf(body: unknown): { ids: OfListIds; totals: Partial<Record<OfListKey, number>> } {
+  const ids: OfListIds = {};
+  const totals: Partial<Record<OfListKey, number>> = {};
+  for (const item of listItems(body) ?? []) {
+    const row = asRecord(item);
+    if (!row) continue;
+    const type = typeof row.type === "string" ? row.type : null;
+    if (type !== "rebill_on" && type !== "rebill_off" && type !== "following") continue;
+    const id = typeof row.id === "number" || typeof row.id === "string" ? String(row.id).trim() : "";
+    if (type !== "following" && /^[A-Za-z0-9_-]{1,40}$/.test(id)) ids[type] = id;
+    const count = row.usersCount ?? row.users_count;
+    if (typeof count === "number" && Number.isFinite(count) && count >= 0) totals[type] = count;
+  }
+  return { ids, totals };
+}
 
 export type OfUserRow = FanRow & {
   tipsCents: number | null;
@@ -40,6 +86,10 @@ export type OfListRead = {
   complete: boolean;
   pages: number;
   reason: string | null;
+  /** Código HTTP del fallo, si lo hubo. */
+  status?: number | null;
+  /** La lectura paró por algo que afecta a toda la cuenta (401, 429, sesión). */
+  stopAll?: boolean;
   fans: OfUserRow[];
 };
 
@@ -81,27 +131,55 @@ function hasMoreOf(body: unknown, count: number): boolean {
 }
 
 /**
+ * En «Following» (subscriptions/subscribes) `subscribedByData` es la suscripción de la creadora AL fan, no la del fan a ella:
+ * su fecha, su caducidad y su gasto no son del fan. Solo vale `subscribedOnData` (lo que el fan pagó a la creadora).
+ */
+function fanSideOf(key: OfListKey, item: unknown): unknown {
+  if (key !== "following") return item;
+  const record = asRecord(item);
+  if (!record) return item;
+  const { subscribedByData: _by, subscribedByExpire: _exp, subscribedByExpireDate: _date, subscribedByAutoprolong: _auto, ...rest } = record;
+  return rest;
+}
+
+export type OfReadProgress = (key: OfListKey, read: number, pages: number) => void;
+
+/**
  * Pagina una lista hasta el final. `status` fuerza el estado de los fans de las listas de suscriptores
  * (la ruta ya dice si son activos o caducados), para no depender de adivinarlo por la fecha.
  */
-export async function readOfList(get: OfGet, key: OfListKey, now: Date = new Date()): Promise<OfListRead> {
+export async function readOfList(
+  get: OfGet,
+  key: OfListKey,
+  now: Date = new Date(),
+  opts: { ids?: OfListIds; onPage?: OfReadProgress } = {},
+): Promise<OfListRead> {
   const forced = key === "active" ? "active" : key === "expired" ? "expired" : null;
   const byKey = new Map<string, OfUserRow>();
   let pages = 0;
   for (let page = 0; page < OF_PAGE_CAP; page += 1) {
-    const read = await get(OF_LIST_PATHS[key](page * OF_PAGE_SIZE));
-    if (!read.ok) return { key, complete: false, pages, reason: read.reason ?? `OnlyFans respondió ${read.status ?? "sin estado"}.`, fans: [...byKey.values()] };
+    const read = await get(ofListPath(key, page * OF_PAGE_SIZE, opts.ids));
+    if (!read.ok) {
+      const code = read.status ?? null;
+      const stopAll = code === 401 || code === 429 || code == null;
+      const reason = code != null && code !== 401 && code !== 429
+        ? `Error ${code} en ${OF_LIST_NAMES[key]}`
+        : (read.reason ?? `OnlyFans respondió ${code ?? "sin estado"}.`);
+      return { key, complete: false, pages, reason, status: code, stopAll, fans: [...byKey.values()] };
+    }
     const items = listItems(read.body);
-    if (!items) return { key, complete: false, pages, reason: "OnlyFans no devolvió la lista con el formato esperado.", fans: [...byKey.values()] };
+    if (!items) return { key, complete: false, pages, reason: `${OF_LIST_NAMES[key]}: OnlyFans no devolvió la lista con el formato esperado.`, status: read.status, fans: [...byKey.values()] };
     pages += 1;
-    for (const item of items) {
+    for (const raw of items) {
+      const item = fanSideOf(key, raw);
       const row = parseFansJson([item], now)[0];
       if (!row) continue;
       byKey.set(row.fanKey, { ...row, status: forced ?? row.status, ...breakdownOf(item) });
     }
+    opts.onPage?.(key, byKey.size, pages);
     if (items.length === 0 || !hasMoreOf(read.body, items.length)) return { key, complete: true, pages, reason: null, fans: [...byKey.values()] };
   }
-  return { key, complete: false, pages, reason: "Se llegó al tope de páginas.", fans: [...byKey.values()] };
+  return { key, complete: false, pages, reason: `${OF_LIST_NAMES[key]}: se llegó al tope de páginas.`, fans: [...byKey.values()] };
 }
 
 /** Un GET firmado a OnlyFans con el hueco normal entre peticiones. Nunca escribe. */
@@ -109,12 +187,23 @@ export function signedGet(state: StorageStateFile, deps: SignedChatDeps): OfGet 
   return async (path) => {
     const auth = sessionForApi(state, deps.now());
     if ("reason" in auth) return { ok: false, status: null, body: null, reason: "La sesión de OnlyFans no está lista.", stop: true };
-    const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
+    let rules = deps.rules;
+    if (!rules) {
+      try {
+        rules = await loadSignRules(deps.fetch, deps.now());
+      } catch {
+        return { ok: false, status: null, body: null, reason: "No se han podido cargar las reglas de firma.", stop: true };
+      }
+    }
     if (deps.accountId && deps.sleep) await awaitAccountGap(deps.accountId, deps.now, deps.sleep, deps.minGapMs ?? REQUEST_GAP_MS);
-    const response = await deps.fetch(`https://onlyfans.com${path}`, { method: "GET", headers: signedHeaders(rules, path, auth, deps.now()) });
-    if (response.status === 401) return { ok: false, status: 401, body: null, reason: "OnlyFans ha rechazado la sesión.", stop: true };
-    if (response.status === 400) return { ok: false, status: 400, body: null, reason: "OnlyFans rechazó la firma.", stop: true };
-    if (response.status === 429) return { ok: false, status: 429, body: null, reason: "OnlyFans pide esperar.", stop: true };
+    let response: Response;
+    try {
+      response = await deps.fetch(`https://onlyfans.com${path}`, { method: "GET", headers: signedHeaders(rules, path, auth, deps.now()) });
+    } catch {
+      return { ok: false, status: null, body: null, reason: "No se ha podido conectar con OnlyFans.", stop: true };
+    }
+    if (response.status === 401) return { ok: false, status: 401, body: null, reason: "OnlyFans ha rechazado la sesión (401).", stop: true };
+    if (response.status === 429) return { ok: false, status: 429, body: null, reason: "OnlyFans pide esperar (429).", stop: true };
     if (!response.ok) return { ok: false, status: response.status, body: null, reason: `OnlyFans respondió ${response.status}.`, stop: false };
     let body: unknown = null;
     try {
@@ -128,35 +217,118 @@ export function signedGet(state: StorageStateFile, deps: SignedChatDeps): OfGet 
 
 export type OfListsSummary = Array<{ key: OfListKey; fans: number; complete: boolean; reason: string | null }>;
 
+/** Estado en vivo de la lectura de listas de una creadora. Solo lo ve la dueña. */
+export type OfListsProgress = {
+  running: boolean;
+  startedAt: string;
+  finishedAt: string | null;
+  /** Lista que se está leyendo ahora y cuántos fans van. `total` solo si OnlyFans lo dio. */
+  current: { key: OfListKey; label: string; read: number; total: number | null; pages: number } | null;
+  done: Array<{ key: OfListKey; label: string; fans: number; complete: boolean; reason: string | null }>;
+  error: string | null;
+};
+
+const progressByCreator = new Map<string, OfListsProgress>();
+
+export function ofListsProgress(creatorId: string): OfListsProgress | null {
+  return progressByCreator.get(creatorId) ?? null;
+}
+
+export function ofListsRunning(creatorId: string): boolean {
+  return progressByCreator.get(creatorId)?.running === true;
+}
+
+/** Marca un fallo antes de leer (sin sesión, sin firma...). Se ve en el panel y se guarda en `of_list_sync`. */
+export async function noteOfListsFailure(sql: ReadSql | null, creatorId: string, reason: string, now: Date = new Date()): Promise<void> {
+  const at = now.toISOString();
+  progressByCreator.set(creatorId, { running: false, startedAt: progressByCreator.get(creatorId)?.startedAt ?? at, finishedAt: at, current: null, done: [], error: reason });
+  if (!sql) return;
+  for (const key of SYNC_ORDER) {
+    await sql.query(
+      `insert into of_list_sync (creator_id, list_key, fans_count, complete, pages, reason, synced_at)
+       values ($1, $2, 0, false, 0, $3, $4)
+       on conflict (creator_id, list_key) do update set reason = excluded.reason, synced_at = case when of_list_sync.complete then of_list_sync.synced_at else excluded.synced_at end`,
+      [creatorId, key, reason, at],
+    ).catch(() => undefined);
+  }
+}
+
+/** Activos primero: Following necesita saber quién está activo para dar por caducado al resto. */
+export const SYNC_ORDER: OfListKey[] = ["active", "expired", "rebill_on", "rebill_off", "following"];
+
 /**
- * Lee, en este orden, activos, caducados, Renew On, Renew Off y Following. Si una lectura se corta por 429/401/400 no sigue con las demás.
+ * Lee, en este orden, activos, caducados, Renew On, Renew Off y Following. 401/429 cortan todo; un 400/404 en una lista solo esa.
  * Guarda los fans en `of_fan_read` (sin pisar con vacío un dato que ya había) y la pertenencia a cada lista.
  * Una lista incompleta guarda lo leído pero queda marcada `complete = false`: las listas de fans no la usan como cifra segura.
  */
 export async function syncOfUserLists(sql: ReadSql, creatorId: string, get: OfGet, now: Date = new Date(), log: (line: string) => void = () => undefined): Promise<OfListsSummary> {
-  const order: OfListKey[] = ["active", "expired", "rebill_on", "rebill_off", "following"];
   const summary: OfListsSummary = [];
-  for (const key of order) {
-    const read = await readOfList(get, key, now);
-    await saveOfList(sql, creatorId, read, now);
-    log(`[fanlink:listas-of] creator=${creatorId} lista=${key} fans=${read.fans.length} paginas=${read.pages} completa=${read.complete}${read.reason ? ` motivo=${read.reason}` : ""}`);
-    summary.push({ key, fans: read.fans.length, complete: read.complete, reason: read.reason });
-    if (!read.complete && /rechaz|esperar|sesión/.test(read.reason ?? "")) break;
+  const progress: OfListsProgress = { running: true, startedAt: now.toISOString(), finishedAt: null, current: null, done: [], error: null };
+  progressByCreator.set(creatorId, progress);
+  try {
+    // Ids reales de Renew On / Off y totales para «Leyendo X/Y». Si falla, se sigue con los tipos tal cual.
+    let ids: OfListIds = {};
+    let totals: Partial<Record<OfListKey, number>> = {};
+    const index = await get(OF_LISTS_INDEX_PATH);
+    if (index.ok) ({ ids, totals } = systemListsOf(index.body));
+    else if (index.status === 401 || index.status === 429 || index.status == null) {
+      progress.error = index.reason ?? "OnlyFans no respondió.";
+      log(`[fanlink:listas-of] creator=${creatorId} estado=error motivo=${progress.error}`);
+      for (const key of SYNC_ORDER) {
+        const read: OfListRead = { key, complete: false, pages: 0, reason: progress.error, status: index.status, stopAll: true, fans: [] };
+        await saveOfList(sql, creatorId, read, now);
+        summary.push({ key, fans: 0, complete: false, reason: progress.error });
+      }
+      return summary;
+    }
+    let activeComplete = false;
+    for (const key of SYNC_ORDER) {
+      progress.current = { key, label: OF_LIST_NAMES[key], read: 0, total: totals[key] ?? null, pages: 0 };
+      const read = await readOfList(get, key, now, {
+        ids,
+        onPage: (_key, count, pages) => {
+          if (progress.current) Object.assign(progress.current, { read: count, pages });
+        },
+      });
+      if (key === "active") activeComplete = read.complete;
+      await saveOfList(sql, creatorId, read, now, { activeComplete });
+      log(`[fanlink:listas-of] creator=${creatorId} lista=${key} fans=${read.fans.length} paginas=${read.pages} completa=${read.complete}${read.reason ? ` motivo=${read.reason}` : ""}`);
+      summary.push({ key, fans: read.fans.length, complete: read.complete, reason: read.reason });
+      progress.done.push({ key, label: OF_LIST_NAMES[key], fans: read.fans.length, complete: read.complete, reason: read.reason });
+      if (!read.complete && read.stopAll) {
+        progress.error = read.reason;
+        break;
+      }
+    }
+    return summary;
+  } catch (error) {
+    progress.error = error instanceof Error ? error.message.slice(0, 120) : "error";
+    throw error;
+  } finally {
+    progress.running = false;
+    progress.current = null;
+    progress.finishedAt = new Date().toISOString();
   }
-  return summary;
 }
 
-export async function saveOfList(sql: ReadSql, creatorId: string, read: OfListRead, now: Date = new Date()): Promise<void> {
+export async function saveOfList(sql: ReadSql, creatorId: string, read: OfListRead, now: Date = new Date(), opts: { activeComplete?: boolean } = {}): Promise<void> {
   const at = now.toISOString();
   await sql.query("begin");
   try {
     const subscribers = read.key === "active" || read.key === "expired";
-    const known = new Set((await sql.query<{ fan_key: string }>("select fan_key from of_fan_read where creator_id = $1", [creatorId])).map((row) => row.fan_key));
+    const known = new Map((await sql.query<{ fan_key: string; status: string }>("select fan_key, status from of_fan_read where creator_id = $1", [creatorId])).map((row) => [row.fan_key, row.status]));
+    const activeNow = read.key === "following" && opts.activeComplete
+      ? new Set((await sql.query<{ fan_key: string }>("select fan_key from of_list_member where creator_id = $1 and list_key = 'active'", [creatorId])).map((row) => row.fan_key))
+      : null;
     for (const row of read.fans) {
-      if (!subscribers && !known.has(row.fanKey)) {
-        // Las listas Renew On/Off traen fans con suscripción activa. Following puede traer gente que no es fan: no se inventa su estado.
-        if (read.key === "following") continue;
-      }
+      let status: string;
+      if (subscribers) status = row.status;
+      else if (known.has(row.fanKey)) status = known.get(row.fanKey)!;
+      else if (read.key === "following") {
+        // Regla de FANLINK: Caducados = Seguidos − Activos. Solo si la lista de activos se leyó entera en esta pasada.
+        if (!activeNow) continue;
+        status = activeNow.has(row.fanKey) ? "active" : "expired";
+      } else status = "active"; // Renew On/Off solo traen suscripciones activas.
       await sql.query(
         `insert into of_fan_read (
            creator_id, fan_key, of_user_id, handle, display_name, subscribed_at, status, spent_cents, renew_auto, expires_at, synced_at, origin,
@@ -178,7 +350,7 @@ export async function saveOfList(sql: ReadSql, creatorId: string, read: OfListRe
            synced_at = excluded.synced_at`,
         [
           creatorId, row.fanKey, row.ofUserId, row.handle, row.displayName, row.subscribedAt,
-          subscribers ? row.status : "active",
+          status,
           row.spentCents,
           read.key === "rebill_on" ? true : read.key === "rebill_off" ? false : row.renewAuto,
           row.expiresAt, at, row.tipsCents, row.messagesCents, row.subscribesCents, row.postsCents,
@@ -198,8 +370,13 @@ export async function saveOfList(sql: ReadSql, creatorId: string, read: OfListRe
     await sql.query(
       `insert into of_list_sync (creator_id, list_key, fans_count, complete, pages, reason, synced_at)
        values ($1, $2, $3, $4, $5, $6, $7)
-       on conflict (creator_id, list_key) do update set fans_count = excluded.fans_count, complete = excluded.complete,
-         pages = excluded.pages, reason = excluded.reason, synced_at = excluded.synced_at`,
+       on conflict (creator_id, list_key) do update set
+         -- Un intento fallido no borra la última lectura completa: solo deja su motivo para que se vea.
+         fans_count = case when excluded.complete or not of_list_sync.complete then excluded.fans_count else of_list_sync.fans_count end,
+         pages = case when excluded.complete or not of_list_sync.complete then excluded.pages else of_list_sync.pages end,
+         synced_at = case when excluded.complete or not of_list_sync.complete then excluded.synced_at else of_list_sync.synced_at end,
+         complete = excluded.complete or of_list_sync.complete,
+         reason = excluded.reason`,
       [creatorId, read.key, keys.length, read.complete, read.pages, read.reason, at],
     );
     await sql.query("commit");

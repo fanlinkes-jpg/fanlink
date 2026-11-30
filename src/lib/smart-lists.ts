@@ -29,6 +29,10 @@ export type SmartFan = {
   /** Propinas y PPV de toda la vida que OnlyFans da en la ficha del fan (neto). Null si el fan no tiene ficha leída. */
   tipsCents?: number | null;
   ppvCents?: number | null;
+  /** Compras de toda la vida (propinas + mensajes de pago + posts, neto) según el desglose de OnlyFans. 0: solo ha pagado suscripción. Null: sin desglose. */
+  purchasesCents?: number | null;
+  /** Lo pagado en suscripciones según el desglose de OnlyFans (neto). Null: sin desglose. */
+  subscribesCents?: number | null;
   /** Listas de OnlyFans en las que está el fan (following, rebill_on, rebill_off). */
   ofLists?: ReadonlySet<string>;
 };
