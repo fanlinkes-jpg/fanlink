@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  BASE_LISTS, baseDef, baseListId, CriteriaError, editableFields, fansInCriteria, hasAnyCriterion, parseCriteria,
+  BASE_LISTS, baseDef, baseListId, CriteriaError, LEGACY_BASE_CRITERIA, editableFields, fansInCriteria, hasAnyCriterion, parseCriteria,
   type BaseKey, type ListCriteria,
 } from "../../../src/lib/fan-lists.ts";
 import type { ReadSql } from "../sync/store.ts";
@@ -64,6 +64,13 @@ export async function ensureBaseLists(sql: ReadSql, creatorId: string): Promise<
        on conflict do nothing`,
       [baseListId(creatorId, def.key), creatorId, def.key, def.name, JSON.stringify(def.criteria), index * 10],
     );
+    // Una base que sigue con un valor por defecto antiguo (nadie la editó) pasa al nuevo. Ej.: Freeloader ya no pide 30 días suscrito.
+    for (const legacy of LEGACY_BASE_CRITERIA[def.key] ?? []) {
+      await sql.query(
+        "update fan_list set criteria = $2::jsonb, name = $3, fan_count = null, no_data_count = null, refreshed_at = null where id = $1 and kind = 'base' and criteria = $4::jsonb",
+        [baseListId(creatorId, def.key), JSON.stringify(def.criteria), def.name, JSON.stringify(legacy)],
+      );
+    }
     // Una base sin cifras editables se queda siempre como la define el código (por ejemplo, pasó de un filtro propio a una lista de OnlyFans).
     if (editableFields(def.key).length === 0) {
       await sql.query(
