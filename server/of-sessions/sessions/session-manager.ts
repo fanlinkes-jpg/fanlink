@@ -49,7 +49,8 @@ import { waitForProfileLock } from "./profile-lock.ts";
 import { openWorkPage } from "./work-page.ts";
 import { closeIfIdle } from "../live/pages.ts";
 import { readAccountProxy } from "../proxy.ts";
-import { ProfileOwner } from "./profile-owner.ts";
+import { ProfileOwner, type ProfileLease } from "./profile-owner.ts";
+import { PROXY_REQUIRED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
 import { preparePrivateDir } from "./private-dir.ts";
 import type { SiteAdapter } from "./site.ts";
 import { hasLiveCookies } from "./site.ts";
@@ -920,6 +921,29 @@ export class SessionManager {
     }
   }
 
+  async hasAccountProxy(accountId: string): Promise<boolean> {
+    return (await this.accountProxy(accountId)) != null;
+  }
+
+  async markProxyMissing(accountId: string): Promise<void> {
+    await this.options.store.update(accountId, { lastError: PROXY_REQUIRED_LABEL });
+  }
+
+  async clearProxyMissing(accountId: string): Promise<void> {
+    const account = await this.options.store.get(accountId);
+    if (!account || account.lastError !== PROXY_REQUIRED_LABEL) return;
+    await this.options.store.update(accountId, { lastError: null });
+  }
+
+  async leaseAlwaysOn(accountId: string): Promise<ProfileLease> {
+    return this.profiles.leaseAlwaysOn(accountId);
+  }
+
+  setYieldHandler(handler: ((accountId: string) => void | Promise<void>) | null): void {
+    this.profiles.setYieldHandler(handler);
+  }
+
+  /** Cierra los Chromium abiertos. No borra perfiles, sesiones cifradas ni proxies. */
   async close(): Promise<void> {
     this.closed = true;
     this.profiles.stop();
@@ -1399,7 +1423,7 @@ export class SessionManager {
     }
     if (profileExists) {
       const headless = this.options.config.headlessWork;
-      const proxy = await this.accountProxy(accountId);
+      const proxy = await this.launchProxy(accountId);
       console.info(`[fanlink:navegador] perfil=${accountId} headless=${String(headless)} proxy=${proxy ? "si" : "no"}`);
       const context = await this.options.browsers.launchPersistentContext(profile, {
         headless,
@@ -1417,7 +1441,7 @@ export class SessionManager {
     const browser = await this.backgroundBrowser();
     const plainPath = await this.materializePlainStorage(accountId);
     try {
-      const context = await browser.newContext({ storageState: plainPath, proxy: await this.accountProxy(accountId) });
+      const context = await browser.newContext({ storageState: plainPath, proxy: await this.launchProxy(accountId) });
       this.openContexts.add(context);
       return context;
     } finally {
@@ -1454,7 +1478,7 @@ export class SessionManager {
         console.info(`[fanlink:navegador] vista=live perfil=${accountId} lock=ajeno`);
         throw new Error(messages.profileInUse);
       }
-      const proxy = await this.accountProxy(accountId);
+      const proxy = await this.launchProxy(accountId);
       const chrome = chooseLiveChrome(process.env);
       rememberLiveChrome(chrome);
       setLiveProcessHide(chrome.source === "testing");
@@ -1488,7 +1512,7 @@ export class SessionManager {
     const browser = await this.backgroundBrowser();
     const plainPath = await this.materializePlainStorage(accountId);
     try {
-      const context = await browser.newContext({ storageState: plainPath, proxy: await this.accountProxy(accountId) });
+      const context = await browser.newContext({ storageState: plainPath, proxy: await this.launchProxy(accountId) });
       this.openContexts.add(context);
       return context;
     } finally {
@@ -1682,7 +1706,7 @@ export class SessionManager {
     await preparePrivateDir(profileDir);
     const context = await this.options.browsers.launchPersistentContext(profileDir, {
       headless: this.options.config.headlessLogin,
-      proxy: await this.accountProxy(accountId),
+      proxy: await this.launchProxy(accountId),
     });
     this.openContexts.add(context);
     try {
@@ -1760,6 +1784,17 @@ export class SessionManager {
       ...(stored.username ? { username: stored.username } : {}),
       ...(stored.password ? { password: stored.password } : {}),
     };
+  }
+
+  /** Con el supervisor encendido el proxy es obligatorio: sin fichero no se lanza Chrome. */
+  private async launchProxy(accountId: string) {
+    const stored = await this.accountProxy(accountId);
+    if (stored) return stored;
+    if (supervisorEnabled()) {
+      await this.markProxyMissing(accountId);
+      throw new Error(PROXY_REQUIRED_LABEL);
+    }
+    return null;
   }
 
   private profileDir(accountId: string): string {

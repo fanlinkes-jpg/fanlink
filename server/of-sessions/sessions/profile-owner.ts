@@ -20,6 +20,8 @@ type Slot = {
   visible: boolean;
   /** Cierre aplazado cuando ya no hay visores. */
   park?: ReturnType<typeof setTimeout>;
+  /** El supervisor 24/7 mantiene el perfil; no se aparca a los 10 min. */
+  alwaysOn?: boolean;
 };
 
 export type ProfileLease = {
@@ -45,9 +47,31 @@ export class ProfileOwner {
   private readonly loginRelease = new Map<string, () => void>();
   private readonly idle = new Map<string, () => void>();
   private readonly hooks: ProfileHooks;
+  private yieldHandler: ((accountId: string) => void | Promise<void>) | null = null;
 
   constructor(hooks: ProfileHooks) {
     this.hooks = hooks;
+  }
+
+  setYieldHandler(handler: ((accountId: string) => void | Promise<void>) | null): void {
+    this.yieldHandler = handler;
+  }
+
+  isAlwaysOn(accountId: string): boolean {
+    return this.slots.get(accountId)?.alwaysOn === true;
+  }
+
+  /** Vista nativa que no se aparca. El login sigue pudiendo hacer ceder el perfil. */
+  async leaseAlwaysOn(accountId: string): Promise<ProfileLease> {
+    const lease = await this.leaseVisible(accountId);
+    await this.withLock(accountId, async () => {
+      const slot = this.slots.get(accountId);
+      if (slot && slot.context === lease.context) {
+        this.clearPark(slot);
+        slot.alwaysOn = true;
+      }
+    });
+    return lease;
   }
 
   /**
@@ -192,6 +216,7 @@ export class ProfileOwner {
           const current = this.slots.get(accountId);
           if (current && !current.exclusive) current.yielding = true;
         });
+        await this.yieldHandler?.(accountId);
         await this.waitUntilIdle(accountId, profileIdleMs());
         const opened = await this.withLock(accountId, async () => {
           const current = this.slots.get(accountId);
@@ -261,6 +286,11 @@ export class ProfileOwner {
       again.users -= 1;
       if (again.users > 0) return;
       if (again.yielding && !again.exclusive) {
+        this.notifyIdle(accountId);
+        return;
+      }
+      if (again.alwaysOn && liveContextOpen(again.context)) {
+        this.clearPark(again);
         this.notifyIdle(accountId);
         return;
       }
@@ -370,12 +400,12 @@ export class ProfileOwner {
 
   private armPark(accountId: string, token: symbol): void {
     const current = this.slots.get(accountId);
-    if (!current) return;
+    if (!current || current.alwaysOn) return;
     this.clearPark(current);
     current.park = setTimeout(() => {
       void this.withLock(accountId, async () => {
         const slot = this.slots.get(accountId);
-        if (!slot || slot.token !== token || slot.users > 0) return;
+        if (!slot || slot.token !== token || slot.users > 0 || slot.alwaysOn) return;
         console.info(`[fanlink:navegador] vista=live suelto perfil=${accountId} motivo=espera`);
         await this.dropSlot(accountId);
       }).catch(() => undefined);

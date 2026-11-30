@@ -86,7 +86,7 @@ export function sessionForApi(state: StorageStateFile, nowMs: number): { cookie:
 }
 
 /** Única función que arma las cabeceras firmadas. `signOnlyfans` solo calcula sign y time. */
-export function signedHeaders(rules: SignRules, pathWithQuery: string, auth: { cookie: string; userId: string; xBc: string }, timeMs: number): Record<string, string> {
+export function signedHeaders(rules: SignRules, pathWithQuery: string, auth: { cookie: string; userId: string; xBc: string }, timeMs: number, userAgent: string = BROWSER_FINGERPRINT.userAgent): Record<string, string> {
   const signed = signOnlyfans(rules, pathWithQuery, auth.userId, timeMs);
   const headers: Record<string, string> = {
     accept: "application/json, text/plain, */*",
@@ -94,7 +94,7 @@ export function signedHeaders(rules: SignRules, pathWithQuery: string, auth: { c
     cookie: auth.cookie,
     sign: signed.sign,
     time: signed.time,
-    "user-agent": BROWSER_FINGERPRINT.userAgent,
+    "user-agent": userAgent,
     "x-bc": auth.xBc,
     referer: "https://onlyfans.com/",
     "user-id": signedUserId(auth.userId),
