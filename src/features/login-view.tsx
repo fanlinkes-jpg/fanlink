@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent, type WheelEvent } from "react";
+import { createMoveThrottle, type MoveThrottle } from "@/lib/move-throttle";
 import { containedCanvasPoint } from "@/lib/live-pointer";
+import { classifyKey, textFromComposition, textFromInput } from "@/lib/login-keys";
 import { openLoginView } from "@/lib/of-sessions";
 
 /**
@@ -10,6 +12,7 @@ import { openLoginView } from "@/lib/of-sessions";
  */
 export function LoginView({ creatorId, onClosed }: { creatorId: string; onClosed: (reason: "done" | "error", message?: string) => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const keysRef = useRef<HTMLTextAreaElement | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const closedRef = useRef(onClosed);
   closedRef.current = onClosed;
@@ -34,9 +37,10 @@ export function LoginView({ creatorId, onClosed }: { creatorId: string; onClosed
           const bitmap = await createImageBitmap(new Blob([data], { type: "image/jpeg" }));
           const canvas = canvasRef.current;
           if (canvas && !cancelled) {
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+            // Buffer = tamaño real del fotograma (1440x900, o 2880x1800 en la captura nítida). Sin reescalar aquí.
+            if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+            if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+            canvas.getContext("2d", { alpha: false })?.drawImage(bitmap, 0, 0);
             setReady(true);
           }
           bitmap.close();
@@ -107,23 +111,18 @@ export function LoginView({ creatorId, onClosed }: { creatorId: string; onClosed
     };
   }, [creatorId]);
 
-  const sendInput = (payload: Record<string, unknown>) => {
+  const rawSend = (payload: Record<string, unknown>) => {
     const socket = socketRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     socket.send(JSON.stringify(payload));
   };
-
-  useEffect(() => {
-    const onPaste = (event: ClipboardEvent) => {
-      if (document.activeElement !== canvasRef.current) return;
-      const text = event.clipboardData?.getData("text/plain") ?? "";
-      if (!text) return;
-      event.preventDefault();
-      sendInput({ type: "text", text: text.slice(0, 500) });
-    };
-    document.addEventListener("paste", onPaste);
-    return () => document.removeEventListener("paste", onPaste);
-  }, []);
+  const throttleRef = useRef<MoveThrottle | null>(null);
+  if (!throttleRef.current) throttleRef.current = createMoveThrottle((payload) => rawSend(payload));
+  useEffect(() => () => throttleRef.current?.cancel(), []);
+  // Todo lo que no es movimiento sale ya, detrás del último movimiento pendiente.
+  const sendInput = (payload: Record<string, unknown>) => throttleRef.current?.send(payload);
+  const sendMove = (payload: Record<string, unknown>) => throttleRef.current?.move(payload);
+  const [actual, setActual] = useState(false);
 
   const point = (event: MouseEvent<HTMLCanvasElement> | WheelEvent<HTMLCanvasElement>) => {
     const canvas = event.currentTarget;
@@ -136,36 +135,76 @@ export function LoginView({ creatorId, onClosed }: { creatorId: string; onClosed
   };
 
   return (
-    <div className="overflow-hidden rounded-xl border border-line bg-black">
+    <div className="relative overflow-hidden rounded-xl border border-line bg-black">
+      {/* El teclado va a este campo oculto: así llegan @ (Option+2), AltGr, ñ, € y las tildes compuestas. */}
+      <textarea
+        ref={keysRef}
+        aria-label="Teclado de OnlyFans"
+        autoCapitalize="off"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        className="pointer-events-none absolute top-0 left-0 h-px w-px resize-none opacity-0"
+        onKeyDown={(event) => {
+          const verdict = classifyKey(event.nativeEvent, true);
+          if (verdict.kind === "key") {
+            event.preventDefault();
+            sendInput(verdict.payload);
+          }
+        }}
+        onKeyUp={(event) => {
+          const verdict = classifyKey(event.nativeEvent, false);
+          if (verdict.kind === "key") {
+            event.preventDefault();
+            sendInput(verdict.payload);
+          }
+        }}
+        onInput={(event) => {
+          const native = event.nativeEvent as InputEvent;
+          const text = textFromInput({ inputType: native.inputType, data: native.data, isComposing: native.isComposing });
+          if (text) sendInput({ type: "text", text });
+          if (!native.isComposing) event.currentTarget.value = "";
+        }}
+        onCompositionEnd={(event) => {
+          const text = textFromComposition(event.data);
+          if (text) sendInput({ type: "text", text });
+          event.currentTarget.value = "";
+        }}
+        onPaste={(event) => {
+          const text = event.clipboardData.getData("text/plain");
+          event.preventDefault();
+          if (text) sendInput({ type: "text", text: text.slice(0, 500) });
+        }}
+      />
       {(!ready || message) && <p className="px-3 py-2 text-xs text-white/80">{message || "Cargando OnlyFans…"}</p>}
+      <button
+        type="button"
+        onClick={() => setActual((value) => !value)}
+        className="absolute top-2 right-2 z-10 rounded-md bg-black/60 px-2 py-1 text-xs text-white hover:bg-black/80"
+      >
+        {actual ? "Ajustar" : "Tamaño real"}
+      </button>
+      <div className={actual ? "max-h-[78dvh] overflow-auto" : ""}>
       <canvas
         ref={canvasRef}
-        tabIndex={0}
         aria-label="Inicio de sesión de OnlyFans"
-        className="block aspect-[16/10] w-full cursor-default bg-black outline-none focus:ring-2 focus:ring-[#ff7a2f]"
+        // 1440x900 CSS como la pantalla de OnlyFans. "Tamaño real" = 1:1 con scroll; "Ajustar" = cabe en el modal.
+        style={actual ? { width: 1440, height: 900 } : { width: "min(100%, 1440px, calc((94dvh - 150px) * 1.6))" }}
+        className="mx-auto block aspect-[16/10] cursor-default bg-black outline-none"
         onContextMenu={(event) => event.preventDefault()}
         onMouseDown={(event) => {
           event.preventDefault();
-          event.currentTarget.focus();
+          keysRef.current?.focus({ preventScroll: true });
           sendInput({ type: "mouse", action: "down", button: event.button === 2 ? "right" : "left", ...point(event) });
         }}
         onMouseUp={(event) => sendInput({ type: "mouse", action: "up", button: event.button === 2 ? "right" : "left", ...point(event) })}
         onMouseMove={(event) => {
-          if (event.buttons === 0) sendInput({ type: "mouse", action: "move", ...point(event) });
-          else sendInput({ type: "mouse", action: "move", button: "left", ...point(event) });
+          if (event.buttons === 0) sendMove({ type: "mouse", action: "move", ...point(event) });
+          else sendMove({ type: "mouse", action: "move", button: "left", ...point(event) });
         }}
         onWheel={(event) => sendInput({ type: "wheel", deltaX: event.deltaX, deltaY: event.deltaY, ...point(event) })}
-        onKeyDown={(event) => {
-          if (event.metaKey || event.ctrlKey || event.altKey) return;
-          event.preventDefault();
-          sendInput({ type: "key", key: event.key, code: event.code, down: true });
-        }}
-        onKeyUp={(event) => {
-          if (event.metaKey || event.ctrlKey || event.altKey) return;
-          event.preventDefault();
-          sendInput({ type: "key", key: event.key, code: event.code, down: false });
-        }}
       />
+      </div>
     </div>
   );
 }
