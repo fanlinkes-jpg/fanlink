@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   assertOwnerForce,
   assertWorkspaceChange,
+  canManageOfSessions,
   canOperateCreator,
   emptyWorkspace,
   WorkspaceAccessError,
@@ -55,4 +56,13 @@ test("un miembro no cambia el equipo", () => {
   const prev = emptyWorkspace();
   const next = { ...prev, employees: [{ id: "e-1" }] };
   assert.throws(() => assertWorkspaceChange(chatter, prev, next), /dueña/);
+});
+
+test("solo la dueña o un admin gestionan la sesión de OnlyFans", () => {
+  assert.equal(canManageOfSessions({ role: "owner" }), true);
+  assert.equal(canManageOfSessions({ role: "member", level: "admin", roles: ["admin"] }), true);
+  assert.equal(canManageOfSessions({ role: "member", level: "supervisor", roles: ["supervisor"] }), false);
+  assert.equal(canManageOfSessions({ role: "member", level: "team_manager", roles: ["team_manager"] }), false);
+  assert.equal(canManageOfSessions({ role: "member", level: "chatter", roles: ["chatter"] }), false);
+  assert.equal(canManageOfSessions(null), false);
 });

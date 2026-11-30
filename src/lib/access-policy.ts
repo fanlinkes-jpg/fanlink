@@ -81,6 +81,21 @@ export function emptyWorkspace(): WorkspaceSlice {
   };
 }
 
+export type SessionOperatorAccess = {
+  role?: string | null;
+  roles?: readonly string[] | null;
+  level?: string | null;
+};
+
+/** Conectar, vista nativa y avisos de sesión de OnlyFans: solo la dueña o un admin. Chatters y el resto de la agencia no los ven. */
+export function canManageOfSessions(access: SessionOperatorAccess | null | undefined): boolean {
+  if (!access) return false;
+  if (access.role === "owner") return true;
+  const roles = access.roles ?? [];
+  if (roles.includes("owner") || roles.includes("admin")) return true;
+  return access.level === "owner" || access.level === "admin";
+}
+
 export function hasPerm(access: TeamAccess | null, perm: TeamPerm): boolean {
   if (!access) return false;
   if (access.role === "owner") return true;

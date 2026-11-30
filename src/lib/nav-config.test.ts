@@ -56,7 +56,8 @@ test("el rol de menú manager ve Configuración, pero la sesión no lo fabrica",
   assert.equal(navRoleFromAccess(null), null);
   assert.notEqual(navRoleFromAccess(chatterAccess), "manager");
   assert.equal(canAccessPath("/configuracion", navRoleFromAccess(chatterAccess), chatterAccess), false);
-  const seen = ids("manager", ownerAccess);
+  const agencyManager = { userId: "sup", role: "member" as const, perms: ["equipo", "estadisticas"], creatorIds: [], level: "supervisor", roles: ["supervisor"] };
+  const seen = ids("manager", agencyManager);
   assert.equal(seen.includes("dashboard"), true);
   assert.equal(seen.includes("administrar"), true);
   assert.equal(seen.includes("proxys"), true);
@@ -66,7 +67,10 @@ test("el rol de menú manager ve Configuración, pero la sesión no lo fabrica",
   assert.equal(canAccessPath("/configuracion", "manager", ownerAccess), true);
   assert.equal(canAccessPath("/ajustes", "manager", ownerAccess), true);
   assert.equal(canOpenReports("manager", ownerAccess), true);
-  assert.equal(canAccessPath("/notificaciones", "manager", ownerAccess), false);
+  assert.equal(canAccessPath("/notificaciones", "manager", agencyManager), false);
+  const adminAccess = { userId: "admin", role: "member" as const, perms: ["equipo", "estadisticas"], creatorIds: [], level: "admin", roles: ["admin"] };
+  assert.equal(canAccessPath("/notificaciones", "manager", adminAccess), true);
+  assert.equal(ids("manager", adminAccess).includes("operativa"), true);
 });
 
 test("el chatter no ve totales de agencia en el menú, ni banco, ni estados, ni administrar, ni configuración", () => {
@@ -158,4 +162,14 @@ test("la analítica y el resto de rutas viejas apuntan a su sitio nuevo", () => 
   assert.deepEqual(dashboardZone("#fans"), { kind: "metricas", screen: "fans" });
   assert.deepEqual(dashboardZone("#resumen"), { kind: "metricas", screen: "resumen" });
   assert.deepEqual(dashboardZone(""), { kind: "metricas", screen: "resumen" });
+});
+
+test("conectar es solo de la dueña o un admin, no de un supervisor ni un chatter", () => {
+  assert.equal(canAccessPath("/conectar", "owner", ownerAccess), true);
+  const admin = { userId: "admin", role: "member" as const, perms: ["equipo", "estadisticas"], creatorIds: [], level: "admin", roles: ["admin"] };
+  const supervisor = { userId: "sup", role: "member" as const, perms: ["equipo", "estadisticas"], creatorIds: [], level: "supervisor", roles: ["supervisor"] };
+  assert.equal(canAccessPath("/conectar", "manager", admin), true);
+  assert.equal(canAccessPath("/conectar", "manager", supervisor), false);
+  assert.equal(canAccessPath("/conectar", "chatter", chatterAccess), false);
+  assert.equal(canAccessPath("/conectar", "manager", teamManagerAccess), false);
 });

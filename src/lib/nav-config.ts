@@ -1,4 +1,4 @@
-import { hasPerm, type TeamAccess, type TeamPerm } from "./access-policy.ts";
+import { canManageOfSessions, hasPerm, type TeamAccess, type TeamPerm } from "./access-policy.ts";
 import { parseScreen, type ScreenId } from "./dashboard-config.ts";
 
 export const NAV_ROLES = ["owner", "manager", "chatter", "model"] as const;
@@ -58,7 +58,7 @@ const FUNCTION_PERMS = ["campanas", "vault"] as const satisfies readonly TeamPer
 
 export const NAV_LINKS: NavLink[] = [
   { id: "dashboard", label: "Dashboard", hint: "Informes", to: "/", roles: ALL_NAV_ROLES },
-  { id: "operativa", label: "Operaciones", hint: "Página real de OnlyFans", to: "/notificaciones", roles: OWNER_ROLES },
+  { id: "operativa", label: "Operaciones", hint: "Página real de OnlyFans", to: "/notificaciones", roles: AGENCY_ROLES },
   { id: "chat", label: "Chat", hint: "Conversaciones en curso", to: "/mensajes", roles: ALL_NAV_ROLES, perm: "mensajes" },
   {
     id: "funciones-inteligentes",
@@ -108,6 +108,7 @@ export function allNavLinks(): NavLink[] {
 
 export function isNavLinkVisible(item: NavLink, role: NavRole | null, access: TeamAccess | null): boolean {
   if (!role || !item.roles.includes(role)) return false;
+  if (item.id === "operativa") return canManageOfSessions(access);
   if (item.anyPerm && !item.anyPerm.some((perm) => hasPerm(access, perm))) return false;
   if (item.perm && !hasPerm(access, item.perm)) return false;
   return true;
@@ -192,6 +193,9 @@ export function pathMatchesNavLink(pathname: string, item: NavLink): boolean {
 
 export function canAccessPath(pathname: string, role: NavRole | null, access: TeamAccess | null): boolean {
   if (!role) return false;
+  if (pathname === "/conectar" || pathname.startsWith("/conectar/")) {
+    return canManageOfSessions(access);
+  }
   const matches = allNavLinks().filter((item) => pathMatchesNavLink(pathname, item));
   if (matches.length > 0) return matches.some((item) => isNavLinkVisible(item, role, access));
   const legacy = LEGACY_GATED_PATHS.filter((item) => pathname === item.prefix || pathname.startsWith(`${item.prefix}/`)).sort(
