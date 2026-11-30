@@ -1,3 +1,4 @@
+import { evaluateCriteria, type ListCriteria } from "./fan-lists.ts";
 import { FAN_SEGMENT_IDS, isNewFan, segmentDetail, segmentLabel, spendSegmentOf, type FanSegmentId, type SpendSegmentId } from "./fan-segments.ts";
 
 /**
@@ -25,6 +26,15 @@ export type SmartFan = {
   lastPurchaseAt: string | null;
   /** Último cobro de suscripción o renovación. */
   lastRenewalAt: string | null;
+  /** Propinas y PPV de toda la vida que OnlyFans da en la ficha del fan (neto). Null si el fan no tiene ficha leída. */
+  tipsCents?: number | null;
+  ppvCents?: number | null;
+  /** Compras de toda la vida (propinas + mensajes de pago + posts, neto) según el desglose de OnlyFans. 0: solo ha pagado suscripción. Null: sin desglose. */
+  purchasesCents?: number | null;
+  /** Lo pagado en suscripciones según el desglose de OnlyFans (neto). Null: sin desglose. */
+  subscribesCents?: number | null;
+  /** Listas de OnlyFans en las que está el fan (following, rebill_on, rebill_off). */
+  ofLists?: ReadonlySet<string>;
 };
 
 export type SmartGroupId = FanSegmentId | "recuperar" | "inactivos" | "riesgo";
@@ -47,6 +57,12 @@ export type SmartOptions = {
   renewalDays?: number;
   /** Solo fans con suscripción activa. */
   onlyActive?: boolean;
+  /** Listas de fans (criterios) por id, para los grupos «list:<id>» de los masivos. */
+  lists?: ReadonlyMap<string, ListCriteria>;
+  /** Primer movimiento sincronizado de la creadora. Antes de esa fecha no se sabe si el fan pagó. Null: sin movimientos. */
+  paymentsSinceMs?: number | null;
+  /** Listas de OnlyFans leídas hasta el final (active, expired, following, rebill_on, rebill_off). Si se pasa, un criterio que depende de una lista no leída es «Sin datos». */
+  syncedLists?: ReadonlySet<string>;
 };
 
 export type GroupResult = { fans: SmartFan[]; sinDatos: number };
@@ -97,7 +113,18 @@ export function renewalRiskState(fan: SmartFan, opts: SmartOptions): RuleState {
   return "no";
 }
 
-function stateOf(fan: SmartFan, group: SmartGroupId, opts: SmartOptions): RuleState {
+/** Grupo de un masivo: uno de los clásicos o una lista de fans (`list:<id>`). */
+export type MassGroupId = SmartGroupId | `list:${string}`;
+
+export function isListGroup(value: string): value is `list:${string}` {
+  return value.startsWith("list:") && value.length > 5;
+}
+
+function stateOf(fan: SmartFan, group: MassGroupId, opts: SmartOptions): RuleState {
+  if (isListGroup(group)) {
+    const criteria = opts.lists?.get(group.slice(5));
+    return criteria ? evaluateCriteria(fan, criteria, opts) : "sin-datos";
+  }
   switch (group) {
     case "recuperar":
       return recoverState(fan, opts);
@@ -116,7 +143,7 @@ function stateOf(fan: SmartFan, group: SmartGroupId, opts: SmartOptions): RuleSt
 }
 
 /** Fans de un grupo en una creadora. El llamador pasa solo los fans de esa creadora: nunca se mezclan. */
-export function fansInGroup(fans: readonly SmartFan[], group: SmartGroupId, opts: SmartOptions): GroupResult {
+export function fansInGroup(fans: readonly SmartFan[], group: MassGroupId, opts: SmartOptions): GroupResult {
   const out: SmartFan[] = [];
   let sinDatos = 0;
   for (const fan of fans) {
@@ -129,7 +156,7 @@ export function fansInGroup(fans: readonly SmartFan[], group: SmartGroupId, opts
 }
 
 /** Unión de varios grupos, cada fan una sola vez. Sin grupos no hay audiencia. */
-export function audienceOf(fans: readonly SmartFan[], groups: readonly SmartGroupId[], opts: SmartOptions): SmartFan[] {
+export function audienceOf(fans: readonly SmartFan[], groups: readonly MassGroupId[], opts: SmartOptions): SmartFan[] {
   const keys = new Set<string>();
   for (const group of groups) for (const fan of fansInGroup(fans, group, opts).fans) keys.add(fan.fanKey);
   return fans.filter((fan) => keys.has(fan.fanKey));

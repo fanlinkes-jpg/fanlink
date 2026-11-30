@@ -39,6 +39,8 @@ test("las listas leen la base y no mezclan creadoras", async () => {
     const fans = await loadSmartFans(sql, "c-1");
     assert.equal(fans.length, 3);
     assert.equal(fans.find((f) => f.fanKey === "w1")?.nickname, "Willy");
+    assert.equal(fans.find((f) => f.fanKey === "w1")?.spentCents, 37_500);
+    assert.equal(fans.find((f) => f.fanKey === "w1")?.tipsCents, null);
     const recover = fansInGroup(fans, "recuperar", { now }).fans.map((f) => f.fanKey);
     assert.deepEqual(recover, ["w1"]);
     const inactive = fansInGroup(fans, "inactivos", { now });
@@ -56,8 +58,32 @@ test("las listas leen la base y no mezclan creadoras", async () => {
     const paid = (await loadPaidPpv(sql, "c-1")).sort((a, b) => a.priceCents - b.priceCents);
     assert.deepEqual(paid, [{ fanKey: "low", priceCents: 1477 }, { fanKey: "w1", priceCents: 1500 }]);
     const spend = await loadFanSpend(sql, "c-1");
-    assert.equal(spend.get("low"), 2000);
+    // OnlyFans da el neto (2000): el CRM enseña el bruto, neto / 0,8.
+    assert.equal(spend.get("low"), 2500);
     assert.equal(spend.has("zzz"), false);
+  } finally {
+    await db.close();
+  }
+});
+
+test("propinas y compras vistas en el chat (event_kind) dan fecha de última compra y marcan que da propinas", async () => {
+  const { db, sql } = await migratedDb();
+  try {
+    await sql.query(
+      "insert into of_fan_read (creator_id, fan_key, display_name, status, spent_cents, synced_at) values ('c-1','tip','T','active',4000,now()), ('c-1','nada','N','active',4000,now())",
+    );
+    await sql.query(
+      `insert into of_chat_message (creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, synced_at, event_kind, event_cents)
+       values ('c-1','e1','tip','tip',true,'propina',$1,now(),'propina',1000), ('c-1','e2','tip','tip',true,'compra',$2,now(),'compra',2000)`,
+      [ago(40), ago(4)],
+    );
+    const fans = await loadSmartFans(sql, "c-1");
+    const tip = fans.find((fan) => fan.fanKey === "tip")!;
+    assert.equal(tip.lastPurchaseAt, ago(4));
+    assert.equal(tip.tipsCents, 1000, "una propina vista en el chat ya dice que da propinas");
+    const nada = fans.find((fan) => fan.fanKey === "nada")!;
+    assert.equal(nada.tipsCents, null, "sin dato no se inventa un 0");
+    assert.equal(nada.lastPurchaseAt, null);
   } finally {
     await db.close();
   }

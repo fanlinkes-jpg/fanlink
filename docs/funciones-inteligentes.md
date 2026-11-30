@@ -3,18 +3,53 @@
 Todo sale de lo que el CRM ya lee de OnlyFans. Un dato que falta se muestra como «Sin datos»: no se inventa un cero.
 `FANLINK_ENABLE_MASS_SEND` sigue en `false`: los masivos son borrador o programado y no se envía nada.
 
-## Listas inteligentes (Mensajes inteligentes → Listas inteligentes)
+## Listas inteligentes (Funciones → Listas)
 
-Por creadora, nunca mezcladas. Cada fan tiene «Abrir chat» y cada lista tiene «Usar en un masivo».
+Migración `0076_listas_fans.sql` (`fan_list`, `fan_list_member`). Por creadora, nunca mezcladas. Un fan puede estar en varias listas.
+Cada lista enseña su número de fans (y cuántos están «Sin datos»), «Ver fans» (con «Abrir chat») y «Usar en un masivo».
+Se recalculan en cada corte (00:00, 08:00 y 16:00 Madrid, tras leer a la creadora), al pulsar «Actualizar», al editar una lista y al abrir la pantalla si lo calculado tiene más de 8 horas.
 
-| Lista | Regla | Dato |
+**Unidad del gasto:** la que enseña el CRM en la ficha del fan, es decir el bruto (el `totalSumm` neto de OnlyFans entre 0,8). Con esa misma unidad se calculan ahora los segmentos, la alerta de whale en línea y el PPV sugerido por segmento. Los importes de las listas van en dólares del bruto.
+
+**Listas base** (se crean solas por creadora, no se borran; se editan las cifras y hay «Volver a valores por defecto»):
+
+| Lista | Regla por defecto (editable) | Dato |
 | --- | --- | --- |
-| A recuperar | Whale o Top spender (más de 100 $) con N días (14 por defecto) sin comprar ni escribir | `of_fan_read.spent_cents`, último mensaje del fan (`of_chat_message`) y última compra (`of_transaction`: mensaje, propina, post, stream) |
-| Inactivos | 60 días o más sin mensajes, compras ni renovaciones | Lo anterior más renovaciones (`of_transaction`: subscription, renewal) |
-| Renovación en riesgo | Activo y con renovación automática desactivada, o que caduca en 7 días | `of_fan_read.renew_auto` y `expires_at`; sin el dato: «Sin datos» |
+| Whale | gasto de 201 $ o más | `of_fan_read.spent_cents` |
+| Top spender / Spender / Low spender | 101–200 / 51–100 / 1–50 $ | ídem |
+| Freeloader | 0 $ (sin condición de antigüedad; una lista que seguía con el antiguo «30 días» pasa sola a la nueva regla) | ídem |
+| Nuevos | suscrito en los últimos 30 días | `subscribed_at` |
+| Inactivos | gastó antes y lleva más de 30 días sin comprar | última compra: movimientos (`of_transaction`), PPV pagados del chat, compras/propinas del chat (`event_kind`) y avisos; si el desglose dice que solo pagó suscripción, no tiene compras (no es «Sin datos») |
+| A recuperar | gasto de más de 100 $ y 14 días o más sin escribir ni comprar | último mensaje del fan y última compra |
+| Renovación en riesgo | activo en Renew Off o que caduca en 7 días | lista Renew Off de OnlyFans, `expires_at` |
+| Con renovación activa / Sin renovación activa | miembros de las listas **Renew On / Renew Off de OnlyFans**, tal cual, sin recalcular | `of_list_member` (`rebill_on`, `rebill_off`) |
+| Fans | todos con suscripción activa | activos que ya conoce el CRM (lectura normal) y lista de activos de OnlyFans |
+| Seguidos | todos los fans que sigue la creadora = todos los fans que ha habido | `/subscriptions/subscribes` (la ruta de la página Following de la web), `of_list_member` (`following`) |
+| Caducados | Seguidos − activos, más la lista de caducados | los seguidos que no están en activos se importan como fans caducados |
+| Gastó en los últimos 7 días | pagó (compra, propina o suscripción) en 7 días | movimientos, chat y avisos |
+| Compra PPV pero no da propinas | PPV comprado y 0 en propinas | desglose de OnlyFans por fan (`of_chat_thread.messages_cents` / `tips_cents`) |
+| Caducados con gasto | suscripción caducada y gasto mayor que 0 | `status`, `spent_cents` |
 
-Un fan sin ningún contacto registrado no entra: se cuenta como «Sin datos» (el historial sincronizado puede no llegar tan atrás).
-Segmentos de gasto: Freeloader 0 $, Low 1–50, Spender 51–100, Top 101–200, Whale 201 o más (solo lo pagado).
+**Lista propia («Crear lista»):** panel lateral con nombre y filtros escritos como frases con su unidad («Gasto total de más de [ ] $ y hasta [ ] $», «Última compra hace entre [ ] y [ ] días», «Pagó algo en los últimos [ ] días», «Sin escribir ni comprar desde hace [ ] días o más», «La suscripción caduca en menos de [ ] días», estado, lista de OnlyFans, «Ha comprado PPV y nunca ha dado una propina»). Se pueden añadir varios filtros a la vez (se cumplen todos), con **vista previa en vivo** de cuántos fans entrarían antes de guardar. «Editar» abre el mismo panel; en las listas base solo se tocan las cifras, con «Guardar», «Cancelar» y «Volver a valores por defecto».
+
+**De dónde salen los datos (solo lecturas, sin cambiar nada en OnlyFans)** — `server/of-sessions/sync/of-user-lists.ts`, migración `0077_listas_of_y_autofollow.sql`:
+- En cada corte, al sincronizar a mano y al pulsar «Actualizar» en Funciones → Listas (solo la dueña; en segundo plano), se leen **completas y paginadas** (10 por página, como la web de OnlyFans; un `GET` firmado cada 1,5 s como mínimo y pasando por la cola de la cuenta, así el chat y los envíos se intercalan) las listas: suscriptores `active` y `expired` (`/subscriptions/subscribers?type=`) Seguidos con `/subscriptions/subscribes?type=all` (la web no usa `/lists/following/users`) y Renew On / Renew Off con `/lists/{id}/users`, buscando el id real por `type` en `/lists` (si no aparece, se prueba con `rebill_on` / `rebill_off`). En Seguidos se ignora `subscribedByData` (es la suscripción de la creadora al fan, no lo que el fan pagó).
+- De cada fila se guardan el estado y el desglose de OnlyFans (`subscribedOnData`: total, propinas, mensajes/PPV, suscripciones y posts) en `of_fan_read.tips_cents`, `messages_cents`, `subscribes_cents`, `posts_cents`. Nunca se pisa un dato con vacío.
+- Una lista solo cuenta si la lectura llegó hasta el final (`of_list_sync.complete`). 401 y 429 paran toda la lectura; un 400/403/404 deja solo esa lista incompleta («Error 400 en Seguidos») y se sigue con las demás. Un intento fallido no borra la última lectura completa. Cualquier fallo (sin sesión, sin reglas de firma, red) queda guardado en `of_list_sync.reason`: ya no falla en silencio.
+- La dueña ve en el panel el estado en vivo («Leyendo Seguidos… 40/117 fans (página 4)») y los errores de cada lista; el resto del equipo no ve motivos técnicos.
+- `FANLINK_OF_LISTS_SYNC=false` desactiva esta lectura.
+- Límite conocido: OnlyFans no da en esas listas la **fecha de la última compra**. «Inactivos» y «Gastó en 7 días» siguen usando movimientos (`of_transaction`), PPV pagados del chat y avisos de compra; los fans sin fecha conocida salen como «Sin datos».
+
+**Datos que faltan (siempre «Sin datos», nunca un cero inventado):**
+- Una tarjeta con 0 fans y fans sin dato enseña «Sin datos», no «0».
+- Fan sin gasto o sin fecha de suscripción: no entra en las listas que lo usan y se cuenta aparte.
+- «Inactivos» y «Gastó en 7 días»: si un fan gastó pero no hay fecha de compra, solo se decide si los movimientos sincronizados cubren esa ventana.
+- «Compra PPV pero no da propinas»: usa el desglose por fan de la lista de suscriptores; el fan sin desglose, «Sin datos».
+
+**Autofollow (solo interruptor, no ejecuta nada):** tabla `fan_autofollow` por creadora, **apagado por defecto**; solo la dueña lo cambia. Seguir a un fan es una escritura en OnlyFans (`POST /api2/v2/users/{id}/subscribe`, que la web ofrece cuando el fan tiene `canAddSubscriber`). No existe código que lo ejecute (hay un test que comprueba que la lectura de listas no usa ningún método de escritura). Para activarlo hace falta un OK aparte; el ritmo previsto sería un follow cada varios segundos, nunca en ráfaga, y el riesgo es que OnlyFans limite o marque la cuenta por actividad masiva.
+
+**Permisos:** la dueña, o quien tenga asignada la creadora con permiso de mensajes o campañas, ve sus listas (nunca las de otra creadora). Crear, editar y borrar: dueña o permiso `campanas`.
+**Masivos:** las listas son los grupos de fans del masivo (`list:<id>`); la audiencia se calcula con los criterios al momento. Siguen siendo borrador o programado.
 
 ## Apodo y {nombre}
 

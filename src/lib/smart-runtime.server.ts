@@ -7,8 +7,10 @@ import { ensureStaff } from "@/lib/workspace-store";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { loadAlertFeed } from "../../server/of-sessions/notify/live-feed.ts";
 import type { AlertFeed } from "@/lib/live-alerts";
-import { loadFanSpend, loadPaidPpv, loadSmartFans } from "../../server/of-sessions/campaigns/smart-data.ts";
-import { isSmartGroupId, INACTIVE_DEFAULT_DAYS, RECOVER_DEFAULT_DAYS, RENEWAL_DEFAULT_DAYS, countGroups, daysSince, fansInGroup, lastInteractionMs, priceTierOf, type PriceTier, type SmartFan, type SmartGroupId, type SmartOptions } from "@/lib/smart-lists";
+import { criteriaById } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
+import { loadFanSpend, loadPaidPpv, loadPaymentsSince, loadSmartFans, loadSyncedLists } from "../../server/of-sessions/campaigns/smart-data.ts";
+import { isListGroup, isSmartGroupId, INACTIVE_DEFAULT_DAYS, RECOVER_DEFAULT_DAYS, RENEWAL_DEFAULT_DAYS, type MassGroupId, type SmartOptions } from "@/lib/smart-lists";
+import { shownSpendCents } from "@/lib/row-spend";
 import { SPEND_SEGMENTS, spendSegmentOf } from "@/lib/fan-segments";
 import { suggestWithFallback, type PpvOrigin, type PpvSuggestion } from "@/lib/ppv-suggest";
 
@@ -20,30 +22,6 @@ export type SmartListInput = {
   inactiveDays?: number;
   renewalDays?: number;
   onlyActive?: boolean;
-};
-
-export type SmartFanRow = {
-  fanKey: string;
-  /** Nombre para mostrar: apodo, o el nombre de OnlyFans. */
-  label: string;
-  handle: string | null;
-  status: "active" | "expired";
-  spentCents: number | null;
-  tier: PriceTier;
-  lastInteractionAt: string | null;
-  daysSinceInteraction: number | null;
-  expiresAt: string | null;
-  renewAuto: boolean | null;
-};
-
-export type SmartListsView = {
-  creatorId: string;
-  totalFans: number;
-  recoverDays: number;
-  inactiveDays: number;
-  renewalDays: number;
-  counts: Record<SmartGroupId, { count: number; sinDatos: number }>;
-  lists: Record<"recuperar" | "inactivos" | "riesgo", { rows: SmartFanRow[]; total: number; sinDatos: number }>;
 };
 
 export function dayCount(value: unknown, fallback: number): number {
@@ -72,47 +50,6 @@ export function optionsOf(input: SmartListInput, now: Date): SmartOptions {
     inactiveDays: dayCount(input.inactiveDays, INACTIVE_DEFAULT_DAYS),
     renewalDays: dayCount(input.renewalDays, RENEWAL_DEFAULT_DAYS),
     onlyActive: input.onlyActive === true,
-  };
-}
-
-export function rowOf(fan: SmartFan, now: Date, withRenewal: boolean): SmartFanRow {
-  const last = lastInteractionMs(fan, withRenewal);
-  return {
-    fanKey: fan.fanKey,
-    label: fan.nickname?.trim() || fan.name?.trim() || fan.handle?.trim() || fan.fanKey,
-    handle: fan.handle,
-    status: fan.status,
-    spentCents: fan.spentCents,
-    tier: priceTierOf(fan),
-    lastInteractionAt: last == null ? null : new Date(last).toISOString(),
-    daysSinceInteraction: daysSince(last, now),
-    expiresAt: fan.expiresAt,
-    renewAuto: fan.renewAuto,
-  };
-}
-
-export async function smartListsView(userId: string, input: SmartListInput): Promise<SmartListsView> {
-  await assertCampaignCreator(userId, input.creatorId);
-  const now = new Date();
-  const opts = optionsOf(input, now);
-  const fans = await loadSmartFans(await getSql(), input.creatorId);
-  const pick = (group: "recuperar" | "inactivos" | "riesgo", withRenewal: boolean, order: (a: SmartFanRow, b: SmartFanRow) => number) => {
-    const result = fansInGroup(fans, group, opts);
-    const rows = result.fans.map((fan) => rowOf(fan, now, withRenewal)).sort(order);
-    return { rows: rows.slice(0, LIST_ROW_CAP), total: rows.length, sinDatos: result.sinDatos };
-  };
-  return {
-    creatorId: input.creatorId,
-    totalFans: fans.length,
-    recoverDays: opts.recoverDays!,
-    inactiveDays: opts.inactiveDays!,
-    renewalDays: opts.renewalDays!,
-    counts: countGroups(fans, opts),
-    lists: {
-      recuperar: pick("recuperar", false, (a, b) => (b.spentCents ?? 0) - (a.spentCents ?? 0)),
-      inactivos: pick("inactivos", true, (a, b) => (b.daysSinceInteraction ?? 0) - (a.daysSinceInteraction ?? 0)),
-      riesgo: pick("riesgo", true, (a, b) => String(a.expiresAt ?? "9").localeCompare(String(b.expiresAt ?? "9"))),
-    },
   };
 }
 
@@ -213,25 +150,33 @@ export type MassPreviewView = {
   tiers: TierPlan[];
   samples: MassPlan["samples"];
   onlineUnknown: number;
-  groupCounts: SmartListsView["counts"];
 };
 
 async function planFor(userId: string, input: MassInput) {
   await assertCampaignCreator(userId, input.creatorId);
   if (input.mode !== "general" && input.mode !== "online") throw new WorkspaceAccessError("Modo no válido.");
-  const groups = input.groups.filter(isSmartGroupId);
   const now = new Date();
   const options = optionsOf(input, now);
   const sql = await getSql();
+  // Las listas se leen siempre de esta creadora: un id de otra creadora no existe aquí y se descarta.
+  const lists = await criteriaById(sql, input.creatorId);
+  const groups: MassGroupId[] = input.groups.filter((id): id is MassGroupId => isSmartGroupId(id) || (isListGroup(id) && lists.has(id.slice(5))));
+  options.lists = lists;
+  options.paymentsSinceMs = await loadPaymentsSince(sql, input.creatorId);
+  options.syncedLists = await loadSyncedLists(sql, input.creatorId);
   const [fans, paid] = await Promise.all([loadSmartFans(sql, input.creatorId), loadPaidPpv(sql, input.creatorId)]);
-  const online = (input.online ?? []).slice(0, 500).filter((item) => typeof item.fanKey === "string" && item.fanKey);
+  // Los conectados traen el gasto neto de OnlyFans: se pasa al bruto que enseña el CRM.
+  const online = (input.online ?? [])
+    .slice(0, 500)
+    .filter((item) => typeof item.fanKey === "string" && item.fanKey)
+    .map((item) => ({ ...item, spentCents: item.spentCents == null ? null : shownSpendCents(item.spentCents) }));
   const plan = planMass({ mode: input.mode, fans, paid, groups, all: input.all === true, options, online, body: input.body.slice(0, 2000) });
   return { plan, groups, fans, options };
 }
 
 export async function previewMassView(userId: string, input: MassInput): Promise<MassPreviewView> {
-  const { plan, fans, options } = await planFor(userId, input);
-  return { recipients: plan.recipients.length, tiers: plan.tiers, samples: plan.samples, onlineUnknown: plan.onlineUnknown, groupCounts: countGroups(fans, options) };
+  const { plan } = await planFor(userId, input);
+  return { recipients: plan.recipients.length, tiers: plan.tiers, samples: plan.samples, onlineUnknown: plan.onlineUnknown };
 }
 
 export async function saveMassView(
