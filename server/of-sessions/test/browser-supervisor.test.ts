@@ -497,3 +497,29 @@ test("el login hace ceder el supervisor y closeAll no borra el perfil", async ()
   assert.equal(await readFile(file, "utf8"), "vivo");
   await rm(root, { recursive: true, force: true });
 });
+
+test("al abrir, el supervisor deja la ventana en la sesión con showHome", async () => {
+  const context = fakeContext();
+  const logs: string[] = [];
+  const shown: string[] = [];
+  const supervisor = new BrowserSupervisor({
+    listAccounts: async () => [account({ id: "a1" })],
+    hasProxy: async () => true,
+    markProxyMissing: async () => undefined,
+    leaseAlwaysOn: async () => ({ context, release: async () => undefined }),
+    markLoginRequired: async () => undefined,
+    showHome: async (accountId) => {
+      shown.push(accountId);
+      return "abierta cerradas=1 status=200";
+    },
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    clearTimeout: (() => undefined) as unknown as typeof clearTimeout,
+    log: (line) => logs.push(line),
+  });
+  await supervisor.adopt("a1");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(shown, ["a1"]);
+  assert.equal(logs.some((line) => line.includes("estado=abierto")), true);
+  assert.equal(logs.some((line) => line.includes("inicio=abierta cerradas=1 status=200")), true);
+  await supervisor.stop();
+});

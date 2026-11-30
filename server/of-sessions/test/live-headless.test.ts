@@ -505,3 +505,65 @@ test("los flags del log van sin valores", async () => {
   assert.equal(launchFlagNames(error), "--proxy-server --user-data-dir --start-minimized --remote-debugging-pipe");
   assert.equal(launchFlagNames(new Error("sin linea")), "desconocidos");
 });
+
+test("antes de lanzar, un perfil con exit_type=Crashed queda como salida limpia", async () => {
+  const { markProfileCleanExit } = await import("../sessions/profile-prefs.ts");
+  const { readFile, writeFile } = await import("node:fs/promises");
+  const dir = await mkdtemp(path.join(tmpdir(), "fanlink-prefs-"));
+  try {
+    assert.equal(await markProfileCleanExit(dir), "sin-preferencias");
+    await mkdir(path.join(dir, "Default"));
+    const file = path.join(dir, "Default", "Preferences");
+    await writeFile(file, JSON.stringify({ profile: { exit_type: "Crashed", exited_cleanly: false, name: "x" }, other: 1 }), { mode: 0o600 });
+    assert.equal(await markProfileCleanExit(dir), "corregido");
+    const prefs = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(prefs.profile.exit_type, "Normal");
+    assert.equal(prefs.profile.exited_cleanly, true);
+    assert.equal(prefs.profile.name, "x");
+    assert.equal(prefs.other, 1);
+    assert.equal(await markProfileCleanExit(dir), "ya-limpio");
+    await writeFile(file, "{roto");
+    assert.equal(await markProfileCleanExit(dir), "ilegible");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("la ventana del supervisor abre la sesión y cierra las pestañas en blanco", async () => {
+  const { showSiteHome } = await import("../sessions/live-home.ts");
+  type FakePage = { u: string; closed: boolean; front: number; url: () => string; goto: (url: string) => Promise<{ status: () => number }>; close: () => Promise<void>; bringToFront: () => Promise<void> };
+  const make = (u: string): FakePage => {
+    const page: FakePage = {
+      u,
+      closed: false,
+      front: 0,
+      url: () => page.u,
+      goto: async (url) => {
+        page.u = url;
+        return { status: () => 200 };
+      },
+      close: async () => {
+        page.closed = true;
+      },
+      bringToFront: async () => {
+        page.front += 1;
+      },
+    };
+    return page;
+  };
+  const blanks = [make("about:blank"), make("about:blank"), make("chrome://newtab/")];
+  const ctx = { pages: () => blanks.filter((p) => !p.closed) as never[], newPage: async () => make("about:blank") as never };
+  const first = await showSiteHome(ctx as never, "https://onlyfans.com/");
+  assert.deepEqual([first.result, first.closed, first.status], ["abierta", 2, 200]);
+  assert.equal(blanks[0].u, "https://onlyfans.com/");
+  assert.equal(blanks[0].front, 1);
+  const extra = make("about:blank");
+  blanks.push(extra);
+  const again = await showSiteHome(ctx as never, "https://onlyfans.com/");
+  assert.deepEqual([again.result, again.closed], ["ya", 1]);
+  assert.equal(extra.closed, true);
+  const other = [make("https://onlyfans.com/my/chats")];
+  const kept = await showSiteHome({ pages: () => other as never[], newPage: async () => make("about:blank") as never } as never, "https://onlyfans.com/");
+  assert.equal(kept.result, "ya");
+  assert.equal(other[0].u, "https://onlyfans.com/my/chats");
+});
