@@ -29,6 +29,13 @@ async function seed(sql: Awaited<ReturnType<typeof migratedDb>>["sql"]) {
   await sql.query(
     "insert into of_chat_thread (creator_id, thread_key, fan_key, synced_at, tips_cents, messages_cents) values ('c-1','th1','limite',now(),0,5000)",
   );
+  // Listas de OnlyFans leídas hasta el final: sin esto el estado y la renovación serían «Sin datos».
+  for (const creator of ["c-1", "c-2"]) {
+    for (const key of ["active", "expired", "following", "rebill_on", "rebill_off"]) {
+      await sql.query("insert into of_list_sync (creator_id, list_key, fans_count, complete) values ($1,$2,0,true)", [creator, key]);
+    }
+  }
+  await sql.query("insert into of_list_member (creator_id, list_key, fan_key) values ('c-1','rebill_on','ballena'), ('c-1','rebill_off','limite'), ('c-1','following','ballena'), ('c-1','following','caducado')");
 }
 
 const key = (lists: Awaited<ReturnType<typeof listFanLists>>, base: string) => lists.find((item) => item.baseKey === base)!;
@@ -44,7 +51,7 @@ test("las listas base se crean solas por creadora, sin duplicarse, y no se mezcl
     assert.equal(two.length, BASE_LISTS.length);
     assert.deepEqual(one.map((l) => l.kind), one.map(() => "base"));
     assert.equal(new Set([...one, ...two].map((l) => l.id)).size, BASE_LISTS.length * 2);
-    assert.equal(one.some((l) => /seguidos/i.test(l.name)), false);
+    assert.ok(one.some((l) => l.baseKey === "seguidos") && one.some((l) => l.baseKey === "caducados"));
   } finally {
     await db.close();
   }
@@ -152,7 +159,10 @@ test("refreshIfStale calcula lo que nunca se calculó o tiene más de 8 horas, y
     assert.equal(gaps.fans, 6);
     assert.equal(gaps.noSpend, 1);
     assert.equal(gaps.noSubscribed, 1);
-    assert.equal(gaps.noRenewal, 1);
+    assert.equal(gaps.noRenewal, 3, "activos que no están ni en Renew On ni en Renew Off");
+    assert.equal(gaps.active, 5);
+    assert.equal(gaps.expired, 1);
+    assert.equal(gaps.ofLists.length, 5);
     assert.equal(gaps.noBreakdown, 5);
     assert.equal(gaps.hasMovements, true);
     assert.equal((await dataGaps(sql, "c-2")).hasMovements, false);
