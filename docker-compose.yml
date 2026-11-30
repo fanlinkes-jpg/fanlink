@@ -2,6 +2,9 @@ services:
   postgres:
     image: postgres:16
     restart: unless-stopped
+    init: true
+    env_file:
+      - .env
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-fanlink}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
@@ -18,11 +21,16 @@ services:
   app:
     build: .
     restart: unless-stopped
+    init: true
+    mem_limit: 8g
+    env_file:
+      - .env
     depends_on:
       postgres:
         condition: service_healthy
     # Chromium en Docker necesita /dev/shm mayor de 64 MB. No se usa ipc: host.
     shm_size: "2gb"
+    # 8g da margen a 3 Chrome headed + Node + Xvfb. init reapera zombies de Chrome.
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-fanlink}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fanlink}
       FANLINK_SESSION_KEY: ${FANLINK_SESSION_KEY:?set FANLINK_SESSION_KEY}
@@ -36,7 +44,9 @@ services:
       FANLINK_BROWSER_CHANNEL: ${FANLINK_BROWSER_CHANNEL:-chrome}
       # Chrome 24/7 tras las migraciones. En el Mac no se define esta variable.
       FANLINK_BROWSER_SUPERVISOR: ${FANLINK_BROWSER_SUPERVISOR:-true}
-      # El código solo envía si el valor es exactamente "true". Explícito en el VPS.
+      # Si falta, está vacía o no es exactamente "true", no se envía.
+      # El Dockerfile deja false. El .env del servidor debe tener FANLINK_ENABLE_SEND=true.
+      # En el Mac: export FANLINK_ENABLE_SEND=true en ~/fanlink-start.sh.
       FANLINK_ENABLE_SEND: ${FANLINK_ENABLE_SEND:-false}
       FANLINK_ENABLE_MASS_SEND: ${FANLINK_ENABLE_MASS_SEND:-false}
     expose:
@@ -63,6 +73,8 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    env_file:
+      - .env
     depends_on:
       app:
         condition: service_healthy
