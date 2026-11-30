@@ -251,7 +251,7 @@ type CrmState = DataSlice & {
   addEmployee: (name: string, role: Role) => void;
   /** Mete en la consola de turnos a las personas reales del servidor que aún no están. */
   ensureEmployees: (people: Array<{ id: string; name: string; role: Role }>) => void;
-  addCreator: (input: { name: string; nick: string; handle: string; platform: Platform; city: string; tag: string }) => void;
+  addCreator: (input: { name: string; nick: string; handle: string; platform: Platform; city: string; tag: string; gender?: string; photoUrl?: string }) => string;
   updateCreator: (id: string, patch: Partial<Pick<Creator, "name" | "nick" | "handle" | "platform" | "city" | "tag" | "status" | "gender" | "notes" | "photoUrl">>) => void;
   addStopWord: (word: string) => void;
   removeStopWord: (word: string) => void;
@@ -635,12 +635,15 @@ export const useCrm = create<CrmState>()((set, get) => ({
             },
           ],
         })),
-      addCreator: ({ name, nick, handle, platform, city, tag }) =>
+      addCreator: ({ name, nick, handle, platform, city, tag, gender, photoUrl }) => {
+        const id = uid();
         set((s) => ({
           creators: [
             ...s.creators,
             {
-              id: uid(),
+              id,
+              ...(gender ? { gender } : {}),
+              ...(photoUrl ? { photoUrl } : {}),
               name: name.trim() || "Creadora",
               nick: nick.trim() || name.trim() || "Creadora",
               handle: handle.startsWith("@") ? handle : `@${handle || "nueva"}`,
@@ -657,7 +660,9 @@ export const useCrm = create<CrmState>()((set, get) => ({
               staff: [],
             },
           ],
-        })),
+        }));
+        return id;
+      },
       updateCreator: (id, patch) =>
         set((s) => ({
           creators: s.creators.map((item) => (item.id === id ? { ...item, ...cleanCreatorPatch(patch) } : item)),

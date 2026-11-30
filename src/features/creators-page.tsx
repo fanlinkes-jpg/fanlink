@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { MoreVertical, Pencil, Plus, Settings, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button, Field, Select } from "@/components/ui";
@@ -7,6 +7,7 @@ import { StaffCard, TABLE_CLASS, TD_CLASS, THEAD_CLASS, TH_CLASS, TR_CLASS } fro
 import { CreatorMark } from "@/components/creator-mark";
 import { FixedMenu } from "@/components/fixed-menu";
 import { ProxyForm } from "@/components/proxy-form";
+import { ConnectCreatorFlow } from "@/features/connect-creator-flow";
 import { useCrm, type Creator, type Platform } from "@/lib/crm";
 import { PLATFORMS } from "@/features/growth-pages";
 import { listCreatorAssignments, setCreatorAssignees, type AssignedEmployee, type CreatorAssignment } from "@/lib/creators";
@@ -56,7 +57,6 @@ export function CreatorsPage() {
   const teamAccess = useCrm((state) => state.teamAccess);
   const sessions = useCreatorSessions();
   const reads = useOfReads("dashboard");
-  const navigate = useNavigate();
 
   const [assignments, setAssignments] = useState<CreatorAssignment[]>([]);
   const [staff, setStaff] = useState<AssignedEmployee[]>([]);
@@ -69,6 +69,7 @@ export function CreatorsPage() {
   const [employeeDraft, setEmployeeDraft] = useState("todos");
   const [accountDraft, setAccountDraft] = useState("todos");
   const [editing, setEditing] = useState<Creator | "new" | null>(null);
+  const [connecting, setConnecting] = useState<{ mode: "new" | "reconnect"; creator: Creator | null } | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [menuId, setMenuId] = useState<string | null>(null);
   const menuAnchor = useRef<HTMLElement | null>(null);
@@ -332,7 +333,7 @@ export function CreatorsPage() {
                         <p className="text-sm font-medium text-danger">Sesión caducada</p>
                         <Button
                           className={BLUE_BUTTON}
-                          onClick={() => void navigate({ to: "/conectar", search: { creadora: creator.id } })}
+                          onClick={() => setConnecting({ mode: "reconnect", creator })}
                         >
                           Reconectar
                         </Button>
@@ -391,15 +392,17 @@ export function CreatorsPage() {
                           Editar detalles
                         </button>
                         {canManageSession ? (
-                          <Link
+                          <button
+                            type="button"
                             role="menuitem"
-                            to="/conectar"
-                            search={{ creadora: creator.id }}
-                            className="block rounded px-3 py-2 hover:bg-raised"
-                            onClick={() => setMenuId(null)}
+                            className="block w-full rounded px-3 py-2 text-left hover:bg-raised"
+                            onClick={() => {
+                              setMenuId(null);
+                              setConnecting({ mode: "reconnect", creator });
+                            }}
                           >
-                            {expired ? "Reconectar" : "Abrir Conectar"}
-                          </Link>
+                            {expired ? "Reconectar" : "Conectar OnlyFans"}
+                          </button>
                         ) : null}
                         {canManageSession && reason ? (
                           <p className="px-3 py-2 text-xs text-muted" title={reason}>
@@ -419,7 +422,20 @@ export function CreatorsPage() {
         </p>
       </StaffCard>
 
-      {editing === "new" && (
+      {connecting && (
+        <ConnectCreatorFlow
+          mode={connecting.mode}
+          creator={connecting.creator}
+          onClose={() => {
+            setConnecting(null);
+            void sessions.refresh?.();
+          }}
+        />
+      )}
+      {editing === "new" && canManageSession && (
+        <ConnectCreatorFlow mode="new" onClose={() => { setEditing(null); void sessions.refresh?.(); }} />
+      )}
+      {editing === "new" && !canManageSession && (
         <AddCreatorDialog
           onClose={() => setEditing(null)}
           onSave={(input) => {
