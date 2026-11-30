@@ -24,6 +24,7 @@ import {
   signedKeepAliveFromContext,
   supervisorEnabled,
 } from "../../server/of-sessions/sessions/browser-supervisor.ts";
+import { showSiteHome } from "../../server/of-sessions/sessions/live-home.ts";
 import { createSessionRuntime } from "../../server/of-sessions/runtime.ts";
 import { AccountStore } from "../../server/of-sessions/store/account-store.ts";
 import { DbAccountStore } from "../../server/of-sessions/store/db-account-store.ts";
@@ -178,6 +179,10 @@ function bootBrowserSupervisor(sessions: SessionManager): BrowserSupervisor | nu
       await sessions.markLoginRequired(accountId);
     },
     keepAlive: async (_accountId, context) => signedKeepAliveFromContext(context),
+    showHome: async (_accountId, context) => {
+      const shown = await showSiteHome(context, onlyFansSite.probeUrl);
+      return `${shown.result} cerradas=${shown.closed}${shown.status != null ? ` status=${shown.status}` : ""}${shown.detail ? ` detalle=${shown.detail}` : ""}`;
+    },
     isLoginUrl: (url) => onlyFansSite.isLoginUrl(url),
     isChallengeUrl: (url) => onlyFansSite.isInconclusiveUrl?.(url) ?? url.includes("/challenge"),
     log: (message) => console.info(message),

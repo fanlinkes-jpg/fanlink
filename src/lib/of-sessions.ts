@@ -54,6 +54,14 @@ export const listCreatorSessions = createServerFn({ method: "GET" })
     return listCreatorSessionViews(context.userId);
   });
 
+/** Enlace a noVNC del servidor, si FANLINK_REMOTE_DESKTOP_URL está definido. */
+export const getRemoteDesktopLink = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async (): Promise<string | null> => {
+    const { remoteDesktopUrl } = await import("./remote-desktop");
+    return remoteDesktopUrl(process.env);
+  });
+
 /**
  * Abre la ventana visible de Chromium para que la dueña entre en OnlyFans.
  * Rechaza cualquier campo de contraseña o usuario.

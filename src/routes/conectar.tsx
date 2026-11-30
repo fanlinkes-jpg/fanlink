@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AppShell } from "@/components/app-shell";
 import { useCrm } from "@/lib/crm";
 import { canManageOfSessions } from "@/lib/access-policy";
 import {
+  getRemoteDesktopLink,
   SESSION_STATUS_LABEL,
   sessionActionLabel,
   type SessionStatus,
@@ -34,6 +35,18 @@ function ConnectPage() {
   const creator = creators.find((item) => item.id === creadora);
   const [opening, setOpening] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [desktopUrl, setDesktopUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    getRemoteDesktopLink()
+      .then((url) => {
+        if (!cancelled) setDesktopUrl(url);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const teamAccess = useCrm((s) => s.teamAccess);
   const live = creator ? sessions.byCreator.get(creator.id) : undefined;
@@ -135,6 +148,16 @@ function ConnectPage() {
                 feed, esta ficha pasará a activa y las cookies quedarán
                 cifradas.
               </p>
+            )}
+            {desktopUrl && (
+              <a
+                href={desktopUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="block w-full rounded-xl border border-line px-4 py-2.5 text-center text-sm font-medium"
+              >
+                Abrir el escritorio del servidor
+              </a>
             )}
             {live?.lastError && !busy && (
               <p className="text-sm text-[#8a5a12]">{live.lastError}</p>
