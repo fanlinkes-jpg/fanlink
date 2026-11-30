@@ -478,3 +478,30 @@ test("el resumen del fallo de Chrome guarda stderr y quita credenciales y argume
   assert.doesNotMatch(summary, /s3cret|hunter2|10\.0\.0\.1:3128 --/);
   assert.equal(launchErrorHeadline(error), "browserType.launchPersistentContext: Target page, context or browser has been closed");
 });
+
+test("Chrome en Linux recibe un HOME escribible si el heredado no lo es (setpriv deja HOME=/root)", async () => {
+  const { browserEnvFix, browserEnvSummary } = await import("../sessions/browser-env.ts");
+  const base = { platform: "linux" as const, homedir: () => "/home/pwuser", tmp: () => "/tmp", uid: () => 1000, ensure: () => undefined };
+  const writable = (dir: string) => dir.startsWith("/home/pwuser") || dir.startsWith("/tmp");
+  const fixed = browserEnvFix({ HOME: "/root", PATH: "/usr/bin", XDG_CONFIG_HOME: "/root/.config" }, { ...base, writable });
+  assert.equal(fixed.env?.HOME, "/home/pwuser");
+  assert.equal(fixed.env?.PATH, "/usr/bin");
+  assert.equal("XDG_CONFIG_HOME" in (fixed.env ?? {}), false);
+  assert.match(fixed.fixed, /HOME=\/home\/pwuser/);
+  const ok = browserEnvFix({ HOME: "/home/pwuser" }, { ...base, writable });
+  assert.equal(ok.env, undefined);
+  assert.equal(ok.fixed, "no");
+  const tmp = browserEnvFix({ HOME: "/root" }, { ...base, homedir: () => "/root", writable });
+  assert.equal(tmp.env?.HOME, "/tmp/fanlink-home-1000");
+  const mac = browserEnvFix({ HOME: "/Users/x" }, { ...base, platform: "darwin", writable: () => false });
+  assert.equal(mac.env, undefined);
+  const summary = browserEnvSummary({ HOME: "/root", DISPLAY: ":99" }, { writable: () => false, uid: () => 1000 });
+  assert.match(summary, /uid=1000 home=\/root home-escribible=no xdg_config_home=sin-definir/);
+});
+
+test("los flags del log van sin valores", async () => {
+  const { launchFlagNames } = await import("../sessions/launch-log.ts");
+  const error = new Error("x\nCall log:\n  - <launching> /opt/google/chrome/chrome --proxy-server=http://10.0.0.1:3128 --user-data-dir=/app/data/profiles/a --start-minimized --remote-debugging-pipe about:blank\n");
+  assert.equal(launchFlagNames(error), "--proxy-server --user-data-dir --start-minimized --remote-debugging-pipe");
+  assert.equal(launchFlagNames(new Error("sin linea")), "desconocidos");
+});

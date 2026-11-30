@@ -3,7 +3,8 @@ import type { LiveLaunchMode } from "../live/headless.ts";
 import path from "node:path";
 import { messages } from "../messages.ts";
 import { releaseStaleProfileLock } from "./profile-lock.ts";
-import { chromeLaunchErrorSummary } from "./launch-log.ts";
+import { chromeLaunchErrorSummary, launchFlagNames } from "./launch-log.ts";
+import { browserEnvFix, browserEnvSummary } from "./browser-env.ts";
 
 export { chromeLaunchErrorSummary, redactLaunchText } from "./launch-log.ts";
 
@@ -128,22 +129,31 @@ export function createPlaywrightFactory(): BrowserFactory {
       if (lock !== "sin-cerrojo" && lock !== "vivo") {
         console.info(`[fanlink:navegador] perfil=${perfil} cerrojo=limpiado motivo=${lock}`);
       }
+      const envFix = browserEnvFix();
+      if (envFix.env) {
+        console.info(`[fanlink:navegador] perfil=${perfil} entorno=corregido ${envFix.fixed} (home=${envFix.home || "sin-definir"} no escribible)`);
+      }
       try {
-        return await chromium.launchPersistentContext(
-          userDataDir,
-          persistentContextLaunchOptions({ ...options, ...(channel ? { channel } : {}) }),
-        );
+        return await chromium.launchPersistentContext(userDataDir, {
+          ...persistentContextLaunchOptions({ ...options, ...(channel ? { channel } : {}) }),
+          ...(envFix.env ? { env: envFix.env } : {}),
+        });
       } catch (error) {
         const origen = options.executablePath ? "ruta" : channel ?? "testing";
         console.error(
-          `[fanlink:navegador] chrome-no-arranca perfil=${perfil} origen=${origen} sandbox=${chromeSandboxEnabled() ? "si" : "no"} cerrojo=${lock}\n${chromeLaunchErrorSummary(error)}`,
+          `[fanlink:navegador] chrome-no-arranca perfil=${perfil} origen=${origen} sandbox=${chromeSandboxEnabled() ? "si" : "no"} cerrojo=${lock} entorno=${envFix.fixed}\n` +
+            `  env: ${browserEnvSummary(envFix.env ?? process.env)}\n` +
+            `  flags: ${launchFlagNames(error)}\n` +
+            chromeLaunchErrorSummary(error),
         );
         throw error;
       }
     },
     async launch() {
       const channel = browserChannel();
+      const envFix = browserEnvFix();
       const browser = await chromium.launch({
+        ...(envFix.env ? { env: envFix.env } : {}),
         // Chrome estable en el contenedor va con Xvfb, no con --headless=new.
         headless: channel === "chrome" ? false : true,
         ...(channel ? { channel } : {}),

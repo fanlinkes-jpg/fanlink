@@ -29,3 +29,18 @@ export function launchErrorHeadline(error: unknown, max = 200): string {
   const head = redactLaunchText((message.split("\n")[0] ?? "error").trim());
   return head.length > max ? `${head.slice(0, max)}…` : head;
 }
+
+/**
+ * Nombres de los flags de la línea `<launching>`, sin valores
+ * (`--proxy-server=…` → `--proxy-server`). Ni rutas ni proxy.
+ */
+export function launchFlagNames(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const line = message.split("\n").find((entry) => entry.includes("<launching>"));
+  if (!line) return "desconocidos";
+  const names = line
+    .split(/\s+/)
+    .filter((token) => token.startsWith("--"))
+    .map((token) => token.split("=")[0]);
+  return [...new Set(names)].join(" ") || "ninguno";
+}
