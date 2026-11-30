@@ -79,6 +79,6 @@ O, sin variable de entorno, el script pide la contraseña por stdin (no se muest
 
 - Si el email ya existe, lo convierte en owner (`role` y `level` owner, todos los permisos, estado activo) y cambia la contraseña. El hash es el de Better Auth, el mismo que al aceptar una invitación.
 - Si no existe, crea la cuenta con rol owner. El `--name` es opcional (si falta, usa el nombre que ya tuviera o la parte local del correo).
-- No quita el rol owner a otras cuentas que ya lo tuvieran.
+- No quita el rol owner a otras cuentas que ya lo tuvieran. Después, entra en el CRM con ese email y la contraseña nueva.
 
 `scripts/create-owner.mjs` sigue sirviendo solo para una base vacía (se niega si ya hay un owner). Tras un import, usa `set-owner-login.mjs`.
