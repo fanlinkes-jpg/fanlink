@@ -3,13 +3,14 @@ import { chatPageUrl } from "../sync/chats.ts";
 import { parseChatMessages } from "../sync/chats.ts";
 import { markLivePage } from "./pages.ts";
 import { liveChromeOrigin, widevineProbe } from "./chrome.ts";
-import { hideLiveProcess, liveProcessHideEnabled, tuckLiveWindow } from "./window.ts";
+import { hideLiveProcess, liveProcessHideEnabled, liveWindowTuckNeeded, tuckLiveWindow } from "./window.ts";
 import { deskCommand, LIVE_BLOCKED_NOTICE, liveCastFps, liveCastQuality, liveCastStall, liveControlAllowed, liveFrameAllowed, liveFps, liveDeskPresentationSource, liveHistoryGuardSource, liveLog, liveOpenPageAllowed, livePageMetrics, liveQuality, liveSocketGuardSource, liveThreadClick, liveTypingEnabled, mapPointer, type DeskInput } from "./desk.ts";
 import { lastLivePage, rememberLivePage, safeLivePage } from "./last-page.ts";
 import { deskPageOpenPrefix, deskPagePathMatches, deskPageUrl, liveSectionPageUrl, parseDeskPage, type DeskPage, type DeskPageId, type LiveSection } from "./sections.ts";
 import { BROWSER_FINGERPRINT, browserChannel } from "../sessions/browser-factory.ts";
 import { isLiveChallengeText, isLiveLoginText, LIVE_CHALLENGE_NOTICE, LIVE_LOGIN_NOTICE } from "./challenge.ts";
 import { loginUserAgentOverride } from "./fingerprint.ts";
+import { captureSharp, SharpStill } from "./sharp.ts";
 import { isTargetClosedMessage, LIVE_CLOSED_NOTICE } from "./closed.ts";
 import { clearancePresent, liveChallengeUrl, liveRequestTrace, liveViewDebug, vaultCdnTrace, vaultWebTrace } from "./debug.ts";
 
@@ -199,10 +200,8 @@ export async function startLiveCast(input: {
   };
   page.on("response", onResponse);
   const hints = await input.context.newCDPSession(page);
-  // Con FANLINK_BROWSER_CHANNEL=chrome se deja el UA nativo de Chrome estable.
-  if (!browserChannel()) {
-    await hints.send("Emulation.setUserAgentOverride", loginUserAgentOverride() as never).catch(() => undefined);
-  }
+  // Como en el Mac: la huella fija siempre, también con Chrome estable (FANLINK_BROWSER_CHANNEL=chrome).
+  await hints.send("Emulation.setUserAgentOverride", loginUserAgentOverride() as never).catch(() => undefined);
   let hiddenLogged = false;
   let windowWatch: ReturnType<typeof setInterval> | null = null;
   let tuckChain: Promise<void> = Promise.resolve();
@@ -244,6 +243,13 @@ export async function startLiveCast(input: {
   };
   const applyHidden = async (motivo: string) => {
     if (stopped) return;
+    // En Linux (servidor, Xvfb sin gestor de ventanas) minimizar no hace nada y
+    // repetirlo cada segundo agitaba la ventana. Allí nadie la ve: no se toca.
+    if (!liveWindowTuckNeeded(process.platform)) {
+      if (!hiddenLogged) console.info(`[fanlink:navegador] vista=live ventana=sin-ocultar motivo=${process.platform} perfil=${input.accountId}`);
+      hiddenLogged = true;
+      return;
+    }
     const state = await tuckAll();
     const shown = state === "shown";
     if (!shown && hiddenLogged && motivo === "vigia") return;
@@ -252,10 +258,12 @@ export async function startLiveCast(input: {
     const oculto = liveProcessHideEnabled() ? (dock ? "osascript" : "no") : "cdp";
     console.info(`[fanlink:navegador] vista=live ${shown ? "reoculto" : "minimizo"} perfil=${input.accountId} motivo=${motivo} ok=${state === "fail" ? "no" : "si"} oculto=${oculto}`);
   };
-  windowWatch = setInterval(() => {
-    void keepHidden("vigia");
-  }, 1_000);
-  windowWatch.unref?.();
+  if (liveWindowTuckNeeded(process.platform)) {
+    windowWatch = setInterval(() => {
+      void keepHidden("vigia");
+    }, 1_000);
+    windowWatch.unref?.();
+  }
   await keepHidden("antes");
   const here = page.url();
   const already = here.includes("onlyfans.com") && (deskPage ? onDeskPage(here, deskPage) : liveFrameAllowed(here, section));
@@ -330,17 +338,23 @@ export async function startLiveCast(input: {
   let castHot = false;
   let lastImageAt = Date.now();
   let castRestarts = 0;
-  const applyMetrics = async (metrics: ReturnType<typeof livePageMetrics>) => {
-    if (!cdp || stopped) return;
-    viewport = { width: metrics.width, height: metrics.height };
-    await cdp.send("Emulation.setDeviceMetricsOverride", metrics).catch(() => undefined);
-    console.info(`[fanlink:navegador] vista=live viewport=${metrics.width}x${metrics.height} screen=${metrics.screenWidth}x${metrics.screenHeight} perfil=${input.accountId}`);
-    await restartCast(castHot);
-    lastImageAt = Date.now();
+  let metricsNoted = false;
+  // El tamaño del visor ya no toca la página: ni setDeviceMetricsOverride ni
+  // reinicio del screencast. OnlyFans ve siempre el viewport del contexto (huella).
+  const applyMetrics = async (_metrics: ReturnType<typeof livePageMetrics>) => {
+    if (!cdp || stopped || metricsNoted) return;
+    metricsNoted = true;
+    console.info(`[fanlink:navegador] vista=live viewport=fijo ${viewport.width}x${viewport.height} perfil=${input.accountId}`);
   };
   const paintFrame = (jpeg: Buffer, width: number, height: number) => {
     input.onFrame({ jpeg, width, height });
   };
+  // Con la pantalla quieta, una captura a 2x (sin tocar devicePixelRatio ni el viewport).
+  const sharp = new SharpStill(
+    async () => (cdp ? captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport) : null),
+    (jpeg) => paintFrame(jpeg, viewport.width, viewport.height),
+  );
+
   const restartCast = async (hot: boolean) => {
     if (!cdp || stopped) return;
     castHot = hot;
@@ -365,6 +379,7 @@ export async function startLiveCast(input: {
       viewport = { width: event.metadata.deviceWidth, height: event.metadata.deviceHeight };
     }
     paintFrame(Buffer.from(event.data, "base64"), viewport.width, viewport.height);
+    sharp.touch();
     if (!sawFrame) {
       sawFrame = true;
       console.info(liveLog("inicio", { accountId: input.accountId, detail: "imagen" }));
@@ -373,7 +388,7 @@ export async function startLiveCast(input: {
   await cdp.send("Page.startScreencast", { format: "jpeg", quality: liveCastQuality(quality, false), everyNthFrame: 1 });
   stall = setInterval(() => {
     if (stopped || !cdp) return;
-    const action = liveCastStall(Date.now() - lastImageAt, castRestarts);
+    const action = liveCastStall(Date.now() - lastImageAt, castRestarts, sawFrame);
     if (action === "espera") return;
     if (action === "reinicio") {
       castRestarts += 1;
@@ -392,6 +407,7 @@ export async function startLiveCast(input: {
     async send(command) {
       if (stopped || reportedClosed || !cdp) return;
       hotUntil = Date.now() + 2_000;
+      sharp.touch();
       const browsing = section === "notifications";
       if (challengeOpen || browsing) {
         const allowed = deskCommand(command, viewport, true);
@@ -448,6 +464,7 @@ export async function startLiveCast(input: {
     async stop() {
       if (stopped) return;
       stopped = true;
+      sharp.stop();
       console.info(liveLog("fin", { accountId: input.accountId }));
       await cdp?.send("Page.stopScreencast").catch(() => undefined);
       await hints.detach().catch(() => undefined);

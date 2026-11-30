@@ -19,15 +19,16 @@ export function liveCastFps(base: number, hot: boolean): number {
 
 /** JPEG más pequeño cuando el ritmo sube, para no llenar el socket. */
 export function liveCastQuality(base: number, hot: boolean): number {
-  const floor = Math.min(80, Math.max(20, Math.round(base)));
-  if (hot) return Math.min(floor, 48);
-  return Math.min(80, Math.max(floor, 64));
+  // Antes 40-64: el texto de 13 px salía borroso. En movimiento baja un poco para no subir la latencia.
+  const floor = Math.min(92, Math.max(20, Math.round(base)));
+  if (hot) return Math.min(floor, 72);
+  return Math.min(92, Math.max(floor, 82));
 }
 
 /** La pantalla de la huella. El visor puede ser otro tamaño; `screen` no. */
 export const LIVE_SCREEN = { width: 1440, height: 900 } as const;
 
-export function livePageMetrics(width: number, height: number): {
+export function livePageMetrics(_width?: number, _height?: number): {
   width: number;
   height: number;
   deviceScaleFactor: number;
@@ -35,9 +36,12 @@ export function livePageMetrics(width: number, height: number): {
   screenWidth: number;
   screenHeight: number;
 } {
+  // Siempre 1440x900, como la pantalla de la huella. Antes seguía al tamaño del
+  // visor (p. ej. 746x851 con screen=1440x900): OnlyFans veía una ventana que
+  // cambiaba de tamaño y no cuadraba con la pantalla. El visor escala en el cliente.
   return {
-    width: Math.min(2560, Math.max(320, Math.round(width))),
-    height: Math.min(1600, Math.max(240, Math.round(height))),
+    width: LIVE_SCREEN.width,
+    height: LIVE_SCREEN.height,
     deviceScaleFactor: 1,
     mobile: false,
     screenWidth: LIVE_SCREEN.width,
@@ -45,17 +49,22 @@ export function livePageMetrics(width: number, height: number): {
   };
 }
 
-/** 8 s sin imagen: reinicia el screencast una vez y, si sigue mudo, relanza. */
-export function liveCastStall(silentMs: number, restarts: number): "espera" | "reinicio" | "relanzo" {
+/**
+ * Una página quieta no manda fotogramas: eso no es un fallo. Antes, cada 8 s de
+ * silencio se reiniciaba el screencast (reinicio cada ~10 s en el log). Solo se
+ * reinicia si nunca llegó imagen; con imágenes ya vistas, se espera.
+ */
+export function liveCastStall(silentMs: number, restarts: number, sawFrame = false): "espera" | "reinicio" | "relanzo" {
+  if (sawFrame) return "espera";
   if (silentMs < 8_000) return "espera";
   if (restarts < 1) return "reinicio";
   return "relanzo";
 }
 
 export function liveQuality(raw: string | undefined): number {
-  if (raw == null || raw.trim() === "") return 40;
+  if (raw == null || raw.trim() === "") return 85;
   const value = Number(raw);
-  if (!Number.isInteger(value) || value < 20 || value > 80) return 40;
+  if (!Number.isInteger(value) || value < 20 || value > 92) return 85;
   return value;
 }
 
@@ -418,7 +427,7 @@ export type DeskCommand =
 export type DeskInput =
   | { type: "mouse"; action: "down" | "up" | "move"; x: number; y: number; canvasWidth: number; canvasHeight: number; button?: "left" | "right" | "middle" }
   | { type: "wheel"; x: number; y: number; canvasWidth: number; canvasHeight: number; deltaX: number; deltaY: number }
-  | { type: "key"; key: string; code: string; down: boolean }
+  | { type: "key"; key: string; code: string; down: boolean; modifiers?: number }
   | { type: "text"; text: string }
   | { type: "resize"; width: number; height: number };
 
@@ -457,6 +466,22 @@ export function deskCommand(input: DeskInput, viewport: { width: number; height:
     };
   }
   const code = KEY_CODE[input.key];
+  const modifiers = input.modifiers ?? 0;
+  // Atajo Ctrl+letra (seleccionar todo, deshacer): tecla con código y modificador, sin texto.
+  if (input.key.length === 1 && (modifiers & 2) !== 0 && /^[a-z]$/i.test(input.key)) {
+    const vk = input.key.toUpperCase().charCodeAt(0);
+    return {
+      method: "Input.dispatchKeyEvent",
+      params: {
+        type: input.down ? "rawKeyDown" : "keyUp",
+        key: input.key,
+        code: input.code || `Key${input.key.toUpperCase()}`,
+        windowsVirtualKeyCode: vk,
+        nativeVirtualKeyCode: vk,
+        modifiers,
+      },
+    };
+  }
   if (code || input.key.length !== 1) {
     return {
       method: "Input.dispatchKeyEvent",
@@ -466,6 +491,7 @@ export function deskCommand(input: DeskInput, viewport: { width: number; height:
         code: input.code || input.key,
         windowsVirtualKeyCode: code ?? 0,
         nativeVirtualKeyCode: code ?? 0,
+        ...(modifiers ? { modifiers } : {}),
       },
     };
   }
@@ -577,7 +603,8 @@ export function parseLiveEvent(raw: string): LiveClientEvent | null {
     case "key":
       if (typeof event.key !== "string" || typeof event.code !== "string" || typeof event.down !== "boolean") return null;
       if (event.key.length > 20 || event.code.length > 30) return null;
-      return { type: "key", key: event.key, code: event.code, down: event.down };
+      if (event.modifiers !== undefined && (!Number.isInteger(event.modifiers) || (event.modifiers as number) < 0 || (event.modifiers as number) > 15)) return null;
+      return { type: "key", key: event.key, code: event.code, down: event.down, ...(event.modifiers ? { modifiers: event.modifiers as number } : {}) };
     case "wheel":
       if (!isFiniteNumber(event.x) || !isFiniteNumber(event.y) || !isFiniteNumber(event.canvasWidth) || !isFiniteNumber(event.canvasHeight)) return null;
       if (!isFiniteNumber(event.deltaX) || !isFiniteNumber(event.deltaY)) return null;
@@ -590,7 +617,7 @@ export function parseLiveEvent(raw: string): LiveClientEvent | null {
         deltaX: event.deltaX,
         deltaY: event.deltaY,
       };
-    case "mouse":
+    case "mouse": {
       if (event.action !== "down" && event.action !== "up" && event.action !== "move") return null;
       if (!isFiniteNumber(event.x) || !isFiniteNumber(event.y) || !isFiniteNumber(event.canvasWidth) || !isFiniteNumber(event.canvasHeight)) return null;
       const button = event.button === "left" || event.button === "right" || event.button === "middle" ? event.button : undefined;
@@ -604,6 +631,7 @@ export function parseLiveEvent(raw: string): LiveClientEvent | null {
         canvasHeight: event.canvasHeight,
         button,
       };
+    }
     case "file":
       if (typeof event.name !== "string" || typeof event.mime !== "string" || typeof event.data !== "string") return null;
       if (event.data.length > 700_000) return null;
