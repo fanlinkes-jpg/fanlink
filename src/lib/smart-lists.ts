@@ -29,6 +29,8 @@ export type SmartFan = {
   /** Propinas y PPV de toda la vida que OnlyFans da en la ficha del fan (neto). Null si el fan no tiene ficha leída. */
   tipsCents?: number | null;
   ppvCents?: number | null;
+  /** Listas de OnlyFans en las que está el fan (following, rebill_on, rebill_off). */
+  ofLists?: ReadonlySet<string>;
 };
 
 export type SmartGroupId = FanSegmentId | "recuperar" | "inactivos" | "riesgo";
@@ -55,6 +57,8 @@ export type SmartOptions = {
   lists?: ReadonlyMap<string, ListCriteria>;
   /** Primer movimiento sincronizado de la creadora. Antes de esa fecha no se sabe si el fan pagó. Null: sin movimientos. */
   paymentsSinceMs?: number | null;
+  /** Listas de OnlyFans leídas hasta el final (active, expired, following, rebill_on, rebill_off). Si se pasa, un criterio que depende de una lista no leída es «Sin datos». */
+  syncedLists?: ReadonlySet<string>;
 };
 
 export type GroupResult = { fans: SmartFan[]; sinDatos: number };
