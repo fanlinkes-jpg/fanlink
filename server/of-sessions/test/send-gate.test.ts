@@ -1,15 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountOnAllowlist, chatSendGate, confirmedOwnMessage, createSendLimiter, humanTypeDelay, sendPace } from "../send/gate.ts";
+import { accountOnAllowlist, chatSendGate, confirmedOwnMessage, createSendLimiter, humanTypeDelay, sendFlagEnabled, sendPace } from "../send/gate.ts";
 import type { ChatMessage } from "../sync/chats.ts";
 
 const allowed = { creatorId: "9ikis52", accountId: "acc-9", handle: "bigpoppa1111", userId: "42", label: "Prueba" };
 
-test("el envío 1:1 va encendido por defecto y solo se apaga con el flag en false", () => {
-  assert.equal(chatSendGate(undefined, "9ikis52,@bigpoppa1111", allowed).allowed, true);
+test("el envío 1:1 solo sale si FANLINK_ENABLE_SEND vale true", () => {
+  for (const flag of [undefined, "", "false", "FALSE", " false "]) {
+    const gate = chatSendGate(flag, "9ikis52,@bigpoppa1111", allowed);
+    assert.equal(gate.allowed, false, `flag=${JSON.stringify(flag)}`);
+    assert.equal(gate.reason, "Envío real desactivado");
+    assert.equal(sendFlagEnabled(flag), false);
+  }
+  assert.equal(sendFlagEnabled("true"), true);
+  assert.equal(sendFlagEnabled("TRUE"), true);
+  assert.equal(sendFlagEnabled(" true "), true);
   assert.equal(chatSendGate("true", "", allowed).allowed, true);
+  assert.equal(chatSendGate("TRUE", "", allowed).allowed, true);
+  assert.equal(chatSendGate(" true ", "", allowed).allowed, true);
   assert.equal(chatSendGate("true", "9ikis52", { ...allowed, creatorId: "otra", handle: "otra", userId: "1", accountId: "acc-otra", label: "Otra" }).allowed, true);
-  assert.equal(chatSendGate("false", "@bigpoppa1111", allowed).reason, "Envío real desactivado");
   assert.equal(accountOnAllowlist("9ikis52, bigpoppa1111", allowed), true);
   assert.equal(chatSendGate("true", "42", { ...allowed, creatorId: "crm-1" }).allowed, true);
 });
