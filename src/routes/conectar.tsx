@@ -2,6 +2,7 @@ import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AppShell } from "@/components/app-shell";
 import { useCrm } from "@/lib/crm";
+import { canManageOfSessions } from "@/lib/access-policy";
 import {
   SESSION_STATUS_LABEL,
   sessionActionLabel,
@@ -34,9 +35,18 @@ function ConnectPage() {
   const [opening, setOpening] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
+  const teamAccess = useCrm((s) => s.teamAccess);
   const live = creator ? sessions.byCreator.get(creator.id) : undefined;
   const status: SessionStatus = live?.status ?? "pending_login";
   const busy = opening || Boolean(live?.loginInProgress);
+
+  if (!canManageOfSessions(teamAccess)) {
+    return (
+      <div className="grid min-h-full place-items-center bg-bg p-6 text-fg">
+        <p className="max-w-md text-sm text-muted">Solo la dueña o un admin pueden conectar OnlyFans.</p>
+      </div>
+    );
+  }
 
   async function openWindow() {
     if (!creator || creator.platform !== "OnlyFans") return;

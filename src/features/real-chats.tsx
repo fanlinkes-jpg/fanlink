@@ -22,6 +22,7 @@ import { NotificationFanCard } from "@/features/notification-card";
 import { PurchaseMessageDialog } from "@/features/purchase-message-dialog";
 import { purchaseComposeDraft } from "@/lib/purchase-detail";
 import { useCrm, type VaultItem } from "@/lib/crm";
+import { canManageOfSessions } from "@/lib/access-policy";
 import { chatSyncLabel, headerSyncLabel, type ChatSyncInput } from "@/lib/chat-sync-label";
 import { sessionErrorText } from "@/lib/use-creator-sessions";
 import { inboxCreators, inboxThreadList, readInboxCreator, resolveInboxCreator, rowsForCreator, writeInboxCreator } from "@/lib/inbox-scope";
@@ -811,7 +812,11 @@ export function RealChatsPage() {
   const scopeIds = inboxCreator ? [inboxCreator] : [];
   const sessionRows = rowsForCreator(data?.accounts ?? [], inboxCreator);
   const viewBlocked = everyAccountBlocked(sessionRows, scopeIds);
-  const sessionNotices = (data?.sessionNotices ?? []).filter((notice) => inboxCreator != null && notice.startsWith(`${inboxCreator}:`));
+  const sessionAdmin = canManageOfSessions(teamAccess);
+  const sessionNotices = sessionAdmin
+    ? (data?.sessionNotices ?? []).filter((notice) => inboxCreator != null && notice.startsWith(`${inboxCreator}:`))
+    : [];
+  const blockedLabel = sessionAdmin ? SESSION_EXPIRED_LABEL : "Sin datos";
   const countedThreads = threads.filter((thread) => !sessionRows.some((row) => row.creatorId === thread.creatorId && accountFigure(row, 0) === SESSION_EXPIRED_LABEL));
   const pills = inboxPillCounts({
     status: viewBlocked ? "error" : error ? "error" : data ? "ready" : "loading",
@@ -1892,7 +1897,7 @@ export function RealChatsPage() {
           });
         }}>
         {listed.length === 0 ? (
-          <p className="px-4 py-8 text-sm text-[#6d7585]">{searchingFans ? (ofBusy ? "Buscando en OnlyFans…" : "Sin resultados") : viewBlocked ? SESSION_EXPIRED_LABEL : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
+          <p className="px-4 py-8 text-sm text-[#6d7585]">{searchingFans ? (ofBusy ? "Buscando en OnlyFans…" : "Sin resultados") : viewBlocked ? blockedLabel : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
         ) : (
           <ul>
             {listed.map((thread) => {

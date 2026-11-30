@@ -3,6 +3,7 @@ import { Archive, BarChart3, Bell, FileSignature, House, Landmark, Layers, Lock,
 import { ComingSoonPage } from "@/features/coming-soon-page";
 import { LiveOfViewer } from "@/features/live-of-viewer";
 import { useCrm } from "@/lib/crm";
+import { canManageOfSessions } from "@/lib/access-policy";
 import { DESK_PAGES, type DeskPageId } from "../../server/of-sessions/live/sections.ts";
 
 const PAGE_ICONS: Record<DeskPageId, ComponentType<{ className?: string; "aria-hidden"?: boolean }>> = {
@@ -28,11 +29,11 @@ export function NotificationsLivePage() {
   const creator = creators.find((item) => item.id === creatorId);
   const [page, setPage] = useState<DeskPageId>("notifications");
 
-  if (teamAccess?.role !== "owner") {
+  if (!canManageOfSessions(teamAccess)) {
     return (
       <ComingSoonPage
         title="Operaciones"
-        hint="Solo la dueña puede abrir la página real de OnlyFans."
+        hint="Solo la dueña o un admin pueden abrir la página real de OnlyFans."
       />
     );
   }
