@@ -35,7 +35,7 @@ process_alive() {
 process_comm() {
   pid=$1
   if [ -r "/proc/$pid/comm" ]; then
-    tr -d "\n" < "/proc/$pid/comm"
+    tr -d "\n\r" < "/proc/$pid/comm"
     return 0
   fi
   ps -p "$pid" -o comm= 2>/dev/null | awk '{ print $1 }'
@@ -48,12 +48,21 @@ process_cmdline() {
   fi
 }
 
+process_exe_base() {
+  pid=$1
+  exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+  [ -n "$exe" ] || return 0
+  echo "${exe##*/}"
+}
+
 is_expected_process() {
   pid=$1
   expected=$2
   comm=$(process_comm "$pid")
-  [ -n "$comm" ] || return 1
   case "$comm" in
+    "$expected") return 0 ;;
+  esac
+  case "$(process_exe_base "$pid")" in
     "$expected") return 0 ;;
   esac
   case "$(process_cmdline "$pid")" in

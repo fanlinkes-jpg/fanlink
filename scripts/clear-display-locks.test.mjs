@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -44,13 +44,45 @@ async function withRuntime(run) {
 
 function waitStarted(child) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      child.removeListener("error", onError);
+      child.removeListener("exit", onExit);
+      fn(value);
+    };
+    const onError = (err) => finish(reject, err);
+    const onExit = (code, signal) =>
+      finish(reject, new Error(`el proceso salió antes de tiempo code=${code} signal=${signal}`));
+    child.once("error", onError);
+    child.once("exit", onExit);
     if (child.pid) {
-      resolve(child.pid);
+      finish(resolve, child.pid);
       return;
     }
-    child.once("error", reject);
-    child.once("spawn", () => resolve(child.pid));
+    child.once("spawn", () => finish(resolve, child.pid));
   });
+}
+
+async function startNamedSleep(dir, start, name) {
+  const bin = path.join(dir, name);
+  // Un script, no una copia de sleep: en algunos Ubuntu sleep es un binario
+  // multicall y al renombrarlo se sale al instante.
+  await writeFile(bin, "#!/bin/sh\nsleep 30\n");
+  await chmod(bin, 0o755);
+  const child = start(bin, []);
+  const pid = await waitStarted(child);
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+      return { child, pid, bin };
+    } catch {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+  throw new Error(`no arrancó ${name}`);
 }
 
 test("un lock de Xvfb con un PID muerto se borra junto al socket", async () => {
@@ -82,16 +114,16 @@ test("un lock cuyo proceso no es Xvfb se borra y no mata ese proceso", async () 
 
 test("un lock de un Xvfb vivo se deja en paz", async () => {
   await withRuntime(async ({ dir, lock, sock, sh, spawn: start }) => {
-    const bin = path.join(dir, "Xvfb");
-    await copyFile("/bin/sleep", bin);
-    await chmod(bin, 0o755);
-    const child = start(bin, ["30"]);
-    const pid = await waitStarted(child);
+    const { pid } = await startNamedSleep(dir, start, "Xvfb");
     await writeFile(lock, `      ${pid}\n`);
     await writeFile(sock, "socket-vivo");
     const result = sh(["x-locks", "99"]);
     assert.equal(result.status, 0, result.stderr || result.stdout);
-    assert.equal(result.stdout.includes("quito lock huérfano"), false);
+    assert.equal(
+      result.stdout.includes("quito lock huérfano"),
+      false,
+      result.stdout || result.stderr,
+    );
     assert.equal(existsSync(lock), true);
     assert.equal(existsSync(sock), true);
     assert.doesNotThrow(() => process.kill(pid, 0));
@@ -109,11 +141,7 @@ test("un pidfile huérfano de x11vnc o noVNC se borra; uno vivo se conserva", as
     assert.equal(existsSync(stale), false);
     assert.equal(existsSync(novnc), false);
 
-    const bin = path.join(dir, "x11vnc");
-    await copyFile("/bin/sleep", bin);
-    await chmod(bin, 0o755);
-    const child = start(bin, ["30"]);
-    const pid = await waitStarted(child);
+    const { pid } = await startNamedSleep(dir, start, "x11vnc");
     const live = path.join(dir, "x11vnc.pid");
     await writeFile(live, `${pid}\n`);
     const kept = sh(["pidfile", live, "x11vnc"]);
