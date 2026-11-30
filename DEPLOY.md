@@ -83,6 +83,49 @@ docker compose exec app google-chrome --version
 
 En el Mac, abre Chrome → Acerca de Google Chrome, o en una terminal `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version`. Si la mayor no coincide, actualiza Chrome en el Mac o reconstruye la imagen para que instalen la misma estable. No se usa `--headless=new`: en el VPS el navegador va con Xvfb (`DISPLAY=:99`).
 
+### 2c-bis. Sandbox de Chrome en el host (Ubuntu 24.04)
+
+Playwright añade `--no-sandbox` salvo que se pida el sandbox. En el contenedor `FANLINK_CHROME_SANDBOX=true` (compose) lo pide, y Chrome usa su sandbox de namespaces: crea un user namespace como `pwuser`. Sin más, Docker lo bloquea y Chrome muere con `Failed to move to new namespace… Operation not permitted` y `setuid sandbox: failed to move to new namespaces`. No se usa `--no-sandbox`, ni `privileged`, ni `CAP_SYS_ADMIN`, ni `seccomp=unconfined`. En el Mac no se define la variable y nada cambia.
+
+El compose de la app lleva:
+
+```yaml
+security_opt:
+  - seccomp=./deploy/seccomp/chrome.json   # default de Docker + clone/unshare/setns
+  - apparmor=fanlink-chrome                # docker-default + userns (y unix/mqueue/io_uring, por abi 4.0)
+```
+
+- `deploy/seccomp/chrome.json` es el perfil por defecto de Docker (`deploy/seccomp/docker-default.json`, copia de `moby/profiles`) con una sola regla más: `clone`, `unshare` y `setns` permitidos sin `CAP_SYS_ADMIN`. Se regenera con `python3 deploy/seccomp/build-chrome-json.py`.
+- `deploy/apparmor/fanlink-chrome` es el `docker-default` actual con `userns,` (lo exige `kernel.apparmor_restrict_unprivileged_userns=1`), y `unix,`, `mqueue,` e `io_uring,` (con abi 4.0 hay que nombrarlos). Sigue negando `mount`, escrituras en `/proc` y `/sys`, y señales o ptrace fuera del contenedor.
+- La ruta de seccomp es relativa: ejecuta `docker compose` desde la carpeta del repo (`/opt/fanlink`).
+- El compose no usa `no-new-privileges`. El sandbox de namespaces no lo necesita; solo afectaría al setuid sandbox, que Chrome usa como reserva.
+
+**En el host, una vez (y tras cada cambio del perfil), como root:**
+
+```bash
+cd /opt/fanlink
+sudo install -m 644 deploy/apparmor/fanlink-chrome /etc/apparmor.d/fanlink-chrome
+sudo apparmor_parser -r -W /etc/apparmor.d/fanlink-chrome
+sudo aa-status | grep fanlink-chrome        # tiene que salir
+```
+
+Persistencia: todo lo que hay en `/etc/apparmor.d/` lo carga `apparmor.service` en cada arranque (`systemctl is-enabled apparmor` → `enabled`). No toques `kernel.apparmor_restrict_unprivileged_userns`: queda en 1. Si el perfil no está cargado, `docker compose up` falla con `apparmor profile fanlink-chrome not found` (no arranca sin protección).
+
+**Aplicar y comprobar:**
+
+```bash
+cd /opt/fanlink
+git pull
+docker compose up -d --build --force-recreate app
+docker inspect -f '{{.AppArmorProfile}} {{json .HostConfig.SecurityOpt}}' $(docker compose ps -q app) | cut -c1-200
+# Chrome con el mismo lanzador que el supervisor, perfil temporal, con sandbox:
+docker compose exec -u pwuser app node --experimental-strip-types deploy/check-chrome-sandbox.ts
+# → "[sandbox] OK: Chrome con sandbox de namespaces." (chrome://sandbox: "You are adequately sandboxed")
+docker compose logs --since 5m app | grep -i -E "supervisor|sandbox|namespace"
+```
+
+`-u pwuser` es obligatorio: `docker compose exec` entra como root y Chrome no arranca como root con sandbox. Si sigue fallando, en el host `sudo journalctl -k --since "10 min ago" | grep -i -E "apparmor=\"DENIED\".*fanlink-chrome|userns"` dice qué regla falta.
+
 El supervisor 24/7 (`FANLINK_BROWSER_SUPERVISOR=true` en el contenedor; en el Mac no se define) se documenta en `docs/despliegue-notas.md`.
 
 ## 2d. Copias de seguridad
