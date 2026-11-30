@@ -47,7 +47,7 @@ export type BaseListDef = { key: BaseKey; name: string; detail: string; criteria
 
 const DOLLAR = 100;
 
-/** Orden de las listas base. «Seguidos» (Following) no está: OnlyFans no deja leer esa lista por fan con fiabilidad. */
+/** Orden de las listas base. */
 export const BASE_LISTS: readonly BaseListDef[] = [
   { key: "whale", name: "Whale", detail: "Gasto total de 201 $ o más", criteria: { spendOverCents: 200 * DOLLAR } },
   { key: "top", name: "Top spender", detail: "De 101 a 200 $", criteria: { spendOverCents: 100 * DOLLAR, spendUpToCents: 200 * DOLLAR } },
