@@ -566,4 +566,9 @@ test("la ventana del supervisor abre la sesión y cierra las pestañas en blanco
   const kept = await showSiteHome({ pages: () => other as never[], newPage: async () => make("about:blank") as never } as never, "https://onlyfans.com/");
   assert.equal(kept.result, "ya");
   assert.equal(other[0].u, "https://onlyfans.com/my/chats");
+  // Por defecto el supervisor no navega: solo ordena las pestañas en blanco.
+  const quiet = [make("about:blank"), make("about:blank")];
+  const still = await showSiteHome({ pages: () => quiet.filter((p) => !p.closed) as never[], newPage: async () => make("about:blank") as never } as never, "https://onlyfans.com/", { navigate: false });
+  assert.deepEqual([still.result, still.closed], ["sin-navegar", 1]);
+  assert.equal(quiet[0].u, "about:blank");
 });

@@ -523,3 +523,78 @@ test("al abrir, el supervisor deja la ventana en la sesión con showHome", async
   assert.equal(logs.some((line) => line.includes("inicio=abierta cerradas=1 status=200")), true);
   await supervisor.stop();
 });
+
+test("un 401 de la web no marca la cuenta caída si la API firmada no lo confirma", async () => {
+  const context = fakeContext();
+  const marked: string[] = [];
+  const logs: string[] = [];
+  const supervisor = new BrowserSupervisor({
+    listAccounts: async () => [account({ id: "a1" })],
+    hasProxy: async () => true,
+    markProxyMissing: async () => undefined,
+    leaseAlwaysOn: async () => ({ context, release: async () => undefined }),
+    markLoginRequired: async (id) => {
+      marked.push(id);
+    },
+    confirmLoginRequired: async () => false,
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    clearTimeout: (() => undefined) as unknown as typeof clearTimeout,
+    log: (line) => logs.push(line),
+  });
+  await supervisor.adopt("a1");
+  context.emit("response", { url: () => "https://onlyfans.com/api2/v2/users/me", status: () => 401 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(marked, []);
+  assert.equal(logs.some((line) => line.includes("estado=sesion-web motivo=401 api=no-confirma accion=sigue")), true);
+  await supervisor.stop();
+});
+
+test("con 401 confirmado por la API firmada sí se marca", async () => {
+  const context = fakeContext();
+  const marked: string[] = [];
+  const supervisor = new BrowserSupervisor({
+    listAccounts: async () => [account({ id: "a1" })],
+    hasProxy: async () => true,
+    markProxyMissing: async () => undefined,
+    leaseAlwaysOn: async () => ({ context, release: async () => undefined }),
+    markLoginRequired: async (id) => {
+      marked.push(id);
+    },
+    confirmLoginRequired: async () => true,
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    clearTimeout: (() => undefined) as unknown as typeof clearTimeout,
+  });
+  await supervisor.adopt("a1");
+  context.emit("response", { url: () => "https://onlyfans.com/api2/v2/users/me", status: () => 401 });
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(marked, ["a1"]);
+  await supervisor.stop();
+});
+
+test("al arrancar revisa las cuentas caídas con sesión guardada y no toca las demás", async () => {
+  const checked: string[] = [];
+  const logs: string[] = [];
+  const supervisor = new BrowserSupervisor({
+    listAccounts: async () => [
+      account({ id: "caida", sessionRejected: true, status: "expired", connection: "login_required" }),
+      account({ id: "sin-sesion", sessionRejected: true, hasStorageState: false, status: "expired" }),
+      account({ id: "ok" }),
+    ],
+    hasProxy: async () => false,
+    markProxyMissing: async () => undefined,
+    leaseAlwaysOn: async () => ({ context: fakeContext(), release: async () => undefined }),
+    markLoginRequired: async () => undefined,
+    reviveIfApiAccepts: async (id) => {
+      checked.push(id);
+      return "revivida";
+    },
+    setTimeout: (() => 0) as unknown as typeof setTimeout,
+    clearTimeout: (() => undefined) as unknown as typeof clearTimeout,
+    log: (line) => logs.push(line),
+  });
+  await supervisor.start();
+  assert.deepEqual(checked, ["caida"]);
+  assert.equal(logs.some((line) => line.includes("perfil=caida revisar-caida=revivida")), true);
+  await supervisor.stop();
+});
