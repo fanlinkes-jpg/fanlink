@@ -136,6 +136,15 @@ Si Chrome no arranca, el log trae lo que Chrome escribió en stderr, sin la lín
 docker compose logs --since 15m app | grep -A22 -E "chrome-no-arranca|estado=reintento"
 ```
 
+El bloque incluye `env:` (uid, HOME y si es escribible, XDG_*, DISPLAY) y `flags:` (solo los nombres, sin valores). El entrypoint baja a `pwuser` con `HOME=/home/pwuser`: `setpriv` dejaba `HOME=/root`, que `pwuser` no puede escribir, y Chrome perdía crashpad (`chrome_crashpad_handler: --database is required`), NSS y la caché de fuentes. Si aun así el HOME heredado no es escribible, Fanlink le pasa a Chrome el HOME de su usuario (o `/tmp/fanlink-home-<uid>`) y lo dice con `entorno=corregido`.
+
+Para comparar el entorno del proceso de la app con el de `exec -u pwuser` (solo rutas, sin secretos):
+
+```bash
+docker compose exec app sh -c 'p=$(pgrep -o -f "node .output/server/index.mjs"); echo "uid=$(stat -c %u /proc/$p)"; tr "\0" "\n" < /proc/$p/environ | grep -E "^(HOME|USER|LOGNAME|XDG_[A-Z_]+|DISPLAY|TMPDIR)="'
+docker compose exec -u pwuser app sh -c 'id -u; env | grep -E "^(HOME|USER|LOGNAME|XDG_[A-Z_]+|DISPLAY|TMPDIR)="; test -w "$HOME" && echo home-escribible'
+```
+
 Si hace falta más detalle, pon `DEBUG=pw:browser*` en `.env`, recrea la app y filtra (quita el proxy de la salida):
 
 ```bash

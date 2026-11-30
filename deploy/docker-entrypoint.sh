@@ -7,7 +7,15 @@ if [ "$(id -u)" = "0" ]; then
   mkdir -p /app/data/profiles /app/data/sessions /app/data/proxies
   chown -R pwuser:pwuser /app/data
   chmod 700 /app/data/profiles /app/data/sessions /app/data/proxies
-  exec setpriv --reuid=pwuser --regid=pwuser --init-groups --inh-caps=-all -- "$0" "$@"
+  # setpriv no cambia HOME: quedaría HOME=/root, que pwuser no puede escribir, y
+  # Chrome pierde crashpad ("--database is required"), NSS y la caché de fuentes.
+  # docker compose exec -u pwuser sí pone HOME=/home/pwuser: igualamos los dos.
+  PW_HOME=$(getent passwd pwuser | cut -d: -f6)
+  PW_HOME=${PW_HOME:-/home/pwuser}
+  mkdir -p "$PW_HOME"
+  chown pwuser:pwuser "$PW_HOME"
+  exec env HOME="$PW_HOME" USER=pwuser LOGNAME=pwuser \
+    setpriv --reuid=pwuser --regid=pwuser --init-groups --inh-caps=-all -- "$0" "$@"
 fi
 
 # Pantalla virtual para Conectar/Reconectar y el supervisor 24/7.
