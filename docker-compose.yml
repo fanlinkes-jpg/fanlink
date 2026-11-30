@@ -34,6 +34,8 @@ services:
       DISPLAY: ":99"
       # Chrome estable de la imagen, con su UA nativo. En el Mac no se define.
       FANLINK_BROWSER_CHANNEL: ${FANLINK_BROWSER_CHANNEL:-chrome}
+      # Chrome 24/7 tras las migraciones. En el Mac no se define esta variable.
+      FANLINK_BROWSER_SUPERVISOR: ${FANLINK_BROWSER_SUPERVISOR:-true}
       # El código solo envía si el valor es exactamente "true". Explícito en el VPS.
       FANLINK_ENABLE_SEND: ${FANLINK_ENABLE_SEND:-false}
       FANLINK_ENABLE_MASS_SEND: ${FANLINK_ENABLE_MASS_SEND:-false}

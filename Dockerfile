@@ -29,6 +29,8 @@ ENV PORT=8080
 ENV DISPLAY=:99
 # Google Chrome estable en x86. Playwright lo lanza con channel=chrome. El Mac no define esta variable.
 ENV FANLINK_BROWSER_CHANNEL=chrome
+# Chrome 24/7 de las cuentas conectadas. En el Mac no se define (queda apagado).
+ENV FANLINK_BROWSER_SUPERVISOR=true
 VOLUME ["/app/data"]
 COPY deploy/docker-entrypoint.sh /app/deploy/docker-entrypoint.sh
 RUN chmod +x /app/deploy/docker-entrypoint.sh

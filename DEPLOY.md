@@ -65,11 +65,15 @@ docker compose exec app google-chrome --version
 
 En el Mac, abre Chrome → Acerca de Google Chrome, o en una terminal `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version`. Si la mayor no coincide, actualiza Chrome en el Mac o reconstruye la imagen para que instalen la misma estable. No se usa `--headless=new`: en el VPS el navegador va con Xvfb (`DISPLAY=:99`).
 
+El supervisor 24/7 (`FANLINK_BROWSER_SUPERVISOR=true` en el contenedor; en el Mac no se define) se documenta en `docs/despliegue-notas.md`.
+
 ## 3. Proxy por cuenta
 
 
 
 En Proxys, o en Administrar → Creadoras (Más), la dueña guarda un proxy `http://`, `https://` o `socks5://`. El usuario y la contraseña se cifran con `FANLINK_SESSION_KEY` en `data/proxies/<cuenta>.bin`. Chromium de esa cuenta lo usa al conectar, comprobar y sincronizar. La contraseña no vuelve a la pantalla ni al log.
+
+Con el supervisor encendido el proxy es obligatorio: sin `data/proxies/<cuenta>.bin` esa cuenta no arranca y el dashboard muestra «Falta el proxy de esta cuenta. No se ha abierto el navegador.» El mapeo de puertos Decodo y el procedimiento están en `docs/despliegue-notas.md`. Las credenciales las escribe el bot del servidor; no van en el repo ni en los logs.
 
 ## 4. WhatsApp
 
