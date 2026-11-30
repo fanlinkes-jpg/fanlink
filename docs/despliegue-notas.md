@@ -1,0 +1,66 @@
+# Notas de despliegue: Chrome 24/7
+
+Estas notas cubren el supervisor de navegadores persistentes en el servidor. No sustituyen a `DEPLOY.md`; lo complementan.
+
+## Variable de entorno
+
+`FANLINK_BROWSER_SUPERVISOR` solo se enciende con `true`, `1`, `on` o `yes`.
+
+- En el contenedor va en `true` (Dockerfile y `docker-compose.yml`). Tras las migraciones del entrypoint, la app reabre todos los perfiles conectados.
+- En el Mac no se define. Así no se abren Chromes en el portátil al arrancar `npm run dev`.
+- Para apagarlo en el VPS: `FANLINK_BROWSER_SUPERVISOR=false` en el `.env` y recrear el contenedor.
+
+`FANLINK_BROWSER_KEEPALIVE_MS` es el intervalo base del keep-alive (mínimo 30 s, máximo 15 min, defecto 3 min). Cada cuenta añade un jitter de ±20 %.
+
+`FANLINK_BROWSER_CHANNEL=chrome` y el modo headed con Xvfb (`DISPLAY=:99`) no cambian. Nunca se usa `--headless=new`. El UA y la huella son los nativos de ese Chrome.
+
+## Qué hace el supervisor
+
+1. **Arranque persistente.** Después de las migraciones abre cada cuenta conectada (`hasStorageState`, sin login en curso, sin identidad cruzada ni sesión rechazada) con `leaseAlwaysOn`: el mismo directorio `data/profiles/<cuenta>` y el mismo proxy cifrado. Si el Chrome muere, lo relanza con backoff (1 s, 2 s, 4 s… hasta 5 min), siempre con ese perfil y ese proxy. Estas cuentas no se aparcan a los 10 minutos (`FANLINK_LIVE_KEEP_MS`).
+
+2. **Reinicios de la app.** Al volver a arrancar se reabren todos los perfiles; la sesión vive en el directorio de Chromium y en el JSON cifrado de `data/sessions/`. Un cierre ordenado (`SIGTERM` o `SIGINT`) para el supervisor, persiste y cierra los contextos. **No borra** `data/profiles/`, `data/sessions/` ni `data/proxies/`. En el servidor se usa `docker compose stop` o `kill -SIGTERM`, nunca `kill -9`.
+
+3. **Keep-alive ligero.** Cada pocos minutos, desde una pestaña ya abierta, se firma una lectura barata a `/api2/v2/users/notifications/count` con el `navigator.userAgent` nativo y se hace el `fetch` dentro de la página (mismas cookies y TLS). No se fuerza otro UA ni otra huella. Si falta una pestaña de OnlyFans, se usa la que haya; si la firma falla, se omite el tick y no se tumba la sesión.
+
+4. **Aviso solo si OnlyFans pide login de verdad.** Si el contexto abierto navega a la URL de login o recibe un 401 en `users/me`, la lista de chats o el keep-alive, se llama a `markLoginRequired` y el dashboard avisa a la dueña o a un admin: «sesión caducada. Pulsa Reconectar.» Un reto transitorio (`/challenge`, Cloudflare), un relanzamiento del Chrome o un error de firma no generan aviso: solo salen en el log (`estado=reto`, `estado=cerrado`, `estado=reintento`). Un 401 de un estático u otra ruta no cuenta. Hasta que la reconexión termina bien, esa cuenta no se relanza.
+
+5. **Proxy obligatorio por cuenta.** Sin `data/proxies/<cuenta>.bin` (o sin `FANLINK_SESSION_KEY` para leerlo) esa cuenta no arranca. La dueña o un admin ven en el dashboard: «Falta el proxy de esta cuenta. No se ha abierto el navegador.» Chatters y el resto de la agencia no ven ese aviso. Se usa el almacén y el cifrado actuales (`readAccountProxy` / `writeAccountProxy`). La contraseña no vuelve a la pantalla ni al log. Con el supervisor apagado (Mac) el proxy sigue siendo opcional, como antes.
+
+Un login (Reconectar) hace ceder el Chrome del supervisor, abre la ventana exclusiva (en el servidor, sobre Xvfb; no es `--headless=new` y no cambia la huella) y, si el login termina bien, el supervisor vuelve a adoptar el mismo perfil.
+
+## Visibilidad en el CRM
+
+Los Chrome del servidor van con ventana sobre Xvfb. Eso no se enseña en el CRM. Para chatters y el resto de la agencia (Account Manager, Team Manager, Supervisor, Analyst) no hay estados del navegador, vista en vivo ni botones de Reconectar o Conectar: el CRM sigue funcionando con «Sin datos» si una cuenta no puede leer. Solo la dueña o un admin ven Operaciones, `/conectar`, el aviso de sesión caducada, el aviso de proxy y los botones de Reconectar.
+
+## Proxies Decodo
+
+Proxies HTTP de Decodo con usuario y contraseña, un puerto fijo por cuenta. El bot del servidor escribe el fichero cifrado; este repo no lleva host, usuario ni contraseña.
+
+| Cuenta   | Puerto |
+|----------|--------|
+| 3zk7kbr  | 10001  |
+| vtdcoi5  | 10002  |
+| u1fpdnp  | 10003  |
+
+Formato que entiende el almacén: `http://HOST:PUERTO` más usuario y contraseña, cifrado con `FANLINK_SESSION_KEY` en `data/proxies/<accountId>.bin`. Para escribirlo, `source ~/.fanlink-session-key` en el host (nunca `echo` ni `printenv` de la clave). No se imprimen cookies, tokens ni credenciales del proxy.
+
+Si falta el fichero de una cuenta, el supervisor lo reintenta a los 5 minutos por si ya se ha escrito.
+
+## Cómo probarlo en el servidor
+
+Después de desplegar el SHA de esta rama en `feat/despliegue-servidor` (nunca en `main`):
+
+1. Confirmar variables en el contenedor: `FANLINK_BROWSER_SUPERVISOR=true`, `FANLINK_BROWSER_CHANNEL=chrome`, `DISPLAY=:99`. No hace falta tocar el puerto 8080.
+2. Escribir, si aún no existen, los tres `data/proxies/<accountId>.bin` con los puertos de arriba. Sin fichero, esa cuenta no abre Chrome y el dashboard muestra el aviso de proxy.
+3. Reiniciar la app con SIGTERM (`docker compose up -d --build` o `stop`/`up`). Tras el health 200, en los logs debe verse `supervisor=encendido` y `supervisor perfil=<id> estado=abierto` por cada cuenta conectada. `google-chrome --version` sigue siendo la estable de la imagen.
+4. Comprobar en noVNC que hay un Chrome headed por cuenta, con su perfil, no headless.
+5. Un `docker compose stop` y `up` debe reabrir los mismos perfiles sin pedir login (si la sesión de OnlyFans sigue viva).
+6. Si se mata solo el proceso de Chrome (no la app), el supervisor lo relanza en segundo plano con backoff y el mismo perfil/proxy. En el log sale `estado=cerrado` / `estado=reintento`. El dashboard no avisa.
+7. Un login real de OnlyFans (navegación a `/login` o 401 de `users/me` / chats / keep-alive) avisa solo a la dueña o a un admin: «sesión caducada. Pulsa Reconectar.» Un reto transitorio no avisa; en el log sale `estado=reto`.
+8. Entrar como chatter o como un rol de agencia que no sea admin: no debe verse Reconectar, Conectar, Operaciones ni avisos de sesión/proxy. Entrar como dueña o admin: sí.
+
+No probar con `kill -9`. No imprimir cookies, tokens ni contraseñas de proxy.
+
+## Qué cubren los tests automáticos
+
+Hay tests de unidad de los cinco puntos (supervisor, cierre sin borrar, keep-alive con UA nativo y sin cookie en la página, aviso de login real, proxy obligatorio) más el flag de entorno, el backoff, el jitter, que un reto o un relanzamiento no avisan, que el login hace ceder el perfil, y que chatters/agencias no ven avisos de sesión. No lanzan una granja de Chromes reales en CI.
