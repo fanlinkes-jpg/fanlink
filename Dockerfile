@@ -35,5 +35,11 @@ ENV FANLINK_BROWSER_SUPERVISOR=true
 ENV FANLINK_ENABLE_SEND=false
 VOLUME ["/app/data"]
 COPY deploy/docker-entrypoint.sh /app/deploy/docker-entrypoint.sh
-RUN chmod +x /app/deploy/docker-entrypoint.sh
+RUN chmod +x /app/deploy/docker-entrypoint.sh \
+    && mkdir -p /app/data/profiles /app/data/sessions /app/data/proxies \
+    && chown -R pwuser:pwuser /app/data \
+    && chmod 700 /app/data/profiles /app/data/sessions /app/data/proxies
+# El USER de la imagen no baja a pwuser aquí: un volumen Docker nuevo llega vacío y de root.
+# El entrypoint (root) hace chown y entonces exec como pwuser (uid 1000, sandbox de Chrome).
+# No se cambia el UA ni la huella de las sesiones.
 CMD ["/app/deploy/docker-entrypoint.sh"]
