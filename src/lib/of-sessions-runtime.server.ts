@@ -3,7 +3,7 @@ import { loadMessageDashboard } from "../../server/of-sessions/metrics/message-d
 import { normalizeMessageQuery, type MessageDashboardView } from "./message-dashboard.ts";
 import { normalizeReportPrefs, REPORT_PREF_KEY, type ReportPrefs } from "./creator-report.ts";
 import { saveStatValues } from "../../server/of-sessions/metrics/stats-store.ts";
-import { assertCreatorAccess, assertOwnerForce, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, hasPerm, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
+import { assertCreatorAccess, assertOwnerForce, canManageOfSessions, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, hasPerm, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { getSql } from "@/lib/db";
 import { ensureStaff } from "@/lib/workspace-store";
@@ -16,6 +16,12 @@ import { loadCrmSessionConfig } from "../../server/of-sessions/config.ts";
 import { onlyFansSite } from "../../server/of-sessions/sessions/onlyfans.ts";
 import { createPlaywrightFactory } from "../../server/of-sessions/sessions/browser-factory.ts";
 import type { SessionManager } from "../../server/of-sessions/sessions/session-manager.ts";
+import {
+  attachProcessShutdown,
+  BrowserSupervisor,
+  signedKeepAliveFromContext,
+  supervisorEnabled,
+} from "../../server/of-sessions/sessions/browser-supervisor.ts";
 import { createSessionRuntime } from "../../server/of-sessions/runtime.ts";
 import { AccountStore } from "../../server/of-sessions/store/account-store.ts";
 import { DbAccountStore } from "../../server/of-sessions/store/db-account-store.ts";
@@ -97,6 +103,8 @@ export { sendChatMessageView } from "../../server/of-sessions/send/chat-message.
 
 const globalRef = globalThis as typeof globalThis & {
   __ofSessionManager__?: Promise<SessionManager>;
+  __ofBrowserSupervisor__?: BrowserSupervisor;
+  __ofShutdownAttached__?: boolean;
   __ofSyncLoop__?: { stop: () => void };
   __ofChatLoop__?: { stop: () => void };
   __ofNotificationLoop__?: boolean;
@@ -104,15 +112,16 @@ const globalRef = globalThis as typeof globalThis & {
 };
 
 export function ensureSyncScheduler(): void {
-  if (process.env.FANLINK_SYNC_ENABLED === "false") return;
   if (process.execArgv.includes("--test")) return;
+  if (process.env.FANLINK_SYNC_ENABLED === "false" && !supervisorEnabled()) return;
   void getOfSessionManager();
 }
 
 /**
- * Gestor de sesiones de OnlyFans del proceso. No abre Chromium al arrancar:
- * la ventana sale solo de Conectar o Reconectar. El alta interrumpida se
- * marca como cerrada para no dejar el indicador en "entrando".
+ * Gestor de sesiones de OnlyFans del proceso. Con FANLINK_BROWSER_SUPERVISOR
+ * (defecto en el contenedor) reabre los perfiles persistentes después de las
+ * migraciones. Sin esa variable (el Mac) no lanza Chrome al arrancar.
+ * El alta interrumpida se marca como cerrada para no dejar el indicador en "entrando".
  */
 export function getOfSessionManager(): Promise<SessionManager> {
   globalRef.__ofSessionManager__ ??= createManager().catch((error: unknown) => {
@@ -135,16 +144,56 @@ async function createManager(): Promise<SessionManager> {
     browserFactory: createPlaywrightFactory(),
     onSessionStored: (accountId) => {
       if (sessions) void kickFirstSync(sessions, accountId);
+      const supervisor = globalRef.__ofBrowserSupervisor__;
+      if (supervisor) void supervisor.adopt(accountId);
     },
   });
   sessions = runtime.sessions;
   await runtime.sessions.recoverInterruptedLogins();
+  const supervisor = bootBrowserSupervisor(runtime.sessions);
+  attachFanlinkShutdown(runtime.sessions, supervisor);
   bootSyncLoop(runtime.sessions);
   bootChatLoop(runtime.sessions);
   bootApiListLoop(runtime.sessions);
   bootHistoryLoop(runtime.sessions);
   bootNotificationLoop(runtime.sessions);
   return runtime.sessions;
+}
+
+function bootBrowserSupervisor(sessions: SessionManager): BrowserSupervisor | null {
+  if (!supervisorEnabled()) {
+    console.info("[fanlink:navegador] supervisor=apagado");
+    return null;
+  }
+  if (process.execArgv.includes("--test")) return null;
+  const supervisor = new BrowserSupervisor({
+    listAccounts: () => sessions.listAccounts(),
+    hasProxy: (accountId) => sessions.hasAccountProxy(accountId),
+    markProxyMissing: (accountId) => sessions.markProxyMissing(accountId),
+    clearProxyMissing: (accountId) => sessions.clearProxyMissing(accountId),
+    leaseAlwaysOn: (accountId) => sessions.leaseAlwaysOn(accountId),
+    markLoginRequired: async (accountId) => {
+      await sessions.markLoginRequired(accountId);
+    },
+    keepAlive: async (_accountId, context) => signedKeepAliveFromContext(context),
+    isLoginUrl: (url) => onlyFansSite.isLoginUrl(url),
+    isChallengeUrl: (url) => onlyFansSite.isInconclusiveUrl?.(url) ?? url.includes("/challenge"),
+    log: (message) => console.info(message),
+  });
+  sessions.setYieldHandler((accountId) => supervisor.yield(accountId));
+  globalRef.__ofBrowserSupervisor__ = supervisor;
+  void supervisor.start();
+  console.info("[fanlink:navegador] supervisor=encendido");
+  return supervisor;
+}
+
+function attachFanlinkShutdown(sessions: SessionManager, supervisor: BrowserSupervisor | null): void {
+  if (globalRef.__ofShutdownAttached__) return;
+  globalRef.__ofShutdownAttached__ = true;
+  attachProcessShutdown({
+    stopSupervisor: supervisor ? () => supervisor.stop() : undefined,
+    closeSessions: () => sessions.close(),
+  });
 }
 
 async function kickFirstSync(sessions: SessionManager, accountId: string): Promise<void> {
@@ -701,10 +750,12 @@ export async function setCreatorProxy(userId: string, creatorId: string, input: 
 
 export async function connectCreator(userId: string, input: unknown): Promise<CreatorSessionView> {
   assertNoCredentials(input);
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden conectar OnlyFans.");
   const creatorId = parseCreatorId(
     input && typeof input === "object" && "creatorId" in input ? (input as { creatorId: unknown }).creatorId : undefined,
   );
-  assertCreatorOperator(await accessFor(userId), creatorId);
+  assertCreatorOperator(access, creatorId);
   const sessions = await getOfSessionManager();
   const account = await beginCreatorLogin(sessions, input);
   const view = toView(account);
@@ -1029,7 +1080,7 @@ export async function listDashboardView(userId: string): Promise<{
   dayGrossCents: number | null;
   monthGrossCents: number | null;
   activeFans: number | null;
-  alerts: Array<{ kind: "session" | "sync" | "whale" | "drop"; text: string }>;
+  alerts: Array<{ kind: "session" | "sync" | "whale" | "drop" | "proxy"; text: string }>;
 }> {
   const access = await accessFor(userId);
   const accounts = await (await getOfSessionManager()).listAccounts();
@@ -1253,13 +1304,13 @@ export async function getDashboardInsightsView(userId: string, request: InsightR
     };
   });
   const extra = live.alerts
-    .filter((alert) => alert.kind === "session" || alert.kind === "sync")
+    .filter((alert) => alert.kind === "session" || alert.kind === "sync" || alert.kind === "proxy")
     .map((alert) => ({
       kind: alert.kind,
-      level: alert.kind === "session" ? ("alta" as const) : ("media" as const),
+      level: alert.kind === "session" || alert.kind === "proxy" ? ("alta" as const) : ("media" as const),
       text: alert.text,
       action: canOperateCreator(access, accounts.find((account) => alert.text.startsWith(`${account.label}:`))?.creatorId ?? "", "equipo")
-        ? { label: "Reconectar", href: "/administrar?tab=creadoras" }
+        ? { label: alert.kind === "proxy" ? "Revisar proxy" : "Reconectar", href: "/administrar?tab=creadoras" }
         : null,
     }));
   return { ...view, sources, alerts: [...extra, ...view.alerts] };
@@ -1998,8 +2049,8 @@ export async function openLiveViewTicket(
   const accessSection = liveViewSectionAccess(input.section ?? "chat", access.role);
   if (!accessSection.ok) return { ok: false, ticket: null, reason: accessSection.reason };
   const section = accessSection.section;
-  if (access.role !== "owner") {
-    return { ok: false, ticket: null, reason: "Solo la dueña puede abrir la vista nativa." };
+  if (!canManageOfSessions(access)) {
+    return { ok: false, ticket: null, reason: "Solo la dueña o un admin pueden abrir la vista nativa." };
   }
   const page = input.page == null ? null : parseDeskPage(input.page);
   if (input.page != null && (!page || section !== "notifications")) {

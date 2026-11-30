@@ -1,8 +1,10 @@
-import { canSeeAgencyEarnings } from "../../../src/lib/access-policy.ts";
+import { canManageOfSessions, canSeeAgencyEarnings } from "../../../src/lib/access-policy.ts";
 import { changeRatio, creatorReport, type MetricEarning, type MetricFan, type MetricTx } from "../../../src/lib/creator-metrics.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
 
-export type DashboardAlert = { kind: "session" | "sync" | "whale" | "drop"; text: string };
+import { isProxyRequiredError, PROXY_REQUIRED_LABEL } from "../sessions/browser-supervisor.ts";
+
+export type DashboardAlert = { kind: "session" | "sync" | "whale" | "drop" | "proxy"; text: string };
 
 export type DashboardFan = MetricFan & {
   fanKey: string;
@@ -24,8 +26,8 @@ export type DashboardCreatorRead = {
 
 /** La vista que arma listDashboardView. Una cuenta fuera de las asignadas no entra. */
 export function dashboardViewFor(input: {
-  access: { role: "owner" | "member"; creatorIds: string[]; perms?: readonly string[] };
-  accounts: Array<{ id: string; creatorId: string | null; label: string; status: string; connection: string }>;
+  access: { role: "owner" | "member"; creatorIds: string[]; perms?: readonly string[]; roles?: readonly string[]; level?: string | null };
+  accounts: Array<{ id: string; creatorId: string | null; label: string; status: string; connection: string; lastError?: string | null }>;
   reads: DashboardCreatorRead[];
   pauses: Array<{ accountId: string; reason: string }>;
   now: Date;
@@ -81,7 +83,8 @@ export function dashboardViewFor(input: {
     // El chatter ve el recuento. Los euros y el resto de agregados quedan en la dueña.
     activeFans: month.activeFans,
     alerts: dashboardAlerts({
-      sessions: visible.map((account) => ({ name: account.label, status: account.status, connection: account.connection })),
+      includeSessionAlerts: canManageOfSessions(input.access),
+      sessions: visible.map((account) => ({ name: account.label, status: account.status, connection: account.connection, lastError: account.lastError })),
       syncs: visible.flatMap((account) => {
         const read = account.creatorId ? byCreator.get(account.creatorId) : undefined;
         if (!read) return [];
@@ -98,16 +101,22 @@ export function dashboardViewFor(input: {
 }
 
 export function dashboardAlerts(input: {
-  sessions: Array<{ name: string; status: string; connection: string }>;
+  sessions: Array<{ name: string; status: string; connection: string; lastError?: string | null }>;
   syncs: Array<{ name: string; status: string; reason: string | null }>;
   whalesAtRisk: string[];
   drops: Array<{ name: string }>;
   pauses?: Array<{ name: string; reason: string }>;
+  includeSessionAlerts?: boolean;
 }): DashboardAlert[] {
   const alerts: DashboardAlert[] = [];
-  for (const session of input.sessions) {
-    if (session.status === "expired" || session.connection === "login_required") {
-      alerts.push({ kind: "session", text: `${session.name}: sesión caducada. Pulsa Reconectar.` });
+  if (input.includeSessionAlerts !== false) {
+    for (const session of input.sessions) {
+      if (isProxyRequiredError(session.lastError)) {
+        alerts.push({ kind: "proxy", text: `${session.name}: ${PROXY_REQUIRED_LABEL}` });
+      }
+      if (session.status === "expired" || session.connection === "login_required") {
+        alerts.push({ kind: "session", text: `${session.name}: sesión caducada. Pulsa Reconectar.` });
+      }
     }
   }
   for (const sync of input.syncs) {

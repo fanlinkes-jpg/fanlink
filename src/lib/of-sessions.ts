@@ -298,7 +298,7 @@ export type DashboardView = {
   dayGrossCents: number | null;
   monthGrossCents: number | null;
   activeFans: number | null;
-  alerts: Array<{ kind: "session" | "sync" | "whale" | "drop"; text: string }>;
+  alerts: Array<{ kind: "session" | "sync" | "whale" | "drop" | "proxy"; text: string }>;
 };
 
 export const setCreatorProxy = createServerFn({ method: "POST" })

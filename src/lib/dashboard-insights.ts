@@ -1271,7 +1271,7 @@ export function segmentsOf(data: InsightData, now: Date): { counts: Record<FanSe
 
 // ---------- alertas ----------
 
-export type InsightAlert = { kind: "session" | "sync" | "drop" | "whale" | "shift"; level: "alta" | "media"; text: string; action: { label: string; href: string; thread?: { creatorId: string; fanKey: string } } | null };
+export type InsightAlert = { kind: "session" | "sync" | "drop" | "whale" | "shift" | "proxy"; level: "alta" | "media"; text: string; action: { label: string; href: string; thread?: { creatorId: string; fanKey: string } } | null };
 
 /**
  * Alertas accionables: bajada de ingresos de una creadora frente al periodo anterior (más del 20 %),
