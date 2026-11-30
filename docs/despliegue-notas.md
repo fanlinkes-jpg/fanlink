@@ -64,3 +64,21 @@ No probar con `kill -9`. No imprimir cookies, tokens ni contraseñas de proxy.
 ## Qué cubren los tests automáticos
 
 Hay tests de unidad de los cinco puntos (supervisor, cierre sin borrar, keep-alive con UA nativo y sin cookie en la página, aviso de login real, proxy obligatorio) más el flag de entorno, el backoff, el jitter, que un reto o un relanzamiento no avisan, que el login hace ceder el perfil, y que chatters/agencias no ven avisos de sesión. No lanzan una granja de Chromes reales en CI.
+
+## Tras importar el volcado (login de la dueña)
+
+Después de copiar el PGlite del Mac a Postgres (`FANLINK_PGLITE_DIR=… DATABASE_URL=… node deploy/pglite-to-postgres.mjs`; las migraciones del destino ya tienen que estar aplicadas), el entrypoint del volcado serializa solo las columnas `json`/`jsonb` que declara el esquema. Los arrays nativos de Postgres (`text[]` y similares) se dejan como están.
+
+Para crear o resetear el login owner, aunque el volcado ya traiga otro owner:
+
+```sh
+OWNER_PASSWORD='…' node scripts/set-owner-login.mjs --email fanlinkes@gmail.com
+```
+
+O, sin variable de entorno, el script pide la contraseña por stdin (no se muestra). Nunca se pasa en argumentos ni se escribe en el log. Mínimo 12 caracteres.
+
+- Si el email ya existe, lo convierte en owner (`role` y `level` owner, todos los permisos, estado activo) y cambia la contraseña. El hash es el de Better Auth, el mismo que al aceptar una invitación.
+- Si no existe, crea la cuenta con rol owner. El `--name` es opcional (si falta, usa el nombre que ya tuviera o la parte local del correo).
+- No quita el rol owner a otras cuentas que ya lo tuvieran.
+
+`scripts/create-owner.mjs` sigue sirviendo solo para una base vacía (se niega si ya hay un owner). Tras un import, usa `set-owner-login.mjs`.
