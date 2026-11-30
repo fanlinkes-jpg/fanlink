@@ -757,6 +757,35 @@ export class SessionManager {
     return updated.sessionRejected === true;
   }
 
+  /**
+   * Supervisor: una señal de la web (401 en la pestaña, página de login) no
+   * basta para dar la cuenta por caída. Se confirma con la API firmada y la
+   * sesión cifrada, la misma ruta que las lecturas que daban 200.
+   */
+  async confirmLoginRequired(accountId: string): Promise<boolean> {
+    return this.confirmSessionRejected(accountId, this.sessionGeneration(accountId));
+  }
+
+  /**
+   * Una cuenta marcada caída por una señal de la web vuelve a activa si la API
+   * firmada acepta la sesión guardada. Con 401 o invitado sigue caída.
+   */
+  async reviveIfApiAccepts(accountId: string): Promise<"revivida" | "caida" | "sin-dato"> {
+    let state;
+    try {
+      state = await this.readStorageState(accountId);
+    } catch {
+      return "sin-dato";
+    }
+    const me = await fetchSignedUsersMe(state, { fetch: this.options.fetch ?? fetch, now: () => this.now().getTime() }).catch(() => ({ status: null, guest: false }));
+    if (me.status === 200 && !me.guest) {
+      await this.options.store.update(accountId, { ...successfulLoginPatch(), lastCheckedAt: this.now().toISOString() });
+      return "revivida";
+    }
+    if (me.status === 401 || me.guest) return "caida";
+    return "sin-dato";
+  }
+
   private async confirmSessionRejected(accountId: string, epoch: number): Promise<boolean> {
     if (this.sessionGeneration(accountId) !== epoch) return false;
     let state;
@@ -1650,7 +1679,24 @@ export class SessionManager {
       return savedCookieIsFresher(cookie, current);
     });
     if (missing.length > 0) await context.addCookies(missing);
-    if (!scripts || state.origins.length === 0) return;
+    if (state.origins.length === 0) return;
+    // La huella x-bc (bcTokenSha) va con la sesión: la web de OnlyFans la lee de
+    // localStorage. Si el perfil tiene otra (perfil copiado de otro equipo), la
+    // web pide /users/me con una x-bc ajena y recibe 401. Se impone la guardada,
+    // también en la ventana del supervisor.
+    const identity = state.origins
+      .map((item) => ({ origin: item.origin, entries: item.localStorage.filter((entry) => entry.name === "bcTokenSha") }))
+      .filter((item) => item.entries.length > 0);
+    if (identity.length > 0) {
+      await context.addInitScript((origins) => {
+        const match = origins.find((item) => item.origin === location.origin);
+        if (!match) return;
+        for (const entry of match.entries) {
+          if (localStorage.getItem(entry.name) !== entry.value) localStorage.setItem(entry.name, entry.value);
+        }
+      }, identity);
+    }
+    if (!scripts) return;
     await context.addInitScript((origins) => {
       const match = origins.find((item) => item.origin === location.origin);
       if (!match) return;

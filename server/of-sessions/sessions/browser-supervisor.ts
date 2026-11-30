@@ -84,6 +84,10 @@ export type SupervisorDeps = {
   markProxyMissing: (accountId: string) => Promise<void>;
   clearProxyMissing?: (accountId: string) => Promise<void>;
   leaseAlwaysOn: (accountId: string) => Promise<ProfileLease>;
+  /** true solo si la API firmada con la sesión guardada confirma 401 o invitado. */
+  confirmLoginRequired?: (accountId: string) => Promise<boolean>;
+  /** Al arrancar, revive una cuenta caída si la API firmada la acepta. */
+  reviveIfApiAccepts?: (accountId: string) => Promise<string>;
   markLoginRequired: (accountId: string) => Promise<void>;
   keepAlive?: (accountId: string, context: BrowserContext) => Promise<{ logout: boolean }>;
   /** Tras abrir: deja la ventana visible en la sesión (no en about:blank). */
@@ -125,6 +129,7 @@ export class BrowserSupervisor {
 
   async start(): Promise<void> {
     this.stopped = false;
+    await this.reviveWebRejected();
     await this.reconcile();
     this.armReconcile();
   }
@@ -139,6 +144,26 @@ export class BrowserSupervisor {
     this.timers.clear();
     const ids = [...this.running.keys()];
     for (const id of ids) await this.yield(id);
+  }
+
+  /**
+   * Al arrancar: las cuentas marcadas caídas con la sesión guardada se
+   * comprueban una vez con la API firmada. Si la acepta, vuelven a activas.
+   */
+  private async reviveWebRejected(): Promise<void> {
+    if (!this.deps.reviveIfApiAccepts) return;
+    let accounts: SupervisedAccount[] = [];
+    try {
+      accounts = await this.deps.listAccounts();
+    } catch {
+      return;
+    }
+    for (const account of accounts) {
+      if (!account.hasStorageState || account.loginInProgress || !account.sessionRejected) continue;
+      if (account.identityState === "mismatch") continue;
+      const result = await this.deps.reviveIfApiAccepts(account.id).catch(() => "sin-dato");
+      this.deps.log?.(`[fanlink:navegador] supervisor perfil=${account.id} revisar-caida=${result}`);
+    }
   }
 
   async reconcile(): Promise<void> {
@@ -240,6 +265,15 @@ export class BrowserSupervisor {
     if (reason === "challenge") {
       this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=reto`);
       return;
+    }
+    if (this.deps.confirmLoginRequired) {
+      // La señal viene de la web o del ping de la pestaña. Solo la API firmada
+      // con la sesión guardada decide; si la acepta, la cuenta sigue activa.
+      const confirmed = await this.deps.confirmLoginRequired(accountId).catch(() => false);
+      if (!confirmed) {
+        this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=sesion-web motivo=${reason} api=no-confirma accion=sigue`);
+        return;
+      }
     }
     this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=sesion motivo=${reason}`);
     this.clearTimer(accountId);

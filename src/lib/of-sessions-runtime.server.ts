@@ -178,9 +178,14 @@ function bootBrowserSupervisor(sessions: SessionManager): BrowserSupervisor | nu
     markLoginRequired: async (accountId) => {
       await sessions.markLoginRequired(accountId);
     },
+    confirmLoginRequired: (accountId) => sessions.confirmLoginRequired(accountId),
+    reviveIfApiAccepts: (accountId) => sessions.reviveIfApiAccepts(accountId),
     keepAlive: async (_accountId, context) => signedKeepAliveFromContext(context),
     showHome: async (_accountId, context) => {
-      const shown = await showSiteHome(context, onlyFansSite.probeUrl);
+      // Navegar la pestaña visible solo si se pide: con sesiones migradas, la web
+      // en el Chrome del servidor daba 401 y la cuenta acababa marcada caída.
+      const navigate = process.env.FANLINK_SUPERVISOR_OPEN_HOME === "true";
+      const shown = await showSiteHome(context, onlyFansSite.probeUrl, { navigate });
       return `${shown.result} cerradas=${shown.closed}${shown.status != null ? ` status=${shown.status}` : ""}${shown.detail ? ` detalle=${shown.detail}` : ""}`;
     },
     isLoginUrl: (url) => onlyFansSite.isLoginUrl(url),

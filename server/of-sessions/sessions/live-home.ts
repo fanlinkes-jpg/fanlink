@@ -21,12 +21,13 @@ function onSite(url: string, host: string): boolean {
  * en blanco (las que Chrome restaura en cada arranque) y no toca las que ya
  * tienen una página. La navegación pasa por el contexto de Playwright, así que
  * la autenticación del proxy se resuelve sin diálogo.
+ * Con `navigate: false` solo ordena las pestañas en blanco.
  */
 export async function showSiteHome(
   context: BrowserContext | HomeContext,
   homeUrl: string,
-  options: { timeoutMs?: number } = {},
-): Promise<{ result: "ya" | "abierta" | "fallo"; closed: number; status: number | null; detail?: string }> {
+  options: { timeoutMs?: number; navigate?: boolean } = {},
+): Promise<{ result: "ya" | "abierta" | "fallo" | "sin-navegar"; closed: number; status: number | null; detail?: string }> {
   const host = new URL(homeUrl).hostname.replace(/^www\./, "");
   const pages = (context as HomeContext).pages();
   const existing = pages.find((page) => onSite(page.url(), host));
@@ -41,6 +42,10 @@ export async function showSiteHome(
     await existing.bringToFront().catch(() => undefined);
     return { result: "ya", closed, status: null };
   }
+  // Por defecto no se navega: la web de OnlyFans en el Chrome del servidor manda
+  // el UA real de Linux y su propia huella. Con sesiones creadas en otro equipo
+  // OnlyFans responde 401 en /users/me (ver DEPLOY.md 2c-quater).
+  if (options.navigate === false) return { result: "sin-navegar", closed, status: null };
   try {
     const response = await target.goto(homeUrl, { waitUntil: "domcontentloaded", timeout: options.timeoutMs ?? 60_000 });
     await target.bringToFront().catch(() => undefined);
