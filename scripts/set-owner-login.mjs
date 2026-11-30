@@ -3,8 +3,8 @@
  * Crea o restablece el login de un usuario owner por email, tipicamente
  * despues de importar el volcado PGlite → Postgres.
  *
- *   node scripts/set-owner-login.mjs --email fanlinkes@gmail.com
- *   node scripts/set-owner-login.mjs --email fanlinkes@gmail.com --name "FANLINK"
+ *   node scripts/set-owner-login.mjs --email <email-del-owner>
+ *   node scripts/set-owner-login.mjs --email <email-del-owner> --name "FANLINK"
  *
  * Si el email ya existe, lo hace owner y resetea la contraseña (aunque haya
  * otro owner). Si no existe, crea la cuenta con rol owner.

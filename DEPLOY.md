@@ -14,19 +14,23 @@ En el servidor, con la clave que ya usas:
 
 ```bash
 export FANLINK_SESSION_KEY="la clave que ya tienes"
-export POSTGRES_PASSWORD="una clave solo de esta base"
+export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
 docker compose up --build
 ```
 
 Si aplicas el complemento de `deploy/` (Caddy, entrypoint, `shm_size`, `/api/health`):
 hace falta también `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` y `FANLINK_DOMAIN` en `.env`.
 El entrypoint corre `npm run db:migrate` al arrancar. Caddy no debe bufferizar el SSE
-(`deploy/Caddyfile` usa `flush_interval -1`). `FANLINK_ENABLE_SEND` y
-`FANLINK_ENABLE_MASS_SEND` quedan en `false` salvo que las pongas a `true` a propósito.
+(`deploy/Caddyfile` usa `flush_interval -1`). Si falta `FANLINK_ENABLE_SEND`, está vacía
+o no vale exactamente `true`, no se envía. El Dockerfile la deja en `false`; el `.env`
+del servidor debe tener `FANLINK_ENABLE_SEND=true`. En el Mac: `export FANLINK_ENABLE_SEND=true`
+en `~/fanlink-start.sh`. `FANLINK_ENABLE_MASS_SEND` queda en `false` salvo que la pongas a `true` a propósito.
 El 8080 ya no se publica; noVNC queda en `127.0.0.1:6080`.
 
 - Postgres queda en el volumen `pgdata` y no publica el puerto 5432 al host.
-- La contraseña sale de `POSTGRES_PASSWORD`. No hay una clave fija en el compose.
+- La contraseña sale de `POSTGRES_PASSWORD` (generarla en hex: `openssl rand -hex 32`). No hay una clave fija en el compose.
+- El compose carga `env_file: .env` (además de interpolar las variables). Tiene que existir `/opt/fanlink/.env` (o el directorio del compose) con las obligatorias y las compuertas de envío.
+- La app tiene `init: true` (reapera zombies de Chrome) y `mem_limit: 8g`.
 - `VITE_AUTH_ENABLED` queda en `true`. Con `DATABASE_URL`, apagar el acceso dejaría la app cerrada a propósito.
 - Al arrancar el proceso con Postgres, el planificador de sincronización también arranca. No hace falta abrir antes una página.
 - `data/profiles` y `data/sessions` viven en el volumen `fanlink-data`, montado en `/app/data`.
@@ -56,6 +60,20 @@ Si no pones `OWNER_PASSWORD`, el script la pide por stdin y no la muestra. Si ya
 ## 2c. Chrome estable
 
 La imagen x86 instala Google Chrome estable del repositorio oficial de Google. Playwright lo lanza con `channel: "chrome"` porque `FANLINK_BROWSER_CHANNEL=chrome` va por defecto en el contenedor (Dockerfile y compose). No se fuerza un user agent: se deja el UA nativo de ese Chrome. En el Mac no definas esa variable, para no cambiar el arranque ni la huella de las sesiones.
+
+Chrome y Node corren como `pwuser` (uid 1000, el usuario de la imagen Playwright) para poder usar el sandbox. El entrypoint arranca como root, hace `chown -R pwuser:pwuser /app/data` y `chmod 700` en `profiles`, `sessions` y `proxies`, y entonces baja a `pwuser`. No se cambia el UA ni la huella.
+
+En volúmenes **ya existentes** (creados cuando la app corría como root), el bot Servidor debe, **antes o en el primer arranque de esta imagen**:
+
+```bash
+# Si el entrypoint corre como root (por defecto) ya hace este chown solo.
+# Si hace falta hacerlo a mano, con la app parada:
+docker compose run --rm --user root --entrypoint chown app -R pwuser:pwuser /app/data
+# equivalente sobre el volumen:
+# docker run --rm -v PROJECT_fanlink-data:/app/data --user root IMAGEN chown -R 1000:1000 /app/data
+```
+
+Sin ese `chown`, `pwuser` no puede escribir perfiles, sesiones ni proxies y Chrome no arranca.
 
 La versión mayor de Chrome en el servidor tiene que coincidir con la del Mac. En el contenedor:
 
@@ -100,7 +118,7 @@ Si el volumen aún no existe, un `docker compose up -d` previo lo crea vacío y 
 
 En Proxys, o en Administrar → Creadoras (Más), la dueña guarda un proxy `http://`, `https://` o `socks5://`. El usuario y la contraseña se cifran con `FANLINK_SESSION_KEY` en `data/proxies/<cuenta>.bin`. Chromium de esa cuenta lo usa al conectar, comprobar y sincronizar. La contraseña no vuelve a la pantalla ni al log.
 
-Con el supervisor encendido el proxy es obligatorio: sin `data/proxies/<cuenta>.bin` esa cuenta no arranca y el dashboard muestra «Falta el proxy de esta cuenta. No se ha abierto el navegador.» El mapeo de puertos Decodo y el procedimiento están en `docs/despliegue-notas.md`. Las credenciales las escribe el bot del servidor; no van en el repo ni en los logs.
+Con el supervisor encendido el proxy es obligatorio: sin `data/proxies/<cuenta>.bin` esa cuenta no arranca y el dashboard muestra «Falta el proxy de esta cuenta. No se ha abierto el navegador.» El procedimiento de proxies (sin ids ni puertos en el repo) está en `docs/despliegue-notas.md`. Las credenciales las escribe el bot del servidor; no van en el repo ni en los logs.
 
 ## 4. WhatsApp
 
@@ -127,15 +145,15 @@ export FANLINK_WHATSAPP_PHONE_ID=
 
 ## 5. Envío real de un chat
 
-Sigue apagado si no pones las dos variables. No cambia `FANLINK_SESSION_KEY`. Los masivos de Funciones inteligentes no usan esta puerta: siguen sin salir a OnlyFans.
+Si falta `FANLINK_ENABLE_SEND` (o no vale exactamente `true`) no se envía. El Dockerfile trae `false`; el `.env` del servidor debe tener `FANLINK_ENABLE_SEND=true`. En el Mac hace falta `export FANLINK_ENABLE_SEND=true` en `~/fanlink-start.sh`. También hace falta `FANLINK_SEND_ALLOW_ACCOUNTS`. No cambia `FANLINK_SESSION_KEY`. Los masivos de Funciones inteligentes no usan esta puerta: siguen sin salir a OnlyFans.
 
 ```bash
 export FANLINK_ENABLE_SEND=true
-export FANLINK_SEND_ALLOW_ACCOUNTS=9ikis52,@bigpoppa1111
+export FANLINK_SEND_ALLOW_ACCOUNTS=<id-cuenta>,@handle
 export FANLINK_SEND_PER_MINUTE=4
 ```
 
-Solo esa cuenta (el id `9ikis52` o el handle `@bigpoppa1111`, el que tenga guardado la ficha o la comprobación) puede salir de verdad. El servidor rechaza cualquier otra aunque la petición llegue igual. Hace falta el perfil de Chromium de Conectar. El envío abre `/my/chats/chat/{id}`, escribe en la caja y pulsa Send; el precio pasa por el modal nativo. No llama `api2` firmado. En el CRM la burbuja sale al instante, antes de esa espera. Si OnlyFans no devuelve el mensaje propio, el borrador queda en error: se puede reintentar a mano con el mismo id. Un envío ya marcado como enviado no se reintenta aunque hayan pasado 30 segundos. «Pendiente de confirmar» se muestra y no se reintenta; la dueña puede marcarlo como revisado, sin volver a mandarlo. Si el navegador ya se abrió y algo falla antes de confirmar, queda «Pendiente de confirmar» para no mandarlo dos veces. La clave anti-duplicado incluye al autor. Con los flags apagados el botón no se pulsa, Enter no encola y no se abre el navegador. No hace falta ninguna variable nueva y no cambia `FANLINK_SESSION_KEY`. Mientras el navegador tenga envíos en cola que aún no están confirmados en el servidor, cerrar la pestaña avisa: no se crea la fila al encolar. Cambiar de sección no tira esa cola. Un usuario vacío mientras la sesión carga tampoco. `reset()` solo corre si el cierre de sesión ha salido bien. Un envío que sigue vivo renueva su lease (`claimed_at` y el id del proceso, migración `0043_outbound_lease.sql`) y no se da por fallido aunque tarde más de 3 minutos. Si el proceso deja de latir, pasa a «Pendiente de confirmar» y no se reintenta. `0043` solo añade esas dos columnas, se puede volver a aplicar y no borra filas. El error de otro chatter no frena el hilo. La bóveda pide las carpetas de 50 en 50 (`vault/lists?view=main`) y los medios de 40 en 40 (`vault/media?limit=40&offset&sort=desc&list=all`, y `list_id` al abrir una carpeta). Es lectura, no el camino de Send, que no llama a `api2`. Si falla, se muestra el error y no se pulsa el compositor. Un medio comprado no se candado.
+Solo esas cuentas (el id o el handle que tenga guardado la ficha o la comprobación) pueden salir de verdad. El servidor rechaza cualquier otra aunque la petición llegue igual. Hace falta el perfil de Chromium de Conectar. El envío abre `/my/chats/chat/{id}`, escribe en la caja y pulsa Send; el precio pasa por el modal nativo. No llama `api2` firmado. En el CRM la burbuja sale al instante, antes de esa espera. Si OnlyFans no devuelve el mensaje propio, el borrador queda en error: se puede reintentar a mano con el mismo id. Un envío ya marcado como enviado no se reintenta aunque hayan pasado 30 segundos. «Pendiente de confirmar» se muestra y no se reintenta; la dueña puede marcarlo como revisado, sin volver a mandarlo. Si el navegador ya se abrió y algo falla antes de confirmar, queda «Pendiente de confirmar» para no mandarlo dos veces. La clave anti-duplicado incluye al autor. Con los flags apagados el botón no se pulsa, Enter no encola y no se abre el navegador. No hace falta ninguna variable nueva y no cambia `FANLINK_SESSION_KEY`. Mientras el navegador tenga envíos en cola que aún no están confirmados en el servidor, cerrar la pestaña avisa: no se crea la fila al encolar. Cambiar de sección no tira esa cola. Un usuario vacío mientras la sesión carga tampoco. `reset()` solo corre si el cierre de sesión ha salido bien. Un envío que sigue vivo renueva su lease (`claimed_at` y el id del proceso, migración `0043_outbound_lease.sql`) y no se da por fallido aunque tarde más de 3 minutos. Si el proceso deja de latir, pasa a «Pendiente de confirmar» y no se reintenta. `0043` solo añade esas dos columnas, se puede volver a aplicar y no borra filas. El error de otro chatter no frena el hilo. La bóveda pide las carpetas de 50 en 50 (`vault/lists?view=main`) y los medios de 40 en 40 (`vault/media?limit=40&offset&sort=desc&list=all`, y `list_id` al abrir una carpeta). Es lectura, no el camino de Send, que no llama a `api2`. Si falla, se muestra el error y no se pulsa el compositor. Un medio comprado no se candado.
 
 ## 5b. Marcar leído al abrir un hilo
 
@@ -143,7 +161,7 @@ Apagado si no se define. No usa `FANLINK_ENABLE_SEND` y no cambia `FANLINK_SESSI
 
 ```bash
 export FANLINK_CHAT_MARK_READ=true
-export FANLINK_SEND_ALLOW_ACCOUNTS=9ikis52,@bigpoppa1111
+export FANLINK_SEND_ALLOW_ACCOUNTS=<id-cuenta>,@handle
 ```
 
 Cualquier conversación que queda a la vista en el CRM (clic, flechas, la primera al abrir Mensajes, un aviso o el panel en línea) manda `POST /api2/v2/chats/{id}/mark-as-read` tras unos 800 ms seguidos con la pestaña visible, firmado con la regla actual, sin cuerpo y sin la ruta masiva. La primera conversación se elige una sola vez: un mensaje nuevo arriba no la cambia, y si la pastilla ya no la incluye sigue en la lista. La cuenta tiene que estar en `FANLINK_SEND_ALLOW_ACCOUNTS`. Con el flag apagado, o con otra cuenta, no sale ningún POST. La lista, el respaldo de Chromium y la vista en directo siguen sin poder marcar leído. Un 2xx pone `unread` a 0 y la negrita desaparece para todos los chatters. Un fallo deja el número como estaba. Un 401 o un 429 pausan la cuenta (respetando `Retry-After`). Un 401 deja la sesión rechazada solo si esa petición empezó en la generación actual: un 401 que ya iba en vuelo no tumba la sesión que acaba de reconectar. Si el chat se lee en OnlyFans, la siguiente lista firmada que traiga ese hilo lo deja con el número que traiga, también si es mayor que 0. Una lista que empezó antes de ese POST no repone el número viejo. Un hilo que la lista no trae conserva el suyo. El log es `creator=` y `ruta=mark-as-read status=` y no lleva ids de hilo ni tokens. Abrir otra vez un hilo que ya está en 0 no repite el POST. El gasto bajo el avatar no sale de `/chats` ni de `users/list`. Se lee de `subscriptions/subscribers?type=active` y, si un hilo visible sigue vacío, de como mucho 10 `GET /users/{id}` por pasada. Un `totalSumm` 0 se muestra `$0.00`. Sin ese campo, «Sin datos». Esas lecturas son GET, no marcan leído y no abren Chromium.

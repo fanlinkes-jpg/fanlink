@@ -14,6 +14,8 @@ Estas notas cubren el supervisor de navegadores persistentes en el servidor. No 
 
 `FANLINK_BROWSER_CHANNEL=chrome` y el modo headed con Xvfb (`DISPLAY=:99`) no cambian. Nunca se usa `--headless=new`. El UA y la huella son los nativos de ese Chrome.
 
+Si falta `FANLINK_ENABLE_SEND`, está vacía o no vale exactamente `true`, no se envía. El Dockerfile la deja en `false`. El `.env` del servidor debe tener `FANLINK_ENABLE_SEND=true`. En el Mac: `export FANLINK_ENABLE_SEND=true` en `~/fanlink-start.sh`.
+
 ## Qué hace el supervisor
 
 1. **Arranque persistente.** Después de las migraciones abre cada cuenta conectada (`hasStorageState`, sin login en curso, sin identidad cruzada ni sesión rechazada) con `leaseAlwaysOn`: el mismo directorio `data/profiles/<cuenta>` y el mismo proxy cifrado. Si el Chrome muere, lo relanza con backoff (1 s, 2 s, 4 s… hasta 5 min), siempre con ese perfil y ese proxy. Estas cuentas no se aparcan a los 10 minutos (`FANLINK_LIVE_KEEP_MS`).
@@ -32,15 +34,13 @@ Un login (Reconectar) hace ceder el Chrome del supervisor, abre la ventana exclu
 
 Los Chrome del servidor van con ventana sobre Xvfb. Eso no se enseña en el CRM. Para chatters y el resto de la agencia (Account Manager, Team Manager, Supervisor, Analyst) no hay estados del navegador, vista en vivo ni botones de Reconectar o Conectar: el CRM sigue funcionando con «Sin datos» si una cuenta no puede leer. Solo la dueña o un admin ven Operaciones, `/conectar`, el aviso de sesión caducada, el aviso de proxy y los botones de Reconectar.
 
-## Proxies Decodo
+## Proxies
 
-Proxies HTTP de Decodo con usuario y contraseña, un puerto fijo por cuenta. El bot del servidor escribe el fichero cifrado; este repo no lleva host, usuario ni contraseña.
+Proxies HTTP del proveedor contratado, con usuario y contraseña, un puerto fijo por cuenta. El bot del servidor escribe el fichero cifrado; este repo no lleva host, usuario, contraseña, ids de cuenta ni puertos.
 
-| Cuenta   | Puerto |
-|----------|--------|
-| 3zk7kbr  | 10001  |
-| vtdcoi5  | 10002  |
-| u1fpdnp  | 10003  |
+| Cuenta        | Puerto         |
+|---------------|----------------|
+| `<id-cuenta>` | `<puerto>`     |
 
 Formato que entiende el almacén: `http://HOST:PUERTO` más usuario y contraseña, cifrado con `FANLINK_SESSION_KEY` en `data/proxies/<accountId>.bin`. Para escribirlo, `source ~/.fanlink-session-key` en el host (nunca `echo` ni `printenv` de la clave). No se imprimen cookies, tokens ni credenciales del proxy.
 
@@ -50,8 +50,8 @@ Si falta el fichero de una cuenta, el supervisor lo reintenta a los 5 minutos po
 
 Después de desplegar el SHA de esta rama en `feat/despliegue-servidor` (nunca en `main`):
 
-1. Confirmar variables en el contenedor: `FANLINK_BROWSER_SUPERVISOR=true`, `FANLINK_BROWSER_CHANNEL=chrome`, `DISPLAY=:99`. No hace falta tocar el puerto 8080.
-2. Escribir, si aún no existen, los tres `data/proxies/<accountId>.bin` con los puertos de arriba. Sin fichero, esa cuenta no abre Chrome y el dashboard muestra el aviso de proxy.
+1. Confirmar variables en el contenedor: `FANLINK_BROWSER_SUPERVISOR=true`, `FANLINK_BROWSER_CHANNEL=chrome`, `DISPLAY=:99`. El compose carga `.env` (`env_file`). No hace falta tocar el puerto 8080. En el primer arranque como `pwuser`, confirmar que el volumen `fanlink-data` es de uid 1000 (`chown` del entrypoint, o a mano si el contenedor no arranca como root).
+2. Escribir, si aún no existen, los `data/proxies/<accountId>.bin` de cada cuenta (puerto y credenciales, fuera del repo). Sin fichero, esa cuenta no abre Chrome y el dashboard muestra el aviso de proxy.
 3. Reiniciar la app con SIGTERM (`docker compose up -d --build` o `stop`/`up`). No hace falta `--force-recreate`: el entrypoint quita un `/tmp/.X99-lock` huérfano (y los pid de x11vnc/noVNC) si el proceso ya no es un Xvfb vivo, espera a que el display :99 responda y entonces arranca la app y el supervisor. Tras el health 200, en los logs debe verse `supervisor=encendido` y `supervisor perfil=<id> estado=abierto` por cada cuenta conectada. `google-chrome --version` sigue siendo la estable de la imagen.
 4. Comprobar en noVNC que hay un Chrome headed por cuenta, con su perfil, no headless.
 5. Un `docker compose stop` y `up` (sin `--force-recreate`) debe arrancar Xvfb otra vez, sin quedarse en «Server is already active for display 99», y reabrir los mismos perfiles sin pedir login (si la sesión de OnlyFans sigue viva).
@@ -72,7 +72,7 @@ Después de copiar el PGlite del Mac a Postgres (`FANLINK_PGLITE_DIR=… DATABAS
 Para crear o resetear el login owner, aunque el volcado ya traiga otro owner:
 
 ```sh
-OWNER_PASSWORD='…' node scripts/set-owner-login.mjs --email fanlinkes@gmail.com
+OWNER_PASSWORD='…' node scripts/set-owner-login.mjs --email <email-del-owner>
 ```
 
 O, sin variable de entorno, el script pide la contraseña por stdin (no se muestra). Nunca se pasa en argumentos ni se escribe en el log. Mínimo 12 caracteres.
