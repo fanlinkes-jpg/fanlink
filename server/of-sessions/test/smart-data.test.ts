@@ -65,3 +65,26 @@ test("las listas leen la base y no mezclan creadoras", async () => {
     await db.close();
   }
 });
+
+test("propinas y compras vistas en el chat (event_kind) dan fecha de última compra y marcan que da propinas", async () => {
+  const { db, sql } = await migratedDb();
+  try {
+    await sql.query(
+      "insert into of_fan_read (creator_id, fan_key, display_name, status, spent_cents, synced_at) values ('c-1','tip','T','active',4000,now()), ('c-1','nada','N','active',4000,now())",
+    );
+    await sql.query(
+      `insert into of_chat_message (creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, synced_at, event_kind, event_cents)
+       values ('c-1','e1','tip','tip',true,'propina',$1,now(),'propina',1000), ('c-1','e2','tip','tip',true,'compra',$2,now(),'compra',2000)`,
+      [ago(40), ago(4)],
+    );
+    const fans = await loadSmartFans(sql, "c-1");
+    const tip = fans.find((fan) => fan.fanKey === "tip")!;
+    assert.equal(tip.lastPurchaseAt, ago(4));
+    assert.equal(tip.tipsCents, 1000, "una propina vista en el chat ya dice que da propinas");
+    const nada = fans.find((fan) => fan.fanKey === "nada")!;
+    assert.equal(nada.tipsCents, null, "sin dato no se inventa un 0");
+    assert.equal(nada.lastPurchaseAt, null);
+  } finally {
+    await db.close();
+  }
+});
