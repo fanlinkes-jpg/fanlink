@@ -12,7 +12,7 @@ export async function beginCreatorLogin(
     throw new InvalidArgumentError("La creadora no es válida");
   if (input.platform !== undefined && input.platform !== "OnlyFans") {
     throw new InvalidArgumentError(
-      "La ventana de Chromium solo conecta cuentas de OnlyFans",
+      "Por ahora solo se conectan cuentas de OnlyFans",
     );
   }
   const creatorId = parseCreatorId(input.creatorId);

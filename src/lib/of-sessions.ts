@@ -54,12 +54,22 @@ export const listCreatorSessions = createServerFn({ method: "GET" })
     return listCreatorSessionViews(context.userId);
   });
 
-/** Enlace a noVNC del servidor, si FANLINK_REMOTE_DESKTOP_URL está definido. */
-export const getRemoteDesktopLink = createServerFn({ method: "GET" })
+/** Cancelar el login embebido. */
+export const cancelLogin = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .handler(async (): Promise<string | null> => {
-    const { remoteDesktopUrl } = await import("./remote-desktop");
-    return remoteDesktopUrl(process.env);
+  .validator((input: { creatorId: string }) => ({ creatorId: input.creatorId }))
+  .handler(async ({ context, data }) => {
+    const { cancelCreatorLogin } = await import("./of-sessions-runtime.server");
+    return cancelCreatorLogin(context.userId, data);
+  });
+
+/** Pase de la vista embebida del login de OnlyFans (ficha Conectar). */
+export const openLoginView = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string }) => ({ creatorId: input.creatorId }))
+  .handler(async ({ context, data }) => {
+    const { openLoginViewTicket } = await import("./of-sessions-runtime.server");
+    return openLoginViewTicket(context.userId, data);
   });
 
 /**

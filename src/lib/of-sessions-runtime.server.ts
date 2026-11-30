@@ -2118,6 +2118,42 @@ export async function loadMoreChatsView(userId: string, input: { creatorId: stri
   return { ok: true };
 }
 
+/**
+ * Pase para ver y manejar, dentro de la ficha Conectar, la pestaña de login
+ * que Reconectar abre en el Chrome del servidor. Solo dueña o admin.
+ */
+export async function openLoginViewTicket(
+  userId: string,
+  input: { creatorId: string },
+): Promise<{ ok: boolean; ticket: string | null; reason: string | null }> {
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) {
+    return { ok: false, ticket: null, reason: "Solo la dueña o un admin pueden conectar OnlyFans." };
+  }
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorOperator(access, creatorId);
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false, ticket: null, reason: "Pulsa Reconectar para empezar." };
+  if (!sessions.loginRunning(account.id)) {
+    return { ok: false, ticket: null, reason: "No hay un inicio de sesión en curso. Pulsa Reconectar." };
+  }
+  const { issueLoginTicket } = await import("../../server/of-sessions/live/login-view.ts");
+  return { ok: true, ticket: issueLoginTicket({ userId, accountId: account.id, creatorId }), reason: null };
+}
+
+/** Cancelar del modal de login: cierra el Chrome de ese login. */
+export async function cancelCreatorLogin(userId: string, input: { creatorId: string }): Promise<{ ok: boolean }> {
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden conectar OnlyFans.");
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorOperator(access, creatorId);
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false };
+  return { ok: await sessions.cancelLogin(account.id) };
+}
+
 export async function openLiveViewTicket(
   userId: string,
   input: { creatorId: string; section?: string; page?: string | null; threadKey?: string; fanKey?: string | null },
