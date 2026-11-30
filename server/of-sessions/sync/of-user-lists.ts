@@ -3,7 +3,7 @@ import { awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
 import { sessionForApi, signedHeaders, type SignedChatDeps } from "./of-chat-api.ts";
 import { loadSignRules } from "./of-sign.ts";
 import { parseFansJson, type FanRow } from "./parse.ts";
-import type { ReadSql } from "./store.ts";
+import { withSqlTransaction, type ReadSql } from "./store.ts";
 
 /**
  * Lectura completa de las listas de OnlyFans. Solo GET.
@@ -313,8 +313,7 @@ export async function syncOfUserLists(sql: ReadSql, creatorId: string, get: OfGe
 
 export async function saveOfList(sql: ReadSql, creatorId: string, read: OfListRead, now: Date = new Date(), opts: { activeComplete?: boolean } = {}): Promise<void> {
   const at = now.toISOString();
-  await sql.query("begin");
-  try {
+  await withSqlTransaction(sql, async (sql) => {
     const subscribers = read.key === "active" || read.key === "expired";
     const known = new Map((await sql.query<{ fan_key: string; status: string }>("select fan_key, status from of_fan_read where creator_id = $1", [creatorId])).map((row) => [row.fan_key, row.status]));
     const activeNow = read.key === "following" && opts.activeComplete
@@ -379,9 +378,5 @@ export async function saveOfList(sql: ReadSql, creatorId: string, read: OfListRe
          reason = excluded.reason`,
       [creatorId, read.key, keys.length, read.complete, read.pages, read.reason, at],
     );
-    await sql.query("commit");
-  } catch (error) {
-    await sql.query("rollback").catch(() => undefined);
-    throw error;
-  }
+  });
 }
