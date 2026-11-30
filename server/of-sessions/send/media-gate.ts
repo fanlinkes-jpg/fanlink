@@ -2,7 +2,7 @@ import type { ReadSql } from "../sync/store.ts";
 
 /**
  * Sin medios, el texto puede salir. Con piezas de la bóveda, solo si el
- * llamador ya pasó FANLINK_ENABLE_SEND y la allowlist (apagado por defecto).
+ * llamador ya pasó FANLINK_ENABLE_SEND=true (apagado si falta el flag).
  */
 export function mediaSendGate(mediaCount: number, allowVaultMedia = false): { allowed: boolean; reason: string } {
   if (mediaCount === 0 || allowVaultMedia) return { allowed: true, reason: "" };

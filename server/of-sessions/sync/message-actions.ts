@@ -20,7 +20,7 @@ import type { ReadSql } from "./store.ts";
  * - GET    /api2/v2/reports/reasons
  * - GET    /api2/v2/reports/reasons/{id}/details-options
  * - POST   /api2/v2/messages/{id}/report            cuerpo con reasonId, issues, issue, signature, username, withUserId
- * Escribir con el mismo gate que el envío 1:1 (encendido salvo FANLINK_ENABLE_SEND=false).
+ * Escribir con el mismo gate que el envío 1:1 (solo si FANLINK_ENABLE_SEND=true).
  * Unsend: DELETE /api2/v2/messages/{id} con cuerpo { withUserId } (axios data), no query.
  * Like: POST/DELETE /api2/v2/messages/{id}/like con cuerpo { withUserId }.
  * OnlyFans solo deja anular mientras message.cancelSeconds > 0.

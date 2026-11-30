@@ -140,7 +140,7 @@ test("solo se aceptan peticiones con ids numéricos y una acción conocida", () 
   assert.equal(normalizeMessageActionRequest(null), null);
 });
 
-test("con FANLINK_ENABLE_SEND=false no se llama a OnlyFans; sin allowlist sí", async () => {
+test("sin flag, vacío o false no se llama a OnlyFans; con true y sin allowlist sí", async () => {
   const closed = harness();
   const denied = await writeMessageAction({
     flag: "false",
@@ -178,8 +178,22 @@ test("con FANLINK_ENABLE_SEND=false no se llama a OnlyFans; sin allowlist sí", 
     deps: implicit.deps,
     request: { action: "like", messageId: "9", fanId: "2" },
   });
-  assert.equal(opened.ok, true);
-  assert.equal(implicit.calls.length, 1);
+  assert.equal(opened.ok, false);
+  assert.equal(opened.wrote, false);
+  assert.equal(implicit.calls.length, 0);
+
+  const empty = harness();
+  const blank = await writeMessageAction({
+    flag: "",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: empty.deps,
+    request: { action: "like", messageId: "9", fanId: "2" },
+  });
+  assert.equal(blank.ok, false);
+  assert.equal(blank.wrote, false);
+  assert.equal(empty.calls.length, 0);
 });
 
 test("con el gate abierto las acciones confirmadas del bundle llaman a OnlyFans", async () => {
