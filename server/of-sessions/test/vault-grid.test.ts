@@ -180,6 +180,11 @@ test("el panel real del chat monta VaultBrowser con tarjetas cuadradas", async (
     const more = Date.now() + 5_000;
     while (vaultReads < 2 && Date.now() < more) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.ok(vaultReads >= 2, `el scroll no pidió otra página (${vaultReads}) vistos ${seenExports.join(" | ")}`);
+    const lists = await panel.locator("[data-vault-lists]").boundingBox();
+    assert.ok(lists && lists.width >= 280 && lists.width <= 320, `columna de listas ${lists?.width}`);
+    const longName = panel.getByText("INDIVID. MASTURB CON MAQUINA #2", { exact: false }).first();
+    const nameBox = await longName.boundingBox();
+    assert.ok(nameBox && nameBox.height > 24, `el nombre largo no pasa a 2 líneas (${nameBox?.height})`);
     const shotPath = await savePanelShot(page);
     assert.ok(shotPath.endsWith("boveda-panel-1440.png"));
     await panel.getByRole("button", { name: /LA DUCHA/ }).click();
@@ -402,6 +407,7 @@ function vaultView(folderId: string | null = null) {
     lists: [
       { id: "all", name: "Todos", parentId: null, photos: 22, videos: 18, gifs: 0, audios: 0, hasMedia: true },
       { id: "ducha", name: "B/G LA DUCHA", parentId: null, photos: 4, videos: 2, gifs: 0, audios: 0, hasMedia: true },
+      { id: "maquina2", name: "INDIVID. MASTURB CON MAQUINA #2 (EXCLUSIVO FANS VIP)", parentId: null, photos: 0, videos: 12, gifs: 0, audios: 0, hasMedia: true },
     ],
     items: [
       { ...card, id: "m1", title: "foto", kind: "foto", seconds: null, folder: "B/G LA DUCHA", listId: "ducha", listIds: ["ducha"], sentCount: 2, sent: true, priceLabel: "Free", posted: true, offerLabel: null, dateLabel: "2 ene 26" },
