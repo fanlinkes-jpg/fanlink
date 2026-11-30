@@ -118,6 +118,8 @@ export class SessionManager {
   private readonly sessionEpoch = new Map<string, number>();
   /** Un 401 sin confirmar no vuelve a pedir users/me hasta esta marca. */
   private readonly confirmNotBefore = new Map<string, number>();
+  private readonly loginPages = new Map<string, Page>();
+  private readonly loginCancelled = new Set<string>();
   private closed = false;
   private started = false;
   private readonly options: SessionManagerOptions;
@@ -1031,6 +1033,25 @@ export class SessionManager {
     }
   }
 
+  /** Pestaña de login de Reconectar, para la vista embebida en la ficha Conectar del CRM. */
+  loginPageFor(accountId: string): Page | null {
+    const page = this.loginPages.get(accountId) ?? null;
+    return page && !page.isClosed() ? page : null;
+  }
+
+  loginRunning(accountId: string): boolean {
+    return this.loginTasks.has(accountId);
+  }
+
+  /** Cancelar en la ficha: cierra solo el Chrome del login; no toca sesiones guardadas. */
+  async cancelLogin(accountId: string): Promise<boolean> {
+    const page = this.loginPages.get(accountId);
+    if (!page) return false;
+    this.loginCancelled.add(accountId);
+    await page.context().close().catch(() => undefined);
+    return true;
+  }
+
   private startLogin(accountId: string): Promise<void> {
     const existing = this.loginTasks.get(accountId);
     if (existing) return existing;
@@ -1068,6 +1089,7 @@ export class SessionManager {
         return;
       }
       const page = context.pages()[0] ?? (await context.newPage());
+      this.loginPages.set(accountId, page);
       let sawLoggedInUser = false;
       const loginPending: Promise<void>[] = [];
       context.on("response", (response) => {
@@ -1116,13 +1138,16 @@ export class SessionManager {
       );
       const rejected =
         Boolean(account?.sessionRejected) || verdict === "expired";
+      const cancelled = this.loginCancelled.has(accountId);
       await this.options.store.update(accountId, {
         status: rejected ? "expired" : "pending_login",
         loginInProgress: false,
-        lastError: publicErrorMessage(explained, messages.loginClosed),
+        lastError: cancelled ? null : publicErrorMessage(explained, messages.loginClosed),
       });
-      this.log.warn(`login failed account=${accountId}`);
+      this.log.warn(`login ${cancelled ? "cancelled" : "failed"} account=${accountId}`);
     } finally {
+      this.loginPages.delete(accountId);
+      this.loginCancelled.delete(accountId);
       await leased?.release().catch(() => undefined);
       if (stored) this.options.onSessionStored?.(accountId);
     }
