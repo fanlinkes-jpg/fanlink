@@ -1,6 +1,9 @@
 # Caddy 2 delante de la app. flush_interval -1 evita bufferizar el SSE
 # de GET /api/chat-live (DEPLOY.md §7; la app ya manda X-Accel-Buffering: no).
 {$FANLINK_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
 	encode gzip
 	reverse_proxy app:8080 {
 		flush_interval -1
