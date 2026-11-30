@@ -57,6 +57,11 @@ export class ProfileOwner {
     this.yieldHandler = handler;
   }
 
+  /** El Chrome abierto de la cuenta, si lo hay (vista, siempre-abierto o lectura). */
+  openContext(accountId: string): BrowserContext | null {
+    return this.slots.get(accountId)?.context ?? null;
+  }
+
   isAlwaysOn(accountId: string): boolean {
     return this.slots.get(accountId)?.alwaysOn === true;
   }
