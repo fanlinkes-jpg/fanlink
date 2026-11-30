@@ -290,12 +290,14 @@ test("un 401 de mark-as-read que ya iba en vuelo no marca la sesión nueva", asy
   let entered = () => undefined as void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const started = new Promise<void>((resolve) => { entered = resolve; });
+  let accountFetch: typeof fetch = (async () => new Response("{}", { status: 500 })) as typeof fetch;
   const created = await createSessionRuntime({
     config: testConfig(dataDir, { openLoginOnInvalidate: false }),
     site: onlyFansSite,
     browserFactory: closedBrowser(() => { launches += 1; }),
     displayEnv: testDisplay,
-    fetch: (async () => new Response("{}", { status: 500 })) as typeof fetch,
+    // Las vistas firmadas usan el fetch de la cuenta (su proxy); en la prueba es este.
+    fetch: ((input: RequestInfo | URL, init?: RequestInit) => accountFetch(input, init)) as typeof fetch,
   });
   try {
     const account = await created.store.create("Marca", "3zk7kbr");
@@ -313,7 +315,7 @@ test("un 401 de mark-as-read que ya iba en vuelo no marca la sesión nueva", asy
     });
     try {
       await loadSignRules((async () => Response.json(RULES)) as typeof fetch, Date.now());
-      globalThis.fetch = (async () => {
+      accountFetch = (async () => {
         entered();
         await gate;
         return new Response("{}", { status: 401, headers: { "content-type": "application/json" } });
@@ -446,12 +448,14 @@ test("un 401 de gasto visible que ya iba en vuelo no marca la sesión nueva", as
   let entered = () => undefined as void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const started = new Promise<void>((resolve) => { entered = resolve; });
+  let accountFetch: typeof fetch = (async () => new Response("{}", { status: 500 })) as typeof fetch;
   const created = await createSessionRuntime({
     config: testConfig(dataDir, { openLoginOnInvalidate: false }),
     site: onlyFansSite,
     browserFactory: closedBrowser(() => { launches += 1; }),
     displayEnv: testDisplay,
-    fetch: (async () => new Response("{}", { status: 500 })) as typeof fetch,
+    // Las vistas firmadas usan el fetch de la cuenta (su proxy); en la prueba es este.
+    fetch: ((input: RequestInfo | URL, init?: RequestInit) => accountFetch(input, init)) as typeof fetch,
   });
   const previousFetch = globalThis.fetch;
   bindSignedViews({
@@ -464,7 +468,7 @@ test("un 401 de gasto visible que ya iba en vuelo no marca la sesión nueva", as
     await writeEncryptedSession(path.join(dataDir, "sessions", `${account.id}.json`), storedState(), TEST_SESSION_KEY);
     await created.store.update(account.id, { hasStorageState: true, status: "active", connection: "live", sessionRejected: false });
     await loadSignRules((async () => Response.json(RULES)) as typeof fetch, Date.now());
-    globalThis.fetch = (async () => {
+    accountFetch = (async () => {
       entered();
       await gate;
       return new Response("{}", { status: 401, headers: { "content-type": "application/json" } });

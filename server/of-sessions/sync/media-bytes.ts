@@ -209,10 +209,12 @@ export async function readSessionMediaResult(
     if (cookie) headers.cookie = cookie;
     if (header) headers.range = header;
     let lastStatus = 0;
+    // CDN por el proxy de la cuenta, como su Chrome. Sin proxy configurado sale directa.
+    const viaAccount = sessions.netFetch(account.id, "cdn");
     const attempts = mediaHeaderAttempts(headers);
     for (let index = 0; index < attempts.length; index += 1) {
       const attempt = attempts[index] ?? headers;
-      const loaded = await loadMedia(target, attempt, options?.expectVideo === true, options?.signal);
+      const loaded = await loadMedia(target, attempt, options?.expectVideo === true, options?.signal, viaAccount);
       const media = asMedia(loaded);
       if (media) {
         if (index > 0 && !options?.expectVideo) noteVaultThumbRecovered(creatorId, media.status);
@@ -268,7 +270,7 @@ export async function fetchVaultMedia(target: string, headers: Record<string, st
   return loadMedia(target, headers, expectVideo, signal);
 }
 
-async function loadMedia(target: string, headers: Record<string, string>, expectVideo = false, client?: AbortSignal): Promise<LoadResult> {
+async function loadMedia(target: string, headers: Record<string, string>, expectVideo = false, client?: AbortSignal, fetchImpl: typeof fetch = fetch): Promise<LoadResult> {
   const outbound = { ...headers };
   if (expectVideo) outbound.range = boundedVideoRange(headers.range);
   const controller = new AbortController();
@@ -278,7 +280,7 @@ async function loadMedia(target: string, headers: Record<string, string>, expect
   const signal = expectVideo || client ? controller.signal : undefined;
   let response: Response;
   try {
-    response = await fetch(target, { headers: outbound, redirect: "manual", signal });
+    response = await fetchImpl(target, { headers: outbound, redirect: "manual", signal });
   } catch (error) {
     stopTimeout();
     // El vídeo ya deja su línea (timeout); aquí solo la miniatura.
@@ -292,7 +294,7 @@ async function loadMedia(target: string, headers: Record<string, string>, expect
     await response.body?.cancel().catch(() => undefined);
     if (!next) return { status: response.status };
     try {
-      response = await fetch(next, { headers: outbound, redirect: "manual", signal });
+      response = await fetchImpl(next, { headers: outbound, redirect: "manual", signal });
     } catch (error) {
       if (expectVideo && headerTimeout?.aborted && !client?.aborted) console.info("[fanlink:vault] reproductor error motivo=timeout");
       return { status: 0 };

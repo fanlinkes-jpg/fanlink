@@ -8,6 +8,7 @@ import { accountPause, noteAccountBlock } from "./backoff.ts";
 import { withAccountApi } from "./api-list-pace.ts";
 import { markOpenedChat, markOpenRejected, markReadGate } from "./mark-read.ts";
 import { fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
+import { netFetchOf } from "../net/account-net.ts";
 import { loadSignRules } from "./of-sign.ts";
 import { mergeOnlineAccounts, type OnlineFan } from "./online-fans.ts";
 import { SESSION_EXPIRED_LABEL, signedReadsBlocked } from "./session-link.ts";
@@ -165,7 +166,7 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
     cardIds: input.cardIds,
     auth,
     rules,
-    fetch,
+    fetch: netFetchOf(sessions, account.id, "api2-lectura"),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     sql: await kit.sql(),
@@ -209,7 +210,7 @@ export async function markChatOpenedView(userId: string, input: { creatorId: str
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: fields,
     sql: await kit.sql(),
-    fetch,
+    fetch: netFetchOf(sessions, account.id, "api2-envio"),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     rules,
@@ -264,7 +265,7 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   } catch {
     return { ok: false, hits: [], reason: "No se pudo leer.", untested: true };
   }
-  const read = await withAccountApi(account.id, () => fetchSignedChatSearch(state, { fetch, now: () => Date.now() }, { query: input.query, offset: 0 }));
+  const read = await withAccountApi(account.id, () => fetchSignedChatSearch(state, { fetch: netFetchOf(sessions, account.id, "api2-lectura"), now: () => Date.now() }, { query: input.query, offset: 0 }));
   if (read.sessionRejected) {
     const epoch = sessions.sessionGeneration(account.id);
     sessions.noteApiSessionRejected(account.id, epoch);
