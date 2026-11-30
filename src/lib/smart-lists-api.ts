@@ -1,9 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
-import type { FanListFansView, FanListsView } from "./fan-lists-runtime.server";
+import type { FanListFansView, FanListPreview, FanListsView } from "./fan-lists-runtime.server";
 import type { PpvOrigin, PpvSuggestion } from "./ppv-suggest";
 
-export type { FanListCard, FanListFanRow, FanListFansView, FanListsView } from "./fan-lists-runtime.server";
+export type { FanListCard, FanListFanRow, FanListFansView, FanListPreview, FanListsView } from "./fan-lists-runtime.server";
 
 export const loadFanLists = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
@@ -35,6 +35,22 @@ export const removeFanList = createServerFn({ method: "POST" })
   .handler(async ({ context, data }): Promise<FanListsView> => {
     const { deleteFanListView } = await import("./fan-lists-runtime.server");
     return deleteFanListView(context.userId, data);
+  });
+
+export const previewFanList = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; criteria: unknown }) => input)
+  .handler(async ({ context, data }): Promise<FanListPreview> => {
+    const { previewFanListView } = await import("./fan-lists-runtime.server");
+    return previewFanListView(context.userId, data);
+  });
+
+export const setAutofollow = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; enabled: boolean }) => input)
+  .handler(async ({ context, data }): Promise<FanListsView> => {
+    const { setAutofollowView } = await import("./fan-lists-runtime.server");
+    return setAutofollowView(context.userId, data);
   });
 
 export const loadFanListFans = createServerFn({ method: "POST" })
