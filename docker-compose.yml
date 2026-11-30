@@ -59,7 +59,8 @@ services:
       # En el Mac no se define.
       FANLINK_CHROME_SANDBOX: ${FANLINK_CHROME_SANDBOX:-true}
       # Enlace «Abrir el escritorio del servidor» en Conectar (noVNC por túnel). Vacío = sin enlace.
-      FANLINK_REMOTE_DESKTOP_URL: ${FANLINK_REMOTE_DESKTOP_URL:-}
+      # Vista en vivo y login embebido en el CRM (WebSocket /api/live-view y /api/login-view).
+      FANLINK_LIVE_VIEW_ENABLED: ${FANLINK_LIVE_VIEW_ENABLED:-true}
       # Si falta, está vacía o no es exactamente "true", no se envía.
       # El Dockerfile deja false. El .env del servidor debe tener FANLINK_ENABLE_SEND=true.
       # En el Mac: export FANLINK_ENABLE_SEND=true en ~/fanlink-start.sh.
