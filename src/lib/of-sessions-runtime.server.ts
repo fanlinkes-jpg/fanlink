@@ -1,4 +1,4 @@
-import { signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
+import { noteOfListsFailure, ofListsRunning, signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
 import { refreshFanLists } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
 import path from "node:path";
 import { loadMessageDashboard } from "../../server/of-sessions/metrics/message-dashboard.ts";
@@ -255,6 +255,7 @@ function readAllowlist(): string | undefined {
  */
 async function syncOfListsQuietly(sessions: SessionManager, sql: Awaited<ReturnType<typeof getSql>>, accountId: string, creatorId: string): Promise<void> {
   if (process.env.FANLINK_OF_LISTS_SYNC === "false") return;
+  if (ofListsRunning(creatorId)) return;
   try {
     const state = await sessions.readStorageState(accountId);
     const deps = {
@@ -269,7 +270,34 @@ async function syncOfListsQuietly(sessions: SessionManager, sql: Awaited<ReturnT
   } catch (error) {
     const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
     console.info(`[fanlink:listas-of] creator=${creatorId} estado=error motivo=${text}`);
+    // Antes fallaba en silencio: ahora el motivo queda guardado y lo ve la dueña en Funciones → Listas.
+    await noteOfListsFailure(sql, creatorId, `No se pudo leer: ${text}`).catch(() => undefined);
   }
+}
+
+/**
+ * Lee las listas de OnlyFans de la creadora en segundo plano y recalcula sus listas de fans al terminar.
+ * Lo lanza «Actualizar» de Funciones → Listas (solo la dueña). Si ya hay una lectura en marcha no lanza otra.
+ */
+export async function kickOfListsRead(creatorId: string): Promise<{ started: boolean; reason: string | null }> {
+  if (process.env.FANLINK_OF_LISTS_SYNC === "false") return { started: false, reason: "La lectura de listas está apagada (FANLINK_OF_LISTS_SYNC=false)." };
+  if (ofListsRunning(creatorId)) return { started: false, reason: null };
+  const sql = await getSql();
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) {
+    await noteOfListsFailure(sql, creatorId, "No hay sesión de OnlyFans guardada para esta creadora.");
+    return { started: false, reason: "No hay sesión de OnlyFans guardada para esta creadora." };
+  }
+  if (accountPause(account.id)) {
+    await noteOfListsFailure(sql, creatorId, "La cuenta está en pausa por OnlyFans (429); se reintenta en el próximo corte.");
+    return { started: false, reason: "La cuenta está en pausa por OnlyFans." };
+  }
+  void (async () => {
+    await syncOfListsQuietly(sessions, sql, account.id, creatorId);
+    await refreshListsQuietly(sql, creatorId);
+  })();
+  return { started: true, reason: null };
 }
 
 /** Tras cada lectura buena (los cortes de 00:00, 08:00 y 16:00 y la sincronización manual) se recalculan las listas de fans. Si falla, no tumba la lectura. */
@@ -986,8 +1014,11 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
     await saveCreatorRead(sql, id, read);
     await saveReadSnapshots(sql, id, read);
     await syncAssignments(sql, id);
-    if (!read.loginRequired) await syncOfListsQuietly(sessions, sql, account.id, id);
     await refreshListsQuietly(sql, id);
+    // La lectura completa de listas puede tardar minutos (1,5 s por página): va en segundo plano y el panel enseña el progreso.
+    if (!read.loginRequired) {
+      void syncOfListsQuietly(sessions, sql, account.id, id).then(() => refreshListsQuietly(sql, id));
+    }
   }
   const [stored] = await listCreatorReads(sql, [id]);
   if (!stored) {
