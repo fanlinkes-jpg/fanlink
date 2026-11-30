@@ -217,7 +217,7 @@ export const readPurchaseMessage = createServerFn({ method: "GET" })
       accountUserId: account.identityUserId,
       request: (path) => withAccountApi(account.id, async () => {
         await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-        const response = await fetch(`https://onlyfans.com${path}`, {
+        const response = await sessions.netFetch(account.id, "avisos")(`https://onlyfans.com${path}`, {
           headers: signedHeaders(rules, path, auth, Date.now()),
         });
         if (response.status === 429) {

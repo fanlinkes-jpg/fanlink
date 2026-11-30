@@ -52,7 +52,7 @@ export const Route = createFileRoute("/api/vault-media")({
             contentType: request.headers.get("content-type") ?? "application/octet-stream",
             signal: request.signal,
             sign: (path) => signLicense(creatorId, path),
-          }, fetch);
+          }, await (await getOfSessionManager()).netFetchForCreator(creatorId, "cdn"));
         } catch (error) {
           const aborted = abortResponse(error, request.signal);
           if (aborted) return aborted;
@@ -94,7 +94,7 @@ async function vaultMediaGet(request: Request): Promise<Response> {
         path: url.searchParams.get("p"),
         range: request.headers.get("range"),
         signal: request.signal,
-      }, fetch);
+      }, await (await getOfSessionManager()).netFetchForCreator(creatorId, "cdn"));
     }
     const creatorId = url.searchParams.get("creatorId") ?? "";
     const mediaId = url.searchParams.get("mediaId") ?? "";
@@ -125,7 +125,7 @@ async function vaultMediaGet(request: Request): Promise<Response> {
                 return loadMediaDetail(creatorId, mediaId, new URL(request.url).origin, {
                   listAccounts: () => sessions.listAccounts(),
                   readStorageState: (id) => sessions.readStorageState(id),
-                  fetchImpl: fetch,
+                  fetchImpl: await sessions.netFetchForCreator(creatorId, "boveda"),
                 });
               },
             });
@@ -283,7 +283,7 @@ async function reloadPreview(
         return [];
       }
       const read = await fetchSignedVault(await sessions.readStorageState(account.id), {
-        fetch,
+        fetch: sessions.netFetch(account.id, "boveda"),
         now: () => Date.now(),
         accountId: account.id,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
