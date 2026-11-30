@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { Eye, Info, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Trash2, UserPlus, X } from "lucide-react";
+import { ChevronDown, Eye, Info, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Trash2, UserPlus, X } from "lucide-react";
 import { Badge, Button, Field, Panel, Select } from "@/components/ui";
 import { useCrm } from "@/lib/crm";
 import { OF_LIST_LABELS } from "@/lib/fan-lists";
@@ -255,18 +255,20 @@ export function SmartListsPanel() {
 
 function Section({ section, children }: { section: SectionDef; children: React.ReactNode }) {
   const Icon = section.icon;
+  const [open, setOpen] = useState(true);
   return (
     <section aria-label={section.title} className="space-y-2.5">
-      <div className="flex items-center gap-2.5 px-0.5">
+      <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-label={`${open ? "Plegar" : "Desplegar"} ${section.title}`} className="flex w-full items-center gap-2.5 px-0.5 text-left">
         <span className="flex h-7 w-7 items-center justify-center rounded-lg" style={{ background: `${section.accent}14`, color: section.accent }}>
           <Icon className="h-4 w-4" aria-hidden />
         </span>
-        <div>
-          <h2 className="font-display text-sm font-semibold leading-tight">{section.title}</h2>
-          <p className="text-[11px] text-muted">{section.hint}</p>
-        </div>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{children}</div>
+        <span className="flex-1">
+          <span className="block font-display text-sm font-semibold leading-tight">{section.title}</span>
+          <span className="block text-[11px] text-muted">{section.hint}</span>
+        </span>
+        <ChevronDown className={`h-4 w-4 text-muted transition-transform ${open ? "" : "-rotate-90"}`} aria-hidden />
+      </button>
+      {open ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{children}</div> : null}
     </section>
   );
 }

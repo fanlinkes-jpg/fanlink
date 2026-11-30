@@ -1,6 +1,6 @@
 import {
   AlertTriangle, CalendarX, Clock, Coins, Crown, Gem, Gift, HandCoins, LifeBuoy, ListFilter, RefreshCw, RefreshCwOff,
-  Star, TrendingUp, Trophy, UserCheck, Users, Wallet, Zap, Activity, type LucideIcon,
+  ShoppingBag, Star, TrendingUp, Trophy, UserCheck, Users, Wallet, Zap, Activity, type LucideIcon,
 } from "lucide-react";
 
 export type ListStyle = { icon: LucideIcon; accent: string };
@@ -36,8 +36,9 @@ export type SectionDef = { id: string; title: string; hint: string; icon: Lucide
 
 export const SECTIONS: SectionDef[] = [
   { id: "gasto", title: "Por gasto", hint: "Segmentos por lo que han gastado en total", icon: Wallet, accent: "#c28a12", keys: ["whale", "top", "spender", "low", "freeloader"] },
-  { id: "actividad", title: "Actividad", hint: "Quién llega, quién compra y quién se enfría", icon: Activity, accent: "#16a37a", keys: ["nuevos", "gasto-7d", "ppv-sin-propinas", "inactivos", "recuperar"] },
-  { id: "suscripcion", title: "Suscripción y renovación", hint: "Listas reales de OnlyFans y estado de la suscripción", icon: RefreshCw, accent: "#3b6cff", keys: ["fans", "seguidos", "renovacion-on", "renovacion-off", "riesgo", "caducados", "caducados-con-gasto"] },
+  { id: "actividad", title: "Actividad", hint: "Quién llega y quién se enfría", icon: Activity, accent: "#16a37a", keys: ["nuevos", "inactivos", "recuperar"] },
+  { id: "compra", title: "Compra", hint: "Qué han comprado y quién paga sin dar propinas", icon: ShoppingBag, accent: "#d9731a", keys: ["gasto-7d", "ppv-sin-propinas", "caducados-con-gasto"] },
+  { id: "suscripcion", title: "Suscripción y renovación", hint: "Listas reales de OnlyFans y estado de la suscripción", icon: RefreshCw, accent: "#3b6cff", keys: ["fans", "seguidos", "caducados", "renovacion-on", "renovacion-off", "riesgo"] },
 ];
 
 export const CUSTOM_SECTION: SectionDef = { id: "propias", title: "Mis listas", hint: "Listas con tus propios filtros", icon: Star, accent: "#3b6cff", keys: [] };
