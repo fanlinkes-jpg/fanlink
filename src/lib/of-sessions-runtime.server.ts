@@ -1,3 +1,4 @@
+import { signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
 import { refreshFanLists } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
 import path from "node:path";
 import { loadMessageDashboard } from "../../server/of-sessions/metrics/message-dashboard.ts";
@@ -246,6 +247,30 @@ function readAllowlist(): string | undefined {
  * una cuenta de la allowlist cada vez (estadísticas, fans y fans online), con margen entre cuentas y
  * respetando la pausa por 429. Entre cortes no se pide nada salvo que `FANLINK_ONLINE_SNAPSHOT_MIN` lo active.
  */
+/**
+ * Lee por completo las listas reales de OnlyFans (activos, caducados, Renew On, Renew Off y Following). Solo GET.
+ * Cada página pasa por la cola de la cuenta por separado, así un chat o un envío se cuela entre página y página.
+ * Se apaga con FANLINK_OF_LISTS_SYNC=false. Si falla, no tumba la lectura.
+ */
+async function syncOfListsQuietly(sessions: SessionManager, sql: Awaited<ReturnType<typeof getSql>>, accountId: string, creatorId: string): Promise<void> {
+  if (process.env.FANLINK_OF_LISTS_SYNC === "false") return;
+  try {
+    const state = await sessions.readStorageState(accountId);
+    const deps = {
+      fetch: globalThis.fetch,
+      now: () => Date.now(),
+      sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      minGapMs: REQUEST_GAP_MS,
+      accountId,
+    };
+    const inner = signedGet(state, deps);
+    await syncOfUserLists(sql, creatorId, (path) => withAccountApi(accountId, () => inner(path)), new Date(), (line) => console.info(line));
+  } catch (error) {
+    const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+    console.info(`[fanlink:listas-of] creator=${creatorId} estado=error motivo=${text}`);
+  }
+}
+
 /** Tras cada lectura buena (los cortes de 00:00, 08:00 y 16:00 y la sincronización manual) se recalculan las listas de fans. Si falla, no tumba la lectura. */
 async function refreshListsQuietly(sql: Awaited<ReturnType<typeof getSql>>, creatorId: string): Promise<void> {
   try {
@@ -301,6 +326,7 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
         await saveCreatorRead(sql, row.creatorId, read);
         await saveReadSnapshots(sql, row.creatorId, read);
         await syncAssignments(sql, row.creatorId);
+        if (!blocked && !read.loginRequired) await syncOfListsQuietly(sessions, sql, row.accountId, row.creatorId);
         await refreshListsQuietly(sql, row.creatorId);
         if (blocked || read.loginRequired) return;
         await readOnline(row.accountId, row.creatorId).catch(() => undefined);
@@ -954,6 +980,7 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
     await saveCreatorRead(sql, id, read);
     await saveReadSnapshots(sql, id, read);
     await syncAssignments(sql, id);
+    if (!read.loginRequired) await syncOfListsQuietly(sessions, sql, account.id, id);
     await refreshListsQuietly(sql, id);
   }
   const [stored] = await listCreatorReads(sql, [id]);
