@@ -4,6 +4,7 @@
  * No imprime cookies, sign, sess, x-bc ni tokens.
  */
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createAccountNet, diskProxyLookup } from "../net/account-net.ts";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadConfig } from "../config.ts";
@@ -614,12 +615,15 @@ const isMain = process.argv[1] != null && import.meta.url === pathToFileURL(proc
 if (isMain) {
   const account = readProbeAccount(process.argv);
   const folder = readProbeFolder(process.argv);
+  const probeConfig = loadConfig(process.env);
+  // Igual que la app: por el proxy de la cuenta; si el proxy falla, no sale directo.
+  const probeNet = createAccountNet({ lookup: diskProxyLookup(probeConfig.dataDir, probeConfig.sessionKey) });
   const run = readProbeSubfolders(process.argv)
     ? executeSubfolderCheck({
       account,
       folder,
       env: process.env,
-      fetch: globalThis.fetch,
+      fetch: probeNet.fetchFor(account, "boveda"),
       now: () => Date.now(),
       stdout: (line) => console.log(line),
     })
@@ -627,7 +631,7 @@ if (isMain) {
       account,
       folders: readProbeFolders(process.argv),
       env: process.env,
-      fetch: globalThis.fetch,
+      fetch: probeNet.fetchFor(account, "boveda"),
       now: () => Date.now(),
       stdout: (line) => console.log(line),
     });
