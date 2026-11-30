@@ -23,18 +23,23 @@ export function accountOnAllowlist(raw: string | undefined, account: SendAccount
   return tokens.some((token) => values.includes(token));
 }
 
+/** El envío real solo sale si FANLINK_ENABLE_SEND vale true (mayúsculas y espacios no cuentan). Si falta, queda apagado. */
+export function sendFlagEnabled(flag: string | undefined): boolean {
+  return (flag ?? "").trim().toLowerCase() === "true";
+}
+
 /**
- * Envío 1:1, PPV y acciones del menú: encendidos por defecto en todas las
- * creadoras conectadas. Solo se apagan si FANLINK_ENABLE_SEND=false.
+ * Envío 1:1, PPV y acciones del menú: solo si FANLINK_ENABLE_SEND=true.
+ * Si la variable falta, está vacía o no vale true, no se escribe en OnlyFans.
  * La allowlist de cuentas de prueba ya no limita estas escrituras.
- * Los masivos siguen detrás de massSendGate (FANLINK_ENABLE_MASS_SEND=false).
+ * Los masivos siguen detrás de massSendGate (FANLINK_ENABLE_MASS_SEND y la allowlist).
  */
 export function chatSendGate(
   flag: string | undefined,
   _allowlist?: string,
   _account?: SendAccount,
 ): { allowed: boolean; reason: string } {
-  if (flag === "false") return { allowed: false, reason: "Envío real desactivado" };
+  if (!sendFlagEnabled(flag)) return { allowed: false, reason: "Envío real desactivado" };
   return { allowed: true, reason: "" };
 }
 
@@ -47,7 +52,7 @@ export function notificationMarkReadGate(
   _allowlist?: string,
   _account?: SendAccount,
 ): { allowed: boolean; reason: string } {
-  if (flag !== "true") return { allowed: false, reason: "Envío real desactivado" };
+  if (!sendFlagEnabled(flag)) return { allowed: false, reason: "Envío real desactivado" };
   return { allowed: true, reason: "" };
 }
 

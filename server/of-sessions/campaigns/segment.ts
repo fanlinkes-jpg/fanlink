@@ -1,3 +1,5 @@
+import { sendFlagEnabled } from "../send/gate.ts";
+
 export type SegmentFan = {
   fanKey: string;
   name: string | null;
@@ -70,7 +72,7 @@ export function previewBody(body: string, name: string): string {
 }
 
 export function sendGate(flag: string | undefined, hostname: string): { allowed: boolean; reason: string } {
-  if (flag !== "true") return { allowed: false, reason: "Envío real desactivado" };
+  if (!sendFlagEnabled(flag)) return { allowed: false, reason: "Envío real desactivado" };
   const host = hostname.toLowerCase();
   if (host === "onlyfans.com" || host.endsWith(".onlyfans.com")) {
     return { allowed: false, reason: "No se envía a OnlyFans real." };

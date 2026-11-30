@@ -1,8 +1,11 @@
 /**
  * Compuerta del envío real de masivos.
- * Apagada salvo que el flag sea exactamente "true" y la cuenta esté en la allowlist.
- * Este módulo no abre red ni firma peticiones.
+ * Apagada salvo que FANLINK_ENABLE_SEND y FANLINK_ENABLE_MASS_SEND valgan true
+ * y la cuenta esté en la allowlist. FANLINK_ENABLE_SEND se lee con sendFlagEnabled
+ * (el mismo criterio que el envío 1:1). Este módulo no abre red ni firma peticiones.
  */
+import { sendFlagEnabled } from "../../../server/of-sessions/send/gate.ts";
+
 export const MASS_SEND_FLAG = "FANLINK_ENABLE_MASS_SEND";
 export const MASS_ALLOW_ACCOUNTS = "FANLINK_SEND_ALLOW_ACCOUNTS";
 
@@ -30,7 +33,7 @@ export function massAllowAccounts(env: MassEnv): ReadonlySet<string> {
 }
 
 export function massSendGate(accountId: string, env: MassEnv): MassGate {
-  if (env.FANLINK_ENABLE_SEND !== "true") {
+  if (!sendFlagEnabled(env.FANLINK_ENABLE_SEND)) {
     return {
       open: false,
       reason: "FANLINK_ENABLE_SEND está apagado. El envío real no se ejecuta.",
