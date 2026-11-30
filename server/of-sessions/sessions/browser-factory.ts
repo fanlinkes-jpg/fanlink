@@ -5,6 +5,7 @@ import { messages } from "../messages.ts";
 import { releaseStaleProfileLock } from "./profile-lock.ts";
 import { chromeLaunchErrorSummary, launchFlagNames } from "./launch-log.ts";
 import { browserEnvFix, browserEnvSummary } from "./browser-env.ts";
+import { markProfileCleanExit } from "./profile-prefs.ts";
 
 export { chromeLaunchErrorSummary, redactLaunchText } from "./launch-log.ts";
 
@@ -128,6 +129,11 @@ export function createPlaywrightFactory(): BrowserFactory {
       const lock = await releaseStaleProfileLock(userDataDir).catch(() => "sin-cerrojo" as const);
       if (lock !== "sin-cerrojo" && lock !== "vivo") {
         console.info(`[fanlink:navegador] perfil=${perfil} cerrojo=limpiado motivo=${lock}`);
+      }
+      if (process.platform === "linux") {
+        // Sin «¿Restaurar páginas?» tras un stop del contenedor. En el Mac no se toca.
+        const exit = await markProfileCleanExit(userDataDir).catch(() => "ilegible" as const);
+        if (exit === "corregido") console.info(`[fanlink:navegador] perfil=${perfil} salida=marcada-limpia`);
       }
       const envFix = browserEnvFix();
       if (envFix.env) {

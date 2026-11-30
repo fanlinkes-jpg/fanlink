@@ -86,6 +86,8 @@ export type SupervisorDeps = {
   leaseAlwaysOn: (accountId: string) => Promise<ProfileLease>;
   markLoginRequired: (accountId: string) => Promise<void>;
   keepAlive?: (accountId: string, context: BrowserContext) => Promise<{ logout: boolean }>;
+  /** Tras abrir: deja la ventana visible en la sesión (no en about:blank). */
+  showHome?: (accountId: string, context: BrowserContext) => Promise<string>;
   isLoginUrl?: (url: string) => boolean;
   isChallengeUrl?: (url: string) => boolean;
   now?: () => number;
@@ -188,6 +190,15 @@ export class BrowserSupervisor {
       });
       this.running.set(accountId, { lease, unwatch });
       this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=abierto`);
+      if (this.deps.showHome) {
+        void this.deps
+          .showHome(accountId, lease.context)
+          .then((note) => this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} inicio=${note}`))
+          .catch((error) => {
+            const detail = error instanceof Error ? error.message.split("\n")[0] : "error";
+            this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} inicio=fallo detalle=${detail.slice(0, 120)}`);
+          });
+      }
       this.armKeepAlive(accountId);
     } catch (error) {
       const message = error instanceof Error ? error.message : "error";
