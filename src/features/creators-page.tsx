@@ -17,7 +17,7 @@ import { useCreatorSessions, sessionErrorText } from "@/lib/use-creator-sessions
 import { useOfReads } from "@/lib/use-of-reads";
 import { sourceLabel, syncStatusOf } from "@/lib/sync-status";
 import { creatorAvatarOf } from "@/lib/creator-avatar";
-import { hasPerm } from "@/lib/access-policy";
+import { canManageOfSessions, hasPerm } from "@/lib/access-policy";
 
 const LINK = "text-[#1d9bf0] hover:underline";
 const BLUE_BUTTON = "bg-[#1d9bf0] hover:bg-[#1a8cd8]";
@@ -139,6 +139,7 @@ export function CreatorsPage() {
 
   const canAdd = teamAccess?.role === "owner";
   const canEdit = hasPerm(teamAccess, "equipo");
+  const canManageSession = canManageOfSessions(teamAccess);
 
   if (!allowed && !canEdit) {
     return (
@@ -195,10 +196,14 @@ export function CreatorsPage() {
               Estado de conectividad
               <Select value={connectDraft} onChange={(event) => setConnectDraft(event.target.value)} aria-label="Estado de conectividad" className="mt-1 block w-44">
                 <option value="todos">Todos</option>
-                <option value="connected">Conectado</option>
-                <option value="expired">Sesión caducada</option>
-                <option value="pending">Pendiente de login</option>
-                <option value="offline">Sin sesión</option>
+                {canManageSession ? (
+                  <>
+                    <option value="connected">Conectado</option>
+                    <option value="expired">Sesión caducada</option>
+                    <option value="pending">Pendiente de login</option>
+                    <option value="offline">Sin sesión</option>
+                  </>
+                ) : null}
               </Select>
             </label>
             <label className="text-xs text-muted">
@@ -322,7 +327,7 @@ export function CreatorsPage() {
                     )}
                   </td>
                   <td className={TD_CLASS}>
-                    {expired ? (
+                    {canManageSession && expired ? (
                       <div className="space-y-1">
                         <p className="text-sm font-medium text-danger">Sesión caducada</p>
                         <Button
@@ -332,13 +337,15 @@ export function CreatorsPage() {
                           Reconectar
                         </Button>
                       </div>
-                    ) : (
+                    ) : canManageSession ? (
                       <span
                         className={conn.kind === "connected" ? "font-medium text-emerald-600" : "text-muted"}
                         title={reason ?? undefined}
                       >
                         {conn.label}
                       </span>
+                    ) : (
+                      <span className="text-muted">—</span>
                     )}
                   </td>
                   <td className={TD_CLASS}>
@@ -383,16 +390,18 @@ export function CreatorsPage() {
                         <button type="button" role="menuitem" className="block w-full rounded px-3 py-2 text-left hover:bg-raised" onClick={() => { setMenuId(null); setEditing(creator); }}>
                           Editar detalles
                         </button>
-                        <Link
-                          role="menuitem"
-                          to="/conectar"
-                          search={{ creadora: creator.id }}
-                          className="block rounded px-3 py-2 hover:bg-raised"
-                          onClick={() => setMenuId(null)}
-                        >
-                          {expired ? "Reconectar" : "Abrir Conectar"}
-                        </Link>
-                        {reason ? (
+                        {canManageSession ? (
+                          <Link
+                            role="menuitem"
+                            to="/conectar"
+                            search={{ creadora: creator.id }}
+                            className="block rounded px-3 py-2 hover:bg-raised"
+                            onClick={() => setMenuId(null)}
+                          >
+                            {expired ? "Reconectar" : "Abrir Conectar"}
+                          </Link>
+                        ) : null}
+                        {canManageSession && reason ? (
                           <p className="px-3 py-2 text-xs text-muted" title={reason}>
                             Último aviso: {reason}
                           </p>
@@ -579,6 +588,8 @@ function EditCreatorForm({
   onClose: () => void;
   onSaved: (patch: Partial<Pick<Creator, "name" | "nick" | "handle" | "platform" | "city" | "tag" | "status" | "gender" | "notes" | "photoUrl">>, userIds: string[]) => Promise<void>;
 }) {
+  const teamAccess = useCrm((s) => s.teamAccess);
+  const canManageSession = canManageOfSessions(teamAccess);
   const [name, setName] = useState(creator.name);
   const [nick, setNick] = useState(creator.nick ?? "");
   const [handle, setHandle] = useState(creator.handle);
@@ -651,19 +662,25 @@ function EditCreatorForm({
             <div className="flex flex-wrap items-center gap-3">
               <CreatorMark name={live.identityName || name} hue={creator.hue} avatarUrl={live.avatarUrl} size="md" />
               <span className={LINK}>{linkedHandle || "Cuenta conectada"}</span>
-              <Link to="/conectar" search={{ creadora: creator.id }} className={`ml-auto text-sm ${LINK}`}>
-                Desvincular
-              </Link>
+              {canManageSession ? (
+                <Link to="/conectar" search={{ creadora: creator.id }} className={`ml-auto text-sm ${LINK}`}>
+                  Desvincular
+                </Link>
+              ) : null}
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
               <span className="text-sm text-muted">Sin cuenta vinculada.</span>
-              <Link to="/conectar" search={{ creadora: creator.id }} className={`ml-auto text-sm ${LINK}`}>
-                Vincular
-              </Link>
+              {canManageSession ? (
+                <Link to="/conectar" search={{ creadora: creator.id }} className={`ml-auto text-sm ${LINK}`}>
+                  Vincular
+                </Link>
+              ) : null}
             </div>
           )}
-          <p className="mt-2 text-xs text-muted">Todavía no hay una acción de servidor para quitar la sesión: se abre Conectar.</p>
+          {canManageSession ? (
+            <p className="mt-2 text-xs text-muted">Todavía no hay una acción de servidor para quitar la sesión: se abre Conectar.</p>
+          ) : null}
         </div>
 
         <div className="rounded-lg border border-line p-3">

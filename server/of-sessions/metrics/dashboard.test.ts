@@ -129,3 +129,52 @@ function read(creatorId: string, name: string, spentCents: number, renewAuto: bo
     transactions: [],
   };
 }
+
+test("sin proxy de una cuenta sale el aviso en el dashboard", () => {
+  const alerts = dashboardAlerts({
+    sessions: [{ name: "Alba", status: "active", connection: "live", lastError: "Falta el proxy de esta cuenta. No se ha abierto el navegador." }],
+    syncs: [],
+    whalesAtRisk: [],
+    drops: [],
+  });
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0]?.kind, "proxy");
+  assert.match(alerts[0]?.text ?? "", /Falta el proxy de esta cuenta/);
+  const view = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts: [{ id: "acc-alba", creatorId: "c-alba", label: "Alba", status: "active", connection: "live", lastError: "Falta el proxy de esta cuenta. No se ha abierto el navegador." }],
+    reads: [],
+    pauses: [],
+    now: new Date("2026-11-06T12:00:00.000Z"),
+  });
+  assert.equal(view.alerts.some((alert) => alert.kind === "proxy"), true);
+});
+
+test("el chatter no ve avisos de sesión ni de proxy; la dueña sí", () => {
+  const hidden = dashboardAlerts({
+    sessions: [
+      { name: "Alba", status: "expired", connection: "login_required", lastError: "Falta el proxy de esta cuenta. No se ha abierto el navegador." },
+    ],
+    syncs: [],
+    whalesAtRisk: [],
+    drops: [],
+    includeSessionAlerts: false,
+  });
+  assert.equal(hidden.some((alert) => alert.kind === "session" || alert.kind === "proxy"), false);
+  const chatter = dashboardViewFor({
+    access: { role: "member", creatorIds: ["c-alba"], level: "chatter", roles: ["chatter"] },
+    accounts: [{ id: "acc-alba", creatorId: "c-alba", label: "Alba", status: "expired", connection: "login_required", lastError: "Falta el proxy de esta cuenta. No se ha abierto el navegador." }],
+    reads: [],
+    pauses: [],
+    now: new Date("2026-11-06T12:00:00.000Z"),
+  });
+  assert.equal(chatter.alerts.some((alert) => alert.kind === "session" || alert.kind === "proxy"), false);
+  const owner = dashboardViewFor({
+    access: { role: "owner", creatorIds: [], level: "owner", roles: ["owner"] },
+    accounts: [{ id: "acc-alba", creatorId: "c-alba", label: "Alba", status: "expired", connection: "login_required" }],
+    reads: [],
+    pauses: [],
+    now: new Date("2026-11-06T12:00:00.000Z"),
+  });
+  assert.equal(owner.alerts.some((alert) => alert.kind === "session"), true);
+});

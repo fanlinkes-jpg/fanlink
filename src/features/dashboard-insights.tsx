@@ -694,7 +694,7 @@ export function AlertsPanel({ view }: { view: DashboardInsightsView }) {
   const [kind, setKind] = useState<string>("all");
   const kinds = [...new Set(view.alerts.map((alert) => alert.kind))];
   const list = view.alerts.filter((alert) => kind === "all" || alert.kind === kind);
-  const kindLabel: Record<string, string> = { session: "Sesión", sync: "Lectura", drop: "Bajada de ingresos", whale: "Fan que gasta mucho", shift: "Turnos" };
+  const kindLabel: Record<string, string> = { session: "Sesión", sync: "Lectura", drop: "Bajada de ingresos", whale: "Fan que gasta mucho", shift: "Turnos", proxy: "Proxy" };
   return (
     <Panel
       title={`Alertas${view.alerts.length > 0 ? ` (${view.alerts.length})` : ""}`}
