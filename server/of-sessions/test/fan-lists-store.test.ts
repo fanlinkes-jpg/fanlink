@@ -74,7 +74,7 @@ test("el cálculo usa el gasto del CRM (bruto), guarda los miembros y un fan est
     assert.deepEqual(await members("renovacion-off"), ["limite"]);
     assert.ok((await members("fans")).includes("ballena") && (await members("whale")).includes("ballena"));
     assert.equal(key(lists, "whale").count, 1);
-    assert.equal(key(lists, "ppv-sin-propinas").noData, 4, "ballena, gratis, nuevo y caducado no tienen desglose: Sin datos");
+    assert.equal(key(lists, "ppv-sin-propinas").noData, 3, "gratis, nuevo y caducado no tienen desglose: Sin datos; ballena tiene una propina en movimientos: da propinas");
     assert.ok(key(lists, "whale").refreshedAt);
     // Otra creadora, sus propias listas: c-2 no recibe fans de c-1.
     const other = await refreshFanLists(sql, "c-2", now);

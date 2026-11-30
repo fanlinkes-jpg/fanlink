@@ -44,7 +44,9 @@ export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<Sm
             m.last_msg,
             greatest(t.last_purchase, c.last_chat_purchase, n.last_notice) as last_purchase,
             t.last_renewal,
-            coalesce(f.tips_cents, th.tips_cents) as tips_cents, coalesce(f.messages_cents, th.ppv_cents) as ppv_cents,
+            -- Desglose de OnlyFans primero; si falta, una propina o un PPV pagado visto en chats o movimientos ya dice que es > 0.
+            coalesce(f.tips_cents, th.tips_cents, nullif(greatest(coalesce(c.chat_tips, 0), coalesce(tx.tx_tips, 0)), 0)) as tips_cents,
+            coalesce(f.messages_cents, th.ppv_cents, nullif(greatest(coalesce(c.chat_ppv, 0), coalesce(tx.tx_ppv, 0) - coalesce(tx.tx_tips, 0)), 0)) as ppv_cents,
             f.tips_cents as f_tips, f.messages_cents as f_messages, f.posts_cents as f_posts, f.subscribes_cents as f_subscribes,
             ol.of_lists
      from of_fan_read f
@@ -60,9 +62,20 @@ export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<Sm
        from of_transaction where creator_id = $1 and fan_key is not null group by fan_key
      ) t on t.fan_key = f.fan_key
      left join (
-       select fan_key, max(sent_at) as last_chat_purchase
-       from of_chat_message where creator_id = $1 and from_fan = false and purchased = true and price_cents > 0 and fan_key is not null group by fan_key
+       -- PPV propio marcado como pagado y avisos de compra/propina dentro del chat (event_kind), con su fecha.
+       select fan_key,
+              max(sent_at) as last_chat_purchase,
+              sum(event_cents) filter (where event_kind = 'propina' and event_cents > 0) as chat_tips,
+              sum(price_cents) filter (where from_fan = false and purchased = true and price_cents > 0) as chat_ppv
+       from of_chat_message
+       where creator_id = $1 and fan_key is not null
+         and ((from_fan = false and purchased = true and price_cents > 0) or (event_kind in ('compra', 'propina') and event_cents > 0))
+       group by fan_key
      ) c on c.fan_key = f.fan_key
+     left join (
+       select fan_key, sum(gross_cents) as tx_ppv, sum(gross_cents) filter (where kind = 'tip') as tx_tips
+       from of_transaction where creator_id = $1 and fan_key is not null and kind in ('message', 'tip') and gross_cents > 0 group by fan_key
+     ) tx on tx.fan_key = f.fan_key
      left join (
        select fan_key, max(coalesce(occurred_at, first_seen_at)) as last_notice
        from of_notification where creator_id = $1 and kind in ('ppv', 'tip') and amount_cents > 0 and fan_key is not null group by fan_key
