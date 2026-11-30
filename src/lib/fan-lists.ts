@@ -53,7 +53,7 @@ export const BASE_LISTS: readonly BaseListDef[] = [
   { key: "top", name: "Top spender", detail: "De 101 a 200 $", criteria: { spendOverCents: 100 * DOLLAR, spendUpToCents: 200 * DOLLAR } },
   { key: "spender", name: "Spender", detail: "De 51 a 100 $", criteria: { spendOverCents: 50 * DOLLAR, spendUpToCents: 100 * DOLLAR } },
   { key: "low", name: "Low spender", detail: "De 1 a 50 $", criteria: { spendOverCents: 0, spendUpToCents: 50 * DOLLAR } },
-  { key: "freeloader", name: "Freeloader", detail: "Más de 1 mes suscritos y 0 $ gastados", criteria: { spendUpToCents: 0, subAgeMinDays: 30 } },
+  { key: "freeloader", name: "Freeloader", detail: "0 $ gastados", criteria: { spendUpToCents: 0 } },
   { key: "nuevos", name: "Nuevos", detail: "Suscritos en el último mes", criteria: { subAgeMaxDays: 30 } },
   { key: "inactivos", name: "Inactivos", detail: "Han gastado antes y llevan más de 1 mes sin comprar", criteria: { spendOverCents: 0, sinceBuyMinDays: 30 } },
   { key: "recuperar", name: "A recuperar", detail: "Whale y Top spender sin comprar ni escribir en 14 días o más", criteria: { spendOverCents: 100 * DOLLAR, idleMinDays: 14 } },
@@ -67,6 +67,14 @@ export const BASE_LISTS: readonly BaseListDef[] = [
   { key: "ppv-sin-propinas", name: "Compra PPV pero no da propinas", detail: "Ha comprado PPV y nunca ha dado una propina", criteria: { ppvNoTips: true } },
   { key: "caducados-con-gasto", name: "Caducados con gasto", detail: "Suscripción caducada y gasto mayor que 0", criteria: { status: "expired", spendOverCents: 0 } },
 ];
+
+/**
+ * Criterios por defecto antiguos de una lista base. Si la lista de una creadora sigue exactamente con uno de estos
+ * (nadie la editó), se pasa sola al valor por defecto nuevo. Si alguien la editó, se respeta.
+ */
+export const LEGACY_BASE_CRITERIA: Partial<Record<BaseKey, ListCriteria[]>> = {
+  freeloader: [{ spendUpToCents: 0, subAgeMinDays: 30 }],
+};
 
 export function baseDef(key: string | null | undefined): BaseListDef | null {
   return BASE_LISTS.find((item) => item.key === key) ?? null;
@@ -189,8 +197,13 @@ export function evaluateCriteria(fan: SmartFan, c: ListCriteria, opts: Pick<Smar
   const now = opts.now;
   const spent = fan.spentCents;
   const synced = (list: string) => opts.syncedLists === undefined || opts.syncedLists.has(list);
-  // El estado activo/caducado solo es fiable si OnlyFans dio su lista completa.
-  if (c.status) states.push(!synced(c.status) ? "sin-datos" : fan.status === c.status ? "si" : "no");
+  if (c.status) {
+    if (fan.status === c.status) states.push("si");
+    // Activo: el estado que ya tiene el CRM vale (los activos se leen en cada lectura).
+    else if (c.status === "active") states.push("no");
+    // Caducado: un activo no lo es, pero mientras no se lean Caducados o Seguidos no se sabe cuántos caducados hay: «Sin datos», no 0.
+    else states.push(synced("expired") || synced("following") ? "no" : "sin-datos");
+  }
   if (c.ofList) states.push(!synced(c.ofList) ? "sin-datos" : fan.ofLists?.has(c.ofList) ? "si" : "no");
   if (c.spendOverCents != null) states.push(spent == null ? "sin-datos" : spent > c.spendOverCents ? "si" : "no");
   if (c.spendUpToCents != null) states.push(spent == null ? "sin-datos" : spent <= c.spendUpToCents ? "si" : "no");
@@ -207,8 +220,8 @@ export function evaluateCriteria(fan: SmartFan, c: ListCriteria, opts: Pick<Smar
     if (days != null) {
       if (c.sinceBuyMinDays != null) states.push(days >= c.sinceBuyMinDays ? "si" : "no");
       if (c.sinceBuyMaxDays != null) states.push(days <= c.sinceBuyMaxDays ? "si" : "no");
-    } else if (spent === 0) {
-      // Nunca ha comprado: no tiene «última compra».
+    } else if (spent === 0 || fan.purchasesCents === 0) {
+      // Nunca ha comprado (0 $, o según el desglose de OnlyFans todo su gasto es suscripción): no tiene «última compra».
       states.push("no");
     } else {
       if (c.sinceBuyMinDays != null) states.push(coveredFor(c.sinceBuyMinDays, opts) ? "si" : "sin-datos");
@@ -221,8 +234,14 @@ export function evaluateCriteria(fan: SmartFan, c: ListCriteria, opts: Pick<Smar
   }
   if (c.paidWithinDays != null) {
     const last = Math.max(ms(fan.lastPurchaseAt) ?? -Infinity, ms(fan.lastRenewalAt) ?? -Infinity);
+    const subscribed = ms(fan.subscribedAt);
+    const paidSub = (fan.subscribesCents ?? 0) > 0 || (fan.purchasesCents === 0 && (spent ?? 0) > 0);
     if (Number.isFinite(last)) states.push(daysSince(last, now)! <= c.paidWithinDays ? "si" : "no");
     else if (spent === 0) states.push("no");
+    // Se suscribió (de pago) dentro de la ventana: pagó en ella aunque no haya movimiento sincronizado.
+    else if (subscribed != null && paidSub && daysSince(subscribed, now)! <= c.paidWithinDays) states.push("si");
+    // Sin compras según el desglose y suscripción gratis: no ha pagado nada.
+    else if (fan.purchasesCents === 0 && fan.subscribesCents === 0) states.push("no");
     else states.push(coveredFor(c.paidWithinDays, opts) ? "no" : "sin-datos");
   }
   if (c.renewal) {

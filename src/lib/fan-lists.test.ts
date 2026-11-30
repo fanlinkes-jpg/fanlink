@@ -33,7 +33,7 @@ test("listas por gasto: Whale 201 $+, Top 101–200, Spender 51–100, Low 1–5
   assert.equal(fansInCriteria(fans, base("whale"), covered).sinDatos, 1);
 });
 
-test("Freeloader (más de 1 mes y 0 $), Nuevos (último mes) y Fans", () => {
+test("Freeloader (0 $, sin condición de antigüedad), Nuevos (último mes) y Fans", () => {
   const fans = [
     fan("free", { spentCents: 0, subscribedAt: ago(40) }),
     fan("free-nuevo", { spentCents: 0, subscribedAt: ago(10) }),
@@ -41,7 +41,9 @@ test("Freeloader (más de 1 mes y 0 $), Nuevos (último mes) y Fans", () => {
     fan("sin-fecha", { spentCents: 0, subscribedAt: null }),
     fan("caducado", { spentCents: 0, subscribedAt: ago(90), status: "expired" }),
   ];
-  assert.deepEqual(inList("freeloader", fans), ["free", "caducado"]);
+  // Regla de FANLINK: Freeloader = 0 $. Ya no pide llevar 30 días suscrito.
+  assert.deepEqual(inList("freeloader", fans), ["free", "free-nuevo", "sin-fecha", "caducado"]);
+  assert.deepEqual(inList("low", fans), ["gasta"], "0 $ nunca cae en Low spender");
   assert.deepEqual(inList("nuevos", fans), ["free-nuevo"]);
   assert.equal(fansInCriteria(fans, base("nuevos"), covered).sinDatos, 1);
   assert.deepEqual(inList("fans", fans), ["free", "free-nuevo", "gasta", "sin-fecha"]);
@@ -83,7 +85,12 @@ test("renovación activa / sin renovación activa / caducados con gasto / gastó
   const none = { now, paymentsSinceMs: null, syncedLists: new Set<string>() };
   assert.equal(fansInCriteria(fans, base("renovacion-on"), none).fans.length, 0);
   assert.equal(fansInCriteria(fans, base("renovacion-on"), none).sinDatos, fans.length);
-  assert.equal(fansInCriteria(fans, base("caducados"), none).sinDatos, fans.length);
+  // Caducados sin leer Caducados ni Seguidos: los activos son «Sin datos» (no se sabe cuántos caducados hay); los caducados conocidos sí cuentan.
+  assert.equal(fansInCriteria(fans, base("caducados"), none).sinDatos, fans.length - 2);
+  assert.equal(fansInCriteria(fans, base("caducados"), none).fans.length, 2);
+  // Fans (activos) sale de los activos ya conocidos aunque no se haya leído ninguna lista.
+  assert.equal(fansInCriteria(fans, base("fans"), none).fans.length, fans.length - 2);
+  assert.equal(fansInCriteria(fans, base("fans"), none).sinDatos, 0);
   assert.deepEqual(inList("caducados-con-gasto", fans), ["exp-gasto"]);
   assert.deepEqual(inList("gasto-7d", fans), ["compro", "renovo"]);
 });
@@ -151,4 +158,24 @@ test("permisos: una chatter solo ve las listas de sus creadoras y no las edita s
   assert.equal(canViewFanLists(owner, "c-9"), true);
   assert.equal(canEditFanLists(owner, "c-9"), true);
   assert.equal(canViewFanLists(null, "c-1"), false);
+});
+
+test("desglose de OnlyFans: solo suscripción = sin compras (no es Sin datos en Inactivos); suscrito hace poco = pagó en 7 días", () => {
+  const none = { now, paymentsSinceMs: null, syncedLists: undefined };
+  const fans = [
+    // Pagó 9,99 de suscripción hace 3 días y nunca compró nada más.
+    fan("solo-sub-nuevo", { spentCents: 1_249, purchasesCents: 0, subscribesCents: 999, subscribedAt: ago(3) }),
+    // Solo suscripción, suscrito hace 60 días; sin movimientos: no se sabe si renovó esta semana.
+    fan("solo-sub-viejo", { spentCents: 1_249, purchasesCents: 0, subscribesCents: 999, subscribedAt: ago(60) }),
+    // Página gratis y nunca compró: no pagó nada.
+    fan("gratis", { spentCents: 0, purchasesCents: 0, subscribesCents: 0, subscribedAt: ago(60) }),
+    // Compró PPV pero sin fecha ni movimientos: Sin datos.
+    fan("compra-sin-fecha", { spentCents: 5_000, purchasesCents: 3_000, subscribesCents: 999, subscribedAt: ago(60) }),
+  ];
+  const inactivos = fansInCriteria(fans, base("inactivos"), none);
+  assert.deepEqual(inactivos.fans.map((f) => f.fanKey), []);
+  assert.equal(inactivos.sinDatos, 1, "solo el que compró sin fecha conocida");
+  const g7 = fansInCriteria(fans, base("gasto-7d"), none);
+  assert.deepEqual(g7.fans.map((f) => f.fanKey), ["solo-sub-nuevo"]);
+  assert.equal(g7.sinDatos, 2);
 });

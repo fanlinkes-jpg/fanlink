@@ -10,6 +10,7 @@ import {
   type DataGaps, type FanListRow,
 } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
 import { loadPaymentsSince, loadSmartFans, loadSyncedLists } from "../../server/of-sessions/campaigns/smart-data.ts";
+import { ofListsProgress, type OfListsProgress } from "../../server/of-sessions/sync/of-user-lists.ts";
 
 export const FAN_LIST_ROW_CAP = 300;
 
@@ -38,6 +39,8 @@ export type FanListsView = {
   gaps: DataGaps;
   /** Seguir a los fans nuevos: interruptor por creadora, apagado por defecto. Hoy no ejecuta ningún follow. */
   autofollow: { enabled: boolean; canChange: boolean };
+  /** Lectura de las listas de OnlyFans en curso o la última, con sus errores. Solo para la dueña (null para el resto). */
+  ofRead: (OfListsProgress & { kickReason: string | null }) | null;
 };
 
 export type FanListFanRow = {
@@ -92,19 +95,35 @@ function cardOf(list: FanListRow): FanListCard {
   };
 }
 
-async function viewOf(creatorId: string, canEdit: boolean, lists: FanListRow[], isOwner = false): Promise<FanListsView> {
+async function viewOf(creatorId: string, canEdit: boolean, lists: FanListRow[], isOwner = false, kickReason: string | null = null): Promise<FanListsView> {
   const sql = await getSql();
   const flag = await sql.query<{ enabled: boolean | string }>("select enabled from fan_autofollow where creator_id = $1", [creatorId]);
   const enabled = flag[0]?.enabled === true || flag[0]?.enabled === "t" || flag[0]?.enabled === "true";
-  return { creatorId, canEdit, lists: lists.map(cardOf), gaps: await dataGaps(sql, creatorId), autofollow: { enabled, canChange: isOwner } };
+  const gaps = await dataGaps(sql, creatorId);
+  // Los motivos técnicos (códigos de OnlyFans, sesión) solo los ve la dueña.
+  if (!isOwner) gaps.ofLists = gaps.ofLists.map((item) => ({ ...item, reason: null }));
+  const progress = isOwner ? ofListsProgress(creatorId) : null;
+  const ofRead = isOwner && (progress || kickReason) ? { ...(progress ?? { running: false, startedAt: new Date().toISOString(), finishedAt: null, current: null, done: [], error: null }), kickReason } : null;
+  return { creatorId, canEdit, lists: lists.map(cardOf), gaps, autofollow: { enabled, canChange: isOwner }, ofRead };
 }
 
 /** Las listas de una creadora. Si nunca se calcularon (o se pide), se calculan ahora. */
 export async function fanListsView(userId: string, input: { creatorId: string; refresh?: boolean }): Promise<FanListsView> {
   const access = await viewAccess(userId, input.creatorId);
   const sql = await getSql();
+  const isOwner = access.role === "owner";
+  let kickReason: string | null = null;
+  // «Actualizar» de la dueña también vuelve a leer las listas de OnlyFans (en segundo plano; el panel enseña el progreso).
+  if (input.refresh === true && isOwner) {
+    try {
+      const { kickOfListsRead } = await import("./of-sessions-runtime.server");
+      kickReason = (await kickOfListsRead(input.creatorId)).reason;
+    } catch (error) {
+      kickReason = error instanceof Error ? error.message.slice(0, 120) : "No se pudo lanzar la lectura de OnlyFans.";
+    }
+  }
   const lists = input.refresh === true ? await refreshFanLists(sql, input.creatorId) : await refreshIfStale(sql, input.creatorId);
-  return viewOf(input.creatorId, canEditFanLists(access, input.creatorId), lists, access.role === "owner");
+  return viewOf(input.creatorId, canEditFanLists(access, input.creatorId), lists, isOwner, kickReason);
 }
 
 function asFail(error: unknown): never {

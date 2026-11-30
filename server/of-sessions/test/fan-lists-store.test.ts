@@ -65,7 +65,8 @@ test("el cálculo usa el gasto del CRM (bruto), guarda los miembros y un fan est
     const members = async (base: string) => (await memberKeys(sql, key(lists, base).id)).sort();
     assert.deepEqual(await members("whale"), ["ballena"]);
     assert.deepEqual(await members("top"), ["limite"]);
-    assert.deepEqual(await members("freeloader"), ["gratis"]);
+    assert.deepEqual(await members("freeloader"), ["gratis", "nuevo"], "Freeloader = 0 $, también los recién suscritos");
+    assert.deepEqual(await members("low"), ["caducado"], "25 $ es Low; los de 0 $ nunca");
     assert.deepEqual(await members("nuevos"), ["nuevo"]);
     assert.deepEqual(await members("caducados-con-gasto"), ["caducado"]);
     assert.deepEqual(await members("gasto-7d"), ["ballena"]);
@@ -105,10 +106,10 @@ test("editar los umbrales de una base recalcula, «valores por defecto» los res
     assert.equal(key(lists, "whale").count, 1);
     // No se puede editar la lista base de otra creadora con el id de esta.
     await assert.rejects(() => resetBaseCriteria(sql, "c-2", whale.id, "u1"), CriteriaError);
-    // Editar otra base (freeloader) solo cambia los días.
-    await saveBaseCriteria(sql, "c-1", key(lists, "freeloader").id, { subAgeMinDays: 100, status: "expired" }, "u1");
+    // Editar otra base (nuevos) solo cambia los días; lo demás de la regla no se toca.
+    await saveBaseCriteria(sql, "c-1", key(lists, "nuevos").id, { subAgeMaxDays: 15, status: "expired" }, "u1");
     lists = await listFanLists(sql, "c-1");
-    assert.deepEqual(key(lists, "freeloader").criteria, { spendUpToCents: 0, subAgeMinDays: 100 });
+    assert.deepEqual(key(lists, "nuevos").criteria, { subAgeMaxDays: 15 });
   } finally {
     await db.close();
   }
@@ -166,6 +167,23 @@ test("refreshIfStale calcula lo que nunca se calculó o tiene más de 8 horas, y
     assert.equal(gaps.noBreakdown, 5);
     assert.equal(gaps.hasMovements, true);
     assert.equal((await dataGaps(sql, "c-2")).hasMovements, false);
+  } finally {
+    await db.close();
+  }
+});
+
+test("Freeloader guardado con el valor por defecto antiguo (30 días) pasa solo al nuevo; uno editado se respeta", async () => {
+  const { db, sql } = await migratedDb();
+  try {
+    await seed(sql);
+    let lists = await listFanLists(sql, "c-1");
+    await sql.query("update fan_list set criteria = $2::jsonb where id = $1", [key(lists, "freeloader").id, JSON.stringify({ spendUpToCents: 0, subAgeMinDays: 30 })]);
+    lists = await refreshFanLists(sql, "c-1", now);
+    assert.deepEqual(key(lists, "freeloader").criteria, { spendUpToCents: 0 });
+    assert.equal(key(lists, "freeloader").count, 2);
+    await sql.query("update fan_list set criteria = $2::jsonb where id = $1", [key(lists, "freeloader").id, JSON.stringify({ spendUpToCents: 0, subAgeMinDays: 60 })]);
+    lists = await listFanLists(sql, "c-1");
+    assert.deepEqual(key(lists, "freeloader").criteria, { spendUpToCents: 0, subAgeMinDays: 60 });
   } finally {
     await db.close();
   }

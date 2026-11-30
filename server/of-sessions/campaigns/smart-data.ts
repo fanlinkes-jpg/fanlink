@@ -18,6 +18,10 @@ type FanRow = {
   last_renewal: Date | string | null;
   tips_cents: number | string | null;
   ppv_cents: number | string | null;
+  f_tips: number | string | null;
+  f_messages: number | string | null;
+  f_posts: number | string | null;
+  f_subscribes: number | string | null;
   of_lists: string[] | string | null;
 };
 
@@ -41,6 +45,7 @@ export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<Sm
             greatest(t.last_purchase, c.last_chat_purchase, n.last_notice) as last_purchase,
             t.last_renewal,
             coalesce(f.tips_cents, th.tips_cents) as tips_cents, coalesce(f.messages_cents, th.ppv_cents) as ppv_cents,
+            f.tips_cents as f_tips, f.messages_cents as f_messages, f.posts_cents as f_posts, f.subscribes_cents as f_subscribes,
             ol.of_lists
      from of_fan_read f
      left join of_fan_profile p on p.creator_id = f.creator_id and p.fan_key = f.fan_key
@@ -104,6 +109,8 @@ function fanOf(row: FanRow, ofLists: Set<string>, renewFromLists: boolean | null
     lastRenewalAt: iso(row.last_renewal),
     tipsCents: row.tips_cents == null ? null : Number(row.tips_cents),
     ppvCents: row.ppv_cents == null ? null : Number(row.ppv_cents),
+    purchasesCents: row.f_tips == null || row.f_messages == null || row.f_posts == null ? null : Number(row.f_tips) + Number(row.f_messages) + Number(row.f_posts),
+    subscribesCents: row.f_subscribes == null ? null : Number(row.f_subscribes),
   });
 }
 
