@@ -30,6 +30,14 @@ services:
         condition: service_healthy
     # Chromium en Docker necesita /dev/shm mayor de 64 MB. No se usa ipc: host.
     shm_size: "2gb"
+    # Sandbox de Chrome sin --no-sandbox, sin privileged y sin CAP_SYS_ADMIN (DEPLOY.md 2c-bis).
+    # seccomp: el default de Docker + clone/unshare/setns para el user namespace de Chrome.
+    # apparmor: docker-default + userns (Ubuntu con apparmor_restrict_unprivileged_userns=1).
+    # El perfil AppArmor tiene que estar cargado en el host (apparmor_parser) o el contenedor no arranca.
+    # La ruta de seccomp es relativa: lanza docker compose desde la carpeta del repo.
+    security_opt:
+      - seccomp=./deploy/seccomp/chrome.json
+      - apparmor=fanlink-chrome
     # 8g da margen a 3 Chrome headed + Node + Xvfb. init reapera zombies de Chrome.
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-fanlink}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fanlink}
@@ -44,6 +52,9 @@ services:
       FANLINK_BROWSER_CHANNEL: ${FANLINK_BROWSER_CHANNEL:-chrome}
       # Chrome 24/7 tras las migraciones. En el Mac no se define esta variable.
       FANLINK_BROWSER_SUPERVISOR: ${FANLINK_BROWSER_SUPERVISOR:-true}
+      # Quita el --no-sandbox que Playwright pone por defecto. Necesita el security_opt de arriba.
+      # En el Mac no se define.
+      FANLINK_CHROME_SANDBOX: ${FANLINK_CHROME_SANDBOX:-true}
       # Si falta, está vacía o no es exactamente "true", no se envía.
       # El Dockerfile deja false. El .env del servidor debe tener FANLINK_ENABLE_SEND=true.
       # En el Mac: export FANLINK_ENABLE_SEND=true en ~/fanlink-start.sh.

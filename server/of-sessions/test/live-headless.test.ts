@@ -404,3 +404,22 @@ function openableContext(): BrowserContext & { kill: () => void } {
 function fakeContext(): BrowserContext {
   return {} as BrowserContext;
 }
+
+test("FANLINK_CHROME_SANDBOX=true quita el --no-sandbox de Playwright; sin ella no cambia nada", async () => {
+  const { chromeSandboxEnabled } = await import("../sessions/browser-factory.ts");
+  assert.equal(chromeSandboxEnabled({}), false);
+  assert.equal(chromeSandboxEnabled({ FANLINK_CHROME_SANDBOX: "false" }), false);
+  assert.equal(chromeSandboxEnabled({ FANLINK_CHROME_SANDBOX: "1" }), false);
+  assert.equal(chromeSandboxEnabled({ FANLINK_CHROME_SANDBOX: "true" }), true);
+  assert.equal(chromeSandboxEnabled({ FANLINK_CHROME_SANDBOX: " TRUE " }), true);
+  const before = process.env.FANLINK_CHROME_SANDBOX;
+  try {
+    delete process.env.FANLINK_CHROME_SANDBOX;
+    assert.equal("chromiumSandbox" in persistentContextLaunchOptions({ headless: false, channel: "chrome" }), false);
+    process.env.FANLINK_CHROME_SANDBOX = "true";
+    assert.equal(persistentContextLaunchOptions({ headless: false, channel: "chrome" }).chromiumSandbox, true);
+  } finally {
+    if (before === undefined) delete process.env.FANLINK_CHROME_SANDBOX;
+    else process.env.FANLINK_CHROME_SANDBOX = before;
+  }
+});

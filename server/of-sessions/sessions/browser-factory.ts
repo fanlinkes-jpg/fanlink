@@ -46,6 +46,16 @@ export function browserChannel(env: NodeJS.ProcessEnv = process.env): "chrome" |
   return env.FANLINK_BROWSER_CHANNEL?.trim().toLowerCase() === "chrome" ? "chrome" : undefined;
 }
 
+/**
+ * Playwright pone `--no-sandbox` salvo que se pida `chromiumSandbox: true`.
+ * En el contenedor FANLINK_CHROME_SANDBOX=true (Dockerfile/compose) activa el sandbox
+ * de Chrome; necesita deploy/seccomp/chrome.json y deploy/apparmor/fanlink-chrome en el host.
+ * En el Mac no se define: el arranque y la huella no cambian.
+ */
+export function chromeSandboxEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.FANLINK_CHROME_SANDBOX?.trim().toLowerCase() === "true";
+}
+
 /** Quita navigator.webdriver. Va en todos los modos de la vista, también la ventana. */
 export const LIVE_BASE_ARGS = ["--disable-blink-features=AutomationControlled"] as const;
 
@@ -72,6 +82,7 @@ export function persistentContextLaunchOptions(options: PersistentLaunchOptions)
   proxy?: BrowserProxy;
   channel?: "chrome";
   executablePath?: string;
+  chromiumSandbox?: true;
 } {
   const useChrome = options.channel === "chrome" && !options.executablePath;
   // Chrome estable va con su UA nativo y nunca con --headless=new (dispara el reto de OnlyFans).
@@ -90,6 +101,7 @@ export function persistentContextLaunchOptions(options: PersistentLaunchOptions)
     ...(options.proxy ? { proxy: options.proxy } : {}),
     ...(options.executablePath ? { executablePath: options.executablePath } : {}),
     ...(options.channel && !options.executablePath ? { channel: options.channel } : {}),
+    ...(chromeSandboxEnabled() ? { chromiumSandbox: true as const } : {}),
   };
 }
 
@@ -116,6 +128,7 @@ export function createPlaywrightFactory(): BrowserFactory {
         // Chrome estable en el contenedor va con Xvfb, no con --headless=new.
         headless: channel === "chrome" ? false : true,
         ...(channel ? { channel } : {}),
+        ...(chromeSandboxEnabled() ? { chromiumSandbox: true } : {}),
       });
       return {
         newContext(options) {
