@@ -4,6 +4,7 @@ import { onlyFansSite } from "./onlyfans.ts";
 import { sessionForApi, signedHeaders } from "../sync/of-chat-api.ts";
 import { loadSignRules, type SignRules } from "../sync/of-sign.ts";
 import type { Account } from "../types.ts";
+import { launchErrorHeadline } from "./launch-log.ts";
 
 /** Lectura firmada barata: el recuento de avisos. */
 export const KEEP_ALIVE_PATH = "/api2/v2/users/notifications/count";
@@ -198,7 +199,7 @@ export class BrowserSupervisor {
       const attempt = this.attempts.get(accountId) ?? 0;
       this.attempts.set(accountId, attempt + 1);
       const wait = restartBackoffMs(attempt);
-      this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=reintento espera=${wait}ms`);
+      this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=reintento espera=${wait}ms motivo="${launchErrorHeadline(error)}"`);
       this.schedule(accountId, wait);
     }
   }

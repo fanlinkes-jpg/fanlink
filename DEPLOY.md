@@ -126,6 +126,25 @@ docker compose logs --since 5m app | grep -i -E "supervisor|sandbox|namespace"
 
 `-u pwuser` es obligatorio: `docker compose exec` entra como root y Chrome no arranca como root con sandbox. Si sigue fallando, en el host `sudo journalctl -k --since "10 min ago" | grep -i -E "apparmor=\"DENIED\".*fanlink-chrome|userns"` dice qué regla falta.
 
+### 2c-ter. Perfiles copiados y fallos de arranque de Chrome
+
+Chrome nunca abre un perfil cuyo `SingletonLock` apunta a otro equipo (`MacBook-…-pid`, o el hostname de un contenedor anterior: cada `--force-recreate` cambia el hostname). Sale con el código 21 y Playwright solo dice `Target page, context or browser has been closed`. Antes de cada lanzamiento, Fanlink limpia `SingletonLock`, `SingletonSocket` y `SingletonCookie` si el pid ya no vive, si el cerrojo es de otro equipo y ese pid no es un Chrome con ese perfil (solo en Linux), o si `SingletonLock` es un fichero normal (un copiado que desreferenció el enlace). El log dice `cerrojo=limpiado motivo=otro-equipo|pid-muerto|roto`.
+
+Si Chrome no arranca, el log trae lo que Chrome escribió en stderr, sin la línea de argumentos ni credenciales:
+
+```bash
+docker compose logs --since 15m app | grep -A22 -E "chrome-no-arranca|estado=reintento"
+```
+
+Si hace falta más detalle, pon `DEBUG=pw:browser*` en `.env`, recrea la app y filtra (quita el proxy de la salida):
+
+```bash
+echo 'DEBUG=pw:browser*' >> .env && docker compose up -d --force-recreate app
+sleep 90; docker compose logs --since 3m app 2>&1 | grep -E "pw:browser|chrome-no-arranca|cerrojo" \
+  | sed -E 's/--proxy-server=[^ ]+/--proxy-server=***/g; s#//[^ /@]+@#//***@#g' | tail -80
+sed -i '/^DEBUG=pw:browser/d' .env && docker compose up -d --force-recreate app
+```
+
 El supervisor 24/7 (`FANLINK_BROWSER_SUPERVISOR=true` en el contenedor; en el Mac no se define) se documenta en `docs/despliegue-notas.md`.
 
 ## 2d. Copias de seguridad
