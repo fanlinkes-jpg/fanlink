@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { markOutboundDryRun } from "../sync/chat-store.ts";
-import { buildPpvPost, deliverPpvPost, ppvDryRun, ppvPreviewMissing } from "../send/ppv-api.ts";
+import { buildPpvPost, deliverPpvPost, ppvDryRun, ppvSendProblem } from "../send/ppv-api.ts";
 import { historyAdvance, historyCandidates, historyLoopEnabled, olderChatMessagesPath, orphanHistoryThreads } from "../sync/history.ts";
 import { fanIsOnline, fanListedOnline, fanShowsOnline, lastSeenLabel, showOnlineDot } from "../../../src/lib/online-dot.ts";
 import { fanPurchaseSeries } from "../sync/fan-purchases.ts";
@@ -29,11 +29,22 @@ test("el PPV se arma para api2 y el seco no llama al POST", async () => {
   assert.deepEqual(built.body.previews, [501]);
   assert.equal(Math.round(built.body.price * 100), 1999);
   assert.equal(buildPpvPost({ fanId: "411378187", text: "x", priceCents: 500, mediaIds: ["501"], previewIds: ["9"] }).ok, false);
-  const priced = buildPpvPost({ fanId: "411378187", text: "pago", priceCents: 1799, mediaIds: ["501"], previewIds: [] });
-  assert.equal(priced.ok, false);
-  if (!priced.ok) assert.equal(priced.reason, "No está la vista previa");
-  assert.equal(ppvPreviewMissing(1799, 1, 0), true);
-  assert.equal(ppvPreviewMissing(0, 1, 0), false);
+  // Sin vista previa gratis: vale, `previews` va vacío como en la web de OnlyFans.
+  const priced = buildPpvPost({ fanId: "411378187", text: "pago", priceCents: 1799, mediaIds: ["501", "502"], previewIds: [] });
+  assert.equal(priced.ok, true);
+  if (priced.ok) {
+    assert.deepEqual(priced.body.previews, []);
+    assert.deepEqual(priced.body.mediaFiles, [501, 502]);
+    assert.equal(priced.body.price, 17.99);
+  }
+  assert.equal(ppvSendProblem(1799, 1), null);
+  assert.equal(ppvSendProblem(0, 1), null);
+  assert.equal(ppvSendProblem(null, 0), null);
+  assert.equal(ppvSendProblem(299, 1), "PPV: el precio mínimo es 3 $.");
+  assert.equal(ppvSendProblem(300, 1), null);
+  assert.equal(ppvSendProblem(500, 0), "PPV: añade al menos un medio de la bóveda.");
+  const cheap = buildPpvPost({ fanId: "411378187", text: "x", priceCents: 200, mediaIds: ["501"], previewIds: [] });
+  assert.equal(cheap.ok, false);
   assert.equal(ppvDryRun({ FANLINK_SEND_DRY_RUN: "true" }), true);
   let called = 0;
   const lines: string[] = [];
@@ -64,11 +75,27 @@ test("el PPV se arma para api2 y el seco no llama al POST", async () => {
     request: async () => ({ status: 200, json: { id: 42 }, retryAfterMs: 0 }),
   });
   assert.equal(posted.messageId, "42");
+  // PPV de pago sin vista previa: sale, con `previews: []`.
+  let paidBody: { previews?: unknown } | null = null;
+  const paidOnly = await deliverPpvPost({
+    fanId: "88",
+    text: "hola",
+    priceCents: 1799,
+    mediaIds: ["7"],
+    previewIds: [],
+    dryRun: false,
+    request: async (_path, body) => {
+      paidBody = body;
+      return { status: 200, json: { id: 1 }, retryAfterMs: 0 };
+    },
+  });
+  assert.equal(paidOnly.messageId, "1");
+  assert.deepEqual((paidBody as { previews?: unknown } | null)?.previews, []);
   let refusedCalls = 0;
   const refused = await deliverPpvPost({
     fanId: "88",
     text: "hola",
-    priceCents: 1799,
+    priceCents: 250,
     mediaIds: ["7"],
     previewIds: [],
     dryRun: false,
@@ -78,7 +105,7 @@ test("el PPV se arma para api2 y el seco no llama al POST", async () => {
     },
   });
   assert.equal(refusedCalls, 0);
-  assert.equal(refused.reason, "No está la vista previa");
+  assert.equal(refused.reason, "PPV: el precio mínimo es 3 $.");
   assert.equal(refused.messageId, null);
   const blocked = await deliverPpvPost({
     fanId: "88",

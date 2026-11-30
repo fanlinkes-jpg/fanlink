@@ -42,7 +42,7 @@ import { FanInsights } from "@/features/fan-insights";
 import { mergePpvSources } from "@/lib/ppv-timeline";
 import { MessagePriceDialog } from "@/features/message-price-dialog";
 import { fillFanTokens, hasFanTokens } from "@/lib/fan-name";
-import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, mentionToken, ppvPreviewMissing, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "@/lib/composer-tools";
+import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, mentionToken, ppvSendProblem, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "@/lib/composer-tools";
 import { REAL_SEND_OFF_REASON } from "@/lib/chat-send-session";
 import { confirmedMatches, pendingForThread, unmatchedPending } from "@/lib/pending-thread";
 import { chatSendSession } from "@/lib/chat-send-session";
@@ -1069,8 +1069,7 @@ export function RealChatsPage() {
   const showScripts = panel === "guiones" || slash != null;
   const realSend = selected != null && sendCreators.includes(selected.creatorId);
   const vaultAttachmentRows = attachments.filter((file) => file.kind === "vault");
-  const vaultPreviewCount = vaultAttachmentRows.filter((file) => file.free === true).length;
-  const ppvBlocked = ppvPreviewMissing(draftPrice, vaultAttachmentRows.length, vaultPreviewCount);
+  const ppvBlocked = ppvSendProblem(draftPrice, vaultAttachmentRows.length);
   const sendBlockedReason = !selected
     ? "Elige un hilo"
     : !draft.trim()
@@ -1082,7 +1081,7 @@ export function RealChatsPage() {
           : attachments.some((file) => file.kind !== "vault")
             ? "Quita los archivos locales pendientes"
             : ppvBlocked
-              ? "Falta una vista previa gratis"
+              ? ppvBlocked
               : null;
   const threadCreator = chatVaultCreator(selected, inboxCreator);
   const vaultItems = rowsForCreator(vault, threadCreator);
@@ -1176,9 +1175,10 @@ export function RealChatsPage() {
       name: file.name,
       free: file.free === true,
     }));
-    const freePreviews = vault.filter((file) => file.free).length;
-    if (key === "Enter" && !shiftKey && !composing && ppvPreviewMissing(draftPrice, vault.length, freePreviews)) {
-      setComposerError("PPV de pago: marca al menos un vídeo como Gratis (vista previa).");
+    // La vista previa gratis es opcional: solo se exige precio ≥ 3 $ y al menos un medio.
+    const ppvProblem = key === "Enter" && !shiftKey && !composing ? ppvSendProblem(draftPrice, vault.length) : null;
+    if (ppvProblem) {
+      setComposerError(ppvProblem);
       return;
     }
     const decision = chatSendSession.press({
