@@ -6,7 +6,8 @@ import type { TeamAccess } from "./access-policy.ts";
 
 const now = new Date("2026-11-29T12:00:00Z");
 const ago = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
-const covered = { now, paymentsSinceMs: now.getTime() - 400 * 86_400_000 };
+const synced = new Set(["active", "expired", "following", "rebill_on", "rebill_off"]);
+const covered = { now, paymentsSinceMs: now.getTime() - 400 * 86_400_000, syncedLists: synced as ReadonlySet<string> };
 const base = (key: string) => BASE_LISTS.find((item) => item.key === key)!.criteria;
 
 function fan(key: string, patch: Partial<SmartFan> = {}): SmartFan {
@@ -16,7 +17,7 @@ function fan(key: string, patch: Partial<SmartFan> = {}): SmartFan {
   };
 }
 
-const inList = (key: string, fans: SmartFan[], opts: { now: Date; paymentsSinceMs: number | null } = covered) => fansInCriteria(fans, base(key), opts).fans.map((item) => item.fanKey);
+const inList = (key: string, fans: SmartFan[], opts: { now: Date; paymentsSinceMs: number | null; syncedLists?: ReadonlySet<string> } = covered) => fansInCriteria(fans, base(key), opts).fans.map((item) => item.fanKey);
 
 test("listas por gasto: Whale 201 $+, Top 101–200, Spender 51–100, Low 1–50 y los cortes exactos", () => {
   const fans = [
@@ -62,19 +63,27 @@ test("Inactivos: gastó antes y más de 1 mes sin comprar; sin fecha de compra s
 });
 
 test("renovación activa / sin renovación activa / caducados con gasto / gastó en 7 días", () => {
+  const on = new Set(["rebill_on"]);
+  const off = new Set(["rebill_off"]);
   const fans = [
-    fan("on", { renewAuto: true }),
-    fan("off", { renewAuto: false }),
-    fan("sin-dato", { renewAuto: null }),
-    fan("exp-gasto", { status: "expired", spentCents: 900, renewAuto: false }),
+    fan("on", { ofLists: on }),
+    fan("off", { ofLists: off }),
+    fan("sin-lista", { ofLists: new Set() }),
+    fan("exp-gasto", { status: "expired", spentCents: 900, ofLists: off }),
     fan("exp-cero", { status: "expired", spentCents: 0 }),
-    fan("compro", { spentCents: 900, lastPurchaseAt: ago(3) }),
-    fan("renovo", { spentCents: 900, lastRenewalAt: ago(6) }),
-    fan("compro-viejo", { spentCents: 900, lastPurchaseAt: ago(30) }),
+    fan("compro", { spentCents: 900, lastPurchaseAt: ago(3), ofLists: on }),
+    fan("renovo", { spentCents: 900, lastRenewalAt: ago(6), ofLists: on }),
+    fan("compro-viejo", { spentCents: 900, lastPurchaseAt: ago(30), ofLists: on }),
   ];
+  // Renew On / Renew Off son las listas de OnlyFans tal cual, sin filtrar por estado ni recalcular nada.
   assert.deepEqual(inList("renovacion-on", fans), ["on", "compro", "renovo", "compro-viejo"]);
-  assert.deepEqual(inList("renovacion-off", fans), ["off"]);
-  assert.equal(fansInCriteria(fans, base("renovacion-on"), covered).sinDatos, 1);
+  assert.deepEqual(inList("renovacion-off", fans), ["off", "exp-gasto"]);
+  assert.deepEqual(inList("seguidos", fans.map((f) => fan(f.fanKey, { ...f, ofLists: new Set([...(f.ofLists ?? []), ...(f.fanKey === "on" ? ["following"] : [])]) }))), ["on"]);
+  // Sin la lista leída por completo: Sin datos, no 0.
+  const none = { now, paymentsSinceMs: null, syncedLists: new Set<string>() };
+  assert.equal(fansInCriteria(fans, base("renovacion-on"), none).fans.length, 0);
+  assert.equal(fansInCriteria(fans, base("renovacion-on"), none).sinDatos, fans.length);
+  assert.equal(fansInCriteria(fans, base("caducados"), none).sinDatos, fans.length);
   assert.deepEqual(inList("caducados-con-gasto", fans), ["exp-gasto"]);
   assert.deepEqual(inList("gasto-7d", fans), ["compro", "renovo"]);
 });
@@ -91,7 +100,7 @@ test("Compra PPV pero no da propinas: solo con el desglose de OnlyFans; sin fich
 });
 
 test("un fan puede estar en varias listas", () => {
-  const f = fan("multi", { spentCents: 30_000, lastPurchaseAt: ago(45), subscribedAt: ago(100) });
+  const f = fan("multi", { spentCents: 30_000, lastPurchaseAt: ago(45), subscribedAt: ago(100), ofLists: new Set(["rebill_on"]) });
   const names = BASE_LISTS.filter((item) => evaluateCriteria(f, item.criteria, covered) === "si").map((item) => item.key);
   assert.ok(["whale", "inactivos", "fans", "renovacion-on"].every((key) => names.includes(key as never)), names.join());
   assert.ok(names.length >= 4);

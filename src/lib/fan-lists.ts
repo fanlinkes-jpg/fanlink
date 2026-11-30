@@ -31,11 +31,17 @@ export type ListCriteria = {
   paidWithinDays?: number;
   /** Compró PPV alguna vez y nunca ha dado una propina (según el desglose de OnlyFans). */
   ppvNoTips?: boolean;
+  /** Está en una lista real de OnlyFans: Following (Seguidos), Renew On o Renew Off. */
+  ofList?: OfListId;
 };
+
+export const OF_LIST_IDS = ["following", "rebill_on", "rebill_off"] as const;
+export type OfListId = (typeof OF_LIST_IDS)[number];
+export const OF_LIST_LABELS: Record<OfListId, string> = { following: "Seguidos (Following)", rebill_on: "Renew On (renovación activada)", rebill_off: "Renew Off (renovación desactivada)" };
 
 export type BaseKey =
   | "whale" | "top" | "spender" | "low" | "freeloader" | "nuevos" | "inactivos" | "recuperar" | "riesgo"
-  | "renovacion-on" | "renovacion-off" | "fans" | "gasto-7d" | "ppv-sin-propinas" | "caducados-con-gasto";
+  | "renovacion-on" | "renovacion-off" | "fans" | "gasto-7d" | "ppv-sin-propinas" | "caducados-con-gasto" | "seguidos" | "caducados";
 
 export type BaseListDef = { key: BaseKey; name: string; detail: string; criteria: ListCriteria };
 
@@ -52,9 +58,11 @@ export const BASE_LISTS: readonly BaseListDef[] = [
   { key: "inactivos", name: "Inactivos", detail: "Han gastado antes y llevan más de 1 mes sin comprar", criteria: { spendOverCents: 0, sinceBuyMinDays: 30 } },
   { key: "recuperar", name: "A recuperar", detail: "Whale y Top spender sin comprar ni escribir en 14 días o más", criteria: { spendOverCents: 100 * DOLLAR, idleMinDays: 14 } },
   { key: "riesgo", name: "Renovación en riesgo", detail: "Renovación desactivada o suscripción que caduca en 7 días", criteria: { status: "active", renewal: "risk", renewalDays: 7 } },
-  { key: "renovacion-on", name: "Con renovación activa", detail: "Suscripción activa con la renovación automática activada", criteria: { status: "active", renewal: "on" } },
-  { key: "renovacion-off", name: "Sin renovación activa", detail: "Suscripción activa con la renovación automática desactivada", criteria: { status: "active", renewal: "off" } },
+  { key: "renovacion-on", name: "Con renovación activa", detail: "La lista Renew On de OnlyFans, tal cual", criteria: { ofList: "rebill_on" } },
+  { key: "renovacion-off", name: "Sin renovación activa", detail: "La lista Renew Off de OnlyFans, tal cual", criteria: { ofList: "rebill_off" } },
+  { key: "seguidos", name: "Seguidos", detail: "La lista Following de OnlyFans: fans que la creadora sigue, también los caducados", criteria: { ofList: "following" } },
   { key: "fans", name: "Fans", detail: "Todos los suscriptores con suscripción activa", criteria: { status: "active" } },
+  { key: "caducados", name: "Caducados", detail: "Suscriptores caducados (la lista Expired de OnlyFans)", criteria: { status: "expired" } },
   { key: "gasto-7d", name: "Gastó en los últimos 7 días", detail: "Pagó algo (compra, propina o suscripción) en la última semana", criteria: { paidWithinDays: 7 } },
   { key: "ppv-sin-propinas", name: "Compra PPV pero no da propinas", detail: "Ha comprado PPV y nunca ha dado una propina", criteria: { ppvNoTips: true } },
   { key: "caducados-con-gasto", name: "Caducados con gasto", detail: "Suscripción caducada y gasto mayor que 0", criteria: { status: "expired", spendOverCents: 0 } },
@@ -112,6 +120,7 @@ export function parseCriteria(raw: unknown): ListCriteria {
   if (source.status === "active" || source.status === "expired") out.status = source.status;
   if (source.renewal === "on" || source.renewal === "off" || source.renewal === "risk") out.renewal = source.renewal;
   if (source.ppvNoTips === true) out.ppvNoTips = true;
+  if ((OF_LIST_IDS as readonly unknown[]).includes(source.ofList)) out.ofList = source.ofList as OfListId;
   if (out.spendOverCents != null && out.spendUpToCents != null && out.spendUpToCents <= out.spendOverCents) {
     throw new CriteriaError("El gasto «hasta» tiene que ser mayor que el gasto «mayor que».");
   }
@@ -149,6 +158,7 @@ export function describeCriteria(c: ListCriteria): string {
   if (c.renewal === "off") parts.push("renovación automática desactivada");
   if (c.renewal === "risk") parts.push(`renovación desactivada o caduca en ${c.renewalDays ?? 7} días`);
   if (c.ppvNoTips) parts.push("ha comprado PPV y nunca ha dado una propina");
+  if (c.ofList) parts.push(`en la lista ${OF_LIST_LABELS[c.ofList]} de OnlyFans`);
   const text = parts.join(" · ");
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : "Sin criterios";
 }
@@ -174,11 +184,14 @@ function coveredFor(days: number, opts: Pick<SmartOptions, "now" | "paymentsSinc
 }
 
 /** Decide si un fan cumple los criterios. Todos los criterios puestos se tienen que cumplir. */
-export function evaluateCriteria(fan: SmartFan, c: ListCriteria, opts: Pick<SmartOptions, "now" | "paymentsSinceMs">): RuleState {
+export function evaluateCriteria(fan: SmartFan, c: ListCriteria, opts: Pick<SmartOptions, "now" | "paymentsSinceMs" | "syncedLists">): RuleState {
   const states: RuleState[] = [];
   const now = opts.now;
   const spent = fan.spentCents;
-  if (c.status) states.push(fan.status === c.status ? "si" : "no");
+  const synced = (list: string) => opts.syncedLists === undefined || opts.syncedLists.has(list);
+  // El estado activo/caducado solo es fiable si OnlyFans dio su lista completa.
+  if (c.status) states.push(!synced(c.status) ? "sin-datos" : fan.status === c.status ? "si" : "no");
+  if (c.ofList) states.push(!synced(c.ofList) ? "sin-datos" : fan.ofLists?.has(c.ofList) ? "si" : "no");
   if (c.spendOverCents != null) states.push(spent == null ? "sin-datos" : spent > c.spendOverCents ? "si" : "no");
   if (c.spendUpToCents != null) states.push(spent == null ? "sin-datos" : spent <= c.spendUpToCents ? "si" : "no");
   if (c.subAgeMinDays != null || c.subAgeMaxDays != null) {
@@ -227,7 +240,7 @@ export function evaluateCriteria(fan: SmartFan, c: ListCriteria, opts: Pick<Smar
 
 export type ListResult = { fans: SmartFan[]; sinDatos: number };
 
-export function fansInCriteria(fans: readonly SmartFan[], c: ListCriteria, opts: Pick<SmartOptions, "now" | "paymentsSinceMs">): ListResult {
+export function fansInCriteria(fans: readonly SmartFan[], c: ListCriteria, opts: Pick<SmartOptions, "now" | "paymentsSinceMs" | "syncedLists">): ListResult {
   const out: SmartFan[] = [];
   let sinDatos = 0;
   for (const fan of fans) {

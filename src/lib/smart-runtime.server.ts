@@ -8,7 +8,7 @@ import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { loadAlertFeed } from "../../server/of-sessions/notify/live-feed.ts";
 import type { AlertFeed } from "@/lib/live-alerts";
 import { criteriaById } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
-import { loadFanSpend, loadPaidPpv, loadPaymentsSince, loadSmartFans } from "../../server/of-sessions/campaigns/smart-data.ts";
+import { loadFanSpend, loadPaidPpv, loadPaymentsSince, loadSmartFans, loadSyncedLists } from "../../server/of-sessions/campaigns/smart-data.ts";
 import { isListGroup, isSmartGroupId, INACTIVE_DEFAULT_DAYS, RECOVER_DEFAULT_DAYS, RENEWAL_DEFAULT_DAYS, type MassGroupId, type SmartOptions } from "@/lib/smart-lists";
 import { shownSpendCents } from "@/lib/row-spend";
 import { SPEND_SEGMENTS, spendSegmentOf } from "@/lib/fan-segments";
@@ -163,6 +163,7 @@ async function planFor(userId: string, input: MassInput) {
   const groups: MassGroupId[] = input.groups.filter((id): id is MassGroupId => isSmartGroupId(id) || (isListGroup(id) && lists.has(id.slice(5))));
   options.lists = lists;
   options.paymentsSinceMs = await loadPaymentsSince(sql, input.creatorId);
+  options.syncedLists = await loadSyncedLists(sql, input.creatorId);
   const [fans, paid] = await Promise.all([loadSmartFans(sql, input.creatorId), loadPaidPpv(sql, input.creatorId)]);
   // Los conectados traen el gasto neto de OnlyFans: se pasa al bruto que enseña el CRM.
   const online = (input.online ?? [])

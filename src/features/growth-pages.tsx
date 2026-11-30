@@ -3,85 +3,20 @@ import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { money, pct } from "@/lib/format";
 import { cn } from "@/lib/cn";
-import { fansForList, useCrm, type Platform } from "@/lib/crm";
+import { useCrm, type Platform } from "@/lib/crm";
 import { Badge, Button, Field, Panel, Select } from "@/components/ui";
 import { MassComposer } from "@/features/mass-composer";
 import { SmartListsPanel } from "@/features/smart-lists-panel";
 import { VaultBrowser } from "@/features/vault-browser";
 
 export function ListsPage() {
-  const lists = useCrm((s) => s.lists);
-  const fans = useCrm((s) => s.fans);
-  const creators = useCrm((s) => s.creators);
-  const creatorId = useCrm((s) => s.creatorId);
-  const addList = useCrm((s) => s.addList);
-  const removeList = useCrm((s) => s.removeList);
-  const openFan = useCrm((s) => s.openFan);
-  const navigate = useNavigate();
-  const [name, setName] = useState("");
-  const [min, setMin] = useState("100");
-  const [open, setOpen] = useState<string | null>(lists[0]?.id ?? null);
-
-  const pool = fans.filter((f) => creatorId === "all" || f.creatorId === creatorId);
-
   return (
     <div className="space-y-4 p-4 md:p-6">
       <div>
         <h1 className="font-display text-2xl font-semibold">Listas inteligentes</h1>
-        <p className="text-sm text-muted">Listas base ya creadas por creadora, con cifras editables, y las listas propias que crees. Salen de los fans reales sincronizados. Abajo quedan las listas de ejemplo local.</p>
+        <p className="text-sm text-muted">Listas por creadora calculadas con los fans reales sincronizados de OnlyFans. Edita las cifras de las listas base o crea las tuyas con varios filtros.</p>
       </div>
       <SmartListsPanel />
-      <h2 className="pt-2 text-sm font-medium text-muted">Ejemplos locales (no son fans reales)</h2>
-      <Panel title="Nueva lista por gasto">
-        <form
-          className="flex flex-col gap-2 sm:flex-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            addList(name, Number(min) || 0);
-            setName("");
-            toast.success("Lista creada");
-          }}
-        >
-          <Field value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre" required />
-          <Field value={min} onChange={(e) => setMin(e.target.value)} inputMode="numeric" aria-label="Gasto mínimo 30 días" className="sm:w-40" />
-          <Button type="submit">Crear</Button>
-        </form>
-      </Panel>
-      <div className="grid gap-3 lg:grid-cols-2">
-        {lists.map((list) => {
-          const members = fansForList(pool, list);
-          return (
-            <article key={list.id} className="rounded-lg border border-line bg-surface">
-              <button className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left" onClick={() => setOpen(open === list.id ? null : list.id)}>
-                <span>
-                  <span className="block text-sm font-medium">{list.name}</span>
-                  <span className="block text-xs text-muted">{list.detail}</span>
-                </span>
-                <Badge tone="primary">{members.length}</Badge>
-              </button>
-              {open === list.id && (
-                <ul className="border-t border-line">
-                  {members.length === 0 && <li className="px-4 py-3 text-sm text-muted">Nadie cumple la regla ahora.</li>}
-                  {members.map((f) => (
-                    <li key={f.id} className="flex items-center justify-between gap-2 border-b border-line px-4 py-2 last:border-0">
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm">{f.name}</span>
-                        <span className="block text-xs text-muted">{creators.find((c) => c.id === f.creatorId)?.name} · ejemplo local</span>
-                      </span>
-                      <Button variant="ghost" onClick={() => { openFan(f.id); void navigate({ to: "/mensajes" }); }}>Chat</Button>
-                    </li>
-                  ))}
-                  {list.custom && (
-                    <li className="px-4 py-2">
-                      <Button variant="danger" onClick={() => removeList(list.id)}>Eliminar lista</Button>
-                    </li>
-                  )}
-                </ul>
-              )}
-            </article>
-          );
-        })}
-      </div>
     </div>
   );
 }

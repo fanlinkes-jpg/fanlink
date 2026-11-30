@@ -1,7 +1,7 @@
 import { getSql } from "@/lib/db";
 import { WorkspaceAccessError } from "@/lib/access-policy";
 import {
-  baseDef, canEditFanLists, canViewFanLists, CriteriaError, describeCriteria, editableFields, type BaseKey, type ListCriteria, type NumericField,
+  baseDef, canEditFanLists, canViewFanLists, CriteriaError, describeCriteria, editableFields, fansInCriteria, hasAnyCriterion, parseCriteria, type BaseKey, type ListCriteria, type NumericField,
 } from "@/lib/fan-lists";
 import { daysSince, lastInteractionMs, priceTierOf, type PriceTier } from "@/lib/smart-lists";
 import { accessFor } from "@/lib/smart-runtime.server";
@@ -9,7 +9,7 @@ import {
   dataGaps, deleteCustomList, getFanList, listFanLists, memberKeys, refreshFanLists, refreshIfStale, resetBaseCriteria, saveBaseCriteria, saveCustomList,
   type DataGaps, type FanListRow,
 } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
-import { loadSmartFans } from "../../server/of-sessions/campaigns/smart-data.ts";
+import { loadPaymentsSince, loadSmartFans, loadSyncedLists } from "../../server/of-sessions/campaigns/smart-data.ts";
 
 export const FAN_LIST_ROW_CAP = 300;
 
@@ -36,6 +36,8 @@ export type FanListsView = {
   canEdit: boolean;
   lists: FanListCard[];
   gaps: DataGaps;
+  /** Seguir a los fans nuevos: interruptor por creadora, apagado por defecto. Hoy no ejecuta ningún follow. */
+  autofollow: { enabled: boolean; canChange: boolean };
 };
 
 export type FanListFanRow = {
@@ -90,8 +92,11 @@ function cardOf(list: FanListRow): FanListCard {
   };
 }
 
-async function viewOf(creatorId: string, canEdit: boolean, lists: FanListRow[]): Promise<FanListsView> {
-  return { creatorId, canEdit, lists: lists.map(cardOf), gaps: await dataGaps(await getSql(), creatorId) };
+async function viewOf(creatorId: string, canEdit: boolean, lists: FanListRow[], isOwner = false): Promise<FanListsView> {
+  const sql = await getSql();
+  const flag = await sql.query<{ enabled: boolean | string }>("select enabled from fan_autofollow where creator_id = $1", [creatorId]);
+  const enabled = flag[0]?.enabled === true || flag[0]?.enabled === "t" || flag[0]?.enabled === "true";
+  return { creatorId, canEdit, lists: lists.map(cardOf), gaps: await dataGaps(sql, creatorId), autofollow: { enabled, canChange: isOwner } };
 }
 
 /** Las listas de una creadora. Si nunca se calcularon (o se pide), se calculan ahora. */
@@ -99,7 +104,7 @@ export async function fanListsView(userId: string, input: { creatorId: string; r
   const access = await viewAccess(userId, input.creatorId);
   const sql = await getSql();
   const lists = input.refresh === true ? await refreshFanLists(sql, input.creatorId) : await refreshIfStale(sql, input.creatorId);
-  return viewOf(input.creatorId, canEditFanLists(access, input.creatorId), lists);
+  return viewOf(input.creatorId, canEditFanLists(access, input.creatorId), lists, access.role === "owner");
 }
 
 function asFail(error: unknown): never {
@@ -128,7 +133,7 @@ export async function saveFanListView(
   } catch (error) {
     asFail(error);
   }
-  return viewOf(input.creatorId, true, await listFanLists(sql, input.creatorId));
+  return viewOf(input.creatorId, true, await listFanLists(sql, input.creatorId), access.role === "owner");
 }
 
 export async function resetFanListView(userId: string, input: { creatorId: string; id: string }): Promise<FanListsView> {
@@ -140,16 +145,16 @@ export async function resetFanListView(userId: string, input: { creatorId: strin
   } catch (error) {
     asFail(error);
   }
-  return viewOf(input.creatorId, true, await listFanLists(sql, input.creatorId));
+  return viewOf(input.creatorId, true, await listFanLists(sql, input.creatorId), access.role === "owner");
 }
 
 export async function deleteFanListView(userId: string, input: { creatorId: string; id: string }): Promise<FanListsView> {
-  await editAccess(userId, input.creatorId);
+  const access = await editAccess(userId, input.creatorId);
   const sql = await getSql();
   const current = await getFanList(sql, input.creatorId, input.id);
   if (current?.kind === "base") throw new WorkspaceAccessError("Las listas base no se pueden borrar.");
   if (!(await deleteCustomList(sql, input.creatorId, input.id))) throw new WorkspaceAccessError("Esa lista ya no existe.");
-  return viewOf(input.creatorId, true, await listFanLists(sql, input.creatorId));
+  return viewOf(input.creatorId, true, await listFanLists(sql, input.creatorId), access.role === "owner");
 }
 
 /** Los fans de una lista (los del último cálculo), de mayor a menor gasto. Solo de esa creadora. */
@@ -186,4 +191,39 @@ export async function fanListFansView(userId: string, input: { creatorId: string
     })
     .sort((a, b) => (b.spentCents ?? -1) - (a.spentCents ?? -1) || a.label.localeCompare(b.label));
   return { listId: list.id, name: list.name, total: rows.length, rows: rows.slice(0, FAN_LIST_ROW_CAP), refreshedAt: list.refreshedAt };
+}
+
+export type FanListPreview = { count: number; noData: number; sample: string[] };
+
+/** Cuántos fans entrarían con estos criterios, sin guardar nada. Solo de esa creadora. */
+export async function previewFanListView(userId: string, input: { creatorId: string; criteria: unknown }): Promise<FanListPreview> {
+  await viewAccess(userId, input.creatorId);
+  let criteria: ListCriteria;
+  try {
+    criteria = parseCriteria(input.criteria);
+  } catch (error) {
+    return asFail(error);
+  }
+  if (!hasAnyCriterion(criteria)) throw new WorkspaceAccessError("Pon al menos un criterio.");
+  const sql = await getSql();
+  const [fans, paymentsSinceMs, syncedLists] = await Promise.all([loadSmartFans(sql, input.creatorId), loadPaymentsSince(sql, input.creatorId), loadSyncedLists(sql, input.creatorId)]);
+  const result = fansInCriteria(fans, criteria, { now: new Date(), paymentsSinceMs, syncedLists });
+  const sample = [...result.fans]
+    .sort((a, b) => (b.spentCents ?? -1) - (a.spentCents ?? -1))
+    .slice(0, 5)
+    .map((fan) => fan.nickname?.trim() || fan.name?.trim() || fan.handle?.trim() || fan.fanKey);
+  return { count: result.fans.length, noData: result.sinDatos, sample };
+}
+
+/** Solo la dueña cambia el interruptor. Guardarlo no sigue a nadie: no hay ningún código que ejecute follows. */
+export async function setAutofollowView(userId: string, input: { creatorId: string; enabled: boolean }): Promise<FanListsView> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner") throw new WorkspaceAccessError("Solo la dueña puede cambiar el autofollow.");
+  const sql = await getSql();
+  await sql.query(
+    `insert into fan_autofollow (creator_id, enabled, updated_by) values ($1, $2, $3)
+     on conflict (creator_id) do update set enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = now()`,
+    [input.creatorId, input.enabled === true, access.userId],
+  );
+  return viewOf(input.creatorId, true, await listFanLists(sql, input.creatorId), true);
 }

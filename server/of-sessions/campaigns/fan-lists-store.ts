@@ -4,7 +4,7 @@ import {
   type BaseKey, type ListCriteria,
 } from "../../../src/lib/fan-lists.ts";
 import type { ReadSql } from "../sync/store.ts";
-import { loadPaymentsSince, loadSmartFans } from "./smart-data.ts";
+import { loadPaymentsSince, loadSmartFans, loadSyncedLists } from "./smart-data.ts";
 
 export type FanListRow = {
   id: string;
@@ -64,6 +64,15 @@ export async function ensureBaseLists(sql: ReadSql, creatorId: string): Promise<
        on conflict do nothing`,
       [baseListId(creatorId, def.key), creatorId, def.key, def.name, JSON.stringify(def.criteria), index * 10],
     );
+    // Una base sin cifras editables se queda siempre como la define el código (por ejemplo, pasó de un filtro propio a una lista de OnlyFans).
+    if (editableFields(def.key).length === 0) {
+      await sql.query(
+        "update fan_list set criteria = $2::jsonb, name = $3, sort = $4, fan_count = null, no_data_count = null, refreshed_at = null where id = $1 and kind = 'base' and criteria is distinct from $2::jsonb",
+        [baseListId(creatorId, def.key), JSON.stringify(def.criteria), def.name, index * 10],
+      );
+    } else {
+      await sql.query("update fan_list set sort = $2 where id = $1 and sort <> $2", [baseListId(creatorId, def.key), index * 10]);
+    }
   }
 }
 
@@ -162,10 +171,10 @@ export async function refreshFanLists(sql: ReadSql, creatorId: string, now: Date
   const lists = await listFanLists(sql, creatorId);
   const targets = only ? lists.filter((list) => list.id === only) : lists;
   if (targets.length === 0) return lists;
-  const [fans, paymentsSinceMs] = await Promise.all([loadSmartFans(sql, creatorId), loadPaymentsSince(sql, creatorId)]);
+  const [fans, paymentsSinceMs, syncedLists] = await Promise.all([loadSmartFans(sql, creatorId), loadPaymentsSince(sql, creatorId), loadSyncedLists(sql, creatorId)]);
   const stamp = now.toISOString();
   for (const list of targets) {
-    const result = fansInCriteria(fans, list.criteria, { now, paymentsSinceMs });
+    const result = fansInCriteria(fans, list.criteria, { now, paymentsSinceMs, syncedLists });
     const keys = result.fans.map((fan) => fan.fanKey);
     if (keys.length) {
       await sql.query(
@@ -199,31 +208,60 @@ export async function criteriaById(sql: ReadSql, creatorId: string): Promise<Map
   return new Map((await listFanLists(sql, creatorId)).map((list) => [list.id, list.criteria]));
 }
 
-export type DataGaps = { fans: number; noSpend: number; noSubscribed: number; noRenewal: number; noBreakdown: number; hasMovements: boolean };
+export type OfListSync = { key: string; fans: number; complete: boolean; syncedAt: string | null; reason: string | null };
+export type DataGaps = {
+  fans: number; noSpend: number; noSubscribed: number; noRenewal: number; noBreakdown: number; hasMovements: boolean;
+  /** Lo que OnlyFans devolvió en cada lista y si la lectura llegó hasta el final. */
+  ofLists: OfListSync[];
+  active: number;
+  expired: number;
+};
 
 /** Cuántos fans no tienen cada dato que usan las listas. Se enseña tal cual: no se inventa. */
 export async function dataGaps(sql: ReadSql, creatorId: string): Promise<DataGaps> {
-  const rows = await sql.query<{ fans: number | string; no_spend: number | string; no_sub: number | string; no_renew: number | string; no_breakdown: number | string }>(
+  const rows = await sql.query<{ fans: number | string; no_spend: number | string; no_sub: number | string; no_breakdown: number | string; active: number | string; expired: number | string }>(
     `select count(*) as fans,
             count(*) filter (where f.spent_cents is null) as no_spend,
             count(*) filter (where f.subscribed_at is null) as no_sub,
-            count(*) filter (where f.renew_auto is null) as no_renew,
-            count(*) filter (where th.fan_key is null) as no_breakdown
+            count(*) filter (where coalesce(f.tips_cents, th.tips_cents) is null or coalesce(f.messages_cents, th.messages_cents) is null) as no_breakdown,
+            count(*) filter (where f.status = 'active') as active,
+            count(*) filter (where f.status = 'expired') as expired
      from of_fan_read f
      left join (
-       select distinct fan_key from of_chat_thread where creator_id = $1 and fan_key is not null and tips_cents is not null and messages_cents is not null
+       select fan_key, max(tips_cents) as tips_cents, max(messages_cents) as messages_cents from of_chat_thread where creator_id = $1 and fan_key is not null group by fan_key
      ) th on th.fan_key = f.fan_key
      where f.creator_id = $1`,
     [creatorId],
   );
+  const syncs = await sql.query<{ list_key: string; fans_count: number | string; complete: boolean | string; synced_at: Date | string | null; reason: string | null }>(
+    "select list_key, fans_count, complete, synced_at, reason from of_list_sync where creator_id = $1 order by list_key",
+    [creatorId],
+  );
   const since = await loadPaymentsSince(sql, creatorId);
+  const synced = await loadSyncedLists(sql, creatorId);
+  const noRenew = synced.has("rebill_on") && synced.has("rebill_off")
+    ? Number((await sql.query<{ n: number | string }>(
+      `select count(*) as n from of_fan_read f where f.creator_id = $1 and f.status = 'active'
+         and not exists (select 1 from of_list_member m where m.creator_id = f.creator_id and m.fan_key = f.fan_key and m.list_key in ('rebill_on','rebill_off'))`,
+      [creatorId],
+    ))[0]?.n ?? 0)
+    : Number(rows[0]?.fans ?? 0);
   const r = rows[0];
   return {
     fans: Number(r?.fans ?? 0),
     noSpend: Number(r?.no_spend ?? 0),
     noSubscribed: Number(r?.no_sub ?? 0),
-    noRenewal: Number(r?.no_renew ?? 0),
+    noRenewal: noRenew,
     noBreakdown: Number(r?.no_breakdown ?? 0),
     hasMovements: since != null,
+    active: Number(r?.active ?? 0),
+    expired: Number(r?.expired ?? 0),
+    ofLists: syncs.map((row) => ({
+      key: row.list_key,
+      fans: Number(row.fans_count),
+      complete: row.complete === true || row.complete === "t" || row.complete === "true",
+      syncedAt: row.synced_at == null ? null : (row.synced_at instanceof Date ? row.synced_at : new Date(row.synced_at)).toISOString(),
+      reason: row.reason,
+    })),
   };
 }
