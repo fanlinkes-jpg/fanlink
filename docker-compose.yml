@@ -23,6 +23,9 @@ services:
     restart: unless-stopped
     init: true
     mem_limit: 8g
+    # SIGTERM: la app cierra cada Chrome y guarda las sesiones antes de salir.
+    # Con 10 s (por defecto) Docker podía matar Chrome y salía «¿Restaurar páginas?».
+    stop_grace_period: 60s
     env_file:
       - .env
     depends_on:
@@ -55,6 +58,8 @@ services:
       # Quita el --no-sandbox que Playwright pone por defecto. Necesita el security_opt de arriba.
       # En el Mac no se define.
       FANLINK_CHROME_SANDBOX: ${FANLINK_CHROME_SANDBOX:-true}
+      # Enlace «Abrir el escritorio del servidor» en Conectar (noVNC por túnel). Vacío = sin enlace.
+      FANLINK_REMOTE_DESKTOP_URL: ${FANLINK_REMOTE_DESKTOP_URL:-}
       # Si falta, está vacía o no es exactamente "true", no se envía.
       # El Dockerfile deja false. El .env del servidor debe tener FANLINK_ENABLE_SEND=true.
       # En el Mac: export FANLINK_ENABLE_SEND=true en ~/fanlink-start.sh.

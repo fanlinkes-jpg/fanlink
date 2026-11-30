@@ -34,6 +34,11 @@ ENV FANLINK_BROWSER_SUPERVISOR=true
 # Envío a OnlyFans apagado en la imagen. El .env/compose del servidor lo pone a true.
 ENV FANLINK_ENABLE_SEND=false
 VOLUME ["/app/data"]
+# Política gestionada de Chrome: sin la barra «flag no admitido» de
+# --disable-blink-features=AutomationControlled. No cambia el flag ni la huella.
+COPY deploy/chrome-policies/fanlink.json /etc/opt/chrome/policies/managed/fanlink.json
+RUN chmod 755 /etc/opt/chrome /etc/opt/chrome/policies /etc/opt/chrome/policies/managed \
+    && chmod 644 /etc/opt/chrome/policies/managed/fanlink.json
 COPY deploy/docker-entrypoint.sh /app/deploy/docker-entrypoint.sh
 RUN chmod +x /app/deploy/docker-entrypoint.sh \
     && mkdir -p /app/data/profiles /app/data/sessions /app/data/proxies \

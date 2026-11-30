@@ -154,6 +154,17 @@ sleep 90; docker compose logs --since 3m app 2>&1 | grep -E "pw:browser|chrome-n
 sed -i '/^DEBUG=pw:browser/d' .env && docker compose up -d --force-recreate app
 ```
 
+### 2c-quater. Ventana del supervisor, barra de flags, «¿Restaurar páginas?» y reconectar
+
+- **Pestaña visible.** Al abrir (`estado=abierto`), el supervisor lleva la pestaña en blanco a `https://onlyfans.com/` y cierra las demás `about:blank` que Chrome restaura en cada arranque. El log dice `supervisor perfil=<id> inicio=abierta|ya cerradas=N status=200`. La navegación va por el contexto de Playwright, que responde a la autenticación del proxy: no hay diálogo, tampoco en una pestaña nueva tecleada desde noVNC. Un Chrome lanzado a mano con `--proxy-server` sí lo pide (no lleva las credenciales): no lo uses para las cuentas.
+- **Barra «flag no admitido».** La imagen instala la política gestionada `/etc/opt/chrome/policies/managed/fanlink.json` con `CommandLineFlagSecurityWarningsEnabled=false`. Solo quita la barra; `--disable-blink-features=AutomationControlled` sigue igual. Comprobar en noVNC: `chrome://policy` la muestra.
+- **«¿Restaurar páginas?».** `stop_grace_period: 60s` en la app: en SIGTERM la app cierra cada Chrome y guarda las sesiones antes de salir (Docker mataba a los 10 s). Además, en Linux, antes de cada lanzamiento Fanlink marca `profile.exit_type=Normal` en `Default/Preferences` si quedó en `Crashed` (log `salida=marcada-limpia`). Sin flags nuevos.
+- **Reconectar una cuenta caducada** (supervisor no la abre mientras esté caducada o sin sesión):
+  1. Túnel a noVNC desde tu equipo: `ssh -N -L 6080:127.0.0.1:6080 usuario@servidor` (o Tailscale).
+  2. En el CRM: **Creadoras → la creadora → Reconectar**, o directamente `/conectar?creadora=<id>`. Pulsa **Reconectar**.
+  3. Abre `http://localhost:6080/vnc.html?autoconnect=1&resize=scale` (o el botón **Abrir el escritorio del servidor** si `FANLINK_REMOTE_DESKTOP_URL` está en `.env`). Ahí está la ventana de Chrome de esa cuenta, con su proxy y el sandbox, en `onlyfans.com`.
+  4. Entra en OnlyFans (contraseña, captcha y 2FA en esa ventana). Al llegar al feed, Fanlink guarda la sesión cifrada, la ficha pasa a activa y el supervisor abre su Chrome 24/7 en el siguiente recuento (≤ 3 min).
+
 El supervisor 24/7 (`FANLINK_BROWSER_SUPERVISOR=true` en el contenedor; en el Mac no se define) se documenta en `docs/despliegue-notas.md`.
 
 ## 2d. Copias de seguridad
