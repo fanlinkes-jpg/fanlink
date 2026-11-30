@@ -17,15 +17,15 @@ Se recalculan en cada corte (00:00, 08:00 y 16:00 Madrid, tras leer a la creador
 | --- | --- | --- |
 | Whale | gasto de 201 $ o más | `of_fan_read.spent_cents` |
 | Top spender / Spender / Low spender | 101–200 / 51–100 / 1–50 $ | ídem |
-| Freeloader | más de 30 días suscrito y 0 $ | ídem y `subscribed_at` |
+| Freeloader | 0 $ (sin condición de antigüedad; una lista que seguía con el antiguo «30 días» pasa sola a la nueva regla) | ídem |
 | Nuevos | suscrito en los últimos 30 días | `subscribed_at` |
-| Inactivos | gastó antes y lleva más de 30 días sin comprar | última compra: movimientos (`of_transaction`), PPV pagados del chat y avisos de compra |
+| Inactivos | gastó antes y lleva más de 30 días sin comprar | última compra: movimientos (`of_transaction`), PPV pagados del chat, compras/propinas del chat (`event_kind`) y avisos; si el desglose dice que solo pagó suscripción, no tiene compras (no es «Sin datos») |
 | A recuperar | gasto de más de 100 $ y 14 días o más sin escribir ni comprar | último mensaje del fan y última compra |
 | Renovación en riesgo | activo en Renew Off o que caduca en 7 días | lista Renew Off de OnlyFans, `expires_at` |
 | Con renovación activa / Sin renovación activa | miembros de las listas **Renew On / Renew Off de OnlyFans**, tal cual, sin recalcular | `of_list_member` (`rebill_on`, `rebill_off`) |
-| Fans | todos con suscripción activa | lista de suscriptores activos de OnlyFans |
-| Seguidos | todos los fans que sigue la creadora (lista Following por id, no por nombre) = todos los fans que ha habido | `of_list_member` (`following`) |
-| Caducados | suscripción caducada (Seguidos − activos) | lista de suscriptores caducados |
+| Fans | todos con suscripción activa | activos que ya conoce el CRM (lectura normal) y lista de activos de OnlyFans |
+| Seguidos | todos los fans que sigue la creadora = todos los fans que ha habido | `/subscriptions/subscribes` (la ruta de la página Following de la web), `of_list_member` (`following`) |
+| Caducados | Seguidos − activos, más la lista de caducados | los seguidos que no están en activos se importan como fans caducados |
 | Gastó en los últimos 7 días | pagó (compra, propina o suscripción) en 7 días | movimientos, chat y avisos |
 | Compra PPV pero no da propinas | PPV comprado y 0 en propinas | desglose de OnlyFans por fan (`of_chat_thread.messages_cents` / `tips_cents`) |
 | Caducados con gasto | suscripción caducada y gasto mayor que 0 | `status`, `spent_cents` |
@@ -33,9 +33,10 @@ Se recalculan en cada corte (00:00, 08:00 y 16:00 Madrid, tras leer a la creador
 **Lista propia («Crear lista»):** panel lateral con nombre y filtros escritos como frases con su unidad («Gasto total de más de [ ] $ y hasta [ ] $», «Última compra hace entre [ ] y [ ] días», «Pagó algo en los últimos [ ] días», «Sin escribir ni comprar desde hace [ ] días o más», «La suscripción caduca en menos de [ ] días», estado, lista de OnlyFans, «Ha comprado PPV y nunca ha dado una propina»). Se pueden añadir varios filtros a la vez (se cumplen todos), con **vista previa en vivo** de cuántos fans entrarían antes de guardar. «Editar» abre el mismo panel; en las listas base solo se tocan las cifras, con «Guardar», «Cancelar» y «Volver a valores por defecto».
 
 **De dónde salen los datos (solo lecturas, sin cambiar nada en OnlyFans)** — `server/of-sessions/sync/of-user-lists.ts`, migración `0077_listas_of_y_autofollow.sql`:
-- En cada corte, y al sincronizar a mano, se leen **completas y paginadas** (10 por página, como la web de OnlyFans; un `GET` firmado cada 1,5 s como mínimo y pasando por la cola de la cuenta, así el chat y los envíos se intercalan) las listas: suscriptores `active` y `expired` (`/subscriptions/subscribers?type=`) y las listas por defecto `following`, `rebill_on` y `rebill_off` (`/lists/{id}/users`, por id fijo, sin depender del idioma).
+- En cada corte, al sincronizar a mano y al pulsar «Actualizar» en Funciones → Listas (solo la dueña; en segundo plano), se leen **completas y paginadas** (10 por página, como la web de OnlyFans; un `GET` firmado cada 1,5 s como mínimo y pasando por la cola de la cuenta, así el chat y los envíos se intercalan) las listas: suscriptores `active` y `expired` (`/subscriptions/subscribers?type=`) Seguidos con `/subscriptions/subscribes?type=all` (la web no usa `/lists/following/users`) y Renew On / Renew Off con `/lists/{id}/users`, buscando el id real por `type` en `/lists` (si no aparece, se prueba con `rebill_on` / `rebill_off`). En Seguidos se ignora `subscribedByData` (es la suscripción de la creadora al fan, no lo que el fan pagó).
 - De cada fila se guardan el estado y el desglose de OnlyFans (`subscribedOnData`: total, propinas, mensajes/PPV, suscripciones y posts) en `of_fan_read.tips_cents`, `messages_cents`, `subscribes_cents`, `posts_cents`. Nunca se pisa un dato con vacío.
-- Una lista solo cuenta si la lectura llegó hasta el final (`of_list_sync.complete`). Si OnlyFans rechaza la sesión o el ritmo (401, 400, 429) se para, la lista queda incompleta y las listas que dependen de ella dicen **«Sin datos»**, no 0. Se reintenta en el siguiente corte.
+- Una lista solo cuenta si la lectura llegó hasta el final (`of_list_sync.complete`). 401 y 429 paran toda la lectura; un 400/403/404 deja solo esa lista incompleta («Error 400 en Seguidos») y se sigue con las demás. Un intento fallido no borra la última lectura completa. Cualquier fallo (sin sesión, sin reglas de firma, red) queda guardado en `of_list_sync.reason`: ya no falla en silencio.
+- La dueña ve en el panel el estado en vivo («Leyendo Seguidos… 40/117 fans (página 4)») y los errores de cada lista; el resto del equipo no ve motivos técnicos.
 - `FANLINK_OF_LISTS_SYNC=false` desactiva esta lectura.
 - Límite conocido: OnlyFans no da en esas listas la **fecha de la última compra**. «Inactivos» y «Gastó en 7 días» siguen usando movimientos (`of_transaction`), PPV pagados del chat y avisos de compra; los fans sin fecha conocida salen como «Sin datos».
 
