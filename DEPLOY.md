@@ -67,6 +67,33 @@ En el Mac, abre Chrome → Acerca de Google Chrome, o en una terminal `"/Applica
 
 El supervisor 24/7 (`FANLINK_BROWSER_SUPERVISOR=true` en el contenedor; en el Mac no se define) se documenta en `docs/despliegue-notas.md`.
 
+## 2d. Copias de seguridad
+
+`deploy/backup.sh` se ejecuta en el **host**, no dentro del contenedor. Crea un directorio con `umask 077` y `chmod 700` (solo el usuario que lanza el cron puede leerlo). Comprueba el volumen `fanlink-data` con `docker volume inspect` (o el nombre real montado en `/app/data`). Si el volumen no existe sale con código 2; si el dump o el tar salen vacíos, con código 3. En ambos casos escribe un mensaje claro en stderr y no da la copia por buena.
+
+Cron, por ejemplo a las 03:15 hora de Europe/Madrid, conservando 7 días (el propio script borra los directorios más viejos):
+
+```bash
+# /etc/cron.d/fanlink-backup  (ajustar usuario y rutas)
+15 3 * * * root FANLINK_COMPOSE_DIR=/opt/fanlink BACKUP_DIR=/var/backups/fanlink /opt/fanlink/deploy/backup.sh >> /var/log/fanlink-backup.log 2>&1
+```
+
+Cada pasada deja `/var/backups/fanlink/AAAAMMDD-HHMM/fanlink.dump` (formato custom de `pg_dump`) y `fanlink-data.tgz` (profiles, sessions, proxies).
+
+Restauración: hazla en un compose de prueba, nunca sobre el único original, y para la app antes de tocar el volumen:
+
+```bash
+# Postgres (el contenedor postgres tiene que estar arriba)
+docker compose exec -T postgres pg_restore --clean --if-exists -U fanlink -d fanlink < /var/backups/fanlink/AAAAMMDD-HHMM/fanlink.dump
+
+# Volumen data: sustituye PROJECT por el nombre del proyecto de compose (suele ser el de la carpeta).
+docker compose stop app
+docker run --rm -v PROJECT_fanlink-data:/data -v /var/backups/fanlink/AAAAMMDD-HHMM:/backup alpine   sh -c 'rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null; tar xzf /backup/fanlink-data.tgz -C /data'
+docker compose start app
+```
+
+Si el volumen aún no existe, un `docker compose up -d` previo lo crea vacío y entonces ya se puede descomprimir encima.
+
 ## 3. Proxy por cuenta
 
 

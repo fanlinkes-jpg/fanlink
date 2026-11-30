@@ -2,22 +2,68 @@
 # Backup diario: pg_dump de Postgres + tar del volumen data (profiles, sessions, proxies).
 # Uso en el host, desde el directorio del compose (o FANLINK_COMPOSE_DIR).
 # Probar la restauración en un proyecto aparte antes de confiar en él.
+#
+# Códigos: 2 = el volumen no existe; 3 = la copia ha salido vacía.
+# Otras fallos (docker, pg_dump) salen con el código del comando.
 set -eu
+umask 077
+
 COMPOSE_DIR="${FANLINK_COMPOSE_DIR:-/opt/fanlink}"
 DEST_ROOT="${BACKUP_DIR:-/var/backups/fanlink}"
-STAMP="$(TZ=Europe/Madrid date +%Y%m%d-%H%M)"
-DEST="${DEST_ROOT}/${STAMP}"
-mkdir -p "$DEST"
 
-cd "$COMPOSE_DIR"
-docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-fanlink}" -d "${POSTGRES_DB:-fanlink}" -Fc > "${DEST}/fanlink.dump"
+require_volume() {
+  vol=$1
+  if [ -z "$vol" ] || ! docker volume inspect "$vol" >/dev/null 2>&1; then
+    echo "backup: el volumen ${vol:-?} no existe. ¿Está el compose en $COMPOSE_DIR y se ha creado fanlink-data?" >&2
+    return 2
+  fi
+}
 
-PROJECT="$(basename "$(pwd)")"
-VOL="${PROJECT}_fanlink-data"
-docker run --rm -v "${VOL}:/data:ro" -v "${DEST}:/backup" alpine \
-  tar czf /backup/fanlink-data.tgz -C /data .
+require_nonempty() {
+  file=$1
+  label=$2
+  if [ ! -s "$file" ]; then
+    echo "backup: la copia de ${label} ha salido vacía ($file)" >&2
+    return 3
+  fi
+}
 
-# Retención: 7 diarios (por fecha). Ajustar si se añaden copias semanales a otro sitio.
-find "$DEST_ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf {} +
+resolve_data_volume() {
+  project=$1
+  app_id=$(docker compose ps -q app 2>/dev/null || true)
+  if [ -n "$app_id" ]; then
+    vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Name}}{{end}}{{end}}' "$app_id" 2>/dev/null || true)
+    if [ -n "$vol" ]; then
+      echo "$vol"
+      return 0
+    fi
+  fi
+  echo "${project}_fanlink-data"
+}
 
-echo "backup listo: $DEST"
+# Se puede sourcer para las pruebas; el CLI solo corre al ejecutarlo.
+if [ "${0##*/}" = "backup.sh" ]; then
+  mkdir -p "$DEST_ROOT"
+  chmod 700 "$DEST_ROOT"
+  STAMP="$(TZ=Europe/Madrid date +%Y%m%d-%H%M)"
+  DEST="${DEST_ROOT}/${STAMP}"
+  mkdir -p "$DEST"
+  chmod 700 "$DEST"
+
+  cd "$COMPOSE_DIR"
+  PROJECT="$(basename "$(pwd)")"
+  VOL="$(resolve_data_volume "$PROJECT")"
+  require_volume "$VOL"
+
+  docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-fanlink}" -d "${POSTGRES_DB:-fanlink}" -Fc > "${DEST}/fanlink.dump"
+  require_nonempty "${DEST}/fanlink.dump" "Postgres"
+
+  docker run --rm -v "${VOL}:/data:ro" -v "${DEST}:/backup" alpine \
+    tar czf /backup/fanlink-data.tgz -C /data .
+  require_nonempty "${DEST}/fanlink-data.tgz" "volumen data"
+
+  # Retención: 7 diarios (por fecha). Ajustar si se añaden copias semanales a otro sitio.
+  find "$DEST_ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf {} +
+
+  echo "backup listo: $DEST"
+fi
