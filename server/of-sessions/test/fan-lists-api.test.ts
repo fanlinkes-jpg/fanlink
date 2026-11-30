@@ -58,7 +58,7 @@ test("leer las listas es un GET y no escribe", async () => {
 });
 
 test("sin el gate de envío no se llama a OnlyFans", async () => {
-  for (const [flag, allowlist] of [[undefined, "c1"], ["true", undefined], ["true", "otra"]] as const) {
+  for (const [flag, allowlist] of [[undefined, "c1"], ["", "c1"], ["false", "c1"], ["true", undefined], ["true", "otra"]] as const) {
     const { calls, deps } = harness();
     const result = await writeFanList({ flag, allowlist, account, state: state(), deps, listId: "7", fanId: "482191", add: true });
     assert.equal(result.ok, false);
