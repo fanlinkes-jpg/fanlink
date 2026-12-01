@@ -205,6 +205,18 @@ export class SessionManager {
   }
 
   /**
+   * Devuelve una cuenta que se había quitado con dropAccount (si el borrado SQL falló).
+   * Usa adopt del almacén espejo; si no está, no se puede recuperar por aquí.
+   */
+  async restoreAccount(account: Account): Promise<Account> {
+    const store = this.options.store as AccountRepository & { adopt?: (item: Account) => Promise<Account> };
+    if (typeof store.adopt !== "function") {
+      throw new Error("No se puede devolver la cuenta al almacén.");
+    }
+    return store.adopt(account);
+  }
+
+  /**
    * Al arrancar, cada cuenta con storage state se comprueba en un contexto
    * nuevo. Si OnlyFans ya no acepta la sesión, el indicador pasa a
    * pendiente y se reabre la ventana.
@@ -465,9 +477,9 @@ export class SessionManager {
     return job;
   }
 
-  /** true si una lectura de chats o datos daría «sincronización en curso» ahora mismo. */
+  /** true si una lectura de chats o datos de esta cuenta daría «sincronización en curso» ahora mismo. */
   readsBusy(accountId: string): boolean {
-    return liveHoldsAccount(accountId) || this.reading.size > 0;
+    return liveHoldsAccount(accountId) || this.reading.has(accountId);
   }
 
   readCreatorChats(accountId: string): Promise<CollectedChats> {
