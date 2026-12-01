@@ -31,6 +31,8 @@ export function dashboardViewFor(input: {
   reads: DashboardCreatorRead[];
   pauses: Array<{ accountId: string; reason: string }>;
   now: Date;
+  /** Creadoras borradas cuya facturación histórica sigue en el panel. */
+  archivedCreatorIds?: string[];
 }): {
   role: "owner" | "member";
   dayGrossCents: number | null;
@@ -38,7 +40,7 @@ export function dashboardViewFor(input: {
   activeFans: number | null;
   alerts: DashboardAlert[];
 } {
-  const ids = dashboardCreatorIds(input.access, input.accounts);
+  const ids = [...new Set([...dashboardCreatorIds(input.access, input.accounts), ...(input.archivedCreatorIds ?? [])])];
   const visible = input.accounts.filter((account) => account.creatorId && ids.includes(account.creatorId));
   const reads = input.reads.filter((row) => ids.includes(row.creatorId));
   const byCreator = new Map(reads.map((row) => [row.creatorId, row]));

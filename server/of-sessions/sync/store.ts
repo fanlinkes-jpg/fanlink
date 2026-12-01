@@ -270,7 +270,30 @@ export async function listCreatorReads(sql: ReadSql, creatorIds: string[]): Prom
      from of_fan_read where creator_id in (${filter})`,
     creatorIds,
   );
-  return states.map((state) => ({
+  const haveState = new Set(states.map((row) => row.creator_id));
+  const billingIds = new Set([
+    ...earnings.map((row) => row.creator_id),
+    ...transactions.map((row) => row.creator_id),
+  ]);
+  const mergedStates: StateRow[] = [
+    ...states,
+    ...creatorIds
+      .filter((id) => !haveState.has(id) && billingIds.has(id))
+      .map((id) => {
+        const stamps = earnings.filter((row) => row.creator_id === id).map((row) => iso(row.synced_at)).filter((item): item is string => Boolean(item)).sort();
+        return {
+          creator_id: id,
+          earnings_synced_at: stamps.at(-1) ?? null,
+          fans_synced_at: null,
+          last_reason: null,
+          json_paths: "",
+          last_attempt_at: null,
+          consecutive_failures: 0,
+          last_status: "idle",
+        };
+      }),
+  ];
+  return mergedStates.map((state) => ({
     creatorId: state.creator_id,
     earningsSyncedAt: iso(state.earnings_synced_at),
     fansSyncedAt: iso(state.fans_synced_at),
