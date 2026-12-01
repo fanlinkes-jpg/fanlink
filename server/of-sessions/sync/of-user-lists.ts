@@ -2,6 +2,7 @@ import type { StorageStateFile } from "../sessions/storage-state.ts";
 import { awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
 import { sessionForApi, signedHeaders, type SignedChatDeps } from "./of-chat-api.ts";
 import { loadSignRules } from "./of-sign.ts";
+import { failureDebugLine, indexDebugLine, listsDebugEnabled, pageDebugLine, verdictOf, type ItemVerdict } from "./lists-debug.ts";
 import { parseFansJson, type FanRow } from "./parse.ts";
 import { withSqlTransaction, type ReadSql } from "./store.ts";
 
@@ -180,14 +181,16 @@ export async function readOfList(
   get: OfGet,
   key: OfListKey,
   now: Date = new Date(),
-  opts: { ids?: OfListIds; onPage?: OfReadProgress } = {},
+  opts: { ids?: OfListIds; onPage?: OfReadProgress; debug?: (line: string) => void } = {},
 ): Promise<OfListRead> {
   const forced = key === "active" ? "active" : key === "expired" ? "expired" : null;
   const byKey = new Map<string, OfUserRow>();
   let pages = 0;
   for (let page = 0; page < OF_PAGE_CAP; page += 1) {
-    const read = await get(ofListPath(key, page * OF_PAGE_SIZE, opts.ids));
+    const path = ofListPath(key, page * OF_PAGE_SIZE, opts.ids);
+    const read = await get(path);
     if (!read.ok) {
+      opts.debug?.(failureDebugLine({ key, page: page + 1, path, status: read.status }));
       const code = read.status ?? null;
       const stopAll = code === 401 || code === 429 || code == null;
       const reason = code != null && code !== 401 && code !== 429
@@ -196,15 +199,21 @@ export async function readOfList(
       return { key, complete: false, pages, reason, status: code, stopAll, fans: [...byKey.values()] };
     }
     const items = listItems(read.body);
+    if (!items) {
+      opts.debug?.(pageDebugLine({ key, page: page + 1, path, status: read.status, body: read.body, items: null, verdicts: [] }));
+    }
     if (!items) return { key, complete: false, pages, reason: `${OF_LIST_NAMES[key]}: OnlyFans no devolvió la lista con el formato esperado.`, status: read.status, fans: [...byKey.values()] };
     pages += 1;
+    const verdicts: ItemVerdict[] = [];
     for (const raw of items) {
       const item = fanSideOf(key, raw);
       const row = parseFansJson([item], now)[0];
+      if (opts.debug) verdicts.push(verdictOf(item, Boolean(row)));
       if (!row) continue;
       const followedAt = key === "following" ? followedAtOf(raw) : null;
       byKey.set(row.fanKey, { ...row, status: forced ?? row.status, ...breakdownOf(item), followedAt });
     }
+    opts.debug?.(pageDebugLine({ key, page: pages, path, status: read.status, body: read.body, items, verdicts }));
     opts.onPage?.(key, byKey.size, pages);
     if (items.length === 0 || !hasMoreOf(read.body, items.length)) return { key, complete: true, pages, reason: null, fans: [...byKey.values()] };
   }
@@ -290,7 +299,16 @@ export const SYNC_ORDER: OfListKey[] = ["active", "expired", "rebill_on", "rebil
  * Guarda los fans en `of_fan_read` (sin pisar con vacío un dato que ya había) y la pertenencia a cada lista.
  * Una lista incompleta guarda lo leído pero queda marcada `complete = false`: las listas de fans no la usan como cifra segura.
  */
-export async function syncOfUserLists(sql: ReadSql, creatorId: string, get: OfGet, now: Date = new Date(), log: (line: string) => void = () => undefined): Promise<OfListsSummary> {
+export async function syncOfUserLists(
+  sql: ReadSql,
+  creatorId: string,
+  get: OfGet,
+  now: Date = new Date(),
+  log: (line: string) => void = () => undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<OfListsSummary> {
+  // Con FANLINK_LISTS_DEBUG=true, la forma (sin valores) de cada página. Ver lists-debug.ts.
+  const debug = listsDebugEnabled(env) ? (line: string) => log(line.replace("[fanlink:listas-of:debug] ", `[fanlink:listas-of:debug] creator=${creatorId} `)) : undefined;
   const summary: OfListsSummary = [];
   const progress: OfListsProgress = { running: true, startedAt: now.toISOString(), finishedAt: null, current: null, done: [], error: null };
   progressByCreator.set(creatorId, progress);
@@ -300,7 +318,8 @@ export async function syncOfUserLists(sql: ReadSql, creatorId: string, get: OfGe
     let totals: Partial<Record<OfListKey, number>> = {};
     const index = await get(OF_LISTS_INDEX_PATH);
     if (index.ok) ({ ids, totals } = systemListsOf(index.body));
-    else if (index.status === 401 || index.status === 429 || index.status == null) {
+    debug?.(indexDebugLine({ path: OF_LISTS_INDEX_PATH, status: index.status, body: index.ok ? index.body : null, ids }));
+    if (!index.ok && (index.status === 401 || index.status === 429 || index.status == null)) {
       progress.error = index.reason ?? "OnlyFans no respondió.";
       log(`[fanlink:listas-of] creator=${creatorId} estado=error motivo=${progress.error}`);
       for (const key of SYNC_ORDER) {
@@ -315,6 +334,7 @@ export async function syncOfUserLists(sql: ReadSql, creatorId: string, get: OfGe
       progress.current = { key, label: OF_LIST_NAMES[key], read: 0, total: totals[key] ?? null, pages: 0 };
       const read = await readOfList(get, key, now, {
         ids,
+        debug,
         onPage: (_key, count, pages) => {
           if (progress.current) Object.assign(progress.current, { read: count, pages });
         },

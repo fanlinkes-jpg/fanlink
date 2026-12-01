@@ -418,3 +418,7 @@ Causa: Vite construye el CSS en el entorno client (se sirve) y otra vez en el ss
 - `listCreatorSessions` ya no se pide cada 2 s: 2 s solo con un login en marcha o pendiente, 15 s en calma, y nada con la pestaña oculta (al volver se pide al momento).
 - El Dockerfile fija `NODE_ENV=production` después del build (`npm ci` y vite necesitan las devDependencies). Solo afecta a `client.server.ts`, que ignora `GROK_CONNECTOR_ACCESS_TOKEN` en producción.
 - Caddy comprime con `encode zstd gzip`. Sin probar en el servidor (hace falta recargar Caddy: `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`, o recrear).
+
+### Diagnóstico de las listas de OnlyFans (`FANLINK_LISTS_DEBUG`)
+
+Con `FANLINK_LISTS_DEBUG=true` en el `.env` de la app, cada lectura de listas deja en el log una línea `[fanlink:listas-of:debug]` por página y una del índice `/lists`. Solo lleva la forma de la respuesta: ruta sin query, status, tipo de la raíz, nombres de clave, longitud de cada array, `hasMore`, cuántos elementos hay, cuántos dan fila y cuántos se descartan y por qué (`no-objeto`, `isAuth`, `isPerformer`, `sin-identidad`), y los nombres de clave del primer elemento. Nunca un valor: ni nombres, ni ids, ni usernames, ni importes. Se apaga quitando la variable y recreando solo `app`. Las líneas `[fanlink:live] control` llevan una marca de 8 caracteres de quien controla, no su identificador, y el texto libre del log de la vista en directo sale sin URLs ni valores `token=`, `ticket=`, `sess=`.
