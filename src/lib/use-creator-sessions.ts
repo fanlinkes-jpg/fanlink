@@ -6,11 +6,13 @@ import {
   type ConnectCreatorInput,
   type CreatorSessionView,
 } from "@/lib/of-sessions";
+import { sessionsPollMs } from "@/lib/session-poll";
 
 export function useCreatorSessions() {
   const [sessions, setSessions] = useState<CreatorSessionView[]>([]);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
 
   const refresh = useCallback(async () => {
     try {
@@ -21,22 +23,30 @@ export function useCreatorSessions() {
       setError(sessionErrorText(err));
     } finally {
       setReady(true);
+      setTick((value) => value + 1);
     }
   }, []);
 
+  // Una petición al montar y cuando la pestaña vuelve a verse; el resto, al ritmo de sessionsPollMs.
   useEffect(() => {
     let cancelled = false;
-    const run = () => {
-      if (cancelled) return;
-      void refresh();
+    void refresh();
+    const onVisible = () => {
+      if (!cancelled && document.visibilityState === "visible") void refresh();
     };
-    run();
-    const timer = setInterval(run, 2000);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [refresh]);
+
+  useEffect(() => {
+    const wait = sessionsPollMs(sessions, typeof document === "undefined" || document.visibilityState === "visible");
+    if (wait == null) return;
+    const timer = setTimeout(() => void refresh(), wait);
+    return () => clearTimeout(timer);
+  }, [sessions, refresh, tick]);
 
   const check = useCallback(
     async (creatorId: string) => {

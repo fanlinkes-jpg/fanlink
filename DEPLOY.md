@@ -412,3 +412,9 @@ El proceso lee las notificaciones de cada cuenta activa con sesión guardada por
 ### CSS 404 tras el build (`/assets/styles-<hash>.css`)
 
 Causa: Vite construye el CSS en el entorno client (se sirve) y otra vez en el ssr (no se sirve), con hash distinto (en 97b8fa6: SSR `styles-D0UbBVdl.css`, cliente `styles-B40cyiRo.css`), y el HTML del SSR enlazaba el nombre de la copia SSR. `npm run build` ejecuta ahora `scripts/css-assets.mjs`, que reescribe en la salida del servidor cada enlace a un CSS inexistente por el del cliente y hace fallar el build si no hay equivalente (`[css-assets] …`). Sin probar en el servidor real: se comprobó con `NITRO_PRESET=node-server npm run build` en la caja (`.output`).
+
+### Menores del despliegue
+
+- `listCreatorSessions` ya no se pide cada 2 s: 2 s solo con un login en marcha o pendiente, 15 s en calma, y nada con la pestaña oculta (al volver se pide al momento).
+- El Dockerfile fija `NODE_ENV=production` después del build (`npm ci` y vite necesitan las devDependencies). Solo afecta a `client.server.ts`, que ignora `GROK_CONNECTOR_ACCESS_TOKEN` en producción.
+- Caddy comprime con `encode zstd gzip`. Sin probar en el servidor (hace falta recargar Caddy: `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile`, o recrear).
