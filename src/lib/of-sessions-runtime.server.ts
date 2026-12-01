@@ -9,7 +9,7 @@ import { saveStatValues } from "../../server/of-sessions/metrics/stats-store.ts"
 import { assertCreatorAccess, assertOwnerForce, canManageOfSessions, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, hasPerm, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { dbSource, getSql, pgliteDataDir } from "@/lib/db";
-import { readPausedCreatorIds, readWorkspaceState, removeAccountFiles, removeFromAccountsFile } from "../../server/of-sessions/store/account-cleanup.mjs";
+import { listDeletedCreators, readPausedCreatorIds, readWorkspaceState, removeAccountFiles, removeFromAccountsFile } from "../../server/of-sessions/store/account-cleanup.mjs";
 import {
   backupCreatorAccount,
   confirmCreatorName,
@@ -17,9 +17,10 @@ import {
   deleteCreatorRows,
   setCreatorStatusInWorkspace,
 } from "../../server/of-sessions/store/account-lifecycle.ts";
+import { CreatorPausedError, isPausedCreator, rememberAccountPause, setPausedCreators } from "../../server/of-sessions/store/creator-pause.ts";
 import { ensureStaff } from "@/lib/workspace-store";
 import { beginCreatorLogin } from "../../server/of-sessions/connect.ts";
-import { readWhenFree } from "../../server/of-sessions/sync/read-queue.ts";
+import { readWhenFree, waitUntilAccountIdle } from "../../server/of-sessions/sync/read-queue.ts";
 import { messages, publicSyncReason } from "../../server/of-sessions/messages.ts";
 import { syncStatusOf } from "./sync-status.ts";
 import { parseCreatorId } from "../../server/of-sessions/types.ts";
@@ -236,8 +237,9 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
   }
   const creator = account.creatorId;
   const now = Date.now();
-  const paused = accountPause(accountId, now) != null;
   const sql = await getSql();
+  const flagged = (await withPausedFlag([account]))[0];
+  const paused = Boolean(flagged?.paused) || accountPause(accountId, now) != null;
   const prior = await listCreatorReads(sql, [creator]);
   const intervalMin = await readSyncIntervalMin(sql, intervalMinFromEnv(process.env.FANLINK_SYNC_INTERVAL_MIN));
   if (!shouldKickCreatorRead({
@@ -369,6 +371,11 @@ export async function kickOfListsRead(creatorId: string): Promise<{ started: boo
     await noteOfListsFailure(sql, creatorId, "No hay sesión de OnlyFans guardada para esta creadora.");
     return { started: false, reason: "No hay sesión de OnlyFans guardada para esta creadora." };
   }
+  const flagged = (await withPausedFlag([account]))[0];
+  if (flagged?.paused) {
+    await noteOfListsFailure(sql, creatorId, "La creadora está desactivada.");
+    return { started: false, reason: "La creadora está desactivada." };
+  }
   if (accountPause(account.id)) {
     await noteOfListsFailure(sql, creatorId, "La cuenta está en pausa por OnlyFans (429); se reintenta en el próximo corte.");
     return { started: false, reason: "La cuenta está en pausa por OnlyFans." };
@@ -414,7 +421,7 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
         return {
           ...row,
           allowed: account ? accountOnAllowlist(allow, { creatorId: account.creatorId, accountId: account.id, handle: account.identityHandle, userId: account.identityUserId, label: account.label }) : false,
-          paused: accountPause(row.accountId) != null,
+          paused: accountPause(row.accountId) != null || row.paused === true,
           lastOnlineAt: lastOnline.get(row.accountId) ?? null,
         };
       });
@@ -717,7 +724,7 @@ function bootNotificationLoop(sessions: SessionManager): void {
     while (true) {
       try {
         await passNotificationAccounts({
-          accounts: await sessions.listAccounts(),
+          accounts: await withPausedFlag(await sessions.listAccounts()),
           noted: skipNoted,
           pace: notificationPace,
           now: () => Date.now(),
@@ -736,14 +743,65 @@ function bootNotificationLoop(sessions: SessionManager): void {
   })();
 }
 
-async function withPausedFlag<T extends { creatorId?: string | null }>(accounts: T[]): Promise<Array<T & { paused: boolean }>> {
+async function withPausedFlag<T extends { id?: string; creatorId?: string | null }>(accounts: T[]): Promise<Array<T & { paused: boolean }>> {
   const sql = await getSql();
   const paused = await readPausedCreatorIds((text: string, params?: unknown[]) => sql.query(text, params));
+  setPausedCreators(paused, accounts.map((account) => ({
+    id: typeof account.id === "string" ? account.id : "",
+    creatorId: account.creatorId,
+  })).filter((account) => account.id));
   return accounts.map((account) => ({
     ...account,
     paused: Boolean(account.creatorId && paused.has(account.creatorId)),
   }));
 }
+
+async function assertCreatorNotPaused(creatorId: string): Promise<void> {
+  const sql = await getSql();
+  const paused = await readPausedCreatorIds((text: string, params?: unknown[]) => sql.query(text, params));
+  if (paused.has(creatorId) || isPausedCreator(creatorId)) throw new CreatorPausedError();
+}
+
+function clipBillingToDeletedAt<T extends { occurredAt?: string; day?: string; at?: string; takenAt?: string; capturedAt?: string; soldAt?: string }>(
+  rows: T[],
+  deletedAt: string | undefined,
+): T[] {
+  if (!deletedAt) return rows;
+  const end = Date.parse(deletedAt);
+  if (!Number.isFinite(end)) return rows;
+  return rows.filter((row) => {
+    const raw = row.occurredAt ?? row.at ?? row.takenAt ?? row.capturedAt ?? row.soldAt ?? (row.day ? `${row.day}T23:59:59.999` : null);
+    if (!raw) return true;
+    const at = Date.parse(raw);
+    return !Number.isFinite(at) || at <= end;
+  });
+}
+
+async function archivedBillingCreators(
+  access: { role: "owner" | "member"; creatorIds: string[]; perms?: readonly string[] },
+  sql: Awaited<ReturnType<typeof getSql>>,
+): Promise<Array<{ creatorId: string; name: string; deletedAt: string }>> {
+  const rows = await listDeletedCreators((text: string, params?: unknown[]) => sql.query(text, params));
+  if (canSeeAgencyEarnings(access) || seesAllCreators(access)) return rows;
+  const allowed = new Set(access.creatorIds);
+  return rows.filter((row) => allowed.has(row.creatorId));
+}
+
+function clipReadsToDeletedAt<T extends { creatorId: string; earnings?: Array<{ day: string }>; transactions?: Array<{ occurredAt: string }> }>(
+  reads: T[],
+  until: Map<string, string>,
+): T[] {
+  return reads.map((read) => {
+    const deletedAt = until.get(read.creatorId);
+    if (!deletedAt) return read;
+    return {
+      ...read,
+      earnings: read.earnings ? clipBillingToDeletedAt(read.earnings, deletedAt) : read.earnings,
+      transactions: read.transactions ? clipBillingToDeletedAt(read.transactions, deletedAt) : read.transactions,
+    };
+  });
+}
+
 
 async function chatScheduleAccounts(sessions: SessionManager): Promise<ScheduleAccount[]> {
   const [accounts, meta] = await Promise.all([sessions.listAccounts().then(withPausedFlag), listChatMeta(await getSql())]);
@@ -918,6 +976,7 @@ export async function connectCreator(userId: string, input: unknown): Promise<Cr
     input && typeof input === "object" && "creatorId" in input ? (input as { creatorId: unknown }).creatorId : undefined,
   );
   assertCreatorOperator(access, creatorId);
+  await assertCreatorNotPaused(creatorId);
   const sessions = await getOfSessionManager();
   const account = await beginCreatorLogin(sessions, input);
   const view = toView(account);
@@ -1135,6 +1194,7 @@ export async function syncCreatorChatView(userId: string, creatorId: string): Pr
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === id);
   if (!account) throw new Error("No hay sesión guardada para sincronizar.");
+  await assertCreatorNotPaused(id);
   const read = await sessions.readCreatorChats(account.id);
   if (read.loginRequired) await sessions.markLoginRequired(account.id);
   if (!read.alreadyRunning) {
@@ -1151,6 +1211,7 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === id);
   if (!account) throw new Error("No hay sesión guardada para sincronizar.");
+  await assertCreatorNotPaused(id);
   const sql = await getSql();
   const prior = await listCreatorReads(sql, [id]);
   const read = await sessions.readCreatorData(account.id, true, txCursorOf(prior[0]));
@@ -1251,14 +1312,18 @@ export async function listDashboardView(userId: string): Promise<{
 }> {
   const access = await accessFor(userId);
   const accounts = await (await getOfSessionManager()).listAccounts();
-  const ids = creatorIdsForReads(access, accounts, "dashboard");
-  const reads = await listCreatorReads(await getSql(), ids);
+  const sql = await getSql();
+  const archived = await archivedBillingCreators(access, sql);
+  const ids = [...new Set([...creatorIdsForReads(access, accounts, "dashboard"), ...archived.map((row) => row.creatorId)])];
+  const until = new Map(archived.map((row) => [row.creatorId, row.deletedAt]));
+  const reads = clipReadsToDeletedAt(await listCreatorReads(sql, ids), until);
   return dashboardViewFor({
     access,
     accounts,
     reads,
     pauses: listAccountPauses(),
     now: new Date(),
+    archivedCreatorIds: archived.map((row) => row.creatorId),
   });
 }
 
@@ -1401,8 +1466,10 @@ export async function getDashboardInsightsView(userId: string, request: InsightR
   const cutAt = hours ? lastCut(now, hours) : now;
   const query = normalizeInsightRequest(request, now);
   const accounts = await (await getOfSessionManager()).listAccounts();
-  const ids = creatorIdsForReads(access, accounts, "dashboard");
   const sql = await getSql();
+  const archived = await archivedBillingCreators(access, sql);
+  const ids = [...new Set([...creatorIdsForReads(access, accounts, "dashboard"), ...archived.map((row) => row.creatorId)])];
+  const until = new Map(archived.map((row) => [row.creatorId, row.deletedAt]));
   if (Date.now() - attributionRefreshedAt > 10 * 60_000) {
     attributionRefreshedAt = Date.now();
     await refreshAttributions(sql).catch((error: unknown) => console.info(`[fanlink:dashboard] atribución sin actualizar: ${error instanceof Error ? error.message.slice(0, 80) : "error"}`));
@@ -1411,12 +1478,41 @@ export async function getDashboardInsightsView(userId: string, request: InsightR
   const raw = stateRows[0]?.state;
   const state = (typeof raw === "string" ? JSON.parse(raw) : raw) as { creators?: Array<{ id?: string; name?: string; tag?: string }> } | null;
   const known = new Map((state?.creators ?? []).flatMap((creator) => (creator.id ? [[creator.id, creator] as const] : [])));
+  const archivedNames = new Map(archived.map((row) => [row.creatorId, row]));
   const creators = ids.map((id) => {
     const record = known.get(id);
     const account = accounts.find((item) => item.creatorId === id);
-    return { id, name: record?.name?.trim() || account?.label || id, tag: record?.tag?.trim() || null };
+    const archivedRow = archivedNames.get(id);
+    return { id, name: record?.name?.trim() || archivedRow?.name?.trim() || account?.label || id, tag: record?.tag?.trim() || null };
   });
-  const data = await loadInsightData(sql, creators, insightSince(query));
+  const loaded = await loadInsightData(sql, creators, insightSince(query));
+  const data = {
+    ...loaded,
+    transactions: loaded.transactions.filter((row) => {
+      const end = until.get(row.creatorId);
+      return !end || !Number.isFinite(Date.parse(row.at)) || Date.parse(row.at) <= Date.parse(end);
+    }),
+    earnings: loaded.earnings.filter((row) => {
+      const end = until.get(row.creatorId);
+      if (!end) return true;
+      const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Madrid", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(end));
+      return row.day <= day;
+    }),
+    snapshots: (loaded.snapshots ?? []).filter((row) => {
+      const end = until.get(row.creatorId);
+      return !end || !Number.isFinite(Date.parse(row.takenAt)) || Date.parse(row.takenAt) <= Date.parse(end);
+    }),
+    attributions: (loaded.attributions ?? []).filter((row) => {
+      const end = until.get(row.creatorId);
+      return !end || !Number.isFinite(Date.parse(row.at)) || Date.parse(row.at) <= Date.parse(end);
+    }),
+    statValues: (loaded.statValues ?? []).filter((row) => {
+      const end = until.get(row.creatorId);
+      if (!end) return true;
+      const at = Date.parse(row.capturedAt || `${row.endDay}T23:59:59.999`);
+      return !Number.isFinite(at) || at <= Date.parse(end);
+    }),
+  };
   const syncRows = ids.length === 0 ? [] : await sql.query<{ creator_id: string; earnings_synced_at: Date | string | null; fans_synced_at: Date | string | null }>(
     "select creator_id, earnings_synced_at, fans_synced_at from of_sync_state where creator_id = any($1::text[])",
     [ids],
@@ -1659,6 +1755,7 @@ export async function resolveChatSendHooks(
   const accounts = await sessions.listAccounts();
   const known = accounts.flatMap((item) => item.creatorId ? [item.creatorId] : []);
   const account = accounts.find((item) => item.creatorId === input.creatorId) ?? null;
+  await assertCreatorNotPaused(input.creatorId);
   const vaultPieces: SendChatHooks["vaultPieces"] = [];
   return {
     sql: await getSql(),
@@ -1764,6 +1861,7 @@ export async function readChatVaultView(
   }
   // En producción `own` trae las cuentas asignadas. Los tests enchufan su propio acceso.
   if (own) assertCreatorAccess(own, input.creatorId);
+  await assertCreatorNotPaused(input.creatorId);
   const vaultSessions = deps?.sessions ?? await getOfSessionManager();
   return readVaultPage(input, {
     fetch: deps?.fetch ?? await netFetchForCreatorOf(vaultSessions, input.creatorId, "boveda"),
@@ -1797,6 +1895,12 @@ export async function broadcastOnlineFansView(
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return emptyOnlineBroadcast("Sin datos");
+  try {
+    await assertCreatorNotPaused(input.creatorId);
+  } catch (error) {
+    if (error instanceof CreatorPausedError) return emptyOnlineBroadcast(error.message);
+    throw error;
+  }
   if (signedReadsBlocked(account)) return emptyOnlineBroadcast(SESSION_EXPIRED_LABEL);
   const fields = {
     creatorId: account.creatorId,
@@ -1887,6 +1991,7 @@ export async function runFanChatMenuView(userId: string, input: { creatorId: str
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
   assertCreatorAccess(access, input.creatorId);
+  await assertCreatorNotPaused(input.creatorId);
   const request = normalizeFanListsRequest(input.request);
   if (!request) return { ok: false, reason: "Próximamente", lists: [] };
   const fanId = input.fanKey.trim();
@@ -1948,6 +2053,7 @@ export async function runChatMessageActionView(
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
   assertCreatorAccess(access, input.creatorId);
+  await assertCreatorNotPaused(input.creatorId);
   const request = normalizeMessageActionRequest(input.request);
   if (!request) {
     const row = input.request && typeof input.request === "object" && !Array.isArray(input.request)
@@ -2086,6 +2192,7 @@ export async function ensureNotificationTabView(userId: string, input: { creator
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
   assertCreatorAccess(access, input.creatorId);
+  await assertCreatorNotPaused(input.creatorId);
   const listType = ofListType(input.tab);
   const key = `${input.creatorId}:${listType ?? "all"}`;
   if (noticeTabFresh(noticeTabAt.get(key) ?? null, Date.now())) return { ok: true, fresh: true };
@@ -2164,6 +2271,7 @@ export async function loadOlderMessagesView(userId: string, input: { creatorId: 
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return { ok: false, hasMore: false, retryAfterMs: 0 };
+  await assertCreatorNotPaused(input.creatorId);
   const got = await pullOlder(sessions, account.id, input.creatorId, input.threadKey, account.identityUserId);
   if (got.status === "busy") return { ok: false, hasMore: true, retryAfterMs: 0 };
   return { ok: true, hasMore: got.hasMore, retryAfterMs: got.retryAfterMs };
@@ -2189,6 +2297,7 @@ export async function loadMoreChatsView(userId: string, input: { creatorId: stri
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return { ok: false };
+  await assertCreatorNotPaused(input.creatorId);
   const sql = await getSql();
   const previous = (await listChats(sql, [input.creatorId], { messages: "none" })).threads.map((thread) => thread.threadKey);
   const ran = await sessions.runQueued(account.id, async (context) => {
@@ -2223,6 +2332,12 @@ export async function openLoginViewTicket(
   }
   const creatorId = parseCreatorId(input.creatorId);
   assertCreatorOperator(access, creatorId);
+  try {
+    await assertCreatorNotPaused(creatorId);
+  } catch (error) {
+    if (error instanceof CreatorPausedError) return { ok: false, ticket: null, reason: error.message };
+    throw error;
+  }
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
   if (!account) return { ok: false, ticket: null, reason: "Pulsa Reconectar para empezar." };
@@ -2261,6 +2376,12 @@ export async function openLiveViewTicket(
     return { ok: false, ticket: null, reason: "Esa sección no está disponible en Operaciones." };
   }
   const threadKey = (input.threadKey ?? "").trim() || (section === "notifications" ? "notifications" : "inbox");
+  try {
+    await assertCreatorNotPaused(input.creatorId);
+  } catch (error) {
+    if (error instanceof CreatorPausedError) return { ok: false, ticket: null, reason: error.message };
+    throw error;
+  }
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return { ok: false, ticket: null, reason: "Vista en directo desactivada" };
@@ -2410,6 +2531,7 @@ export async function setCreatorPausedView(
   });
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  rememberAccountPause(account?.id ?? creatorId, creatorId, input.paused);
   const supervisor = getBrowserSupervisor();
   if (account && supervisor) {
     if (input.paused) await supervisor.yield(account.id);
@@ -2423,8 +2545,8 @@ export async function deleteCreatorAccountView(
   input: { creatorId: string; confirmName: string },
 ): Promise<{ ok: true; backupDir: string }> {
   const access = await accessFor(userId);
-  if (access.role !== "owner") {
-    throw new WorkspaceAccessError("Solo la dueña puede borrar una creadora.");
+  if (!canManageOfSessions(access)) {
+    throw new WorkspaceAccessError("Solo la dueña o un admin pueden borrar una creadora.");
   }
   const creatorId = parseCreatorId(input.creatorId);
   const sql = await getSql();
@@ -2449,23 +2571,33 @@ export async function deleteCreatorAccountView(
     creatorId,
     accountIds,
     query,
+    checkpoint: dbSource === "pglite" ? async () => { await sql.query("checkpoint"); } : undefined,
   });
-  const supervisor = getBrowserSupervisor();
-  if (account && supervisor) await supervisor.yield(account.id);
+  try {
+    await setCreatorStatusInWorkspace(query, { creatorId, status: "pausa", userId: access.userId });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message !== "No está esa creadora.") throw error;
+  }
+  rememberAccountPause(account?.id ?? creatorId, creatorId, true);
+  if (account) {
+    await withAccountApi(account.id, () => waitUntilAccountIdle(() => sessions.readsBusy(account.id)));
+    const supervisor = getBrowserSupervisor();
+    if (supervisor) await supervisor.yield(account.id);
+    await sessions.dropAccount(account.id);
+  }
   await sql.isolate(async (tx) => {
     const run = (text: string, params?: unknown[]) => tx.query(text, params);
     await run("begin");
     try {
-      await deleteCreatorRows(run, { creatorId, accountIds, userId: access.userId });
+      await deleteCreatorRows(run, { creatorId, accountIds, userId: access.userId, name });
       await run("commit");
     } catch (error) {
       await run("rollback").catch(() => undefined);
       throw error;
     }
   });
-  if (account) {
-    await sessions.dropAccount(account.id);
-  } else {
+  if (!account) {
     const accountsFile = path.join(config.dataDir, "accounts.json");
     removeFromAccountsFile(accountsFile, accountIds);
   }

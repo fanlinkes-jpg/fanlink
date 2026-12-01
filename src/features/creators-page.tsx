@@ -142,7 +142,7 @@ export function CreatorsPage() {
   }
 
   const canAdd = teamAccess?.role === "owner";
-  const canDelete = teamAccess?.role === "owner";
+  const canDelete = canManageOfSessions(teamAccess);
   const canEdit = hasPerm(teamAccess, "equipo");
   const canManageSession = canManageOfSessions(teamAccess);
 
@@ -948,8 +948,9 @@ function DeleteCreatorDialog({
     <Shell title={`Borrar a ${creator.name}`} onClose={onClose} label={`Borrar a ${creator.name}`}>
       <form className="space-y-3" onSubmit={(event) => void submit(event)} data-testid="delete-creator-form">
         <p className="text-sm text-muted">
-          Se borra la ficha, la sesión de OnlyFans, los datos de esta creadora en la base y los ficheros del perfil.
-          Antes se guarda una copia en el servidor. Esta acción no se puede deshacer desde aquí.
+          Se borra la ficha, la sesión de OnlyFans, los fans, los chats, la bóveda y los ficheros del perfil.
+          Se conservan los ingresos y las ventas hasta la fecha de borrado, con el nombre de la creadora, para el dashboard y los informes.
+          Antes se guarda una copia en el servidor, en data/backups. Esta acción no se puede deshacer desde aquí.
         </p>
         <label className="block text-sm">
           <span className="mb-1 block font-medium">Escribe {creator.name} para confirmar</span>
