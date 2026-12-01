@@ -52,3 +52,32 @@ export function defaultNickname(name: string | null | undefined): string | null 
 export function hasFanTokens(text: string): boolean {
   return /\{(nombre|nombrecompleto|usuario)\}/.test(text);
 }
+
+/** Nombre automático que pone OnlyFans a quien no ha elegido uno: «u» seguida de dígitos (p. ej. u123456789). */
+export function isAutoOfName(value: string | null | undefined): boolean {
+  const text = value?.trim() ?? "";
+  return text === "" || /^u\d+$/i.test(text);
+}
+
+export const NAME_FALLBACK = "baby";
+
+/**
+ * Valor de `{name}` en masivos y automáticos. Orden del dueño:
+ * 1. el apodo de la ficha del fan, si alguien lo puso (no es la copia del nombre de OnlyFans ni un nombre automático);
+ * 2. el primer nombre real del fan, tal cual viene de OnlyFans (primera palabra del nombre visible);
+ * 3. «baby» si no hay nombre o es el automático de OnlyFans (u + dígitos).
+ * Nunca se queda el hueco. Sin probar contra OnlyFans.
+ */
+export function massNameOf(fan: Pick<FanNameSource, "nickname" | "name">): string {
+  const nickname = fan.nickname?.trim() ?? "";
+  const name = fan.name?.trim() ?? "";
+  if (nickname && nickname !== name && !isAutoOfName(nickname)) return nickname;
+  const first = firstWord(name);
+  if (first && !isAutoOfName(first)) return first;
+  return NAME_FALLBACK;
+}
+
+/** Rellena `{name}` (masivos y automáticos). Siempre hay valor: apodo, primer nombre o «baby». */
+export function fillMassName(text: string, fan: Pick<FanNameSource, "nickname" | "name">): string {
+  return text.includes("{name}") ? text.replaceAll("{name}", massNameOf(fan)) : text;
+}

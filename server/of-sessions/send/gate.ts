@@ -32,7 +32,7 @@ export function sendFlagEnabled(flag: string | undefined): boolean {
  * Envío 1:1, PPV y acciones del menú: solo si FANLINK_ENABLE_SEND=true.
  * Si la variable falta, está vacía o no vale true, no se escribe en OnlyFans.
  * La allowlist de cuentas de prueba ya no limita estas escrituras.
- * Los masivos siguen detrás de massSendGate (FANLINK_ENABLE_MASS_SEND y la allowlist).
+ * Los masivos siguen detrás de massSendGate (FANLINK_ENABLE_MASS_SEND y FANLINK_MASS_TEST_ACCOUNTS).
  */
 export function chatSendGate(
   flag: string | undefined,
