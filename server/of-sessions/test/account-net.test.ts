@@ -165,10 +165,28 @@ test("proxy que rechaza la clave (407): proxy=fallo motivo=http-407 y sin salida
   }
 });
 
-test("sin proxy configurado: sale directa y lo dice el log", async () => {
+test("en el servidor, sin proxy: no sale directa y lanza ProxyFailedError", async () => {
   const lines: string[] = [];
   let directCalls = 0;
   const net1 = createAccountNet({
+    requireProxy: true,
+    lookup: async () => ({ kind: "none" }),
+    direct: async () => {
+      directCalls += 1;
+      return new Response("ok");
+    },
+    log: (line) => lines.push(line),
+  });
+  await assert.rejects(net1.fetchFor("acc_4", "avisos")("https://onlyfans.com/api2/v2/users/notifications"), isProxyFailure);
+  assert.equal(directCalls, 0);
+  assert.ok(lines.some((line) => line.includes("proxy=fallo cuenta=acc_4 tipo=avisos motivo=proxy-falta salida=ninguna")), lines.join("\n"));
+});
+
+test("en el Mac, sin proxy configurado: sale directa y lo dice el log", async () => {
+  const lines: string[] = [];
+  let directCalls = 0;
+  const net1 = createAccountNet({
+    requireProxy: false,
     lookup: async () => ({ kind: "none" }),
     direct: async () => {
       directCalls += 1;

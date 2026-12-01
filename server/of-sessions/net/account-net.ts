@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { fetch as undiciFetch, ProxyAgent, Socks5ProxyAgent, type Dispatcher } from "undici";
 import { readAccountProxy, type AccountProxy } from "../proxy.ts";
+import { supervisorEnabled } from "../sessions/browser-supervisor.ts";
 
 /**
  * Salida de red por cuenta. Todo lo que habla con OnlyFans (api2, CDN, bóveda, avisos)
@@ -42,6 +43,11 @@ export type AccountNetDeps = {
   proxied?: (proxy: AccountProxy) => ProxiedClient;
   log?: (line: string) => void;
   now?: () => number;
+  /**
+   * En el servidor (supervisor encendido) no hay salida directa: sin .bin se
+   * lanza ProxyFailedError. En el Mac el proxy sigue siendo opcional.
+   */
+  requireProxy?: boolean;
 };
 
 /** Cada cuánto se repite la línea `salida=` de una misma cuenta y tipo. */
@@ -53,6 +59,7 @@ export function createAccountNet(deps: AccountNetDeps) {
   const proxied = deps.proxied ?? undiciProxyClient;
   const log = deps.log ?? ((line: string) => console.info(line));
   const now = deps.now ?? Date.now;
+  const requireProxy = deps.requireProxy ?? supervisorEnabled();
   const clients = new Map<string, { key: string; client: ProxiedClient }>();
   const lastLog = new Map<string, number>();
 
@@ -92,6 +99,10 @@ export function createAccountNet(deps: AccountNetDeps) {
           found = { kind: "broken" };
         }
         if (found.kind === "none") {
+          if (requireProxy) {
+            noteFail(who, kind, "proxy-falta");
+            throw new ProxyFailedError("proxy-falta");
+          }
           noteRoute(who, kind, "directa");
           return direct(input, init);
         }

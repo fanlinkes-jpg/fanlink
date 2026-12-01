@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { decryptBytes, encryptBytes } from "./crypto.ts";
@@ -9,6 +10,12 @@ export type AccountProxy = {
 };
 
 const SCHEME = /^(https?|socks5):\/\//i;
+
+/** Nombre temporal único: `${pid}.tmp` chocaba si dos guardados coincidían en el mismo proceso. */
+export function uniqueTmpPath(filePath: string): string {
+  return `${filePath}.${process.pid}.${Date.now()}.${randomBytes(8).toString("hex")}.tmp`;
+}
+
 
 export function parseAccountProxy(input: unknown): AccountProxy {
   if (!input || typeof input !== "object") throw new Error("El proxy no es válido");
@@ -35,7 +42,7 @@ export function proxyLabel(proxy: AccountProxy | null): string | null {
 export async function writeAccountProxy(filePath: string, proxy: AccountProxy, key: Buffer): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const payload = encryptBytes(Buffer.from(JSON.stringify(proxy)), key);
-  const tmp = `${filePath}.${process.pid}.tmp`;
+  const tmp = uniqueTmpPath(filePath);
   await writeFile(tmp, payload, { mode: 0o600 });
   await rename(tmp, filePath);
   await chmod(filePath, 0o600);
