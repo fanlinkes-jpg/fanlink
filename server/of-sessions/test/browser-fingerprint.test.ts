@@ -6,8 +6,8 @@ import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { after, test } from "node:test";
-import { chromium, type BrowserContext } from "playwright";
-import { armPageFingerprint } from "../sessions/page-fingerprint.ts";
+import { chromium, type BrowserContext, type Page } from "playwright";
+import { armPageFingerprint, newArmedPage } from "../sessions/page-fingerprint.ts";
 import {
   DISPLAY_SIZE,
   persistentContextLaunchOptions,
@@ -84,7 +84,26 @@ async function startXvfb(): Promise<{ display: string; stop: () => void } | null
   return null;
 }
 
-async function measureContext(options: PersistentLaunchOptions, url: string, env: NodeJS.ProcessEnv) {
+type Measured = {
+  kind: "pestaña inicial" | "newArmedPage";
+  probe: {
+    webdriver: boolean;
+    ua: string;
+    brands: string[];
+    screenWidth: number;
+    screenHeight: number;
+    outerWidth: number;
+    outerHeight: number;
+  };
+  request: ReturnType<typeof pickedHeaders> | undefined;
+};
+
+/** Mide la pestaña inicial y una pestaña nueva (newPage + goto) del mismo contexto. */
+async function measureContext(
+  options: PersistentLaunchOptions,
+  site: { url: string; headers: ReturnType<typeof pickedHeaders>[] },
+  env: NodeJS.ProcessEnv,
+): Promise<Measured[]> {
   const dir = await mkdtemp(path.join(tmpdir(), "fanlink-fp-"));
   const launch = persistentContextLaunchOptions(options, MAC_ENV);
   let context: BrowserContext | undefined;
@@ -97,21 +116,28 @@ async function measureContext(options: PersistentLaunchOptions, url: string, env
       ...(env.DISPLAY && !options.headless ? { env } : {}),
     });
     await armPageFingerprint(context, MAC_ENV);
-    const page = context.pages()[0] ?? (await context.newPage());
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
-    const probe = await page.evaluate(() => {
-      const nav = navigator as Navigator & { userAgentData?: { brands?: Array<{ brand: string; version: string }> } };
-      return {
-        webdriver: navigator.webdriver,
-        ua: navigator.userAgent,
-        brands: nav.userAgentData?.brands?.map((item) => `${item.brand} ${item.version}`) ?? [],
-        screenWidth: screen.width,
-        screenHeight: screen.height,
-        outerWidth: window.outerWidth,
-        outerHeight: window.outerHeight,
-      };
-    });
-    return probe;
+    const measure = async (kind: Measured["kind"], page: Page): Promise<Measured> => {
+      const before = site.headers.length;
+      await page.goto(site.url, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      const probe = await page.evaluate(() => {
+        const nav = navigator as Navigator & { userAgentData?: { brands?: Array<{ brand: string; version: string }> } };
+        return {
+          webdriver: navigator.webdriver,
+          ua: navigator.userAgent,
+          brands: nav.userAgentData?.brands?.map((item) => `${item.brand} ${item.version}`) ?? [],
+          screenWidth: screen.width,
+          screenHeight: screen.height,
+          outerWidth: window.outerWidth,
+          outerHeight: window.outerHeight,
+        };
+      });
+      return { kind, probe, request: site.headers.slice(before)[0] };
+    };
+    const first = context.pages()[0] ?? (await newArmedPage(context, MAC_ENV));
+    const out = [await measure("pestaña inicial", first)];
+    // newPage + goto inmediato: el override tiene que estar puesto antes del primer documento.
+    out.push(await measure("newArmedPage", await newArmedPage(context, MAC_ENV)));
+    return out;
   } finally {
     await context?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
@@ -138,25 +164,65 @@ for (const mode of MODES) {
       const site = await startLocalPage();
       try {
         const env: NodeJS.ProcessEnv = { ...process.env, ...MAC_ENV, ...(headed && xvfb ? { DISPLAY: xvfb.display } : {}) };
-        const probe = await measureContext({ ...mode.options, headless: headed ? false : true }, site.url, env);
-        assert.equal(probe.webdriver, false, `${mode.name} navigator.webdriver`);
-        assert.equal(probe.ua.includes("HeadlessChrome"), false, `${mode.name} UA`);
-        assert.equal(probe.brands.some((item) => item.includes("HeadlessChrome")), false, `${mode.name} brands`);
-        assert.equal(probe.screenWidth, DISPLAY_SIZE.width, `${mode.name} screen.width`);
-        assert.equal(probe.screenHeight, DISPLAY_SIZE.height, `${mode.name} screen.height`);
-        if (probe.outerWidth > 0 && probe.outerHeight > 0) {
-          assert.ok(probe.outerWidth <= probe.screenWidth, `${mode.name} outer ${probe.outerWidth} > screen ${probe.screenWidth}`);
-          assert.ok(probe.outerHeight <= probe.screenHeight, `${mode.name} outer ${probe.outerHeight} > screen ${probe.screenHeight}`);
+        const measured = await measureContext({ ...mode.options, headless: headed ? false : true }, site, env);
+        assert.equal(measured.length, 2);
+        for (const { kind, probe, request } of measured) {
+          const label = `${mode.name}/${kind}`;
+          assert.equal(probe.webdriver, false, `${label} navigator.webdriver`);
+          assert.equal(probe.ua.includes("HeadlessChrome"), false, `${label} UA`);
+          assert.equal(probe.brands.some((item) => item.includes("HeadlessChrome")), false, `${label} brands`);
+          assert.equal(probe.screenWidth, DISPLAY_SIZE.width, `${label} screen.width`);
+          assert.equal(probe.screenHeight, DISPLAY_SIZE.height, `${label} screen.height`);
+          if (probe.outerWidth > 0 && probe.outerHeight > 0) {
+            assert.ok(probe.outerWidth <= probe.screenWidth, `${label} outer ${probe.outerWidth} > screen ${probe.screenWidth}`);
+            assert.ok(probe.outerHeight <= probe.screenHeight, `${label} outer ${probe.outerHeight} > screen ${probe.screenHeight}`);
+          }
+          assert.ok(request, `${label} sin petición`);
+          assert.equal(request.secChUa.includes("HeadlessChrome"), false, `${label} Sec-CH-UA=${request.secChUa}`);
+          assert.equal(request.userAgent.includes("HeadlessChrome"), false, `${label} request UA`);
+          assert.equal(request.acceptLanguage, "es-ES,es;q=0.9", `${label} Accept-Language=${request.acceptLanguage}`);
         }
-        const request = site.headers.at(-1);
-        assert.ok(request, `${mode.name} sin petición`);
-        assert.equal(request.secChUa.includes("HeadlessChrome"), false, `${mode.name} Sec-CH-UA=${request.secChUa}`);
-        assert.equal(request.userAgent.includes("HeadlessChrome"), false, `${mode.name} request UA`);
-        assert.match(request.acceptLanguage, /es-ES/);
-        assert.equal(/q=0\.9;q=/.test(request.acceptLanguage), false, `${mode.name} Accept-Language malformado: ${request.acceptLanguage}`);
       } finally {
         await site.close();
       }
     },
   );
 }
+
+test(
+  "Chrome estable (identidad nativa): sin HeadlessChrome, UA del binario y Accept-Language configurado en la primera y en una pestaña nueva",
+  { timeout: 90_000 },
+  async (t) => {
+    if (!xvfb || !existsSync("/opt/google/chrome/chrome")) {
+      t.skip("necesita Chrome estable y FANLINK_FP_HEADED=1 (Xvfb); se midió en el box");
+      return;
+    }
+    const site = await startLocalPage();
+    const dir = await mkdtemp(path.join(tmpdir(), "fanlink-fp-native-"));
+    const nativeEnv: NodeJS.ProcessEnv = { FANLINK_BROWSER_CHANNEL: "chrome" };
+    let context: BrowserContext | undefined;
+    try {
+      const launch = persistentContextLaunchOptions({ headless: false, channel: "chrome" }, nativeEnv);
+      context = await chromium.launchPersistentContext(dir, { ...launch, env: { ...process.env, DISPLAY: xvfb.display } });
+      await armPageFingerprint(context, nativeEnv);
+      const pages = [context.pages()[0] ?? (await newArmedPage(context, nativeEnv)), await newArmedPage(context, nativeEnv)];
+      for (const page of pages) {
+        const before = site.headers.length;
+        await page.goto(site.url, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        const probe = await page.evaluate(() => ({ webdriver: navigator.webdriver, ua: navigator.userAgent, languages: [...navigator.languages] }));
+        const request = site.headers.slice(before)[0];
+        assert.equal(probe.webdriver, false);
+        assert.equal(probe.ua.includes("HeadlessChrome"), false);
+        assert.equal(probe.ua.includes("Macintosh"), false, "no se falsea el sistema operativo");
+        assert.ok(request);
+        assert.equal(request.secChUa.includes("HeadlessChrome"), false);
+        assert.equal(request.acceptLanguage, "es-ES,es;q=0.9");
+        assert.equal(request.userAgent, probe.ua);
+      }
+    } finally {
+      await context?.close().catch(() => undefined);
+      await rm(dir, { recursive: true, force: true });
+      await site.close();
+    }
+  },
+);

@@ -1,4 +1,5 @@
 import type { BrowserContext, Page } from "playwright";
+import { newArmedPage } from "./page-fingerprint.ts";
 
 type HomePage = Pick<Page, "url" | "goto" | "close" | "bringToFront">;
 type HomeContext = { pages: () => HomePage[]; newPage: () => Promise<HomePage> };
@@ -32,7 +33,7 @@ export async function showSiteHome(
   const pages = (context as HomeContext).pages();
   const existing = pages.find((page) => onSite(page.url(), host));
   const blanks = pages.filter((page) => isBlank(page.url()));
-  const target = existing ?? blanks[0] ?? (await (context as HomeContext).newPage());
+  const target = existing ?? blanks[0] ?? (await newArmedPage(context as BrowserContext));
   let closed = 0;
   for (const page of blanks) {
     if (page === target) continue;

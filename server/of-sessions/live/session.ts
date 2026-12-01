@@ -14,6 +14,7 @@ import { nativeIdentityEnabled } from "../sessions/native-identity.ts";
 import { captureSharp, SharpStill } from "./sharp.ts";
 import { isTargetClosedMessage, LIVE_CLOSED_NOTICE } from "./closed.ts";
 import { clearancePresent, liveChallengeUrl, liveRequestTrace, liveViewDebug, vaultCdnTrace, vaultWebTrace } from "./debug.ts";
+import { newArmedPage } from "../sessions/page-fingerprint.ts";
 
 export type LiveFrame = { jpeg: Buffer; width: number; height: number };
 
@@ -49,7 +50,7 @@ export async function startLiveCast(input: {
   const quality = liveQuality(process.env.FANLINK_LIVE_QUALITY);
   const section: LiveSection = input.section ?? "chat";
   const needle = section === "notifications" ? "/my/notifications" : "/my/chats";
-  const page = reusableLivePage(input.context, needle) ?? await input.context.newPage();
+  const page = reusableLivePage(input.context, needle) ?? await newArmedPage(input.context);
   for (const extra of input.context.pages()) {
     if (extra === page) continue;
     try {
