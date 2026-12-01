@@ -14,6 +14,10 @@ import {
   liveCastStall,
   liveFps,
   livePageMetrics,
+  liveViewportMode,
+  liveQuality,
+  liveCastQuality,
+  liveCastFps,
   liveLog,
   liveOriginAllowed,
   liveOutgoingSocketBlocked,
@@ -33,15 +37,32 @@ import {
 
 const account = { creatorId: "9ikis52", accountId: "acc", handle: "bigpoppa1111", userId: "42", label: "Prueba" };
 
-test("el viewport queda fijo en 1440x900 aunque el visor cambie de tamaño", () => {
+test("el viewport fijo es 1440x900 y el modo panel sigue al visor con los límites de antes", () => {
   for (const [w, h] of [[900, 600], [746, 851], [10, 10], [2560, 1600]] as const) {
-    const metrics = livePageMetrics(w, h);
+    const metrics = livePageMetrics(w, h, "fixed");
     assert.equal(metrics.width, 1440);
     assert.equal(metrics.height, 900);
     assert.equal(metrics.deviceScaleFactor, 1);
-    assert.equal(metrics.screenWidth, 1440);
-    assert.equal(metrics.screenHeight, 900);
+    assert.equal(metrics.screenWidth, 1920);
+    assert.equal(metrics.screenHeight, 1080);
   }
+  assert.deepEqual([livePageMetrics().width, livePageMetrics().height], [1440, 900]);
+  const follow = livePageMetrics(775, 885);
+  assert.deepEqual([follow.width, follow.height], [775, 885]);
+  assert.deepEqual([livePageMetrics(10, 10).width, livePageMetrics(10, 10).height], [320, 240]);
+  assert.deepEqual([livePageMetrics(9000, 9000).width, livePageMetrics(9000, 9000).height], [2560, 1600]);
+  // `screen` es el de la huella en los dos modos.
+  for (const metrics of [follow, livePageMetrics(775, 885, "fixed")]) {
+    assert.equal(metrics.screenWidth, 1920);
+    assert.equal(metrics.screenHeight, 1080);
+    assert.equal(metrics.mobile, false);
+  }
+  const resize = deskCommand({ type: "resize", width: 775, height: 885 }, { width: 1440, height: 900 });
+  assert.equal(resize?.method, "resize");
+  assert.deepEqual([resize?.params.width, resize?.params.height], [775, 885]);
+  assert.equal(liveViewportMode({ challenge: false, login: false }), "panel");
+  assert.equal(liveViewportMode({ challenge: true, login: false }), "fixed");
+  assert.equal(liveViewportMode({ challenge: false, login: true }), "fixed");
   assert.equal(liveCastStall(1000, 0), "espera");
   assert.equal(liveCastStall(8000, 0), "reinicio");
   assert.equal(liveCastStall(8000, 1), "relanzo");
@@ -356,3 +377,18 @@ function socketSends(source: string): { (url: string, data: string): void; sent:
   send.sent = sent;
   return send;
 }
+
+test("la calidad por defecto es 80, fija, y FANLINK_LIVE_QUALITY la baja o sube", () => {
+  assert.equal(liveQuality(undefined), 80);
+  assert.equal(liveQuality(""), 80);
+  assert.equal(liveQuality("abc"), 80);
+  assert.equal(liveQuality("95"), 80);
+  assert.equal(liveQuality("40"), 40);
+  assert.equal(liveQuality("92"), 92);
+  // No depende del movimiento: no hay que reiniciar el screencast para cambiarla.
+  assert.equal(liveCastQuality(40), 40);
+  assert.equal(liveCastQuality(80), 80);
+  assert.equal(liveCastQuality(200), 92);
+  assert.equal(liveCastFps(16, false), 16);
+  assert.equal(liveCastFps(16, true), 30);
+});

@@ -10,6 +10,7 @@ import {
   liveDeskBrowse,
   liveFps,
   liveLog,
+  liveQuality,
   liveRoomKey,
   liveTypingEnabled,
   liveViewerAccepted,
@@ -22,11 +23,13 @@ import {
 import { LIVE_LOGIN_NOTICE } from "./challenge.ts";
 import { isTargetClosedMessage, LIVE_CLOSED_NOTICE, shouldReviveLive } from "./closed.ts";
 import { startLiveCast, type LiveCast } from "./session.ts";
+import { FrameStats } from "./frame-stats.ts";
+import { FrameSender } from "./frame-sender.ts";
 import { liveContextOpen } from "./window.ts";
 import { noteLiveHold, registerLiveStopper, releaseLiveHold } from "./hold.ts";
 import { takeLiveTicket, type LiveTicket } from "./tickets.ts";
 
-type Viewer = { socket: WebSocket; userId: string; role: LiveRole; stamps: number[] };
+type Viewer = { socket: WebSocket; userId: string; role: LiveRole; stamps: number[]; out?: FrameSender };
 
 type Room = {
   key: string;
@@ -280,6 +283,7 @@ async function openFreshRoom(ticket: LiveTicket, key: string, onPhase?: (name: s
 
 async function openCast(room: Room, ticket: LiveTicket, context: BrowserContext): Promise<void> {
   const open = liveOpener?.open ?? startLiveCast;
+  const stats = new FrameStats();
   room.cast = await open({
     context,
     accountId: ticket.accountId,
@@ -288,13 +292,19 @@ async function openCast(room: Room, ticket: LiveTicket, context: BrowserContext)
     accountUserId: ticket.accountUserId,
     section: ticket.section,
     page: room.ticket.page,
+    // La captura nítida (2x) solo si ningún socket tiene datos pendientes.
+    canSendSharp: () => room.viewers.every((viewer) => viewer.socket.readyState !== viewer.socket.OPEN || viewer.socket.bufferedAmount === 0),
+    onSharpSkipped: () => stats.sharpSkip(),
+    onInput: () => stats.input(),
     onFrame: (frame) => {
       for (const viewer of room.viewers) {
-        const socket = viewer.socket;
-        if (socket.readyState !== socket.OPEN) continue;
-        if (socket.bufferedAmount > 180_000) continue;
-        socket.send(frame.jpeg);
+        if (!viewer.out) {
+          viewer.out = new FrameSender(viewer.socket, { onSent: (bytes) => stats.sentFrame(bytes, Date.now()), onReplaced: () => stats.replacedFrame() });
+        }
+        viewer.out.push(frame.jpeg);
       }
+      const line = stats.report(ticket.accountId, liveQuality(process.env.FANLINK_LIVE_QUALITY));
+      if (line) console.info(line);
     },
     onFile: () => {
       const controller = room.viewers.find((viewer) => viewer.role === "control" && liveTypingEnabled());

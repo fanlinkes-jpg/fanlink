@@ -1,4 +1,5 @@
 import { sendFlagEnabled } from "../send/gate.ts";
+import { BROWSER_FINGERPRINT, DISPLAY_SIZE } from "../sessions/browser-factory.ts";
 import { deskPagePathMatches, liveSectionPrefixes, liveSectionPathAllowed, type DeskPage, type LiveSection } from "./sections.ts";
 
 export type LiveRole = "control" | "view";
@@ -10,25 +11,43 @@ export function liveFps(raw: string | undefined): number {
   return value;
 }
 
-/** Más fotogramas mientras hay puntero o teclado. En reposo se baja. */
+/** Más fotogramas mientras hay puntero o teclado (hasta 30). En reposo, el ritmo configurado, sin recortarlo. */
 export function liveCastFps(base: number, hot: boolean): number {
   const floor = Math.min(30, Math.max(1, Math.round(base)));
-  if (hot) return Math.min(30, Math.max(floor, 24));
-  return Math.min(floor, 10);
+  if (hot) return 30;
+  return floor;
 }
 
-/** JPEG más pequeño cuando el ritmo sube, para no llenar el socket. */
-export function liveCastQuality(base: number, hot: boolean): number {
-  // Antes 40-64: el texto de 13 px salía borroso. En movimiento baja un poco para no subir la latencia.
-  const floor = Math.min(92, Math.max(20, Math.round(base)));
-  if (hot) return Math.min(floor, 72);
-  return Math.min(92, Math.max(floor, 82));
+/**
+ * Calidad JPEG del screencast: una sola, la de FANLINK_LIVE_QUALITY. No cambia
+ * con el movimiento: cambiarla obligaba a parar y reiniciar el screencast, y
+ * cada reinicio era un destello en la vista.
+ */
+export function liveCastQuality(base: number): number {
+  return Math.min(92, Math.max(20, Math.round(base)));
 }
+
+/** Calidad de la captura nítida (2x) de la vista en vivo (la escala sigue en 2, sin tocar devicePixelRatio). */
+export const LIVE_SHARP_QUALITY = 82;
 
 /** La pantalla de la huella. El visor puede ser otro tamaño; `screen` no. */
-export const LIVE_SCREEN = { width: 1440, height: 900 } as const;
+export const LIVE_SCREEN = { width: DISPLAY_SIZE.width, height: DISPLAY_SIZE.height } as const;
 
-export function livePageMetrics(_width?: number, _height?: number): {
+/** El viewport de la huella (el del contexto). Es el que se mantiene en login, captcha y sin sesión. */
+export const LIVE_FIXED_VIEWPORT = { width: BROWSER_FINGERPRINT.viewport.width, height: BROWSER_FINGERPRINT.viewport.height } as const;
+
+export type LiveViewportMode = "fixed" | "panel";
+
+/**
+ * Fijo mientras haya reto de Cloudflare o el formulario de login (o no haya
+ * sesión): es el 1440x900 con el que pasa el captcha. Con la sesión iniciada la
+ * vista sigue el tamaño del panel. Si vuelve el login, otra vez fijo.
+ */
+export function liveViewportMode(state: { challenge: boolean; login: boolean }): LiveViewportMode {
+  return state.challenge || state.login ? "fixed" : "panel";
+}
+
+export function livePageMetrics(width?: number, height?: number, mode: LiveViewportMode = "panel"): {
   width: number;
   height: number;
   deviceScaleFactor: number;
@@ -36,12 +55,11 @@ export function livePageMetrics(_width?: number, _height?: number): {
   screenWidth: number;
   screenHeight: number;
 } {
-  // Siempre 1440x900, como la pantalla de la huella. Antes seguía al tamaño del
-  // visor (p. ej. 746x851 con screen=1440x900): OnlyFans veía una ventana que
-  // cambiaba de tamaño y no cuadraba con la pantalla. El visor escala en el cliente.
+  // `screen` es siempre el de la huella (DISPLAY_SIZE), también al seguir el panel.
+  const fixed = mode === "fixed" || width == null || height == null || !Number.isFinite(width) || !Number.isFinite(height);
   return {
-    width: LIVE_SCREEN.width,
-    height: LIVE_SCREEN.height,
+    width: fixed ? LIVE_FIXED_VIEWPORT.width : Math.min(2560, Math.max(320, Math.round(width))),
+    height: fixed ? LIVE_FIXED_VIEWPORT.height : Math.min(1600, Math.max(240, Math.round(height))),
     deviceScaleFactor: 1,
     mobile: false,
     screenWidth: LIVE_SCREEN.width,
@@ -61,10 +79,13 @@ export function liveCastStall(silentMs: number, restarts: number, sawFrame = fal
   return "relanzo";
 }
 
+/** Calidad por defecto, fija y alta: el texto de 13 px se lee bien con el viewport del panel. */
+export const LIVE_QUALITY_DEFAULT = 80;
+
 export function liveQuality(raw: string | undefined): number {
-  if (raw == null || raw.trim() === "") return 85;
+  if (raw == null || raw.trim() === "") return LIVE_QUALITY_DEFAULT;
   const value = Number(raw);
-  if (!Number.isInteger(value) || value < 20 || value > 92) return 85;
+  if (!Number.isInteger(value) || value < 20 || value > 92) return LIVE_QUALITY_DEFAULT;
   return value;
 }
 
@@ -435,9 +456,8 @@ export type DeskInput =
 export function deskCommand(input: DeskInput, viewport: { width: number; height: number }, typing = true): DeskCommand | null {
   if (!typing && (input.type === "key" || input.type === "text")) return null;
   if (input.type === "resize") {
-    const width = Math.min(2560, Math.max(320, Math.round(input.width)));
-    const height = Math.min(1600, Math.max(240, Math.round(input.height)));
-    return { method: "resize", params: livePageMetrics(input.width, input.height) };
+    // Tamaño del panel con los límites de siempre. Si toca fijo, la sesión lo decide.
+    return { method: "resize", params: livePageMetrics(input.width, input.height, "panel") };
   }
   if (input.type === "text") {
     if (!input.text) return null;

@@ -4,7 +4,7 @@ import { parseChatMessages } from "../sync/chats.ts";
 import { markLivePage } from "./pages.ts";
 import { liveChromeOrigin, widevineProbe } from "./chrome.ts";
 import { hideLiveProcess, liveProcessHideEnabled, liveWindowTuckNeeded, tuckLiveWindow } from "./window.ts";
-import { deskCommand, LIVE_BLOCKED_NOTICE, liveCastFps, liveCastQuality, liveCastStall, liveControlAllowed, liveFrameAllowed, liveFps, liveDeskPresentationSource, liveHistoryGuardSource, liveLog, liveOpenPageAllowed, livePageMetrics, liveQuality, liveSocketGuardSource, liveThreadClick, liveTypingEnabled, mapPointer, type DeskInput } from "./desk.ts";
+import { deskCommand, LIVE_BLOCKED_NOTICE, liveCastFps, liveCastQuality, liveCastStall, liveControlAllowed, liveFrameAllowed, liveFps, liveDeskPresentationSource, liveHistoryGuardSource, liveLog, liveOpenPageAllowed, livePageMetrics, liveQuality, liveViewportMode, LIVE_SHARP_QUALITY, liveSocketGuardSource, liveThreadClick, liveTypingEnabled, mapPointer, type DeskInput } from "./desk.ts";
 import { lastLivePage, rememberLivePage, safeLivePage } from "./last-page.ts";
 import { deskPageOpenPrefix, deskPagePathMatches, deskPageUrl, liveSectionPageUrl, parseDeskPage, type DeskPage, type DeskPageId, type LiveSection } from "./sections.ts";
 import { BROWSER_FINGERPRINT, browserChannel } from "../sessions/browser-factory.ts";
@@ -40,6 +40,11 @@ export async function startLiveCast(input: {
   section?: LiveSection;
   page?: DeskPageId | null;
   onFrame: (frame: LiveFrame) => void;
+  /** False si el socket aún tiene datos por enviar: se omite la captura nítida (2x). */
+  /** Un gesto del visor llegó al navegador (para medir input → fotograma). */
+  onInput?: () => void;
+  canSendSharp?: () => boolean;
+  onSharpSkipped?: () => void;
   onFile: () => void;
   onOwnMessage: (message: { messageId: string; body: string; priceCents: number | null; sentAt: string }) => void;
   onNotice?: (reason: string) => void;
@@ -75,6 +80,11 @@ export async function startLiveCast(input: {
   let keepHidden: (motivo: string) => Promise<void> = async () => {};
   let challengeOpen = false;
   let loginOnPage = false;
+  let loginDocUrl = "";
+  // Login visible ahora mismo (misma detección que el arranque: texto del documento o campo de contraseña).
+  let loginNow = false;
+  let applyViewport: (why: string) => Promise<void> = async () => {};
+  let refreshLogin: () => Promise<void> = async () => {};
   const reportClosed = () => {
     if (stopped || reportedClosed) return;
     reportedClosed = true;
@@ -160,6 +170,7 @@ export async function startLiveCast(input: {
   const noteChallenge = (on: boolean) => {
     if (stopped || challengeOpen === on) return;
     challengeOpen = on;
+    void applyViewport(on ? "reto" : "reto-listo");
     input.onNotice?.(on ? LIVE_CHALLENGE_NOTICE : "");
     void keepHidden(on ? "reto" : "reto-listo");
     if (!on) {
@@ -185,8 +196,10 @@ export async function startLiveCast(input: {
       documentChecked = response.text().then((text) => {
         const sample = text.slice(0, 2000);
         const header = response.headers()["cf-mitigated"] === "challenge";
-        if (isLiveLoginText(sample)) loginOnPage = true;
+        loginOnPage = isLiveLoginText(sample);
+        loginDocUrl = response.url();
         noteChallenge(header || isLiveChallengeText(sample));
+        void refreshLogin();
       }).catch(() => undefined);
       return;
     }
@@ -339,33 +352,70 @@ export async function startLiveCast(input: {
   let lastFrame = 0;
   let sawFrame = false;
   let hotUntil = 0;
-  let castHot = false;
   let lastImageAt = Date.now();
   let castRestarts = 0;
-  let metricsNoted = false;
-  // El tamaño del visor ya no toca la página: ni setDeviceMetricsOverride ni
-  // reinicio del screencast. OnlyFans ve siempre el viewport del contexto (huella).
-  const applyMetrics = async (_metrics: ReturnType<typeof livePageMetrics>) => {
-    if (!cdp || stopped || metricsNoted) return;
-    metricsNoted = true;
-    console.info(`[fanlink:navegador] vista=live viewport=fijo ${viewport.width}x${viewport.height} perfil=${input.accountId}`);
+  // Fijo (1440x900 del contexto, el de la huella) con reto, login o sin sesión.
+  // Con la sesión iniciada sigue el tamaño del panel (setDeviceMetricsOverride).
+  // `screen`, UA, WebGL y GPU no se tocan nunca.
+  let panelSize: { width: number; height: number } | null = null;
+  let appliedKey: string | null = null;
+  let viewportChain: Promise<void> = Promise.resolve();
+  const viewportKey = (metrics: ReturnType<typeof livePageMetrics>) => `${metrics.width}x${metrics.height}`;
+  const applyNow = async (why: string) => {
+    if (!cdp || stopped) return;
+    const mode = liveViewportMode({ challenge: challengeOpen, login: loginNow });
+    const metrics = mode === "panel" && panelSize ? livePageMetrics(panelSize.width, panelSize.height, "panel") : livePageMetrics(undefined, undefined, "fixed");
+    const key = viewportKey(metrics);
+    if (key === (appliedKey ?? viewportKey(livePageMetrics(undefined, undefined, "fixed")))) {
+      appliedKey = key;
+      return;
+    }
+    appliedKey = key;
+    viewport = { width: metrics.width, height: metrics.height };
+    await cdp.send("Emulation.setDeviceMetricsOverride", metrics).catch(() => undefined);
+    console.info(`[fanlink:navegador] vista=live viewport=${key} modo=${mode === "panel" && panelSize ? "panel" : "fijo"} motivo=${why} screen=${metrics.screenWidth}x${metrics.screenHeight} perfil=${input.accountId}`);
+    // Sin parar ni reiniciar el screencast: Chrome sigue el nuevo viewport en el mismo stream.
+    lastImageAt = Date.now();
   };
+  applyViewport = (why: string) => {
+    const run = viewportChain.then(() => applyNow(why));
+    viewportChain = run.catch(() => undefined);
+    return run;
+  };
+  const applyMetrics = async (metrics: ReturnType<typeof livePageMetrics>) => {
+    panelSize = { width: metrics.width, height: metrics.height };
+    await applyViewport("panel");
+  };
+  refreshLogin = async () => {
+    if (stopped) return;
+    const password = await page.locator('input[type="password"]:visible').count().then((count) => count > 0).catch(() => false);
+    // El texto de login del documento deja de contar cuando la página navega a otra URL (la sesión ya entró).
+    const next = password || (loginOnPage && page.url() === loginDocUrl);
+    if (next === loginNow) return;
+    loginNow = next;
+    await applyViewport(next ? "login" : "sesion");
+  };
+  const loginWatch = setInterval(() => void refreshLogin(), 5_000);
+  loginWatch.unref?.();
   const paintFrame = (jpeg: Buffer, width: number, height: number) => {
     input.onFrame({ jpeg, width, height });
   };
   // Con la pantalla quieta, una captura a 2x (sin tocar devicePixelRatio ni el viewport).
   const sharp = new SharpStill(
-    async () => (cdp ? captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport) : null),
+    async () => (cdp ? captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport, LIVE_SHARP_QUALITY) : null),
     (jpeg) => paintFrame(jpeg, viewport.width, viewport.height),
+    undefined,
+    input.canSendSharp,
+    input.onSharpSkipped,
   );
 
-  const restartCast = async (hot: boolean) => {
+  // Solo para el vigía de silencio: un fotograma nunca llegó. Calidad fija.
+  const restartCast = async () => {
     if (!cdp || stopped) return;
-    castHot = hot;
     await cdp.send("Page.stopScreencast").catch(() => undefined);
     await cdp.send("Page.startScreencast", {
       format: "jpeg",
-      quality: liveCastQuality(quality, hot),
+      quality: liveCastQuality(quality),
       everyNthFrame: 1,
     }).catch(() => undefined);
   };
@@ -375,8 +425,8 @@ export async function startLiveCast(input: {
     lastImageAt = now;
     castRestarts = 0;
     const hot = now < hotUntil;
-    if (hot !== castHot) void restartCast(hot);
-    const gap = Math.round(1000 / liveCastFps(fps, hot));
+    // 0,8: la fluctuación de Chrome (≈35 ms entre fotogramas) no debe tirar la mitad a 30 fps.
+    const gap = Math.round((1000 / liveCastFps(fps, hot)) * 0.8);
     if (now - lastFrame < gap) return;
     lastFrame = now;
     if (event.metadata?.deviceWidth && event.metadata.deviceHeight) {
@@ -389,7 +439,7 @@ export async function startLiveCast(input: {
       console.info(liveLog("inicio", { accountId: input.accountId, detail: "imagen" }));
     }
   });
-  await cdp.send("Page.startScreencast", { format: "jpeg", quality: liveCastQuality(quality, false), everyNthFrame: 1 });
+  await cdp.send("Page.startScreencast", { format: "jpeg", quality: liveCastQuality(quality), everyNthFrame: 1 });
   stall = setInterval(() => {
     if (stopped || !cdp) return;
     const action = liveCastStall(Date.now() - lastImageAt, castRestarts, sawFrame);
@@ -398,7 +448,7 @@ export async function startLiveCast(input: {
       castRestarts += 1;
       lastImageAt = Date.now();
       console.info(`[fanlink:navegador] vista=live screencast=reinicio perfil=${input.accountId}`);
-      void restartCast(castHot);
+      void restartCast();
       return;
     }
     console.info(`[fanlink:navegador] vista=live screencast=relanzo perfil=${input.accountId}`);
@@ -410,8 +460,12 @@ export async function startLiveCast(input: {
   return {
     async send(command) {
       if (stopped || reportedClosed || !cdp) return;
-      hotUntil = Date.now() + 2_000;
-      sharp.touch();
+      // El resize del panel no es un gesto: no sube los fps ni reinicia el temporizador de la captura nítida.
+      if (command.type !== "resize") {
+        hotUntil = Date.now() + 2_000;
+        sharp.touch();
+        input.onInput?.();
+      }
       const browsing = section === "notifications";
       if (challengeOpen || browsing) {
         const allowed = deskCommand(command, viewport, true);
@@ -471,12 +525,19 @@ export async function startLiveCast(input: {
       sharp.stop();
       console.info(liveLog("fin", { accountId: input.accountId }));
       await cdp?.send("Page.stopScreencast").catch(() => undefined);
+      // La pestaña se reutiliza (sync, otra sala): vuelve al viewport de la huella si seguía al panel.
+      const fixedMetrics = livePageMetrics(undefined, undefined, "fixed");
+      if (cdp && appliedKey !== null && appliedKey !== viewportKey(fixedMetrics)) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", fixedMetrics).catch(() => undefined);
+        appliedKey = viewportKey(fixedMetrics);
+      }
       await hints.detach().catch(() => undefined);
       // La siguiente sala reutiliza esta página: no se apilan guardias ni escuchas de la anterior.
       page.off("framenavigated", onNavigated);
       page.off("response", onResponse);
       if (windowWatch) clearInterval(windowWatch);
       if (stall) clearInterval(stall);
+      clearInterval(loginWatch);
       await cdp?.detach().catch(() => undefined);
       cdp = null;
     },
