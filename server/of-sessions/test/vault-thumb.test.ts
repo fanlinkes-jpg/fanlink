@@ -15,7 +15,7 @@ import type { ReadSql } from "../sync/store.ts";
 import type { SessionManager } from "../sessions/session-manager.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 import { clearVaultWalkCache } from "../sync/vault-walk.ts";
-import { readChatVaultView } from "../sync/vault-read.ts";
+import { pendingVaultThumbs, readChatVaultView } from "../sync/vault-read.ts";
 import { VAULT_THUMB_MISSING, vaultMediaSrc } from "../../../src/lib/chat-media.ts";
 import { createSessionRuntime } from "../runtime.ts";
 import { recordingFactory, removeDir, tempDataDir, testConfig, testDisplay, completeFixtureLogin } from "./helpers.ts";
@@ -61,6 +61,7 @@ describe("miniaturas de la bóveda", { concurrency: 1 }, () => {
         sessions: fakeSessions(),
         access: { role: "owner", perms: ["mensajes", "vault"] },
       });
+      await pendingVaultThumbs();
       assert.equal(view.reason, null);
       assert.equal(view.items.length, 45);
       assert.equal(mediaCalls, 1);
@@ -135,6 +136,7 @@ describe("miniaturas de la bóveda", { concurrency: 1 }, () => {
         sessions: fakeSessions(),
         access: { role: "owner", perms: ["mensajes"] },
       });
+      await pendingVaultThumbs();
       assert.equal(view.items[0]?.id, "m0");
       assert.equal(mediaCalls, 2);
       assert.deepEqual(cdn, [stale, stale, fresh]);
@@ -429,6 +431,7 @@ describe("miniaturas de la bóveda", { concurrency: 1 }, () => {
         sessions: wrapped(runtime.sessions, account.id, true),
         access: { role: "owner", perms: ["mensajes"] },
       });
+      await pendingVaultThumbs();
       assert.equal(launches(), afterLogin);
       assert.equal(getVaultThumb("c-browser", "m0")?.contentType, "image/jpeg");
       assert.equal(getVaultThumb("c-browser", "m39")?.contentType, "image/jpeg");
@@ -436,7 +439,7 @@ describe("miniaturas de la bóveda", { concurrency: 1 }, () => {
       clearVaultThumbs();
     clearVaultWalkCache();
       let borrows = 0;
-      await readChatVaultView({ creatorId: "c-browser", threadKey: "t" }, {
+      await readChatVaultView({ creatorId: "c-browser", threadKey: "t", refresh: true }, {
         fetch: pageFetch(40, (index) => thumbUrl(index, future), () => new Response("no", { status: 403 })),
         sql: asSql(db),
         sessions: wrapped(runtime.sessions, account.id, false),
@@ -450,6 +453,7 @@ describe("miniaturas de la bóveda", { concurrency: 1 }, () => {
           };
         },
       });
+      await pendingVaultThumbs();
       assert.equal(borrows, 1);
       assert.equal(launches(), afterLogin + 1);
 
@@ -470,7 +474,7 @@ describe("miniaturas de la bóveda", { concurrency: 1 }, () => {
       await watching;
       const whileOpen = launches();
       borrows = 0;
-      await readChatVaultView({ creatorId: "c-browser", threadKey: "t", offset: 40 }, {
+      await readChatVaultView({ creatorId: "c-browser", threadKey: "t", offset: 40, refresh: true }, {
         fetch: pageFetch(40, (index) => thumbUrl(index + 40, future), () => new Response("no", { status: 410 })),
         sql: asSql(db),
         sessions: wrapped(runtime.sessions, account.id, false),
@@ -484,6 +488,7 @@ describe("miniaturas de la bóveda", { concurrency: 1 }, () => {
           };
         },
       });
+      await pendingVaultThumbs();
       assert.equal(borrows, 1);
       assert.equal(launches(), whileOpen);
       release();
