@@ -761,3 +761,18 @@ test("la fila de Etiquetas enseña quién etiquetó y el mensaje o medio, venga 
   assert.equal(rows[2]?.fanName, null);
   assert.equal(rows[2]?.postText, null);
 });
+
+test("users/me de esta lectura da el username de OnlyFans; el de invitado o sin username, nada", async () => {
+  clearNotificationListPlans();
+  const read = (me: unknown) => fetchSignedNotifications(state(), deps([], (url) => {
+    if (url.endsWith(notificationCountPath())) return json(200, counts);
+    if (url.endsWith("/users/me")) return json(200, me);
+    return json(200, { list: [], hasMore: false });
+  }));
+  const ok = await read({ id: 4242, username: "ofreal", name: "Nombre OF", newTagsCount: 1 });
+  assert.deepEqual(ok.identity, { username: "ofreal", name: "Nombre OF", userId: "4242" });
+  clearNotificationListPlans();
+  assert.equal((await read({ id: 0, isAuth: false, newTagsCount: 1 })).identity, null, "invitado");
+  clearNotificationListPlans();
+  assert.equal((await read({ id: 4242, newTagsCount: 1 })).identity, null, "sin username no se inventa ninguno");
+});

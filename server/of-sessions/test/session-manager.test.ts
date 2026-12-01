@@ -561,3 +561,29 @@ function cookieRow(name: string, value: string) {
     sameSite: "Lax" as const,
   };
 }
+
+test("al conectar se guarda el username de OnlyFans de users/me como @ de la cuenta", { timeout: 60_000 }, async () => {
+  const dataDir = await tempDataDir();
+  const fixture = await startFixture();
+  const created = await createSessionRuntime({
+    config: testConfig(dataDir),
+    site: fixture.site,
+    browserFactory: recordingFactory([]),
+    displayEnv: testDisplay,
+    afterLoginPageOpen: (page) => completeFixtureLogin(page),
+  });
+  try {
+    const added = await created.sessions.addAccount("Alta");
+    await created.sessions.whenLoginSettled(added.id);
+    const account = await created.sessions.getAccount(added.id);
+    assert.equal(account.status, "active");
+    // El simulador devuelve username «creadora» en users/me. El CRM no pone ningún otro.
+    assert.equal(account.identityHandle, "creadora");
+    assert.equal(account.identityUserId, "42");
+    assert.equal(account.identityName, "Creadora de prueba");
+  } finally {
+    await created.close();
+    await fixture.close();
+    await removeDir(dataDir);
+  }
+});

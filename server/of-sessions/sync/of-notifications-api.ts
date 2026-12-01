@@ -11,6 +11,7 @@ import {
   parseNotificationPayload,
   type OfNotificationListType,
 } from "../../../src/lib/notifications.ts";
+import { usersMeVerdict, type ReadIdentity } from "../identity.ts";
 import { awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
 import { parsePerformerTop } from "./parse.ts";
 import { backoffDelayMs } from "./backoff.ts";
@@ -79,6 +80,8 @@ export type CollectedNotifications = {
   chatUnread?: number | null;
   /** «Top X %» (`performerTop`) de users/me de esta misma lectura. No es una petición extra. */
   ofRanking?: number | null;
+  /** username, name e id de users/me de esta misma lectura. Null si no vino o era de invitado. */
+  identity?: ReadIdentity | null;
 };
 
 export type MarkNotificationsResult = {
@@ -201,6 +204,8 @@ export async function fetchSignedNotifications(state: StorageStateFile, deps: Si
   const mePage = await request(NOTIFICATION_ME_PATH);
   const me = mePage.ok ? meCountsOf(mePage.body) : NO_ME_COUNTS;
   const avatarUrl = mePage.ok ? creatorAvatarOf(mePage.body) : null;
+  const meVerdict = mePage.ok ? usersMeVerdict(mePage.body) : null;
+  const identity = meVerdict?.kind === "logged_in" ? meVerdict.identity : null;
   routes.push(routeLog("etiquetas", mePage, me.tags ?? 0));
   if (mePage.retryAfterMs > 0) {
     return {
@@ -213,6 +218,7 @@ export async function fetchSignedNotifications(state: StorageStateFile, deps: Si
       signatureRejected: false,
       sessionRejected: false,
       avatarUrl,
+      identity,
     };
   }
   const merged = withMe(nextCounts, me);
@@ -233,6 +239,7 @@ export async function fetchSignedNotifications(state: StorageStateFile, deps: Si
     status: listPage.status,
     retryAfterMs: 0,
     avatarUrl,
+    identity,
   };
 }
 

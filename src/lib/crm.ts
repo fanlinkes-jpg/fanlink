@@ -648,7 +648,8 @@ export const useCrm = create<CrmState>()((set, get) => ({
               ...(photoUrl ? { photoUrl } : {}),
               name: name.trim() || "Creadora",
               nick: nick.trim() || name.trim() || "Creadora",
-              handle: handle.startsWith("@") ? handle : `@${handle || "nueva"}`,
+              // Sin @ no se inventa ninguno: el real llega con el username de OnlyFans al conectar.
+              handle: handle.trim() === "" ? "" : handle.startsWith("@") ? handle : `@${handle}`,
               platform,
               city: city.trim() || "España",
               tag: tag.trim() || "general",

@@ -95,6 +95,7 @@ import { chatSendGate, publicSendReason, type SendAccount } from "../../server/o
 import type { SendChatHooks } from "../../server/of-sessions/send/chat-message.ts";
 import { composeChat } from "../../server/of-sessions/send/compose.ts";
 import { liveViewGate } from "../../server/of-sessions/live/desk.ts";
+import { isPlaceholderHandle } from "./creator-handle.ts";
 import { issueLiveTicket } from "../../server/of-sessions/live/tickets.ts";
 import { liveViewSectionAccess, parseDeskPage } from "../../server/of-sessions/live/sections.ts";
 import { listFanProfiles, saveFanProfile } from "../../server/of-sessions/sync/fan-profile.ts";
@@ -867,7 +868,8 @@ async function creatorHandle(creatorId: string): Promise<string> {
   if (!raw) return "";
   const state = typeof raw === "string" ? (JSON.parse(raw) as { creators?: Array<{ id: string; handle?: string }> }) : raw;
   const creator = state.creators?.find((item) => item.id === creatorId);
-  return typeof creator?.handle === "string" ? creator.handle : "";
+  // El «@nueva» de relleno no es un username de OnlyFans: comparar contra él daría un «mismatch» falso.
+  return typeof creator?.handle === "string" && !isPlaceholderHandle(creator.handle) ? creator.handle : "";
 }
 
 async function accessFor(userId: string) {

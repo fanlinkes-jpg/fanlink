@@ -1,3 +1,4 @@
+import type { ReadIdentity } from "../identity.ts";
 import type { AccountPatch, ConnectionStatus, IdentityState, SessionStatus } from "../types.ts";
 
 /** Texto visible. No es un 0 ni una cifra vacía. */
@@ -96,6 +97,34 @@ export function successfulLoginPatch(): AccountPatch {
     sessionRejected: false,
     hasStorageState: true,
     lastError: null,
+  };
+}
+
+/**
+ * Identidad que OnlyFans dio para la sesión (`username`, `name` e `id` de `/api2/v2/users/me`, los mismos campos
+ * que ya usa `inspectConnection`). `replace` es el login recién hecho: la sesión nueva manda.
+ * En una lectura normal solo rellena lo que falta; si el id es otro que el guardado, no toca nada (otra cuenta).
+ * Sin username no hay patch: no se inventa ninguno.
+ */
+export function identityPatchFromRead(
+  account: { identityHandle: string | null; identityUserId: string | null },
+  read: ReadIdentity | null | undefined,
+  nowIso: string,
+  replace = false,
+): AccountPatch | null {
+  const username = read?.username?.trim().replace(/^@+/, "");
+  if (!read || !username) return null;
+  if (!replace) {
+    if (account.identityUserId && read.userId && account.identityUserId !== read.userId) return null;
+    const same = account.identityHandle?.trim().replace(/^@+/, "").toLowerCase() === username.toLowerCase();
+    if (account.identityHandle && same && account.identityUserId) return null;
+  }
+  return {
+    identityHandle: username,
+    identityName: read.name,
+    identityUserId: read.userId ?? (replace ? null : account.identityUserId),
+    identityLabel: username,
+    identityCheckedAt: nowIso,
   };
 }
 
