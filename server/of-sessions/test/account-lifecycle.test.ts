@@ -154,7 +154,11 @@ test("setCreatorStatusInWorkspace, borrado en caliente, copia y chmod", async ()
       await deleteCreatorRows(tx, { creatorId, accountIds: [accountId], userId: "dueña" });
     });
     const earnings = await pg.query("select 1 from of_earning where creator_id = $1", [creatorId]);
-    assert.equal(earnings.rows.length, 0);
+    assert.equal(earnings.rows.length, 1);
+    const archived = await pg.query("select name, deleted_at from of_deleted_creator where creator_id = $1", [creatorId]);
+    assert.equal(archived.rows.length, 1);
+    assert.equal(archived.rows[0].name, "Alba");
+    assert.ok(archived.rows[0].deleted_at);
     const accounts = await pg.query("select 1 from of_session_account where id = $1", [accountId]);
     assert.equal(accounts.rows.length, 0);
     const grants = await pg.query("select 1 from creator_grant where creator_id = $1", [creatorId]);
@@ -195,10 +199,14 @@ test("runPgDump no deja la URL en el error; el mock escribe el dump", async () =
       creatorId: "c-a",
       accountIds: [],
       query: pg,
-      spawn: (cmd, args) => {
+      spawn: (cmd, args, options) => {
         assert.equal(cmd, "pg_dump");
-        assert.ok((args as string[]).includes(secret));
-        const dest = (args as string[])[(args as string[]).indexOf("-f") + 1];
+        const list = (args as string[]) ?? [];
+        assert.equal(list.includes(secret), false);
+        assert.equal(list.some((item) => String(item).includes("secret-pass")), false);
+        assert.equal((options as { env?: NodeJS.ProcessEnv })?.env?.PGPASSWORD, "secret-pass");
+        assert.equal((options as { env?: NodeJS.ProcessEnv })?.env?.DATABASE_URL, undefined);
+        const dest = list[list.indexOf("-f") + 1];
         writeFileSync(dest, "DUMP");
         chmodSync(dest, 0o600);
         return { status: 0, stdout: "", stderr: "" };
@@ -235,6 +243,32 @@ test("runPgDump no deja la URL en el error; el mock escribe el dump", async () =
         return true;
       },
     );
+  } finally {
+    await pg.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("checkpoint se llama antes de copiar pglite", async () => {
+  const { dir, dataDir, pgliteDir, pg } = await setup();
+  try {
+    await pg.query(
+      "insert into workspace_state (id, state, version, updated_by) values (1, $1::jsonb, 1, 'dueña')",
+      [JSON.stringify({ creators: [{ id: "c-a", name: "Alba", status: "activa" }] })],
+    );
+    const order: string[] = [];
+    await backupCreatorAccount({
+      dataDir,
+      kind: "pglite",
+      pgliteDir,
+      creatorId: "c-a",
+      accountIds: [],
+      query: pg,
+      checkpoint: async () => { order.push("checkpoint"); },
+    });
+    order.push("after");
+    assert.deepEqual(order[0], "checkpoint");
+    assert.ok(existsSync(path.join(dataDir, "backups")));
   } finally {
     await pg.close();
     await rm(dir, { recursive: true, force: true });

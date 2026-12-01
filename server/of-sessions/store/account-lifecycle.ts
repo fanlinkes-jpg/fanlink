@@ -4,6 +4,9 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -14,6 +17,7 @@ import {
   deleteAccounts,
   pausedCreatorIdsFromState,
   readWorkspaceState,
+  recordDeletedCreators,
   scrubWorkspace,
 } from "./account-cleanup.mjs";
 
@@ -144,6 +148,30 @@ export function copyPgliteBackup(pgliteDir: string, destDir: string): void {
   chmodSync(destDir, 0o700);
 }
 
+/** La contraseña va en PGPASSWORD, nunca en los argumentos de pg_dump. */
+export function pgConnectionForDump(databaseUrl: string): { dbname: string; env: NodeJS.ProcessEnv; redact: (text: string) => string } {
+  const url = databaseUrl.trim();
+  if (!url) throw new Error("Falta la URL de Postgres para la copia.");
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("La URL de Postgres no es válida.");
+  }
+  const password = decodeURIComponent(parsed.password);
+  parsed.password = "";
+  const dbname = parsed.toString();
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.DATABASE_URL;
+  if (password) env.PGPASSWORD = password;
+  const redact = (text: string) =>
+    text
+      .replaceAll(url, "[omitido]")
+      .replaceAll(password, "[omitido]")
+      .replace(/postgres(?:ql)?:\/\/\S+/gi, "[omitido]");
+  return { dbname, env, redact };
+}
+
 export function runPgDump(
   databaseUrl: string,
   destFile: string,
@@ -151,15 +179,52 @@ export function runPgDump(
 ): void {
   const url = databaseUrl.trim();
   if (!url) throw new Error("Falta la URL de Postgres para la copia.");
-  const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: url };
+  const { dbname, env, redact } = pgConnectionForDump(url);
   const options: SpawnSyncOptions = { encoding: "utf8", timeout: 120_000, env };
-  const result = spawn("pg_dump", ["--dbname", url, "-Fc", "-f", destFile], options);
+  const result = spawn("pg_dump", ["--dbname", dbname, "-Fc", "-f", destFile], options);
   if (result.error || result.status !== 0) {
     const raw = `${result.error?.message ?? ""} ${result.stderr ?? ""} ${result.stdout ?? ""}`;
-    const detail = raw.replace(url, "[omitido]").replace(/postgres(?:ql)?:\/\/\S+/gi, "[omitido]").slice(0, 200).trim();
+    const detail = redact(raw).slice(0, 200).trim();
     throw new Error(`No se pudo hacer pg_dump${detail ? ` (${detail})` : ""}.`);
   }
   chmodSync(destFile, 0o600);
+}
+
+/** Conserva las copias de borrado de menos de 30 días y, como máximo, las 30 más recientes. */
+export const ACCOUNT_BACKUP_KEEP_DAYS = 30;
+export const ACCOUNT_BACKUP_KEEP_COUNT = 30;
+
+export function pruneAccountBackups(
+  backupsRoot: string,
+  now = new Date(),
+  options: { keepDays?: number; keepCount?: number } = {},
+): string[] {
+  if (!existsSync(backupsRoot)) return [];
+  const keepDays = options.keepDays ?? ACCOUNT_BACKUP_KEEP_DAYS;
+  const keepCount = options.keepCount ?? ACCOUNT_BACKUP_KEEP_COUNT;
+  const cutoff = now.getTime() - keepDays * 24 * 60 * 60 * 1000;
+  const dirs = readdirSync(backupsRoot)
+    .map((name) => {
+      const dir = path.join(backupsRoot, name);
+      let mtime = 0;
+      try {
+        const st = statSync(dir);
+        if (!st.isDirectory()) return null;
+        mtime = st.mtimeMs;
+      } catch {
+        return null;
+      }
+      return { name, dir, mtime };
+    })
+    .filter((item): item is { name: string; dir: string; mtime: number } => item != null)
+    .sort((a, b) => b.mtime - a.mtime);
+  const removed: string[] = [];
+  dirs.forEach((item, index) => {
+    if (index < keepCount || item.mtime >= cutoff) return;
+    rmSync(item.dir, { recursive: true, force: true });
+    removed.push(item.name);
+  });
+  return removed;
 }
 
 export type AccountBackupKind = "pglite" | "postgres";
@@ -174,6 +239,8 @@ export async function backupCreatorAccount(input: {
   query: SqlQueryFn | { query: SqlQueryFn };
   now?: Date;
   spawn?: SpawnFn;
+  /** En pglite, un CHECKPOINT (o equivalente) antes de copiar el directorio. */
+  checkpoint?: () => Promise<void>;
 }): Promise<{ dir: string; logicalFile: string; archiveFile: string | null; dbCopy: string | null }> {
   const backupsRoot = path.join(input.dataDir, "backups");
   ensurePrivateDir(backupsRoot);
@@ -192,6 +259,7 @@ export async function backupCreatorAccount(input: {
   if (input.kind === "pglite") {
     const pgliteDir = input.pgliteDir?.trim();
     if (!pgliteDir) throw new Error("Falta el directorio de pglite para la copia.");
+    if (input.checkpoint) await input.checkpoint();
     const dest = path.join(dir, "pglite");
     copyPgliteBackup(pgliteDir, dest);
     dbCopy = dest;
@@ -212,6 +280,7 @@ export async function backupCreatorAccount(input: {
       dbCopy: dbCopy ? path.basename(dbCopy) : null,
     }, null, 2)}\n`,
   );
+  pruneAccountBackups(backupsRoot, input.now ?? new Date());
   return { dir, logicalFile, archiveFile: packed.file, dbCopy };
 }
 
@@ -264,8 +333,11 @@ export async function scrubCreatorFromWorkspace(
 
 export async function deleteCreatorRows(
   pgOrQuery: SqlQueryFn | { query: SqlQueryFn },
-  input: { creatorId: string; accountIds: readonly string[]; userId: string },
+  input: { creatorId: string; accountIds: readonly string[]; userId: string; name?: string | null },
 ): Promise<{ version: number | null }> {
+  const current = await readWorkspaceState(pgOrQuery);
+  const name = (input.name ?? creatorNameFromState(current.state, input.creatorId) ?? input.creatorId).trim() || input.creatorId;
+  await recordDeletedCreators(pgOrQuery, [{ creatorId: input.creatorId, name }], { userId: input.userId });
   const columns = await creatorColumns(pgOrQuery);
   await deleteAccounts(pgOrQuery, {
     accounts: input.accountIds.map((id) => ({ id })),
@@ -289,4 +361,4 @@ export function creatorNameFromState(state: unknown, creatorId: string): string 
   return typeof row?.name === "string" && row.name.trim() ? row.name : null;
 }
 
-export { pausedCreatorIdsFromState };
+export { pausedCreatorIdsFromState, recordDeletedCreators };
