@@ -1,15 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
-import { effectiveUserAgent, rememberNativeUserAgent, resetNativeUserAgent } from "../sessions/native-identity.ts";
+import { effectiveUserAgent, NativeUserAgentUnavailableError, rememberNativeUserAgent, resetNativeUserAgent } from "../sessions/native-identity.ts";
 import { bodyFieldNames, loginDiagKind, loginResponseSummary, safeRoute, scrubText } from "../sessions/login-diag.ts";
 
 const LINUX_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 const CHROME = { FANLINK_BROWSER_CHANNEL: "chrome" } as NodeJS.ProcessEnv;
 
-test("con Chrome estable, Node usa el UA real que dio el navegador", () => {
+test("con Chrome estable, Node usa el UA real que dio el navegador y nunca el del Mac", () => {
   resetNativeUserAgent();
-  assert.equal(effectiveUserAgent(CHROME), BROWSER_FINGERPRINT.userAgent);
+  assert.throws(() => effectiveUserAgent(CHROME), NativeUserAgentUnavailableError);
   rememberNativeUserAgent(LINUX_UA);
   assert.equal(effectiveUserAgent(CHROME), LINUX_UA);
   // El Mac y FANLINK_BROWSER_IDENTITY=mac siguen con la huella fija.
@@ -22,7 +22,7 @@ test("nunca se guarda un UA de HeadlessChrome ni basura", () => {
   resetNativeUserAgent();
   rememberNativeUserAgent(LINUX_UA.replace("Chrome/", "HeadlessChrome/"));
   rememberNativeUserAgent("curl/8");
-  assert.equal(effectiveUserAgent(CHROME), BROWSER_FINGERPRINT.userAgent);
+  assert.throws(() => effectiveUserAgent(CHROME), NativeUserAgentUnavailableError);
   resetNativeUserAgent();
 });
 

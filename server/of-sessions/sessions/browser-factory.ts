@@ -203,6 +203,52 @@ export function createPlaywrightFactory(): BrowserFactory {
   };
 }
 
+/** Tope de la lectura de identidad: arrancar Chrome, about:blank, leer y cerrar. */
+export const IDENTITY_PROBE_TIMEOUT_MS = 30_000;
+
+/**
+ * Abre un momento Chrome estable sin cuenta: sin perfil de ninguna creadora
+ * (contexto efímero), sin proxy de cuenta, sin override de UA y en about:blank.
+ * Lee navigator.userAgent y la versión del binario y lo cierra.
+ */
+export async function probeBrowserIdentity(timeoutMs = IDENTITY_PROBE_TIMEOUT_MS): Promise<{ userAgent: string; version: string | null }> {
+  const envFix = browserEnvFix();
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = (async () => {
+    browser = await chromium.launch({
+      ...(envFix.env ? { env: envFix.env } : {}),
+      // Como el resto en el contenedor: Chrome estable con Xvfb, nunca --headless.
+      headless: false,
+      channel: "chrome",
+      args: ["--start-minimized"],
+      ...(chromeSandboxEnabled() ? { chromiumSandbox: true } : {}),
+    });
+    const context = await browser.newContext({
+      viewport: BROWSER_FINGERPRINT.viewport,
+      locale: BROWSER_FINGERPRINT.locale,
+      timezoneId: BROWSER_FINGERPRINT.timezoneId,
+    });
+    const page = await context.newPage();
+    await page.goto("about:blank");
+    const userAgent = await page.evaluate(() => navigator.userAgent);
+    return { userAgent, version: browser.version() || null };
+  })();
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("lectura de identidad agotada")), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    work.catch(() => undefined);
+    const opened = browser as Awaited<ReturnType<typeof chromium.launch>> | null;
+    await opened?.close().catch(() => undefined);
+  }
+}
+
 export function explainLaunchError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
   if (
