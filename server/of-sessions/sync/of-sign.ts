@@ -1,3 +1,4 @@
+import { awaitNativeUserAgent } from "../sessions/native-identity.ts";
 import { createHash } from "node:crypto";
 
 export type SignRules = {
@@ -58,6 +59,8 @@ export function parseSignRules(value: unknown): SignRules | null {
 }
 
 export async function loadSignRules(fetchImpl: typeof fetch, now: number): Promise<SignRules> {
+  // Toda petición firmada pasa por aquí: con identidad nativa espera al UA real de Chrome (nunca sale como Mac).
+  await awaitNativeUserAgent();
   if (cached && now - cached.at < RULES_TTL_MS) return cached.rules;
   if (cached && failedAt != null && now - failedAt < RULES_RETRY_MS) return cached.rules;
   if (!inflight) {

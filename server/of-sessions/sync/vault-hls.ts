@@ -1,4 +1,4 @@
-import { effectiveUserAgent } from "../sessions/native-identity.ts";
+import { awaitNativeUserAgent, effectiveUserAgent } from "../sessions/native-identity.ts";
 import { DOMParser, XMLSerializer, type Element as XmlElement } from "@xmldom/xmldom";
 import { nextMediaUrl } from "./history.ts";
 import { boundedSegmentRange } from "./media-bytes.ts";
@@ -327,6 +327,7 @@ export async function forwardDrmLicense(input: {
   const absolute = ticket?.urls.get(input.segment);
   if (!ticket || !absolute || !licenseUrlAllowed(absolute)) return new Response("Sin datos", { status: 404 });
   try {
+    await awaitNativeUserAgent();
     const headers = await licenseHeaders(absolute, ticket, input.sign);
     if (!headers) {
       logLicense(502, false);
@@ -389,6 +390,7 @@ async function serveHlsTarget(ticketId: string, absolute: string, fetchImpl: typ
   const outboundRange = playlistTarget(absolute) && !range ? null : boundedSegmentRange(range);
   let response: Response;
   try {
+    await awaitNativeUserAgent();
     const fetched = await fetchFollowing(absolute, {
       method: "GET",
       headers: upstreamHeaders(absolute, ticket, "*/*", outboundRange),

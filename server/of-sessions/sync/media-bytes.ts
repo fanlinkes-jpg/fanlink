@@ -1,4 +1,4 @@
-import { effectiveUserAgent } from "../sessions/native-identity.ts";
+import { awaitNativeUserAgent, effectiveUserAgent } from "../sessions/native-identity.ts";
 import { errorCode, hostOf, vaultAccountProblem, vaultDiag } from "./vault-diag.ts";
 import { browserVideoType, videoContainer } from "./vault-model.ts";
 import { sessionForApi } from "./of-chat-api.ts";
@@ -200,6 +200,7 @@ export async function readSessionMediaResult(
     const state = await sessions.readStorageState(account.id);
     const auth = sessionForApi(state, Date.now());
     const cookie = "cookie" in auth ? auth.cookie : "";
+    await awaitNativeUserAgent();
     const headers: Record<string, string> = {
       accept: mediaAcceptHeader(target, header, options?.expectVideo === true),
       referer: "https://onlyfans.com/",

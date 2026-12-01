@@ -1,4 +1,4 @@
-import { effectiveUserAgent } from "../sessions/native-identity.ts";
+import { awaitNativeUserAgent, effectiveUserAgent } from "../sessions/native-identity.ts";
 import { mediaHostAllowed, nextMediaUrl } from "./history.ts";
 import { getVaultThumb, mediaHeaderAttempts, noteVaultThumb, noteVaultThumbRecovered, putVaultThumb, type MediaBytes } from "./media-bytes.ts";
 import { sessionForApi } from "./of-chat-api.ts";
@@ -274,6 +274,12 @@ export async function rememberVaultThumbs(input: {
   refreshPage: () => Promise<readonly ThumbItem[]>;
   openBrowser?: () => Promise<ThumbBrowser | null>;
 }): Promise<void> {
+  try {
+    await awaitNativeUserAgent();
+  } catch {
+    console.info(`[fanlink:vault] miniaturas creator=${input.creatorId} motivo=ua-nativo-sin-leer`);
+    return;
+  }
   const headers = sessionThumbHeaders(input.state, input.now);
   if (!headers) return;
   try {
