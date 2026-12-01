@@ -75,7 +75,7 @@ export function syncStatusOf(input: SyncStatusInput): CreatorSyncStatus {
   const earnings: SourceStatus = sourceOf(input.earningsSyncedAt, failed && earningsPart != null, earningsPart, input.readAllowed, input.earningsFallback ?? null);
   const earningsFinal: SourceStatus = earnings.state === "ok" || !input.earningsFallback
     ? earnings
-    : { state: "ok", at: earnings.at, reason: earnings.state === "error" ? earnings.reason : null, fallback: earningsFallback };
+    : { state: "ok", at: earnings.at, reason: earnings.state === "error" ? earnings.reason : null, fallback: input.earningsFallback };
   return {
     chats: sourceOf(input.chatSyncedAt ?? null, chatFailed, input.chatReason ?? null, null, null),
     earnings: earningsFinal,
