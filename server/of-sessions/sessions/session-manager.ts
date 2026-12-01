@@ -198,6 +198,11 @@ export class SessionManager {
     return existing;
   }
 
+  /** Quita la cuenta del almacén en memoria y de accounts.json. Idempotente. */
+  async dropAccount(accountId: string): Promise<boolean> {
+    return this.options.store.delete(accountId);
+  }
+
   /**
    * Al arrancar, cada cuenta con storage state se comprueba en un contexto
    * nuevo. Si OnlyFans ya no acepta la sesión, el indicador pasa a
