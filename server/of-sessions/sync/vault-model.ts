@@ -25,8 +25,6 @@ export type VaultFile = {
   thumbUrl?: string | null;
   /** Rendición corta de `videoSources`, o preview si es un vídeo. No sale en el JSON del chatter. */
   clipUrl?: string | null;
-  /** Id del vídeo de pago, si el tráiler lo dice. Sin esto no se empareja. */
-  paidWithId?: string | null;
   /** Todas las listas del medio. `listId` es la principal. */
   listIds?: string[];
 };
@@ -174,31 +172,6 @@ export function priceToCents(row: { priceCents?: unknown; price?: unknown }): nu
       : Number.NaN;
   if (!Number.isFinite(dollars) || dollars < 0) return null;
   return Math.round(dollars * 100);
-}
-
-export type TrailerPackage = {
-  trailerId: string;
-  paidId: string;
-  label: "Tráiler gratis + vídeo de pago";
-};
-
-function isFreeTrailer(item: VaultFile): boolean {
-  const text = `${item.title ?? ""} ${item.tags.join(" ")}`.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-  const marked = text.includes("trailer");
-  return marked && item.priceCents === 0 && item.kind !== "audio";
-}
-
-/** Solo si el tráiler señala el id del vídeo de pago. Un precio desconocido no es gratis. */
-export function trailerPackages(items: readonly VaultFile[]): TrailerPackage[] {
-  const byId = new Map(items.map((item) => [item.id, item]));
-  const packs: TrailerPackage[] = [];
-  for (const trailer of items) {
-    if (!isFreeTrailer(trailer) || !trailer.paidWithId || trailer.paidWithId === trailer.id) continue;
-    const paid = byId.get(trailer.paidWithId);
-    if (!paid || paid.kind !== "video" || paid.priceCents == null || paid.priceCents <= 0 || isFreeTrailer(paid)) continue;
-    packs.push({ trailerId: trailer.id, paidId: paid.id, label: "Tráiler gratis + vídeo de pago" });
-  }
-  return packs;
 }
 
 export function historyFromMedia(rows: ReadonlyArray<{
@@ -349,7 +322,6 @@ function parseVaultItem(item: unknown, lists: readonly VaultList[]): VaultFile[]
     salesCount: countOrNull(row.salesCount ?? row.purchases),
     sentCount: sentCountOf(row),
     fullUrl: kind === "video" ? videoFileOf(row) : fullOf(row),
-    paidWithId: textOf(row.paidMediaId ?? row.pairedMediaId ?? row.fullMediaId),
   }];
 }
 
@@ -377,7 +349,6 @@ function tagsOf(row: Record<string, unknown>, posted: boolean | null, sent: bool
   if (posted === false) tags.push("Feed:no");
   if (sent === true) tags.push("Sent");
   if (sent === false) tags.push("Sent:no");
-  if (row.trailer === true || row.isPreview === true || (textOf(row.type) ?? "").toLowerCase().includes("trailer")) tags.push("Tráiler");
   return [...new Set(tags)];
 }
 

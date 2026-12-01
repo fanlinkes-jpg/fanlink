@@ -35,16 +35,26 @@ test("el formato, la mención y el precio no se inventan", () => {
   assert.equal(authorLabel(null, false), "Cuenta");
 });
 
-test("guardar precio deja una vista previa si hay varias piezas", () => {
-  const vault = [{ id: "vault-a", free: true }, { id: "vault-b", free: false }];
-  const flags = vaultOfferFlagsAfterPrice(vault, 999, null);
-  assert.equal(flags.get("vault-a"), true);
+test("guardar precio no marca vista previa si hay varias piezas, solo si el chatter la dejó", () => {
+  const unmarked = [{ id: "vault-a", free: true }, { id: "vault-b", free: true }];
+  const flags = vaultOfferFlagsAfterPrice(unmarked, 999, null);
+  assert.equal(flags.get("vault-a"), false);
   assert.equal(flags.get("vault-b"), false);
-  const allPaid = vaultOfferFlagsAfterPrice(vault, 999, "vault-b");
-  assert.equal(allPaid.get("vault-a"), true);
-  assert.equal(allPaid.get("vault-b"), false);
+  const fromPaidClick = vaultOfferFlagsAfterPrice(unmarked, 999, "vault-b");
+  assert.equal(fromPaidClick.get("vault-a"), false);
+  assert.equal(fromPaidClick.get("vault-b"), false);
+  const mixed = [{ id: "vault-a", free: true }, { id: "vault-b", free: false }];
+  const kept = vaultOfferFlagsAfterPrice(mixed, 999, null);
+  assert.equal(kept.get("vault-a"), true);
+  assert.equal(kept.get("vault-b"), false);
+  const paidKeepsPreview = vaultOfferFlagsAfterPrice(mixed, 999, "vault-b");
+  assert.equal(paidKeepsPreview.get("vault-a"), true);
+  assert.equal(paidKeepsPreview.get("vault-b"), false);
   const single = vaultOfferFlagsAfterPrice([{ id: "vault-a", free: true }], 999, null);
   assert.equal(single.get("vault-a"), false);
+  const freeMsg = vaultOfferFlagsAfterPrice(unmarked, null, null);
+  assert.equal(freeMsg.get("vault-a"), true);
+  assert.equal(freeMsg.get("vault-b"), true);
 });
 
 test("el precio del mensaje es gratis o como mínimo 3 USD", () => {

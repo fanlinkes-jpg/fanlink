@@ -30,8 +30,6 @@ type VaultCard = {
   offerLabel?: string | null;
   buyLabel?: string | null;
   dateLabel?: string | null;
-  packageLabel: string;
-  packageWithId: string | null;
   sentToFan: boolean | null;
   boughtByFan: boolean | null;
   blocked: boolean;
@@ -101,7 +99,7 @@ export function VaultBrowser({
 }: {
   creatorId: string;
   fanKey: string | null;
-  onAttach?: (item: { id: string; title: string; creatorId?: string | null; withId?: string | null; withTitle?: string | null; withCreatorId?: string | null; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) => void;
+  onAttach?: (item: { id: string; title: string; creatorId?: string | null; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) => void;
   reloadToken?: number;
   layout?: "full" | "of";
   onClose?: () => void;
@@ -473,7 +471,6 @@ export function VaultBrowser({
               <p>{mediaDuration(item) ? `${mediaDuration(item)} · ` : ""}{item.folder ?? "Sin datos"}</p>
               <p>{item.ventasLabel}{item.salesCount == null ? "" : ` ${item.salesCount}`}{item.bestSellerLabel ? ` · ${item.bestSellerLabel}` : ""}</p>
               <p>Precio sugerido: {item.suggestedLabel}</p>
-              <p>{item.packageLabel || "Sin datos"}</p>
               <p>{tagLine(item.tags)}</p>
               <p>{item.sentToFan ? "Ya se le envió a este fan" : item.sentToFan == null ? "Sin datos" : "Sin constancia de envío"}</p>
               {item.history.length > 0 ? item.history.map((row, index) => (
@@ -484,8 +481,7 @@ export function VaultBrowser({
                 disabled={item.blocked || !onAttach}
                 className="mt-1 rounded border border-[#e6e8ee] px-2 py-1 disabled:opacity-40"
                 onClick={() => {
-                  const other = items.find((row) => row.id === item.packageWithId);
-                  onAttach?.({ id: item.id, title: item.title, creatorId, withId: item.packageWithId, withTitle: other?.title ?? null, withCreatorId: creatorId });
+                  onAttach?.({ id: item.id, title: item.title, creatorId, seconds: item.seconds, offerLabel: item.offerLabel ?? null, dateLabel: item.dateLabel ?? null });
                 }}
               >
                 {item.blocked ? "NO VENDER" : "Adjuntar"}
@@ -545,8 +541,6 @@ function stubCard(item: { id: string; title: string; kind: VaultCard["kind"] }):
     ventasLabel: "Sin datos",
     bestSellerLabel: null,
     suggestedLabel: "Sin datos",
-    packageLabel: "Sin datos",
-    packageWithId: null,
     sentToFan: null,
     boughtByFan: null,
     blocked: false,

@@ -8,7 +8,7 @@ import { deliverChatSend } from "../send/deliver.ts";
 import { handleChatMedia, handleVaultMedia, handleVaultQuery, handleVaultSend, mediaLogLine } from "../http/vault-http.ts";
 import { creatorAllowed, presentGap, vaultCardHasMoney } from "../sync/vault-query.ts";
 import { itemSaleBlocked } from "../sync/vault-block.ts";
-import { priceToCents, suggestVaultPrice, trailerPackages } from "../sync/vault-model.ts";
+import { priceToCents, suggestVaultPrice } from "../sync/vault-model.ts";
 import { persistVaultRead, saveVaultMirror } from "../sync/vault-store.ts";
 import { mediaFromFetchResponse, mediaRangeHeader } from "../sync/media-bytes.ts";
 import { VAULT_FILTER_DEBOUNCE_MS, restoredVaultQuery, emptyVaultQuery } from "../sync/vault-filter.ts";
@@ -722,18 +722,6 @@ test("sendChatMessageView no abre con los flags apagados ni con NO VENDER", asyn
     assert.equal(opened, false);
     assert.equal(creatorAllowed({ userId: "a", role: "member", perms: ["vault"], creatorIds: ["9ikis52"] }, "otra"), false);
     assert.equal(creatorAllowed({ userId: "a", role: "member", perms: ["vault"], creatorIds: ["9ikis52"] }, "9ikis52"), true);
-    const packs = trailerPackages([
-      { id: "t", title: "Tráiler", kind: "video", seconds: 10, preview: null, folder: "set", tags: ["Tráiler"], listId: "set", listName: "set", description: null, uploadedAt: null, priceCents: 0, salesCount: null, sentCount: null, paidWithId: "p" },
-      { id: "p", title: "Completo", kind: "video", seconds: 80, preview: null, folder: "set", tags: [], listId: "set", listName: "set", description: null, uploadedAt: null, priceCents: 1900, salesCount: null, sentCount: null },
-      { id: "otro", title: "Otro", kind: "video", seconds: 40, preview: null, folder: "set", tags: [], listId: "set", listName: "set", description: null, uploadedAt: null, priceCents: 900, salesCount: null, sentCount: null },
-    ]);
-    assert.equal(packs.length, 1);
-    assert.equal(packs[0]?.label, "Tráiler gratis + vídeo de pago");
-    assert.equal(packs[0]?.paidId, "p");
-    assert.equal(trailerPackages([
-      { id: "t", title: "Tráiler", kind: "video", seconds: 10, preview: null, folder: "set", tags: ["Tráiler"], listId: "set", listName: "set", description: null, uploadedAt: null, priceCents: null, salesCount: null, sentCount: null, paidWithId: "p" },
-      { id: "p", title: "Completo", kind: "video", seconds: 80, preview: null, folder: "set", tags: [], listId: "set", listName: "set", description: null, uploadedAt: null, priceCents: 1900, salesCount: null, sentCount: null },
-    ]).length, 0);
     assert.equal(VAULT_FILTER_DEBOUNCE_MS >= 250, true);
     assert.equal(restoredVaultQuery({ ...emptyVaultQuery(), text: "sola" }).text, "sola");
     assert.equal(restoredVaultQuery(null).sort, "fecha");

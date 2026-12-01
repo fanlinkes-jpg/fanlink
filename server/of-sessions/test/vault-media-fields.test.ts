@@ -15,6 +15,33 @@ import type { ReadSql } from "../sync/store.ts";
 import { boundedSegmentRange, boundedVideoRange, clearVaultThumbs, fetchVaultMedia, getVaultThumb, hasFtyp, putVaultThumb, SEGMENT_RANGE_BYTES, VIDEO_FETCH_TIMEOUT_MS, VIDEO_OPEN_BYTES, videoBytesAccepted, videoFollowUp } from "../sync/media-bytes.ts";
 import { folderColumnView } from "../../../src/lib/vault-folder-label.ts";
 import { loadMediaDetail } from "../sync/vault-detail.ts";
+import { VAULT_MEDIA_ALL_FIXTURE, VAULT_MEDIA_ITEM } from "./fixtures/vault-of-shape.ts";
+
+
+test("una fila real de api2 se mapea sin emparejamiento ni etiqueta de tráiler", () => {
+  assert.equal("paidMediaId" in VAULT_MEDIA_ITEM, false);
+  assert.equal("pairedMediaId" in VAULT_MEDIA_ITEM, false);
+  assert.equal("fullMediaId" in VAULT_MEDIA_ITEM, false);
+  assert.equal("trailer" in VAULT_MEDIA_ITEM, false);
+  assert.equal("isPreview" in VAULT_MEDIA_ITEM, false);
+  const item = parseVaultBundle(VAULT_MEDIA_ALL_FIXTURE).items.find((row) => row.id === "9001");
+  assert.ok(item);
+  assert.equal("paidWithId" in item, false);
+  assert.equal(item.tags.includes("Tráiler"), false);
+  const invented = parseVaultBundle({
+    list: [{
+      ...VAULT_MEDIA_ITEM,
+      paidMediaId: "pago",
+      pairedMediaId: "pago",
+      fullMediaId: "pago",
+      trailer: true,
+      isPreview: true,
+    }],
+  }).items[0];
+  assert.ok(invented);
+  assert.equal("paidWithId" in invented, false);
+  assert.equal(invented.tags.includes("Tráiler"), false);
+});
 
 test("los conteos aceptan string, snake_case y el objeto counts, y Todos se guarda", () => {
   const bundle = parseVaultBundle({

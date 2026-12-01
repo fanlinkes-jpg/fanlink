@@ -32,8 +32,10 @@ export function ppvSendProblem(priceCents: number | null, mediaCount: number): s
 type VaultOfferRow = { id: string; free?: boolean };
 
 /**
- * Al guardar el precio, no marcar todo como de pago: deja una vista previa si hay
- * varias piezas. `paidAttachmentId` es el id con prefijo vault- cuando viene del par.
+ * Al guardar el precio, las piezas quedan de pago por defecto.
+ * Con 2 o más no se marca ninguna vista previa sola: solo si el chatter
+ * ya dejó una en gratis y otra de pago. `paidAttachmentId` es la pieza
+ * que acaba de pasar a de pago.
  */
 export function vaultOfferFlagsAfterPrice(
   vault: readonly VaultOfferRow[],
@@ -41,23 +43,19 @@ export function vaultOfferFlagsAfterPrice(
   paidAttachmentId: string | null,
 ): Map<string, boolean> {
   const flags = new Map<string, boolean>();
-  for (const item of vault) flags.set(item.id, item.free !== false);
   if (priceCents == null || priceCents <= 0) {
     for (const item of vault) flags.set(item.id, true);
-    return flags;
-  }
-  if (paidAttachmentId) {
-    for (const item of vault) {
-      flags.set(item.id, item.id === paidAttachmentId ? false : (flags.get(item.id) ?? true));
-    }
     return flags;
   }
   if (vault.length <= 1) {
     for (const item of vault) flags.set(item.id, false);
     return flags;
   }
-  const previewId = vault.find((item) => item.free !== false)?.id ?? vault[0]!.id;
-  for (const item of vault) flags.set(item.id, item.id === previewId);
+  const mixed = vault.some((item) => item.free === true) && vault.some((item) => item.free === false);
+  for (const item of vault) {
+    const paid = paidAttachmentId != null && item.id === paidAttachmentId;
+    flags.set(item.id, !paid && mixed && item.free === true);
+  }
   return flags;
 }
 

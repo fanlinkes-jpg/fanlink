@@ -88,7 +88,7 @@ describe("miniaturas de la bóveda", { concurrency: 1 }, () => {
       const payload = JSON.stringify(await queried.json());
       assert.equal(payload.includes("onlyfans.com/"), false);
       assert.equal(payload.toLowerCase().includes("cloudfront"), false);
-      const card = presentCard(fileWithPreview("https://d111.cloudfront.net/secret.jpg"), [], new Set(), new Set(), new Set(), [], [], null);
+      const card = presentCard(fileWithPreview("https://d111.cloudfront.net/secret.jpg"), [], new Set(), new Set(), new Set(), [], []);
       const cardJson = JSON.stringify(card);
       assert.equal(cardJson.includes("onlyfans.com/"), false);
       assert.equal(cardJson.toLowerCase().includes("cloudfront"), false);

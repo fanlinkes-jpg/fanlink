@@ -3,7 +3,7 @@ import { VAULT_FOLDER_READ_ERROR, VAULT_FOLDER_STALE } from "../../../src/lib/va
 import { folderReadMark } from "./vault-pace.ts";
 import { emptyVaultQuery, folderAndChildren, searchVaultLists, vaultQueryForCreator, vaultQueryFromUnknown, type VaultQuery } from "./vault-filter.ts";
 import { itemSaleBlocked } from "./vault-block.ts";
-import { folderMediaCap, suggestVaultPrice, trailerPackages, vaultFolderMark, vaultKindOf, type VaultFile, type VaultKind } from "./vault-model.ts";
+import { folderMediaCap, suggestVaultPrice, vaultFolderMark, vaultKindOf, type VaultFile, type VaultKind } from "./vault-model.ts";
 import type { ReadSql } from "./store.ts";
 import { fanVaultUses, loadVaultMirror, loadVaultQuery, piecePurchaseCents, saveVaultQuery } from "./vault-store.ts";
 
@@ -45,8 +45,6 @@ export type VaultCard = {
   priceLabel: string;
   listId: string | null;
   listIds: string[];
-  packageLabel: "Tráiler gratis + vídeo de pago" | "Sin datos";
-  packageWithId: string | null;
   sentToFan: boolean | null;
   boughtByFan: boolean | null;
   blocked: boolean;
@@ -138,11 +136,7 @@ export async function queryVaultForActor(sql: ReadSql, actor: VaultActor, body: 
   const bestIds = new Set(bestOf(rows).map((item) => item.id));
   const sorted = [...ranked].sort((left, right) => compare(left, right, query.sort));
   const purchases = await piecePurchaseCents(sql, creatorId);
-  const packs = new Map(trailerPackages(mirror.items).flatMap((pack) => [
-    [pack.trailerId, { withId: pack.paidId, label: pack.label }] as const,
-    [pack.paidId, { withId: pack.trailerId, label: pack.label }] as const,
-  ]));
-  const cards = sorted.map((item) => presentCard(item, mirror.folders, sentIds, boughtIds, bestIds, uses, purchases.get(item.id) ?? [], packs.get(item.id) ?? null));
+  const cards = sorted.map((item) => presentCard(item, mirror.folders, sentIds, boughtIds, bestIds, uses, purchases.get(item.id) ?? []));
   const byList = new Map(mirror.lists.map((folder) => [folder.id, folder]));
   const lists = searchVaultLists(mirror.folders, listText).map((folder) => {
     const source = byList.get(folder.id);
@@ -220,7 +214,6 @@ export function presentCard(
   bestIds: ReadonlySet<string>,
   uses: ReadonlyArray<{ itemKey: string; sentAt: string | null; priceCents: number | null; purchased: boolean | null; authorId: string | null }>,
   purchases: readonly number[],
-  pack: { withId: string; label: "Tráiler gratis + vídeo de pago" } | null,
 ): VaultCard {
   const salesCount = item.salesCount == null ? null : item.salesCount;
   const suggested = suggestVaultPrice({
@@ -250,8 +243,6 @@ export function presentCard(
     priceLabel: item.priceCents == null ? "Sin datos" : item.priceCents <= 0 ? "Free" : (vaultOfferLabel(item.priceCents) ?? "Sin datos"),
     listId: item.listId,
     listIds: item.listIds ?? [],
-    packageLabel: pack?.label ?? "Sin datos",
-    packageWithId: pack?.withId ?? null,
     sentToFan: sentIds.has(item.id) ? true : uses.length === 0 && sentIds.size === 0 ? null : false,
     boughtByFan: boughtIds.has(item.id) ? true : null,
     blocked: itemSaleBlocked({

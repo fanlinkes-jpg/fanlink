@@ -131,14 +131,6 @@ export async function saveVaultMirror(sql: ReadSql, creatorId: string, items: re
       );
     }
   }
-  if (await hasColumn(sql, "of_vault_item", "paid_with_id")) {
-    for (const item of items) {
-      await sql.query(
-        "update of_vault_item set paid_with_id = $3 where creator_id = $1 and item_key = $2",
-        [creatorId, item.id, item.paidWithId ?? null],
-      );
-    }
-  }
 }
 
 /** Lo que la página de OnlyFans ya pidió al abrir la bóveda entra en el espejo. */
@@ -446,11 +438,10 @@ export async function loadVaultMirror(sql: ReadSql, creatorId: string): Promise<
     item_key: string; title: string | null; kind: string | null; seconds: number | null; preview: string | null;
     folder: string | null; tags: unknown; list_key: string | null; list_name: string | null;
     description: string | null; uploaded_at: Date | string | null; price_cents: number | null;
-    sales_count: number | null; sent_count: number | null; paid_with_id?: string | null; list_ids?: unknown;
+    sales_count: number | null; sent_count: number | null; list_ids?: unknown;
   }>(
     `select item_key, title, kind, seconds, preview, folder, tags, list_key, list_name,
             description, uploaded_at, price_cents, sales_count, sent_count
-            ${await hasColumn(sql, "of_vault_item", "paid_with_id") ? ", paid_with_id" : ""}
             ${await hasColumn(sql, "of_vault_item", "list_ids") ? ", list_ids" : ""}
      from of_vault_item where creator_id = $1 and item_key is not null order by title`,
     [creatorId],
@@ -487,7 +478,6 @@ export async function loadVaultMirror(sql: ReadSql, creatorId: string): Promise<
       priceCents: row.price_cents,
       salesCount: row.sales_count,
       sentCount: row.sent_count,
-      paidWithId: row.paid_with_id ?? null,
     })),
     syncedAt: sync[0]?.synced_at == null ? null : sync[0].synced_at instanceof Date ? sync[0].synced_at.toISOString() : String(sync[0].synced_at),
   };

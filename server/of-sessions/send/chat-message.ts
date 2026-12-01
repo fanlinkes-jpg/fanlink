@@ -3,6 +3,7 @@ import { chatSendGate, publicSendReason, type SendAccount } from "./gate.ts";
 import { deliverChatSend, sendLimitFromEnv } from "./deliver.ts";
 import { claimSend, releaseSendClaim, sendClaimKey } from "./claim.ts";
 import type { VaultSendPiece } from "./vault-piece.ts";
+import { PPV_NEEDS_MEDIA } from "../../../src/lib/composer-tools.ts";
 import type { ReadSql } from "../sync/store.ts";
 import {
   discardOutboundError,
@@ -164,6 +165,9 @@ export async function sendChatMessageView(
   const previewIds = (input.previewIds ?? []).map((item) => item.trim()).filter((item) => vaultItemIds.includes(item));
   const planned = await prepareVaultSend(sql, creatorId, vaultItemIds, previewIds);
   if (!planned.ok) return { sent: false, reason: planned.reason, messageId: null };
+  if (!replay && priceCents != null && priceCents > 0 && planned.pieces.length === 0) {
+    return { sent: false, reason: PPV_NEEDS_MEDIA, messageId: null };
+  }
   const id = clientId ?? crypto.randomUUID();
   const claimKey = sendClaimKey({
     authorId: access.userId,
@@ -227,6 +231,9 @@ export async function sendChatMessageView(
         const replyToMessageId = typeof input.replyToMessageId === "string" && /^\d{1,18}$/.test(input.replyToMessageId)
           ? input.replyToMessageId
           : null;
+        if (priceCents != null && priceCents > 0 && planned.pieces.length === 0) {
+          return { messageId: null, reason: PPV_NEEDS_MEDIA };
+        }
         if (planned.pieces.length > 0 && prepared.postPpv) {
           const posted = await prepared.postPpv({
             fanId: fanKey ?? threadKey,

@@ -42,6 +42,9 @@ test("con el flag apagado no hay POST", async () => {
   assert.equal(cheap.reason, "Mínimo $3 USD o gratis");
   const blocked = await sendOnlineBroadcast({ ...input(fetchImpl, openEnv()), vaultReason: "NO VENDER" });
   assert.equal(blocked.reason, "NO VENDER");
+  const pricedNoMedia = await sendOnlineBroadcast({ ...input(fetchImpl, openEnv()), priceCents: 500, mediaIds: [] });
+  assert.equal(pricedNoMedia.reason, "PPV: añade al menos un medio de la bóveda.");
+  assert.equal(pricedNoMedia.posted, 0);
   assert.equal(posts, 0);
 });
 
@@ -480,6 +483,10 @@ test("el cuerpo de un mensaje citado incluye replyToMessageId y no aparece si fa
   if (built.ok) {
     assert.equal(built.path, "/api2/v2/chats/2/messages");
     assert.equal(built.body.replyToMessageId, 9001);
+    assert.deepEqual(built.body.mediaFiles, []);
   }
   assert.equal(buildTextReplyPost({ fanId: "fan", text: "hola", priceCents: null, replyToMessageId: "9001" }).ok, false);
+  const priced = buildTextReplyPost({ fanId: "2", text: "hola", priceCents: 500, replyToMessageId: "9001" });
+  assert.equal(priced.ok, false);
+  if (!priced.ok) assert.equal(priced.reason, "PPV: añade al menos un medio de la bóveda.");
 });

@@ -395,8 +395,6 @@ function vaultView(folderId: string | null = null) {
     bestSellerLabel: null,
     suggestedLabel: "Sin datos",
     buyLabel: null,
-    packageLabel: "Sin datos",
-    packageWithId: null,
     sentToFan: null,
     boughtByFan: null,
     blocked: false,

@@ -1,4 +1,5 @@
 import { ONLINE_FAN_CAP } from "../../../src/lib/online-fan-row.ts";
+import { PPV_NEEDS_MEDIA } from "../../../src/lib/composer-tools.ts";
 import type { SignRules } from "../sync/of-sign.ts";
 import { readJsonBody } from "../sync/of-sign.ts";
 import { signedHeaders } from "../sync/of-chat-api.ts";
@@ -111,12 +112,15 @@ export function refuseOnlineBroadcast(input: {
   account: SendAccount;
   text: string;
   priceCents: number | null;
+  mediaIds?: readonly number[];
   vaultReason: string | null;
 }): string | null {
   const gate = onlineBroadcastGate(input.env, input.account);
   if (!gate.allowed) return gate.reason;
   if (!input.text.replace(/\s+/g, " ").trim()) return "Escribe un mensaje.";
   if (input.priceCents != null && input.priceCents > 0 && input.priceCents < 300) return "Mínimo $3 USD o gratis";
+  const media = (input.mediaIds ?? []).filter((id) => Number.isSafeInteger(id) && id > 0);
+  if (input.priceCents != null && input.priceCents > 0 && media.length === 0) return PPV_NEEDS_MEDIA;
   if (input.vaultReason) return input.vaultReason;
   return null;
 }
@@ -211,6 +215,7 @@ export function buildTextReplyPost(input: {
   const fanId = onlineChatId(input.fanId);
   if (!fanId) return { ok: false, reason: "Sin datos" };
   if (!/^\d{1,18}$/.test(input.replyToMessageId)) return { ok: false, reason: "Sin datos" };
+  if (input.priceCents != null && input.priceCents > 0) return { ok: false, reason: PPV_NEEDS_MEDIA };
   const text = input.text.replace(/\s+/g, " ").trim();
   const price = input.priceCents != null && input.priceCents > 0 ? input.priceCents / 100 : 0;
   return {

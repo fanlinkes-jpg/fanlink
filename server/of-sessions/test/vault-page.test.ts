@@ -92,7 +92,7 @@ test("la ficha enseña precio, fecha y porcentaje sin el campo priceCents", () =
     priceCents: 1799,
     salesCount: 1,
     sentCount: 3,
-  }, [], new Set(), new Set(), new Set(), [], [], null);
+  }, [], new Set(), new Set(), new Set(), [], []);
   assert.equal(card.offerLabel, "$17.99");
   assert.equal(card.buyLabel, "33%");
   assert.equal(card.dateLabel, "6 nov 26");

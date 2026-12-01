@@ -1413,13 +1413,9 @@ export function RealChatsPage() {
     setPanel(null);
   }
 
-  function attachVault(item: { id: string; title: string; creatorId?: string | null; withId?: string | null; withTitle?: string | null; withCreatorId?: string | null; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) {
-    const paired = Boolean(item.withId && item.withId !== item.id);
+  function attachVault(item: { id: string; title: string; creatorId?: string | null; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) {
     const pieces = acceptedVaultPieces(threadCreator, [
       { id: item.id, title: item.title, creatorId: item.creatorId ?? null, seconds: item.seconds ?? null, offerLabel: item.offerLabel ?? null, dateLabel: item.dateLabel ?? null },
-      ...(paired
-        ? [{ id: item.withId ?? "", title: item.withTitle || "", creatorId: item.withCreatorId ?? item.creatorId ?? null, seconds: null, offerLabel: null, dateLabel: null }]
-        : []),
     ]);
     if (pieces.length === 0) return;
     const priced = draftPrice != null && draftPrice > 0;
@@ -1427,16 +1423,10 @@ export function RealChatsPage() {
       const next = [...current];
       for (const piece of pieces) {
         if (next.some((file) => file.id === `vault-${piece.id}`)) continue;
-        const paidHalf = paired && piece.id === item.withId;
-        const free = paidHalf ? false : paired ? true : !priced;
-        next.push({ id: `vault-${piece.id}`, url: null, name: vaultPieceName(piece.title), kind: "vault" as const, free, seconds: piece.seconds, offerLabel: piece.offerLabel, dateLabel: piece.dateLabel });
+        next.push({ id: `vault-${piece.id}`, url: null, name: vaultPieceName(piece.title), kind: "vault" as const, free: !priced, seconds: piece.seconds, offerLabel: piece.offerLabel, dateLabel: piece.dateLabel });
       }
       return next;
     });
-    if (paired && !priced && item.withId) {
-      offerPriceId.current = `vault-${item.withId}`;
-      setDialog("precio");
-    }
     setPanel(null);
   }
 
@@ -2770,7 +2760,7 @@ function ComposerPanelBody({
   onDraftTranslated: (text: string, original: string) => void;
   canUndoTranslation: boolean;
   onUndoTranslation: () => void;
-  onVault: (item: { id: string; title: string; withId?: string | null; withTitle?: string | null; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) => void;
+  onVault: (item: { id: string; title: string; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) => void;
   onTag: (handle: string) => void;
   onFormat: (command: "bold" | "italic" | "foreColor", value?: string) => void;
   onSize: (size: "sm" | "base" | "lg") => void;
