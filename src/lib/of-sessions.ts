@@ -321,10 +321,27 @@ export type DashboardView = {
 
 export const setCreatorProxy = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { creatorId: string; proxy: { server: string; username?: string; password?: string } | null }) => input)
+  .validator((input: { creatorId: string; label?: string; proxy: { server: string; username?: string; password?: string } | null }) => input)
   .handler(async ({ context, data }): Promise<CreatorSessionView> => {
     const { setCreatorProxy: save } = await import("./of-sessions-runtime.server");
-    return save(context.userId, data.creatorId, data.proxy);
+    return save(context.userId, data.creatorId, data.proxy, data.label);
+  });
+
+
+export const ensureCreatorOfSession = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; label?: string }) => input)
+  .handler(async ({ context, data }): Promise<CreatorSessionView> => {
+    const { ensureCreatorOfSession: ensure } = await import("./of-sessions-runtime.server");
+    return ensure(context.userId, data.creatorId, data.label);
+  });
+
+export const assignCreatorDedicatedProxy = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; label?: string }) => input)
+  .handler(async ({ context, data }): Promise<CreatorSessionView> => {
+    const { assignCreatorDedicatedProxy: assign } = await import("./of-sessions-runtime.server");
+    return assign(context.userId, data.creatorId, data.label);
   });
 
 export const listDashboard = createServerFn({ method: "GET" })

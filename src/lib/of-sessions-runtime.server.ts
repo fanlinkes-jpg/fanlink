@@ -35,7 +35,8 @@ import { createMirroringStore } from "../../server/of-sessions/store/mirroring-s
 import type { Account } from "../../server/of-sessions/types.ts";
 import type { CollectedChats } from "../../server/of-sessions/sync/collect-chats.ts";
 import type { CreatorChatList, CreatorReadList, CreatorReadView, CreatorSessionView } from "./of-sessions.ts";
-import { parseAccountProxy, proxyLabel, readAccountProxy, removeAccountProxy, writeAccountProxy } from "../../server/of-sessions/proxy.ts";
+import { proxyLabel, readAccountProxy } from "../../server/of-sessions/proxy.ts";
+import { assignFreeProxy, saveAccountProxyExclusive } from "../../server/of-sessions/proxy-pool.ts";
 import { readCreatorAvatar } from "../../server/of-sessions/sync/creator-avatar-cache.ts";
 import { syncAssignments } from "../../server/of-sessions/metrics/assignments.ts";
 import { dashboardViewFor } from "../../server/of-sessions/metrics/dashboard.ts";
@@ -819,22 +820,75 @@ export async function listCreatorSessionViews(userId: string): Promise<CreatorSe
   }));
 }
 
-export async function setCreatorProxy(userId: string, creatorId: string, input: unknown): Promise<CreatorSessionView> {
+async function creatorName(creatorId: string): Promise<string> {
+  const sql = await getSql();
+  const rows = await sql<{ state: { creators?: Array<{ id: string; name?: string; nick?: string }> } | string }>`
+    select state from workspace_state where id = 1
+  `;
+  const raw = rows[0]?.state;
+  if (!raw) return "";
+  const state = typeof raw === "string" ? (JSON.parse(raw) as { creators?: Array<{ id: string; name?: string; nick?: string }> }) : raw;
+  const creator = state.creators?.find((item) => item.id === creatorId);
+  const name = typeof creator?.name === "string" ? creator.name : typeof creator?.nick === "string" ? creator.nick : "";
+  return name.trim();
+}
+
+function sessionLabel(label: string | undefined, fromWorkspace: string): string {
+  const value = (label ?? "").trim() || fromWorkspace || "Creadora";
+  return value.slice(0, 80);
+}
+
+export async function setCreatorProxy(userId: string, creatorId: string, input: unknown, label?: string): Promise<CreatorSessionView> {
   const access = await accessFor(userId);
   if (access.role !== "owner") throw new WorkspaceAccessError("Solo la dueña guarda el proxy.");
   const id = parseCreatorId(creatorId);
   const sessions = await getOfSessionManager();
-  const account = (await sessions.listAccounts()).find((item) => item.creatorId === id);
-  if (!account) throw new Error("No hay sesión para esa creadora.");
+  const account = await sessions.ensureAccount(sessionLabel(label, await creatorName(id)), id);
   const config = loadCrmSessionConfig();
   if (!config.sessionKey) throw new Error("Falta FANLINK_SESSION_KEY.");
-  const file = path.join(config.dataDir, "proxies", `${account.id}.bin`);
-  if (input == null) await removeAccountProxy(file);
-  else await writeAccountProxy(file, parseAccountProxy(input), config.sessionKey);
+  const stored = await saveAccountProxyExclusive({
+    dataDir: config.dataDir,
+    key: config.sessionKey,
+    accountId: account.id,
+    proxy: input,
+  });
   const view = toView(account);
   if (!view) throw new Error("La sesión no está ligada a una creadora");
-  const stored = await readAccountProxy(file, config.sessionKey);
   return { ...view, proxyLabel: proxyLabel(stored) };
+}
+
+
+export async function ensureCreatorOfSession(userId: string, creatorId: string, label?: string): Promise<CreatorSessionView> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner") throw new WorkspaceAccessError("Solo la dueña guarda el proxy.");
+  const id = parseCreatorId(creatorId);
+  const sessions = await getOfSessionManager();
+  const account = await sessions.ensureAccount(sessionLabel(label, await creatorName(id)), id);
+  const view = toView(account);
+  if (!view) throw new Error("La sesión no está ligada a una creadora");
+  const config = loadCrmSessionConfig();
+  const stored = config.sessionKey
+    ? await readAccountProxy(path.join(config.dataDir, "proxies", `${account.id}.bin`), config.sessionKey)
+    : null;
+  return { ...view, proxyLabel: proxyLabel(stored) };
+}
+
+export async function assignCreatorDedicatedProxy(userId: string, creatorId: string, label?: string): Promise<CreatorSessionView> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner") throw new WorkspaceAccessError("Solo la dueña guarda el proxy.");
+  const id = parseCreatorId(creatorId);
+  const sessions = await getOfSessionManager();
+  const account = await sessions.ensureAccount(sessionLabel(label, await creatorName(id)), id);
+  const config = loadCrmSessionConfig();
+  if (!config.sessionKey) throw new Error("Falta FANLINK_SESSION_KEY.");
+  const { proxy } = await assignFreeProxy({
+    dataDir: config.dataDir,
+    key: config.sessionKey,
+    accountId: account.id,
+  });
+  const view = toView(account);
+  if (!view) throw new Error("La sesión no está ligada a una creadora");
+  return { ...view, proxyLabel: proxyLabel(proxy) };
 }
 
 export async function connectCreator(userId: string, input: unknown): Promise<CreatorSessionView> {
