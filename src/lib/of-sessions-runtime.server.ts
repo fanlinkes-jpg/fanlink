@@ -8,7 +8,15 @@ import { normalizeReportPrefs, REPORT_PREF_KEY, type ReportPrefs } from "./creat
 import { saveStatValues } from "../../server/of-sessions/metrics/stats-store.ts";
 import { assertCreatorAccess, assertOwnerForce, canManageOfSessions, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, hasPerm, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
-import { getSql } from "@/lib/db";
+import { dbSource, getSql, pgliteDataDir } from "@/lib/db";
+import { readPausedCreatorIds, readWorkspaceState, removeAccountFiles, removeFromAccountsFile } from "../../server/of-sessions/store/account-cleanup.mjs";
+import {
+  backupCreatorAccount,
+  confirmCreatorName,
+  creatorNameFromState,
+  deleteCreatorRows,
+  setCreatorStatusInWorkspace,
+} from "../../server/of-sessions/store/account-lifecycle.ts";
 import { ensureStaff } from "@/lib/workspace-store";
 import { beginCreatorLogin } from "../../server/of-sessions/connect.ts";
 import { readWhenFree } from "../../server/of-sessions/sync/read-queue.ts";
@@ -176,7 +184,7 @@ function bootBrowserSupervisor(sessions: SessionManager): BrowserSupervisor | nu
   }
   if (process.execArgv.includes("--test")) return null;
   const supervisor = new BrowserSupervisor({
-    listAccounts: () => sessions.listAccounts(),
+    listAccounts: async () => withPausedFlag(await sessions.listAccounts()),
     hasProxy: (accountId) => sessions.hasAccountProxy(accountId),
     markProxyMissing: (accountId) => sessions.markProxyMissing(accountId),
     clearProxyMissing: (accountId) => sessions.clearProxyMissing(accountId),
@@ -728,8 +736,17 @@ function bootNotificationLoop(sessions: SessionManager): void {
   })();
 }
 
+async function withPausedFlag<T extends { creatorId?: string | null }>(accounts: T[]): Promise<Array<T & { paused: boolean }>> {
+  const sql = await getSql();
+  const paused = await readPausedCreatorIds((text: string, params?: unknown[]) => sql.query(text, params));
+  return accounts.map((account) => ({
+    ...account,
+    paused: Boolean(account.creatorId && paused.has(account.creatorId)),
+  }));
+}
+
 async function chatScheduleAccounts(sessions: SessionManager): Promise<ScheduleAccount[]> {
-  const [accounts, meta] = await Promise.all([sessions.listAccounts(), listChatMeta(await getSql())]);
+  const [accounts, meta] = await Promise.all([sessions.listAccounts().then(withPausedFlag), listChatMeta(await getSql())]);
   const byCreator = new Map(meta.map((row) => [row.creatorId, row]));
   const intervalMs = (await readChatIntervalMin(await getSql(), chatIntervalMinFromEnv(process.env.FANLINK_CHAT_SYNC_MIN))) * 60_000;
   return accounts.flatMap((account) => {
@@ -745,6 +762,7 @@ async function chatScheduleAccounts(sessions: SessionManager): Promise<ScheduleA
         hasStorageState: account.hasStorageState,
         sessionRejected: account.sessionRejected,
         connection: account.connection,
+        paused: account.paused,
         consecutiveFailures: state?.consecutiveFailures ?? 0,
         lastAttemptAt: pause ? new Date(pause.until - intervalMs).toISOString() : state?.lastAttemptAt ?? null,
       },
@@ -753,7 +771,7 @@ async function chatScheduleAccounts(sessions: SessionManager): Promise<ScheduleA
 }
 
 async function scheduleAccounts(sessions: SessionManager): Promise<ScheduleAccount[]> {
-  const [accounts, meta] = await Promise.all([sessions.listAccounts(), listSyncMeta(await getSql())]);
+  const [accounts, meta] = await Promise.all([sessions.listAccounts().then(withPausedFlag), listSyncMeta(await getSql())]);
   const byCreator = new Map(meta.map((row) => [row.creatorId, row]));
   const intervalMs = (await readSyncIntervalMin(await getSql(), intervalMinFromEnv(process.env.FANLINK_SYNC_INTERVAL_MIN))) * 60_000;
   return accounts.flatMap((account) => {
@@ -769,6 +787,7 @@ async function scheduleAccounts(sessions: SessionManager): Promise<ScheduleAccou
         hasStorageState: account.hasStorageState,
         sessionRejected: account.sessionRejected,
         connection: account.connection,
+        paused: account.paused,
         consecutiveFailures: state?.consecutiveFailures ?? 0,
         lastAttemptAt: pause ? new Date(pause.until - intervalMs).toISOString() : state?.lastAttemptAt ?? null,
       },
@@ -2362,4 +2381,94 @@ function toView(account: Account): CreatorSessionView | null {
     lastError: publicSyncReason(account.lastError),
     proxyLabel: null,
   };
+}
+
+function getBrowserSupervisor(): BrowserSupervisor | null {
+  return globalRef.__ofBrowserSupervisor__ ?? null;
+}
+
+function creatorDisplayName(state: unknown, account: Account | undefined, creatorId: string): string {
+  return creatorNameFromState(state, creatorId) || account?.identityName || account?.label || creatorId;
+}
+
+export async function setCreatorPausedView(
+  userId: string,
+  input: { creatorId: string; paused: boolean },
+): Promise<{ status: "activa" | "pausa"; version: number }> {
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) {
+    throw new WorkspaceAccessError("Solo la dueña o un admin pueden desactivar o reactivar una creadora.");
+  }
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorOperator(access, creatorId);
+  const status = input.paused ? "pausa" : "activa";
+  const sql = await getSql();
+  const result = await setCreatorStatusInWorkspace((text: string, params?: unknown[]) => sql.query(text, params), {
+    creatorId,
+    status,
+    userId: access.userId,
+  });
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  const supervisor = getBrowserSupervisor();
+  if (account && supervisor) {
+    if (input.paused) await supervisor.yield(account.id);
+    else await supervisor.reconcile();
+  }
+  return { status, version: result.version };
+}
+
+export async function deleteCreatorAccountView(
+  userId: string,
+  input: { creatorId: string; confirmName: string },
+): Promise<{ ok: true; backupDir: string }> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner") {
+    throw new WorkspaceAccessError("Solo la dueña puede borrar una creadora.");
+  }
+  const creatorId = parseCreatorId(input.creatorId);
+  const sql = await getSql();
+  const query = (text: string, params?: unknown[]) => sql.query(text, params);
+  const workspace = await readWorkspaceState(query);
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  const name = creatorDisplayName(workspace.state, account, creatorId);
+  if (!confirmCreatorName(name, input.confirmName ?? "")) {
+    throw new WorkspaceAccessError("Escribe el nombre de la creadora para confirmar el borrado.");
+  }
+  if (!creatorNameFromState(workspace.state, creatorId) && !account) {
+    throw new WorkspaceAccessError("No está esa creadora.");
+  }
+  const config = loadCrmSessionConfig();
+  const accountIds = account ? [account.id] : [];
+  const backup = await backupCreatorAccount({
+    dataDir: config.dataDir,
+    kind: dbSource === "pglite" ? "pglite" : "postgres",
+    pgliteDir: dbSource === "pglite" ? pgliteDataDir() : null,
+    databaseUrl: dbSource === "pglite" ? null : process.env.DATABASE_URL ?? null,
+    creatorId,
+    accountIds,
+    query,
+  });
+  const supervisor = getBrowserSupervisor();
+  if (account && supervisor) await supervisor.yield(account.id);
+  await sql.isolate(async (tx) => {
+    const run = (text: string, params?: unknown[]) => tx.query(text, params);
+    await run("begin");
+    try {
+      await deleteCreatorRows(run, { creatorId, accountIds, userId: access.userId });
+      await run("commit");
+    } catch (error) {
+      await run("rollback").catch(() => undefined);
+      throw error;
+    }
+  });
+  if (account) {
+    await sessions.dropAccount(account.id);
+  } else {
+    const accountsFile = path.join(config.dataDir, "accounts.json");
+    removeFromAccountsFile(accountsFile, accountIds);
+  }
+  if (accountIds.length > 0) removeAccountFiles(config.dataDir, accountIds);
+  return { ok: true as const, backupDir: backup.dir };
 }

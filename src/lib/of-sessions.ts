@@ -344,6 +344,22 @@ export const assignCreatorDedicatedProxy = createServerFn({ method: "POST" })
     return assign(context.userId, data.creatorId, data.label);
   });
 
+export const setCreatorPaused = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; paused: boolean }) => input)
+  .handler(async ({ context, data }): Promise<{ status: "activa" | "pausa"; version: number }> => {
+    const { setCreatorPausedView } = await import("./of-sessions-runtime.server");
+    return setCreatorPausedView(context.userId, data);
+  });
+
+export const deleteCreatorAccount = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; confirmName: string }) => input)
+  .handler(async ({ context, data }): Promise<{ ok: true; backupDir: string }> => {
+    const { deleteCreatorAccountView } = await import("./of-sessions-runtime.server");
+    return deleteCreatorAccountView(context.userId, data);
+  });
+
 export const listDashboard = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }): Promise<DashboardView> => {
