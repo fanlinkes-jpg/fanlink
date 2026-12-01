@@ -132,12 +132,17 @@ export function withAccountChatReader<T>(accountId: string, run: () => Promise<T
   return new Promise<T>((resolve, reject) => {
     const start = (): void => {
       inflight.set(accountId, (inflight.get(accountId) ?? 0) + 1);
-      run().then(resolve, reject).finally(() => {
+      const finish = (): void => {
         const left = (inflight.get(accountId) ?? 1) - 1;
         if (left <= 0) inflight.delete(accountId);
         else inflight.set(accountId, left);
         pumpAccountApi(accountId);
-      });
+      };
+      // La cuenta deja de estar ocupada antes de resolver: el histórico no ve un "busy" fantasma.
+      run().then(
+        (value) => { finish(); resolve(value); },
+        (error) => { finish(); reject(error); },
+      );
     };
     if (priority === "ui") noteChatterActivity(accountId);
     const queue = pendingApi.get(accountId) ?? [];

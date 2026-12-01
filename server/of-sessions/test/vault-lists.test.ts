@@ -2537,7 +2537,7 @@ for (const header of ["ausente", "0"] as const) {
         access: { role: "owner" as const, perms: ["vault"] },
         sessions: vaultSessions("acc-pausa"),
       };
-      const view = await readChatVaultView({ creatorId: "3zk7kbr", listId: "88580", offset: 0 }, deps);
+      const view = await readChatVaultView({ creatorId: "3zk7kbr", listId: "88580", offset: 0, refresh: true }, deps);
       assert.equal(view.hasMore, true);
       assert.equal(view.reason, "OnlyFans respondió 429");
       assert.equal(view.items.length, 0);
@@ -2554,7 +2554,7 @@ for (const header of ["ausente", "0"] as const) {
       assert.equal(panel.payload.notice, VAULT_FOLDER_STALE);
       assert.equal(panel.payload.items.some((item) => item.id === "viejo"), true);
       waits.length = 0;
-      await readChatVaultView({ creatorId: "3zk7kbr", listId: "88581", offset: 0 }, deps);
+      await readChatVaultView({ creatorId: "3zk7kbr", listId: "88581", offset: 0, refresh: true }, deps);
       assert.equal(waits.some((ms) => ms >= 11_000), true);
     } finally {
       console.info = previous;

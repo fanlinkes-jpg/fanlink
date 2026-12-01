@@ -60,8 +60,12 @@ export async function readChatVaultView(
   const epoch = deps.sessions.sessionGeneration?.(account.id);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   if (!input.refresh) {
-    const cached = await cachedVaultPage(deps.sql, input.creatorId, list, offset);
-    if (cached) return cached;
+    try {
+      const cached = await cachedVaultPage(deps.sql, input.creatorId, list, offset);
+      if (cached) return cached;
+    } catch {
+      // Sin cache usable: se lee en vivo.
+    }
   }
   if (offset > 0) await sleep(vaultPageWaitMs(Math.random()));
   const walked = await walkVault({
