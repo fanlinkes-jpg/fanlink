@@ -133,10 +133,20 @@ test("login embebido: Ctrl+A llega como atajo con modificador y el texto sin mod
     selectAll && "params" in selectAll ? { type: selectAll.params.type, modifiers: (selectAll.params as Record<string, unknown>).modifiers, vk: (selectAll.params as Record<string, unknown>).windowsVirtualKeyCode } : null,
     { type: "rawKeyDown", modifiers: 2, vk: 65 },
   );
-  const at = loginInputCommand({ type: "text", text: "@" }, viewport);
-  assert.equal(at?.method, "Input.dispatchKeyEvent");
-  assert.equal((at?.params as Record<string, unknown>).type, "keyDown");
-  assert.equal((at?.params as Record<string, unknown>).text, "@");
+  // «@» es Mayús+2: Shift↓ (modifiers 8), Digit2 con text «@», Digit2↑, Shift↑.
+  const at = loginInputCommands({ type: "text", text: "@" }, viewport, () => 0)!;
+  assert.deepEqual(
+    at.map((command) => {
+      const params = keyParams(command);
+      return [params.type, params.key, params.code, params.windowsVirtualKeyCode, params.modifiers ?? 0, params.text ?? null];
+    }),
+    [
+      ["rawKeyDown", "Shift", "ShiftLeft", 16, 8, null],
+      ["keyDown", "@", "Digit2", 50, 8, "@"],
+      ["keyUp", "@", "Digit2", 50, 8, null],
+      ["keyUp", "Shift", "ShiftLeft", 16, 0, null],
+    ],
+  );
 });
 
 test("login embebido: ASCII va en keyDown+keyUp con text y pausas; lo no ASCII en insertText; Enter lleva \\r", () => {
