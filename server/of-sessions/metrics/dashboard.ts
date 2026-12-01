@@ -2,7 +2,7 @@ import { canManageOfSessions, canSeeAgencyEarnings } from "../../../src/lib/acce
 import { changeRatio, creatorReport, type MetricEarning, type MetricFan, type MetricTx } from "../../../src/lib/creator-metrics.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
 
-import { isProxyRequiredError, isSupervisorStoppedError, PROXY_REQUIRED_LABEL, SUPERVISOR_STOPPED_LABEL } from "../sessions/browser-supervisor.ts";
+import { isLiveChromeFailedError, isProxyRequiredError, isSupervisorStoppedError, LIVE_CHROME_FAILED_LABEL, PROXY_REQUIRED_LABEL, SUPERVISOR_STOPPED_LABEL } from "../sessions/browser-supervisor.ts";
 
 export type DashboardAlert = { kind: "session" | "sync" | "whale" | "drop" | "proxy"; text: string };
 
@@ -118,6 +118,9 @@ export function dashboardAlerts(input: {
       }
       if (isSupervisorStoppedError(session.lastError)) {
         alerts.push({ kind: "session", text: `${session.name}: ${SUPERVISOR_STOPPED_LABEL}` });
+      }
+      if (isLiveChromeFailedError(session.lastError)) {
+        alerts.push({ kind: "session", text: `${session.name}: ${LIVE_CHROME_FAILED_LABEL}` });
       }
       if (session.status === "expired" || session.connection === "login_required") {
         alerts.push({ kind: "session", text: `${session.name}: sesión caducada. Pulsa Reconectar.` });

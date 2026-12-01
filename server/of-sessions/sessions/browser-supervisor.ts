@@ -19,6 +19,14 @@ export const STABLE_OPEN_MS = 5 * 60_000;
 export const SUPERVISOR_STOPPED_LABEL =
   "El navegador de esta cuenta se paró tras varios cierres seguidos y no se reintenta solo. Pulsa Reconectar.";
 
+/** Chrome estable con identidad nativa no arrancó para la vista o el supervisor: no se prueba otro navegador. */
+export const LIVE_CHROME_FAILED_LABEL =
+  "Chrome no arrancó para esta cuenta y no se prueba con otro navegador (misma huella siempre). Pulsa Reconectar.";
+
+export function isLiveChromeFailedError(text: string | null | undefined): boolean {
+  return text === LIVE_CHROME_FAILED_LABEL;
+}
+
 export type SupervisedAccount = Pick<
   Account,
   "id" | "hasStorageState" | "loginInProgress" | "identityState" | "sessionRejected" | "connection" | "status"

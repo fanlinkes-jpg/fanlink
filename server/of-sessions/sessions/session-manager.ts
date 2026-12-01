@@ -55,7 +55,7 @@ import { armPageFingerprint, newArmedPage } from "./page-fingerprint.ts";
 import { armLoginDiagnostics, logLoginEnvironment } from "./login-diag.ts";
 import { proxyPort } from "../proxy.ts";
 import { nativeIdentityEnabled } from "./native-identity.ts";
-import { PROXY_REQUIRED_LABEL, SUPERVISOR_STOPPED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
+import { LIVE_CHROME_FAILED_LABEL, PROXY_REQUIRED_LABEL, SUPERVISOR_STOPPED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
 import { isPausedAccount, isPausedCreator, pausedFetch, resolveCreatorFetch } from "../store/creator-pause.ts";
 import { preparePrivateDir } from "./private-dir.ts";
 import type { SiteAdapter } from "./site.ts";
@@ -1657,7 +1657,7 @@ export class SessionManager {
       setLiveProcessHide(chrome.source === "testing");
       const missing = chrome.missingPath ? " motivo=ruta-ausente" : "";
       console.info(`[fanlink:navegador] vista=live lanza perfil=${accountId} modo=${choice.visibility} origen=${chrome.source} proxy=${proxy ? "si" : "no"}${missing}`);
-      const context = await this.launchLiveBrowser(profile, mode, choice.visibility === "minimized", proxy, chrome);
+      const context = await this.launchLiveBrowser(accountId, profile, mode, choice.visibility === "minimized", proxy, chrome);
       this.openContexts.add(context);
       await armPageFingerprint(context);
       this.liveContexts.add(context);
@@ -1720,7 +1720,14 @@ export class SessionManager {
     console.info(`[fanlink:navegador] vista=live lista=si`);
   }
 
+  /**
+   * Con identidad nativa (Chrome estable del contenedor) no hay segundo intento
+   * con otras opciones: sería el mismo binario con otro log, o otro binario con
+   * otra huella. El error queda en el estado de la cuenta (panel) y sube.
+   * Sin identidad nativa (Mac) se mantiene el reintento sin ruta ni canal propios.
+   */
   private async launchLiveBrowser(
+    accountId: string,
     profile: string,
     mode: "headless" | "window",
     minimized: boolean,
@@ -1736,12 +1743,24 @@ export class SessionManager {
       ...(chrome.channel ? { channel: chrome.channel } : {}),
     };
     try {
-      return await this.options.browsers.launchPersistentContext(profile, options);
+      const context = await this.options.browsers.launchPersistentContext(profile, options);
+      await this.clearLiveChromeFailed(accountId).catch(() => undefined);
+      return context;
     } catch (error) {
+      if (nativeIdentityEnabled()) {
+        console.info(`[fanlink:navegador] vista=live perfil=${accountId} origen=${chrome.source} reintento=no motivo=identidad-nativa`);
+        await this.options.store.update(accountId, { lastError: LIVE_CHROME_FAILED_LABEL }).catch(() => undefined);
+        throw error;
+      }
       if (chrome.source === "testing") throw error;
-      console.info(`[fanlink:navegador] vista=live origen=testing motivo=no-arranca`);
-      rememberLiveChrome({ source: "testing", missingPath: false });
-      setLiveProcessHide(true);
+      // La fábrica vuelve a poner FANLINK_BROWSER_CHANNEL si está definida: entonces es el mismo Chrome estable.
+      const retry: LiveChromeChoice = browserChannel() === "chrome"
+        ? { source: "estable", channel: "chrome", missingPath: false }
+        : { source: "testing", missingPath: false };
+      const dropped = chrome.executablePath ? " descarta=FANLINK_LIVE_VIEW_CHROME_PATH" : "";
+      console.info(`[fanlink:navegador] vista=live perfil=${accountId} reintento=si origen=${retry.source} antes=${chrome.source} motivo=no-arranca${dropped}`);
+      rememberLiveChrome(retry);
+      setLiveProcessHide(retry.source === "testing");
       return this.options.browsers.launchPersistentContext(profile, {
         headless: false,
         live: mode,
@@ -1749,6 +1768,12 @@ export class SessionManager {
         proxy,
       });
     }
+  }
+
+  private async clearLiveChromeFailed(accountId: string): Promise<void> {
+    const account = await this.options.store.get(accountId);
+    if (!account || account.lastError !== LIVE_CHROME_FAILED_LABEL) return;
+    await this.options.store.update(accountId, { lastError: null });
   }
 
   /** La vista pide el perfil: las pestañas de la lectura se cierran y sueltan el cerrojo. */
