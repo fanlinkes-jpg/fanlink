@@ -159,17 +159,24 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
   const auth = sessionForApi(state, Date.now());
   if ("reason" in auth) return { byFan: {}, retryAfterMs: 0, blocked: false };
   const rules = await loadSignRules(fetch, Date.now());
+  const sql = await kit.sql();
+  const known = await sql.query<{ fan_key: string; spent_cents: number | null }>(
+    "select fan_key, spent_cents from of_chat_thread where creator_id = $1 and fan_key = any($2)",
+    [creatorId, fanIds],
+  ).catch(() => [] as Array<{ fan_key: string; spent_cents: number | null }>);
+  const knownSpend = new Map(known.map((row) => [row.fan_key, row.spent_cents]));
   return withAccountApi(account.id, async () => runVisibleFanSpend({
     accountId: account.id,
     creatorId,
     fanIds,
     cardIds: input.cardIds,
+    knownSpend,
     auth,
     rules,
     fetch: netFetchOf(sessions, account.id, "api2-lectura"),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    sql: await kit.sql(),
+    sql,
     log: (line) => console.info(line),
     onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
     onBlock: (reason) => noteAccountBlock(account.id, reason),
