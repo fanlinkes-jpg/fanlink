@@ -24,6 +24,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 import { generateId } from "@better-auth/core/utils/id";
+import { attachPoolErrorHandler } from "./pg-pool-error.mjs";
 
 const MIN_PASSWORD_LENGTH = 12;
 const MAX_PASSWORD_LENGTH = 128;
@@ -183,7 +184,7 @@ export async function openDb() {
   const pgliteDir = process.env.FANLINK_PGLITE_DIR?.trim();
   if (databaseUrl) {
     const pg = await import("pg");
-    const pool = new pg.default.Pool({ connectionString: databaseUrl, max: 1 });
+    const pool = attachPoolErrorHandler(new pg.default.Pool({ connectionString: databaseUrl, max: 1 }));
     const client = await pool.connect();
     return {
       kind: "postgres",

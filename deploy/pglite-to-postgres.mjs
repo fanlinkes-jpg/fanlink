@@ -20,6 +20,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
+import { attachPoolErrorHandler } from "../scripts/pg-pool-error.mjs";
 
 const ident = (name) => `"${String(name).replace(/"/g, '""')}"`;
 
@@ -139,7 +140,7 @@ async function main() {
 
   const src = new PGlite(srcDir);
   await src.waitReady;
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
+  const pool = attachPoolErrorHandler(new pg.Pool({ connectionString: databaseUrl, max: 1 }));
   const client = await pool.connect();
 
   try {
