@@ -51,11 +51,11 @@ import { closeIfIdle } from "../live/pages.ts";
 import { createAccountNet, diskProxyLookup, PROXY_FAILED_LABEL, type AccountNet, type NetKind, type ProxyLookup } from "../net/account-net.ts";
 import { ProfileOwner, type ProfileLease } from "./profile-owner.ts";
 import { syncBrowserCookies } from "./cookie-sync.ts";
-import { armPageFingerprint } from "./page-fingerprint.ts";
+import { armPageFingerprint, newArmedPage } from "./page-fingerprint.ts";
 import { armLoginDiagnostics, logLoginEnvironment } from "./login-diag.ts";
 import { proxyPort } from "../proxy.ts";
 import { nativeIdentityEnabled } from "./native-identity.ts";
-import { PROXY_REQUIRED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
+import { PROXY_REQUIRED_LABEL, SUPERVISOR_STOPPED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
 import { isPausedAccount, isPausedCreator, pausedFetch, resolveCreatorFetch } from "../store/creator-pause.ts";
 import { preparePrivateDir } from "./private-dir.ts";
 import type { SiteAdapter } from "./site.ts";
@@ -669,7 +669,7 @@ export class SessionManager {
     const controller = new AbortController();
     const job = this.runQueued(accountId, async (context) => {
       if (controller.signal.aborted) return { fans: [] as OnlineFan[], reason: "No se pudo leer.", status: null };
-      const page = await context.newPage();
+      const page = await newArmedPage(context);
       const closePage = () => {
         void page.close().catch(() => undefined);
       };
@@ -1066,6 +1066,17 @@ export class SessionManager {
     await this.options.store.update(accountId, { lastError: null });
   }
 
+  /** El supervisor agotó los reintentos: queda en el estado de la cuenta (panel) hasta reconectar. */
+  async markSupervisorStopped(accountId: string): Promise<void> {
+    await this.options.store.update(accountId, { lastError: SUPERVISOR_STOPPED_LABEL });
+  }
+
+  async clearSupervisorStopped(accountId: string): Promise<void> {
+    const account = await this.options.store.get(accountId);
+    if (!account || account.lastError !== SUPERVISOR_STOPPED_LABEL) return;
+    await this.options.store.update(accountId, { lastError: null });
+  }
+
   async leaseAlwaysOn(accountId: string): Promise<ProfileLease> {
     return this.profiles.leaseAlwaysOn(accountId);
   }
@@ -1218,7 +1229,7 @@ export class SessionManager {
         await this.options.store.update(accountId, { loginInProgress: false });
         return;
       }
-      const page = context.pages()[0] ?? (await context.newPage());
+      const page = context.pages()[0] ?? (await newArmedPage(context));
       this.loginPages.set(accountId, page);
       armLoginDiagnostics(context, accountId);
       let sawLoggedInUser = false;
@@ -1754,7 +1765,7 @@ export class SessionManager {
   }
 
   private async minimizeLive(context: BrowserContext): Promise<boolean> {
-    const pages = context.pages().length > 0 ? context.pages() : [await context.newPage()];
+    const pages = context.pages().length > 0 ? context.pages() : [await newArmedPage(context)];
     let ok = false;
     for (const page of pages) {
       const cdp = await context.newCDPSession(page);

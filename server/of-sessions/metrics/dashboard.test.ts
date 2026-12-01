@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { SUPERVISOR_STOPPED_LABEL } from "../sessions/browser-supervisor.ts";
 import { dashboardAlerts, dashboardViewFor, type DashboardCreatorRead } from "./dashboard.ts";
 
 test("el chatter ve los fans activos y ninguna cifra en euros", () => {
@@ -177,4 +178,15 @@ test("el chatter no ve avisos de sesión ni de proxy; la dueña sí", () => {
     now: new Date("2026-11-06T12:00:00.000Z"),
   });
   assert.equal(owner.alerts.some((alert) => alert.kind === "session"), true);
+});
+
+test("una cuenta con el navegador parado tras el tope sale como alerta de sesión con Reconectar", () => {
+  const alerts = dashboardAlerts({
+    sessions: [{ name: "Alba", status: "active", connection: "live", lastError: SUPERVISOR_STOPPED_LABEL }],
+    syncs: [],
+    whalesAtRisk: [],
+    drops: [],
+  });
+  assert.deepEqual(alerts, [{ kind: "session", text: `Alba: ${SUPERVISOR_STOPPED_LABEL}` }]);
+  assert.match(alerts[0]!.text, /Reconectar/);
 });

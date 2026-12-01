@@ -38,6 +38,8 @@ import {
   supervisorEnabled,
 } from "../../server/of-sessions/sessions/browser-supervisor.ts";
 import { showSiteHome } from "../../server/of-sessions/sessions/live-home.ts";
+import { logProxyCountryNotice } from "../../server/of-sessions/sessions/proxy-geo.ts";
+import { newArmedPage } from "../../server/of-sessions/sessions/page-fingerprint.ts";
 import { createSessionRuntime } from "../../server/of-sessions/runtime.ts";
 import { AccountStore } from "../../server/of-sessions/store/account-store.ts";
 import { DbAccountStore } from "../../server/of-sessions/store/db-account-store.ts";
@@ -164,12 +166,13 @@ async function createManager(): Promise<SessionManager> {
     onSessionStored: (accountId) => {
       if (sessions) void kickFirstSync(sessions, accountId);
       const supervisor = globalRef.__ofBrowserSupervisor__;
-      if (supervisor) void supervisor.adopt(accountId);
+      if (supervisor) void supervisor.resume(accountId);
     },
   });
   sessions = runtime.sessions;
   await runtime.sessions.recoverInterruptedLogins();
   await withPausedFlag(await sessions.listAccounts());
+  logProxyCountryNotice("arranque", null, null);
   const supervisor = bootBrowserSupervisor(runtime.sessions);
   attachFanlinkShutdown(runtime.sessions, supervisor);
   bootSyncLoop(runtime.sessions);
@@ -191,6 +194,8 @@ function bootBrowserSupervisor(sessions: SessionManager): BrowserSupervisor | nu
     hasProxy: (accountId) => sessions.hasAccountProxy(accountId),
     markProxyMissing: (accountId) => sessions.markProxyMissing(accountId),
     clearProxyMissing: (accountId) => sessions.clearProxyMissing(accountId),
+    markStopped: (accountId) => sessions.markSupervisorStopped(accountId),
+    clearStopped: (accountId) => sessions.clearSupervisorStopped(accountId),
     leaseAlwaysOn: (accountId) => sessions.leaseAlwaysOn(accountId),
     markLoginRequired: async (accountId) => {
       await sessions.markLoginRequired(accountId);
@@ -929,6 +934,7 @@ export async function setCreatorProxy(userId: string, creatorId: string, input: 
     accountId: account.id,
     proxy: input,
   });
+  if (stored) logProxyCountryNotice("asignado", stored, account.id);
   const view = toView(account);
   if (!view) throw new Error("La sesión no está ligada a una creadora");
   return { ...view, proxyLabel: proxyLabel(stored) };
@@ -958,11 +964,12 @@ export async function assignCreatorDedicatedProxy(userId: string, creatorId: str
   const account = await sessions.ensureAccount(sessionLabel(label, await creatorName(id)), id);
   const config = loadCrmSessionConfig();
   if (!config.sessionKey) throw new Error("Falta FANLINK_SESSION_KEY.");
-  const { proxy } = await assignFreeProxy({
+  const { proxy, created } = await assignFreeProxy({
     dataDir: config.dataDir,
     key: config.sessionKey,
     accountId: account.id,
   });
+  if (created) logProxyCountryNotice("asignado", proxy, account.id);
   const view = toView(account);
   if (!view) throw new Error("La sesión no está ligada a una creadora");
   return { ...view, proxyLabel: proxyLabel(proxy) };
@@ -2301,7 +2308,7 @@ export async function loadMoreChatsView(userId: string, input: { creatorId: stri
   const sql = await getSql();
   const previous = (await listChats(sql, [input.creatorId], { messages: "none" })).threads.map((thread) => thread.threadKey);
   const ran = await sessions.runQueued(account.id, async (context) => {
-    const page = await context.newPage();
+    const page = await newArmedPage(context);
     try {
       await page.goto(onlyFansSite.chatsUrl ?? "https://onlyfans.com/my/chats", { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
       return await captureChatListPage(page, account.identityUserId);
@@ -2535,7 +2542,10 @@ export async function setCreatorPausedView(
   const supervisor = getBrowserSupervisor();
   if (account && supervisor) {
     if (input.paused) await supervisor.yield(account.id);
-    else await supervisor.reconcile();
+    else {
+      await supervisor.clearHalt(account.id);
+      await supervisor.reconcile();
+    }
   }
   return { status, version: result.version };
 }
