@@ -8,3 +8,5 @@ data
 dist
 .output
 *.log
+**/*.log
+logs

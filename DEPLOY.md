@@ -27,6 +27,12 @@ del servidor debe tener `FANLINK_ENABLE_SEND=true`. En el Mac: `export FANLINK_E
 en `~/fanlink-start.sh`. `FANLINK_ENABLE_MASS_SEND` queda en `false` salvo que la pongas a `true` a propósito.
 El 8080 ya no se publica; noVNC queda en `127.0.0.1:6080`.
 
+Logs de Caddy (`deploy/Caddyfile`):
+
+- `access.log` (en el volumen `caddy-data`, `/data/access.log`) omite los tokens: en `/invitacion/<token>`, `/restablecer/<token>` y `?token=` el valor sale como `[omitido]`, también en el `Referer`; `Cookie`, `Authorization`, `Proxy-Authorization` y `Set-Cookie` no se escriben.
+- Rota a los 50 MiB y guarda como mucho 5 ficheros rotados; un fichero rotado se conserva hasta 30 días (`roll_keep_for 720h`) y después se borra.
+- El Caddyfile va montado como fichero único (`./deploy/Caddyfile:/etc/caddy/Caddyfile:ro` en `docker-compose.yml`). Tras un `git checkout`/`pull` que lo cambie, el contenedor sigue viendo el fichero viejo: recréalo con `docker compose up -d --force-recreate caddy`.
+
 - Postgres queda en el volumen `pgdata` y no publica el puerto 5432 al host.
 - La contraseña sale de `POSTGRES_PASSWORD` (generarla en hex: `openssl rand -hex 32`). No hay una clave fija en el compose.
 - El compose carga `env_file: .env` (además de interpolar las variables). Tiene que existir `/opt/fanlink/.env` (o el directorio del compose) con las obligatorias y las compuertas de envío.
