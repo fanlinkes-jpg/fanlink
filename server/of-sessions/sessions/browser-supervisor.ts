@@ -14,6 +14,10 @@ const BACKOFF_CAP_MS = 5 * 60_000;
 /** Tope de relanzamientos seguidos de un Chrome que no arranca o se cierra. */
 export const RESTART_MAX_ATTEMPTS = 8;
 const PROXY_RETRY_MS = 5 * 60_000;
+/** Un Chrome que aguanta abierto esto sin cerrarse se da por estable y el contador de intentos vuelve a 0. */
+export const STABLE_OPEN_MS = 5 * 60_000;
+export const SUPERVISOR_STOPPED_LABEL =
+  "El navegador de esta cuenta se paró tras varios cierres seguidos y no se reintenta solo. Pulsa Reconectar.";
 
 export type SupervisedAccount = Pick<
   Account,
@@ -68,6 +72,10 @@ export function shouldSupervise(account: SupervisedAccount): boolean {
   return true;
 }
 
+export function isSupervisorStoppedError(text: string | null | undefined): boolean {
+  return Boolean(text && text.includes("no se reintenta solo"));
+}
+
 export function isProxyRequiredError(text: string | null | undefined): boolean {
   return Boolean(text && text.includes("Falta el proxy de esta cuenta"));
 }
@@ -90,6 +98,9 @@ export type SupervisorDeps = {
   hasProxy: (accountId: string) => Promise<boolean>;
   markProxyMissing: (accountId: string) => Promise<void>;
   clearProxyMissing?: (accountId: string) => Promise<void>;
+  /** Tope de reintentos agotado: se marca en el estado de la cuenta (panel) hasta que alguien reconecte. */
+  markStopped?: (accountId: string) => Promise<void>;
+  clearStopped?: (accountId: string) => Promise<void>;
   leaseAlwaysOn: (accountId: string) => Promise<ProfileLease>;
   /** true solo si la API firmada con la sesión guardada confirma 401 o invitado. */
   confirmLoginRequired?: (accountId: string) => Promise<boolean>;
@@ -119,6 +130,10 @@ export class BrowserSupervisor {
   private readonly running = new Map<string, Watched>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly attempts = new Map<string, number>();
+  /** Cuentas paradas tras agotar el tope: solo una acción manual (resume/clearHalt) las suelta. */
+  private readonly halted = new Set<string>();
+  private readonly openedAt = new Map<string, number>();
+  private readonly verified = new Set<string>();
   private reconcileTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly deps: SupervisorDeps;
   private readonly wait: typeof setTimeout;
@@ -180,9 +195,12 @@ export class BrowserSupervisor {
     for (const account of accounts) {
       if (!shouldSupervise(account)) {
         if (this.running.has(account.id)) await this.yield(account.id);
+        // Pausar o pedir reconexión es una acción manual: suelta la parada.
+        if (this.halted.has(account.id)) await this.clearHalt(account.id);
         continue;
       }
       wanted.add(account.id);
+      if (this.halted.has(account.id)) continue;
       if (!this.running.has(account.id) && !this.timers.has(account.id)) {
         await this.adopt(account.id);
       }
@@ -192,8 +210,36 @@ export class BrowserSupervisor {
     }
   }
 
+  /** Acción manual (reconectar, reactivar): suelta la parada y el contador de intentos. */
+  async clearHalt(accountId: string): Promise<void> {
+    const wasHalted = this.halted.delete(accountId);
+    this.attempts.delete(accountId);
+    if (wasHalted) {
+      this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=reanudado motivo=accion-manual`);
+      await this.deps.clearStopped?.(accountId).catch(() => undefined);
+    }
+  }
+
+  /** Acción manual: suelta la parada y vuelve a abrir el navegador. */
+  async resume(accountId: string): Promise<void> {
+    await this.clearHalt(accountId);
+    await this.adopt(accountId);
+  }
+
+  /** Tras agotar el tope: no se programa nada más y el panel lo muestra. */
+  private async halt(accountId: string, failed: number): Promise<void> {
+    this.halted.add(accountId);
+    this.clearTimer(accountId);
+    this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=parado motivo=reintentos-agotados intentos=${failed} accion=reconectar`);
+    try {
+      await this.deps.markStopped?.(accountId);
+    } catch {
+      /* el aviso del panel se reintenta con la siguiente acción */
+    }
+  }
+
   async adopt(accountId: string): Promise<void> {
-    if (this.stopped || this.running.has(accountId)) return;
+    if (this.stopped || this.running.has(accountId) || this.halted.has(accountId)) return;
     this.clearTimer(accountId);
     const hasProxy = await this.deps.hasProxy(accountId);
     if (!hasProxy) {
@@ -209,7 +255,9 @@ export class BrowserSupervisor {
         return;
       }
       await this.deps.clearProxyMissing?.(accountId);
-      this.attempts.set(accountId, 0);
+      // El contador NO se pone a 0 al abrir: un Chrome que abre y muere enseguida
+      // seguiría en bucle. Vuelve a 0 con el primer keepalive bueno o tras STABLE_OPEN_MS abierto.
+      this.openedAt.set(accountId, (this.deps.now ?? Date.now)());
       const unwatch = watchOpenContext(lease.context as WatchableContext, {
         isLoginUrl: this.deps.isLoginUrl ?? ((url) => onlyFansSite.isLoginUrl(url)),
         isChallengeUrl: this.deps.isChallengeUrl ?? ((url) => onlyFansSite.isInconclusiveUrl?.(url) ?? url.includes("/challenge")),
@@ -242,7 +290,7 @@ export class BrowserSupervisor {
       const failed = (this.attempts.get(accountId) ?? 0) + 1;
       this.attempts.set(accountId, failed);
       if (!shouldRestartChrome(failed)) {
-        this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=parado motivo=reintentos-agotados intentos=${failed}`);
+        await this.halt(accountId, failed);
         return;
       }
       const wait = restartBackoffMs(failed - 1, this.random);
@@ -256,6 +304,8 @@ export class BrowserSupervisor {
     const watched = this.running.get(accountId);
     if (!watched) return;
     this.running.delete(accountId);
+    this.openedAt.delete(accountId);
+    this.verified.delete(accountId);
     watched.unwatch();
     await watched.lease.release();
   }
@@ -264,12 +314,15 @@ export class BrowserSupervisor {
     if (this.stopped) return;
     if (!this.running.has(accountId)) return;
     this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=cerrado`);
+    const opened = this.openedAt.get(accountId);
+    const openFor = opened === undefined ? 0 : (this.deps.now ?? Date.now)() - opened;
     await this.yield(accountId);
     if (this.stopped) return;
+    if (openFor >= STABLE_OPEN_MS) this.attempts.set(accountId, 0);
     const failed = (this.attempts.get(accountId) ?? 0) + 1;
     this.attempts.set(accountId, failed);
     if (!shouldRestartChrome(failed)) {
-      this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=parado motivo=reintentos-agotados intentos=${failed}`);
+      await this.halt(accountId, failed);
       return;
     }
     const wait = restartBackoffMs(failed - 1, this.random);
@@ -319,6 +372,12 @@ export class BrowserSupervisor {
       if (result.logout) {
         await this.onLogout(accountId, "401");
         return;
+      }
+      // Primer keepalive bueno: el Chrome es estable, el contador de intentos vuelve a 0.
+      if (this.attempts.has(accountId)) this.attempts.delete(accountId);
+      if (!this.verified.has(accountId)) {
+        this.verified.add(accountId);
+        await this.deps.clearStopped?.(accountId).catch(() => undefined);
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "error";

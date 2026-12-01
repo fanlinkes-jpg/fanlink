@@ -17,6 +17,8 @@ import {
   orderlyShutdown,
   PROXY_REQUIRED_LABEL,
   restartBackoffMs,
+  STABLE_OPEN_MS,
+  SUPERVISOR_STOPPED_LABEL,
   shouldRestartChrome,
   RESTART_MAX_ATTEMPTS,
   shouldSupervise,
@@ -652,4 +654,147 @@ test("el supervisor deja de relanzar Chrome al agotar los intentos", async () =>
   assert.equal(opened.length, RESTART_MAX_ATTEMPTS);
   assert.equal(logs.some((line) => line.includes("estado=parado") && line.includes("reintentos-agotados")), true);
   await supervisor.stop();
+});
+
+type Harness = {
+  supervisor: BrowserSupervisor;
+  contexts: Array<BrowserContext & EventEmitter>;
+  waits: number[];
+  logs: string[];
+  stopped: string[];
+  cleared: string[];
+  clock: { now: number };
+  timers: Map<number, { fn: () => void; ms: number }>;
+  flush: () => Promise<void>;
+  /** Cierra el Chrome abierto y lanza el reintento programado. Devuelve la espera usada o null si no hay reintento. */
+  dieAndRestart: () => Promise<number | null>;
+};
+
+function harness(options: { keepAlive?: () => Promise<{ logout: boolean }> } = {}): Harness {
+  const contexts: Array<BrowserContext & EventEmitter> = [];
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+  const waits: number[] = [];
+  const logs: string[] = [];
+  const stopped: string[] = [];
+  const cleared: string[] = [];
+  const clock = { now: 1_000_000 };
+  let nextId = 1;
+  const flush = async () => {
+    for (let i = 0; i < 6; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  const supervisor = new BrowserSupervisor({
+    listAccounts: async () => [account({ id: "acc-ok" })],
+    hasProxy: async () => true,
+    markProxyMissing: async () => undefined,
+    markStopped: async (id) => {
+      stopped.push(id);
+    },
+    clearStopped: async (id) => {
+      cleared.push(id);
+    },
+    leaseAlwaysOn: async () => {
+      const context = fakeContext();
+      contexts.push(context);
+      return { context, release: async () => undefined };
+    },
+    markLoginRequired: async () => undefined,
+    keepAlive: options.keepAlive ?? (async () => ({ logout: false })),
+    now: () => clock.now,
+    setTimeout: ((fn: () => void, ms?: number) => {
+      const id = nextId++;
+      timers.set(id, { fn, ms: ms ?? 0 });
+      return id;
+    }) as unknown as typeof setTimeout,
+    clearTimeout: ((id: number) => {
+      timers.delete(id);
+    }) as unknown as typeof clearTimeout,
+    random: () => 0.5,
+    keepAliveMs: 180_000,
+    log: (line) => logs.push(line),
+  });
+  const dieAndRestart = async () => {
+    contexts.at(-1)?.emit("close");
+    await flush();
+    const restart = [...timers.entries()].filter(([, timer]) => timer.ms < 180_000).at(-1);
+    if (!restart) return null;
+    timers.delete(restart[0]);
+    waits.push(restart[1].ms);
+    restart[1].fn();
+    await flush();
+    return restart[1].ms;
+  };
+  return { supervisor, contexts, waits, logs, stopped, cleared, clock, timers, flush, dieAndRestart };
+}
+
+test("un Chrome que abre y muere enseguida no entra en un bucle de 1 s: el backoff crece y se agota el tope", async () => {
+  const h = harness();
+  await h.supervisor.adopt("acc-ok");
+  for (let i = 0; i < RESTART_MAX_ATTEMPTS + 2; i += 1) {
+    if ((await h.dieAndRestart()) === null) break;
+  }
+  assert.equal(h.contexts.length, RESTART_MAX_ATTEMPTS);
+  assert.equal(h.waits.length, RESTART_MAX_ATTEMPTS - 1);
+  assert.deepEqual(h.waits, [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000]);
+  assert.deepEqual(h.stopped, ["acc-ok"]);
+  assert.equal(h.logs.some((line) => line.includes("estado=parado") && line.includes("accion=reconectar")), true);
+  await h.supervisor.stop();
+});
+
+test("tras el tope, reconcile cada 3 min no vuelve a abrir Chrome hasta una acción manual", async () => {
+  const h = harness();
+  await h.supervisor.adopt("acc-ok");
+  for (let i = 0; i < RESTART_MAX_ATTEMPTS + 2; i += 1) {
+    if ((await h.dieAndRestart()) === null) break;
+  }
+  const launched = h.contexts.length;
+  assert.equal(launched, RESTART_MAX_ATTEMPTS);
+  for (let i = 0; i < 5; i += 1) {
+    await h.supervisor.reconcile();
+    await h.flush();
+  }
+  assert.equal(h.contexts.length, launched, "reconcile no debe relanzar una cuenta parada");
+  assert.equal([...h.timers.values()].filter((timer) => timer.ms < 180_000).length, 0);
+  await h.supervisor.resume("acc-ok");
+  assert.equal(h.contexts.length, launched + 1, "reconectar sí la reabre");
+  assert.deepEqual(h.cleared, ["acc-ok"]);
+  assert.equal(h.logs.some((line) => line.includes("estado=reanudado")), true);
+  await h.supervisor.stop();
+});
+
+test("el contador de intentos vuelve a 0 tras estar abierto el tiempo estable", async () => {
+  const h = harness();
+  await h.supervisor.adopt("acc-ok");
+  assert.equal(await h.dieAndRestart(), 1_000);
+  assert.equal(await h.dieAndRestart(), 2_000);
+  h.clock.now += STABLE_OPEN_MS + 1_000;
+  assert.equal(await h.dieAndRestart(), 1_000);
+  await h.supervisor.stop();
+});
+
+test("el primer keepalive bueno pone el contador de intentos a 0 y quita el aviso de parada", async () => {
+  const h = harness();
+  await h.supervisor.adopt("acc-ok");
+  assert.equal(await h.dieAndRestart(), 1_000);
+  assert.equal(await h.dieAndRestart(), 2_000);
+  const keepAlive = [...h.timers.entries()].find(([, timer]) => timer.ms >= 100_000);
+  assert.ok(keepAlive);
+  h.timers.delete(keepAlive[0]);
+  keepAlive[1].fn();
+  await h.flush();
+  assert.deepEqual(h.cleared, ["acc-ok"]);
+  assert.equal(await h.dieAndRestart(), 1_000);
+  await h.supervisor.stop();
+});
+
+test("una cuenta parada se suelta al pausarla y reactivarla (acción manual)", async () => {
+  const h = harness();
+  await h.supervisor.adopt("acc-ok");
+  for (let i = 0; i < RESTART_MAX_ATTEMPTS + 2; i += 1) {
+    if ((await h.dieAndRestart()) === null) break;
+  }
+  await h.supervisor.clearHalt("acc-ok");
+  await h.supervisor.reconcile();
+  assert.equal(h.contexts.length, RESTART_MAX_ATTEMPTS + 1);
+  assert.equal(SUPERVISOR_STOPPED_LABEL.includes("Reconectar"), true);
+  await h.supervisor.stop();
 });
