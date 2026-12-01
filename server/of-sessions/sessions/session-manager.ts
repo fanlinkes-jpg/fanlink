@@ -55,6 +55,7 @@ import { armPageFingerprint } from "./page-fingerprint.ts";
 import { armLoginDiagnostics } from "./login-diag.ts";
 import { nativeIdentityEnabled } from "./native-identity.ts";
 import { PROXY_REQUIRED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
+import { isPausedAccount, isPausedCreator, pausedFetch, resolveCreatorFetch } from "../store/creator-pause.ts";
 import { preparePrivateDir } from "./private-dir.ts";
 import type { SiteAdapter } from "./site.ts";
 import { hasLiveCookies } from "./site.ts";
@@ -1012,15 +1013,23 @@ export class SessionManager {
    * mismo proxy que su Chrome. Si el proxy falla devuelve error; nunca usa la IP del servidor.
    */
   netFetch(accountId: string, kind: NetKind): typeof fetch {
+    if (isPausedAccount(accountId)) return pausedFetch();
     if (this.options.fetch) return this.options.fetch;
     return this.net.fetchFor(accountId, kind);
   }
 
-  /** Igual que `netFetch`, buscando la cuenta por creadora. Sin cuenta no hay sesión: sale directa. */
+  /** Igual que `netFetch`, buscando la cuenta por creadora. Con el supervisor, sin cuenta no sale directa. */
   async netFetchForCreator(creatorId: string, kind: NetKind): Promise<typeof fetch> {
-    if (this.options.fetch) return this.options.fetch;
     const account = (await this.listAccounts()).find((item) => item.creatorId === creatorId);
-    return account ? this.net.fetchFor(account.id, kind) : this.net.directFor("sin-cuenta", kind);
+    const paused = isPausedCreator(creatorId) || Boolean(account && isPausedAccount(account.id));
+    if (paused) return pausedFetch();
+    return resolveCreatorFetch({
+      account,
+      supervisor: supervisorEnabled(),
+      paused: false,
+      fetchFor: (accountId) => (this.options.fetch ? this.options.fetch : this.net.fetchFor(accountId, kind)),
+      directFor: () => (this.options.fetch ? this.options.fetch : this.net.directFor("sin-cuenta", kind)),
+    });
   }
 
   /** El supervisor pide dentro de Chrome: sale por el proxy del navegador. Solo se registra. */

@@ -2,6 +2,7 @@ import { assertNoCredentials } from "./credentials.ts";
 import type { SessionManager } from "./sessions/session-manager.ts";
 import type { Account } from "./types.ts";
 import { InvalidArgumentError, parseCreatorId, parseLabel } from "./types.ts";
+import { CreatorPausedError, isPausedCreator } from "./store/creator-pause.ts";
 
 export async function beginCreatorLogin(
   sessions: SessionManager,
@@ -16,6 +17,7 @@ export async function beginCreatorLogin(
     );
   }
   const creatorId = parseCreatorId(input.creatorId);
+  if (isPausedCreator(creatorId)) throw new CreatorPausedError();
   const label = parseLabel(input.label);
   const account = await sessions.ensureAccount(label, creatorId);
   return sessions.beginInteractiveLogin(account.id);

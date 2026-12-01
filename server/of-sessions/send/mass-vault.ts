@@ -1,4 +1,5 @@
 import { massSendGate, type MassEnv } from "../../../src/lib/mass/gates.ts";
+import { CREATOR_PAUSED_REASON, isPausedAccount } from "../store/creator-pause.ts";
 import { itemSaleBlocked, type SaleFolder } from "../sync/vault-block.ts";
 
 export type MassVaultSale = {
@@ -20,6 +21,7 @@ export async function deliverMassVault(input: {
 }): Promise<{ sent: boolean; opened: boolean; reason: string | null }> {
   const gate = massSendGate(input.accountId, input.env);
   if (!gate.open) return { sent: false, opened: false, reason: gate.reason };
+  if (isPausedAccount(input.accountId)) return { sent: false, opened: false, reason: CREATOR_PAUSED_REASON };
   if (input.sales.some((sale) => itemSaleBlocked(sale))) {
     return { sent: false, opened: false, reason: "NO VENDER" };
   }

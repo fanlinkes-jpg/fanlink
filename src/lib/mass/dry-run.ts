@@ -1,5 +1,6 @@
 import { canCreateMass, confirmMassLaunch, type MassActor } from "./access.ts";
 import { massSendGate, type MassEnv } from "./gates.ts";
+import { CREATOR_PAUSED_REASON, isPausedAccount } from "../../../server/of-sessions/store/creator-pause.ts";
 import { formattedText, personalize, plainText } from "./text.ts";
 import {
   DEFAULT_PACE,
@@ -73,7 +74,9 @@ export async function dryRunMass(input: {
   sql?: MassSql;
 }): Promise<DryRunResult> {
   const env = input.env ?? {};
-  const gate = massSendGate(input.draft.accountId, env);
+  const gate = isPausedAccount(input.draft.accountId)
+    ? { open: false as const, reason: CREATOR_PAUSED_REASON }
+    : massSendGate(input.draft.accountId, env);
   const pace = input.pace ?? DEFAULT_PACE;
   const errors: string[] = [];
   const stats = massStatsForRole(
