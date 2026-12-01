@@ -37,7 +37,7 @@ test("readVisibleFanSpendView no llama si no hay permiso, hay pausa o la sesión
   clearAccountPauses();
 });
 
-test("la lectura visible firma, espera el ritmo, solo pisa un null y respeta el TTL", async () => {
+test("la lectura visible no recorre suscriptores, firma, solo pisa un null y respeta el TTL", async () => {
   if (!rules) throw new Error("reglas");
   clearFanSpendCache();
   clearAccountChatPace();
@@ -68,7 +68,8 @@ test("la lectura visible firma, espera el ritmo, solo pisa un null y respeta el 
         const path = new URL(String(url)).pathname + new URL(String(url)).search;
         const headers = init?.headers as Record<string, string>;
         seen.push({ path, sign: headers.sign ?? "", userId: headers["user-id"] ?? "", method: init?.method ?? "GET", time: headers.time ?? "" });
-        if (path.includes("/subscriptions/subscribers")) return json(200, [{ id: 7, subscribedOnData: { totalSumm: 0 } }]);
+        if (path.includes("/subscriptions/subscribers")) throw new Error("la UI no debe recorrer las páginas de suscriptores");
+        if (path.endsWith("/users/7")) return json(200, { id: 7, subscribedOnData: { totalSumm: 0 } });
         if (path.endsWith("/users/8")) return json(200, { id: 8, subscribedOnData: { totalSumm: 1.5 } });
         return json(200, { id: 8, name: "sin total" });
       },

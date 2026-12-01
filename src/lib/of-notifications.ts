@@ -60,8 +60,8 @@ export const ensureNoticeTab = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; tab: NotificationTab }) => input)
   .handler(async ({ context, data }) => {
-    const { ensureNotificationTabView } = await import("./of-sessions-runtime.server");
-    return ensureNotificationTabView(context.userId, data);
+    const { ensureNotificationTabView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("ensureNoticeTab", data.creatorId, () => ensureNotificationTabView(context.userId, data));
   });
 
 export const listCreatorNotifications = createServerFn({ method: "GET" })

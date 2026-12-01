@@ -92,7 +92,8 @@ test("un 429 corta la tanda y el tope de users/{id} es 10", async () => {
   });
   assert.equal(stopped.stopped?.retryAfterMs, 4000);
   assert.equal(stopped.byFan.has("2"), false);
-  assert.equal(urls.filter((url) => url.includes("/users/")).length, 1);
+  assert.ok(urls.filter((url) => url.includes("/users/")).length <= 3);
+  assert.ok(urls.filter((url) => url.includes("/users/")).length >= 1);
 
   clearFanSpendCache();
   const many = Array.from({ length: 15 }, (_, index) => String(index + 1));
@@ -176,3 +177,52 @@ function page(status: number, body: unknown, retryAfterMs = 0): SpendPage {
     sessionRejected: status === 401,
   };
 }
+
+test("los GET /users/{id} que faltan salen en paralelo, como mucho 3 a la vez", async () => {
+  clearFanSpendCache();
+  let current = 0;
+  let max = 0;
+  const read = await collectFanSpend({
+    accountId: "acc-par",
+    creatorId: "3zk7kbr",
+    threads: [],
+    visibleIds: ["1", "2", "3", "4"],
+    request: async (path) => {
+      if (path.includes("/subscriptions/subscribers")) return page(200, []);
+      current += 1;
+      max = Math.max(max, current);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      current -= 1;
+      const id = path.split("/").pop();
+      return page(200, { id, subscribedOnData: { totalSumm: Number(id) } });
+    },
+    now: NOW,
+  });
+  assert.equal(max, 3);
+  assert.equal(read.byFan.get("1"), 100);
+  assert.equal(read.byFan.get("4"), 400);
+  assert.equal(read.stopped, null);
+});
+
+
+test("el gasto de la UI no recorre las páginas de suscriptores: solo el dato persistido y los users/{id} que faltan", async () => {
+  clearFanSpendCache();
+  const urls: string[] = [];
+  const read = await collectFanSpend({
+    accountId: "acc-ui",
+    creatorId: "3zk7kbr",
+    threads: [{ fanKey: "9", spentCents: 250 }, { fanKey: "4", spentCents: null }],
+    visibleIds: ["9", "4"],
+    refreshList: false,
+    request: async (path) => {
+      urls.push(path);
+      if (path.includes("/subscriptions/subscribers")) return page(200, [{ id: 9, subscribedOnData: { totalSumm: 99 } }]);
+      return page(200, { id: 4, subscribedOnData: { totalSumm: 1.5 } });
+    },
+    now: NOW,
+  });
+  assert.equal(urls.some((url) => url.includes("/subscriptions/subscribers")), false);
+  assert.equal(read.byFan.get("9"), 250, "el gasto ya guardado no se pisa");
+  assert.equal(read.byFan.get("4"), 150);
+  assert.equal(urls.filter((url) => url.includes("/users/")).length, 1);
+});

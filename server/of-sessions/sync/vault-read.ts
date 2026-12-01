@@ -5,7 +5,8 @@ import { fetchSignedVault, type SignedVaultRead } from "./of-chat-api.ts";
 import { SESSION_EXPIRED_LABEL } from "./session-link.ts";
 import type { ReadSql } from "./store.ts";
 import { openProfileThumbs } from "./vault-owner.ts";
-import { persistVaultRead } from "./vault-store.ts";
+import { loadVaultMirror, mirroredFolderItems, persistVaultRead } from "./vault-store.ts";
+import { VAULT_MEDIA_LIMIT } from "./of-chat-api.ts";
 import { rememberVaultThumbs, type ThumbBrowser } from "./vault-thumbs.ts";
 import { walkVault } from "./vault-walk.ts";
 import { vaultPageWaitMs } from "./vault-pace.ts";
@@ -35,7 +36,7 @@ export type VaultPageResult = {
 
 /** Medios de una página y sus miniaturas. No abre un segundo Chromium. */
 export async function readChatVaultView(
-  input: { creatorId: string; threadKey?: string; listId?: string; offset?: number },
+  input: { creatorId: string; threadKey?: string; listId?: string; offset?: number; refresh?: boolean },
   deps: VaultReadDeps,
 ): Promise<VaultPageResult> {
   if (deps.access.role !== "owner" && !deps.access.perms.includes("mensajes")) {
@@ -58,6 +59,10 @@ export async function readChatVaultView(
   const now = deps.now ?? (() => Date.now());
   const epoch = deps.sessions.sessionGeneration?.(account.id);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  if (!input.refresh) {
+    const cached = await cachedVaultPage(deps.sql, input.creatorId, list, offset);
+    if (cached) return cached;
+  }
   if (offset > 0) await sleep(vaultPageWaitMs(Math.random()));
   const walked = await walkVault({
     creatorId: input.creatorId,
@@ -76,7 +81,7 @@ export async function readChatVaultView(
   console.info(`[fanlink:vault] creator=${input.creatorId} status=${walked.status ?? "sin"}`);
   if ((walked.status === 429 || walked.retryAfterMs > 0) && !walked.sessionRejected && !walked.signatureRejected) {
     const saved = walked.thumbItems.length > 0 ? walked.thumbItems : walked.items;
-    if (saved.length > 0) await rememberPageThumbs({ ...deps, now }, account.id, input.creatorId, saved, state, list, offset);
+    if (saved.length > 0) enqueueVaultThumbs(rememberPageThumbs({ ...deps, now }, account.id, input.creatorId, saved, state, list, offset));
     return {
       items: walked.items.map((item) => ({ id: item.id, title: item.title ?? "", kind: item.kind })),
       reason: walked.items.length === 0 ? "OnlyFans respondió 429" : null,
@@ -96,7 +101,7 @@ export async function readChatVaultView(
   if (walked.items.length === 0) {
     return { items: [], reason: walked.reason ?? "No se ha podido leer la bóveda.", hasMore: false, nextOffset: offset, cached: walked.cached };
   }
-  await rememberPageThumbs({ ...deps, now }, account.id, input.creatorId, saved, state, list, offset);
+  enqueueVaultThumbs(rememberPageThumbs({ ...deps, now }, account.id, input.creatorId, saved, state, list, offset));
   return {
     items: walked.items.map((item) => ({ id: item.id, title: item.title ?? "", kind: item.kind })),
     reason: null,
@@ -104,6 +109,38 @@ export async function readChatVaultView(
     nextOffset: walked.nextOffset,
     cached: walked.cached,
   };
+}
+
+/** Página ya sincronizada en disco: se pinta al instante y el cliente pide el refresco. */
+export async function cachedVaultPage(sql: ReadSql, creatorId: string, listId: string, offset: number): Promise<VaultPageResult | null> {
+  const start = Math.max(0, Math.floor(offset));
+  const limit = VAULT_MEDIA_LIMIT;
+  const source = listId && listId !== "all"
+    ? await mirroredFolderItems(sql, creatorId, listId, start + limit + 1)
+    : (await loadVaultMirror(sql, creatorId)).items;
+  const slice = source.slice(start, start + limit);
+  if (slice.length === 0) return null;
+  return {
+    items: slice.map((item) => ({ id: item.id, title: item.title ?? "", kind: item.kind })),
+    reason: null,
+    hasMore: source.length > start + slice.length,
+    nextOffset: start + slice.length,
+    cached: true,
+  };
+}
+
+
+const vaultThumbJobs = new Set<Promise<void>>();
+
+function enqueueVaultThumbs(work: Promise<void>): void {
+  const job = work.catch(() => undefined);
+  vaultThumbJobs.add(job);
+  void job.finally(() => { vaultThumbJobs.delete(job); });
+}
+
+/** Las miniaturas ya no bloquean la página: los tests esperan aquí a que terminen. */
+export function pendingVaultThumbs(): Promise<void> {
+  return Promise.all([...vaultThumbJobs]).then(() => undefined);
 }
 
 async function rememberPageThumbs(

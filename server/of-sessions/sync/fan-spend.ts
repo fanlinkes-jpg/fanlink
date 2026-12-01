@@ -1,4 +1,5 @@
 import { spendLogLine } from "../../../src/lib/row-spend.ts";
+import { ACCOUNT_API_CONCURRENCY, mapLimited } from "./api-list-pace.ts";
 
 /** La lista de suscriptores activos se refresca cada 10 minutos. */
 export const SUBSCRIBER_TTL_MS = 10 * 60_000;
@@ -92,9 +93,11 @@ export async function collectFanSpend(input: {
   threads: ReadonlyArray<{ fanKey: string | null; spentCents: number | null }>;
   visibleIds: readonly string[];
   cardIds?: ReadonlySet<string>;
-  request: (path: string) => Promise<SpendPage>;
+  request: (path: string, opts?: { concurrent?: boolean }) => Promise<SpendPage>;
   now: number;
   log?: (line: string) => void;
+  /** false: no recorre las páginas de suscriptores; solo dato persistido y GET /users/{id} de los que faltan. */
+  refreshList?: boolean;
 }): Promise<{ byFan: Map<string, number>; stopped: SpendStop | null }> {
   pruneFanSpendCache(input.now);
   const byFan = new Map<string, number>();
@@ -104,7 +107,7 @@ export async function collectFanSpend(input: {
     threadCount += 1;
     byFan.set(thread.fanKey, thread.spentCents);
   }
-  const stopped = await refreshSubscribers(input);
+  const stopped = input.refreshList === false ? null : await refreshSubscribers(input);
   const subs = subscribers.get(input.accountId)?.byId ?? new Map<string, number>();
   let subscriberCount = 0;
   for (const thread of input.threads) {
@@ -131,28 +134,31 @@ export async function collectFanSpend(input: {
     userCount += 1;
   }
   if (!stopped) {
-    for (const id of visibleMissing(input, byFan)) {
+    let halt: SpendStop | null = null;
+    const missing = visibleMissing(input, byFan).flatMap((id) => {
       const path = userSpendPath(id);
-      if (!path) continue;
-      const page = await input.request(path);
+      return path ? [{ id, path }] : [];
+    });
+    await mapLimited(missing, async ({ id, path }) => {
+      if (halt) return;
+      const page = await input.request(path, { concurrent: true });
+      if (halt) return;
       if (!page.ok) {
-        return logged(input, byFan, threadCount, subscriberCount, userCount, {
-          status: page.status,
-          retryAfterMs: page.retryAfterMs,
-          sessionRejected: page.sessionRejected,
-        });
+        halt = { status: page.status, retryAfterMs: page.retryAfterMs, sessionRejected: page.sessionRejected };
+        return;
       }
       const cents = userSpendCents(page.body);
       const key = cacheKey(input.accountId, id);
       if (cents == null) {
         nullUntil.set(key, input.now + SPEND_NULL_TTL_MS);
-        continue;
+        return;
       }
       userKnown.set(key, { at: input.now, cents });
       nullUntil.delete(key);
       byFan.set(id, cents);
       userCount += 1;
-    }
+    }, ACCOUNT_API_CONCURRENCY);
+    if (halt) return logged(input, byFan, threadCount, subscriberCount, userCount, halt);
   }
   return logged(input, byFan, threadCount, subscriberCount, userCount, stopped);
 }
@@ -205,7 +211,7 @@ function logged(
 async function refreshSubscribers(input: {
   accountId: string;
   creatorId: string;
-  request: (path: string) => Promise<SpendPage>;
+  request: (path: string, opts?: { concurrent?: boolean }) => Promise<SpendPage>;
   now: number;
   log?: (line: string) => void;
 }): Promise<SpendStop | null> {

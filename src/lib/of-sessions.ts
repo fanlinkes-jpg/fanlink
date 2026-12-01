@@ -49,9 +49,9 @@ export const listCreatorSessions = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }): Promise<CreatorSessionView[]> => {
     // Playwright y el disco solo se cargan en el servidor.
-    const { listCreatorSessionViews } =
+    const { listCreatorSessionViews, timedServerFn } =
       await import("./of-sessions-runtime.server");
-    return listCreatorSessionViews(context.userId);
+    return timedServerFn("listCreatorSessions", null, () => listCreatorSessionViews(context.userId));
   });
 
 /** Cancelar el login embebido. */
@@ -289,8 +289,8 @@ export const listCreatorChats = createServerFn({ method: "GET" })
       : null,
   }))
   .handler(async ({ context, data }): Promise<CreatorChatList> => {
-    const { listCreatorChatViews } = await import("./of-sessions-runtime.server");
-    return listCreatorChatViews(context.userId, data.open);
+    const { listCreatorChatViews, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("listCreatorChats", data.open?.creatorId, () => listCreatorChatViews(context.userId, data.open));
   });
 
 export const syncCreatorChats = createServerFn({ method: "POST" })
@@ -411,8 +411,8 @@ export const readVisibleFanSpend = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; fanIds: string[]; cardIds?: string[] }) => input)
   .handler(async ({ context, data }): Promise<{ byFan: Record<string, number | null>; retryAfterMs: number; blocked: boolean }> => {
-    const { readVisibleFanSpendView } = await import("./of-sessions-runtime.server");
-    return readVisibleFanSpendView(context.userId, data);
+    const { readVisibleFanSpendView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("readVisibleFanSpend", data.creatorId, () => readVisibleFanSpendView(context.userId, data));
   });
 
 export const markChatOpened = createServerFn({ method: "POST" })
@@ -443,8 +443,8 @@ export const loadOlderMessages = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; threadKey: string }) => input)
   .handler(async ({ context, data }): Promise<{ ok: boolean; hasMore: boolean; retryAfterMs: number }> => {
-    const { loadOlderMessagesView } = await import("./of-sessions-runtime.server");
-    return loadOlderMessagesView(context.userId, data);
+    const { loadOlderMessagesView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("loadOlderMessages", data.creatorId, () => loadOlderMessagesView(context.userId, data));
   });
 
 export const readThreadHistory = createServerFn({ method: "GET" })
@@ -476,18 +476,18 @@ export const searchCreatorChats = createServerFn({ method: "POST" })
 
 export const readChatVault = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { creatorId: string; threadKey: string; listId?: string; offset?: number }) => input)
+  .validator((input: { creatorId: string; threadKey: string; listId?: string; offset?: number; refresh?: boolean }) => input)
   .handler(async ({ context, data }) => {
-    const { readChatVaultView } = await import("./of-sessions-runtime.server");
-    return readChatVaultView(context.userId, data);
+    const { readChatVaultView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("readChatVault", data.creatorId, () => readChatVaultView(context.userId, data));
   });
 
 export const listOnlineFans = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string }) => input)
   .handler(async ({ context, data }) => {
-    const { listOnlineFansView } = await import("./of-sessions-runtime.server");
-    return listOnlineFansView(context.userId, data);
+    const { listOnlineFansView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("listOnlineFans", data.creatorId, () => listOnlineFansView(context.userId, data));
   });
 
 export const broadcastOnlineFans = createServerFn({ method: "POST" })

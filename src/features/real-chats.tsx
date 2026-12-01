@@ -1307,7 +1307,7 @@ export function RealChatsPage() {
     const generation = vaultGen.current + 1;
     vaultGen.current = generation;
     const requestCreatorId = selected.creatorId;
-    if (offset === 0 && listId !== vaultPage.current.listId) setOfVault([]);
+    // No se vacía la lista al cambiar de carpeta: se mantiene lo cacheado hasta que llegue la nueva página.
     vaultPage.current = { listId, offset, busy: true };
     setVaultReading(true);
     const stillCurrent = () => vaultReadApplies({
@@ -1317,9 +1317,18 @@ export function RealChatsPage() {
       activeCreatorId: vaultCreator.current,
     });
     try {
-      const result = await readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset } });
+      const result = await readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: offset > 0 } });
       if (!stillCurrent()) return;
       setOfVault((current) => offset === 0 ? result.items : mergeVaultPage(current, result.items));
+      if (offset === 0 && result.cached) {
+        void readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: true } }).then((fresh) => {
+          if (!stillCurrent()) return;
+          setOfVault(fresh.items);
+          setVaultReload((value) => value + 1);
+          const step = fresh.nextOffset > offset ? fresh.nextOffset : offset + 40;
+          vaultPage.current = { listId, offset: fresh.hasMore ? step : -1, busy: false };
+        }).catch(() => undefined);
+      }
       setVaultReload((value) => value + 1);
       setThumbPage({ listId, offset });
       const step = result.nextOffset > offset ? result.nextOffset : offset + 40;

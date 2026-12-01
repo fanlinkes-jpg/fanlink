@@ -37,6 +37,8 @@ export async function runVisibleFanSpend(input: {
   creatorId: string;
   fanIds: readonly string[];
   cardIds?: readonly string[];
+  /** Gasto ya guardado en of_chat_thread: no se vuelve a pedir. */
+  knownSpend?: ReadonlyMap<string, number | null>;
   auth: { cookie: string; userId: string; xBc: string };
   rules: SignRules;
   fetch: typeof fetch;
@@ -52,13 +54,15 @@ export async function runVisibleFanSpend(input: {
   const result = await collectFanSpend({
     accountId: input.accountId,
     creatorId: input.creatorId,
-    threads: fanIds.map((id) => ({ fanKey: id, spentCents: null })),
+    threads: fanIds.map((id) => ({ fanKey: id, spentCents: input.knownSpend?.get(id) ?? null })),
     visibleIds: fanIds,
     cardIds,
+    refreshList: false,
     now: input.now(),
     log: input.log,
-    request: async (path) => {
-      await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
+    request: async (path, opts) => {
+      // Los GET /users/{id} van en paralelo (tope 3): el hueco de 1,5 s los volvería a serializar.
+      if (!opts?.concurrent) await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
       const response = await input.fetch(`https://onlyfans.com${path}`, {
         method: "GET",
         headers: signedHeaders(input.rules, path, input.auth, input.now()),

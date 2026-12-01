@@ -422,3 +422,19 @@ Causa: Vite construye el CSS en el entorno client (se sirve) y otra vez en el ss
 ### Diagnóstico de las listas de OnlyFans (`FANLINK_LISTS_DEBUG`)
 
 Con `FANLINK_LISTS_DEBUG=true` en el `.env` de la app, cada lectura de listas deja en el log una línea `[fanlink:listas-of:debug]` por página y una del índice `/lists`. Solo lleva la forma de la respuesta: ruta sin query, status, tipo de la raíz, nombres de clave, longitud de cada array, `hasMore`, cuántos elementos hay, cuántos dan fila y cuántos se descartan y por qué (`no-objeto`, `isAuth`, `isPerformer`, `sin-identidad`), y los nombres de clave del primer elemento. Nunca un valor: ni nombres, ni ids, ni usernames, ni importes. Se apaga quitando la variable y recreando solo `app`. Las líneas `[fanlink:live] control` llevan una marca de 8 caracteres de quien controla, no su identificador, y el texto libre del log de la vista en directo sale sin URLs ni valores `token=`, `ticket=`, `sess=`.
+
+### Respuesta rápida de /_serverFn (chat, bóveda, avisos, gasto)
+
+La UI pinta primero lo ya sincronizado y refresca detrás. `readChatVault` devuelve la página guardada (`cached: true`) y no espera a las miniaturas (van en segundo plano). `readVisibleFanSpend` reutiliza `spent_cents` de `of_chat_thread` y pide los GET `/users/{id}` que faltan en paralelo (tope 3 por cuenta); no recorre las páginas de suscriptores en la petición de la UI. `ensureNoticeTab` no bloquea si ya hay avisos guardados. `listCreatorChats` lee las tablas auxiliares en paralelo. `loadOlderMessages` no vuelve a pedir un hilo ya marcado como completo. Log de cada serverFn: `[fanlink:serverfn] fn=readVisibleFanSpend cuenta=<marca de 8 hex> ms=42` (sin ids ni cuerpos; `FANLINK_NET_TIMING` no lo apaga). Sin probar contra OnlyFans: los tiempos de 16,8 s / 4,9 s / 2,2–8,6 s eran del servidor en 97b8fa6.
+
+| Dato | Tipo | TTL / ritmo | Dónde se guarda |
+| --- | --- | --- | --- |
+| Bóveda y sus listas o colecciones | persistente | se pinta de lo guardado; refresco de fondo o de reposo | Postgres (bóveda) y caché de página en memoria (10 min) |
+| Listas de fans (Fans, Seguidos, Expired) | persistente | se pinta de Postgres; sync de fondo y de reposo | `of_list_member`, `of_fan_read` |
+| Gasto histórico y ficha del fan | persistente | dato de `of_chat_thread`; caché de `/users/{id}` 10 min; refresco incremental en reposo, sin recorrer todas las páginas de suscriptores en la UI | `of_chat_thread.spent_cents`, `of_fan_read` |
+| Perfil y @ de la creadora | persistente | se guarda al conectar y al leer `users/me` | cuenta / perfil |
+| Mensajes antiguos ya leídos | persistente | no se vuelven a pedir si el hilo está `done` | mensajes + cursor de histórico |
+| Mensajes nuevos | inmediato | se piden al momento (lista / hilo abierto) | API de chats + store |
+| Fans en línea | inmediato | se piden al abrir, TTL corto | API de online |
+| Notificaciones | inmediato | se piden al momento; cabeza 45 s | store de avisos + API |
+| Estado de la sesión | inmediato | 2 s si hay login en curso, 15 s si no | sesiones en memoria / store |
