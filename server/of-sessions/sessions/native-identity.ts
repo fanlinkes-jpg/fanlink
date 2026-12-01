@@ -177,7 +177,6 @@ export async function awaitNativeUserAgent(options: { timeoutMs?: number; env?: 
       resolver = () => resolve();
       waiters.push(resolver);
       timer = setTimeout(() => reject(new NativeUserAgentUnavailableError(timeoutMs)), timeoutMs);
-      timer.unref?.();
     });
   } finally {
     if (timer) clearTimeout(timer);
