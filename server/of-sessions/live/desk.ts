@@ -1,4 +1,5 @@
 import { sendFlagEnabled } from "../send/gate.ts";
+import { logMark, logSafeText } from "./log-safe.ts";
 import { deskPagePathMatches, liveSectionPrefixes, liveSectionPathAllowed, type DeskPage, type LiveSection } from "./sections.ts";
 
 export type LiveRole = "control" | "view";
@@ -512,11 +513,11 @@ export function releaseControl(holder: string | null, userId: string, waiting: r
   return { holder: next, next };
 }
 
-/** El log no incluye lo tecleado. */
+/** El log no incluye lo tecleado, ni el identificador de quien controla (solo una marca corta), ni URLs ni tokens del texto libre. */
 export function liveLog(kind: "inicio" | "fin" | "control" | "error", fields: { accountId: string; userId?: string | null; fps?: number; detail?: string }): string {
-  const who = fields.userId ? ` control=${fields.userId}` : "";
+  const who = fields.userId ? ` control=${logMark(fields.userId)}` : "";
   const fps = fields.fps != null ? ` fps=${fields.fps}` : "";
-  const detail = fields.detail ? ` ${fields.detail.slice(0, 120)}` : "";
+  const detail = fields.detail ? ` ${logSafeText(fields.detail).slice(0, 120)}` : "";
   return `[fanlink:live] ${kind} cuenta=${fields.accountId}${who}${fps}${detail}`;
 }
 
