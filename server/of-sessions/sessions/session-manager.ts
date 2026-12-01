@@ -52,6 +52,8 @@ import { createAccountNet, diskProxyLookup, PROXY_FAILED_LABEL, type AccountNet,
 import { ProfileOwner, type ProfileLease } from "./profile-owner.ts";
 import { syncBrowserCookies } from "./cookie-sync.ts";
 import { armPageFingerprint } from "./page-fingerprint.ts";
+import { armLoginDiagnostics } from "./login-diag.ts";
+import { nativeIdentityEnabled } from "./native-identity.ts";
 import { PROXY_REQUIRED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
 import { preparePrivateDir } from "./private-dir.ts";
 import type { SiteAdapter } from "./site.ts";
@@ -1191,6 +1193,7 @@ export class SessionManager {
       }
       const page = context.pages()[0] ?? (await context.newPage());
       this.loginPages.set(accountId, page);
+      armLoginDiagnostics(context, accountId);
       let sawLoggedInUser = false;
       const loginPending: Promise<void>[] = [];
       context.on("response", (response) => {
@@ -1619,7 +1622,7 @@ export class SessionManager {
       armPageFingerprint(context);
       this.liveContexts.add(context);
       const origen = liveChromeOrigin();
-      console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=si oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
+      console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=${nativeIdentityEnabled() ? "no" : "si"} oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
       if (choice.visibility === "minimized") {
         const hidden = await this.minimizeLive(context);
         const dock = origen === "testing" && hidden ? await hideLiveProcess(this.options.displayEnv.platform) : false;

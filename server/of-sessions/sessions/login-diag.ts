@@ -1,0 +1,135 @@
+import type { BrowserContext, Request, Response } from "playwright";
+
+/**
+ * Diagnóstico del login embebido: qué responde OnlyFans a /api2/v2/users/login
+ * y qué devuelven los proveedores de captcha. Nunca registra valores del cuerpo
+ * enviado (email, contraseña, token del captcha), cookies, cabeceras ni query:
+ * del envío solo los NOMBRES de los campos; de la respuesta, status y el
+ * código/mensaje de error saneados.
+ */
+
+const LOGIN_PATH = /^\/api2\/v2\/users\/login\/?$/i;
+const CAPTCHA_HOST = /(^|\.)(google\.com|recaptcha\.net|gstatic\.com|hcaptcha\.com|challenges\.cloudflare\.com)$/i;
+const CAPTCHA_PATH = /recaptcha|hcaptcha|checkcaptcha|getcaptcha|checksiteconfig|turnstile|cdn-cgi\/challenge-platform/i;
+
+export type LoginDiagKind = "login" | "captcha" | null;
+
+export function loginDiagKind(rawUrl: string): LoginDiagKind {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const host = url.hostname.toLowerCase();
+  if ((host === "onlyfans.com" || host.endsWith(".onlyfans.com")) && LOGIN_PATH.test(url.pathname)) return "login";
+  if (CAPTCHA_HOST.test(host) && CAPTCHA_PATH.test(url.pathname)) return "captcha";
+  if ((host === "onlyfans.com" || host.endsWith(".onlyfans.com")) && /captcha/i.test(url.pathname)) return "captcha";
+  return null;
+}
+
+/** host + ruta sin query ni fragmento, con ids largos recortados. */
+export function safeRoute(rawUrl: string): string {
+  try {
+    const url = new URL(rawUrl);
+    const path = url.pathname.replace(/[A-Za-z0-9_-]{24,}/g, "…");
+    return `${url.host}${path}`.slice(0, 120);
+  } catch {
+    return "url-mala";
+  }
+}
+
+/** Quita emails, tokens largos, números largos y comillas; máximo 160 caracteres. */
+export function scrubText(text: string): string {
+  return text
+    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[email]")
+    .replace(/[A-Za-z0-9+/_=-]{24,}/g, "[token]")
+    .replace(/\d{6,}/g, "[num]")
+    .replace(/["\r\n\t]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
+
+/** Nombres de los campos del cuerpo enviado, sin valores. JSON o form-urlencoded. */
+export function bodyFieldNames(postData: string | null | undefined): string[] {
+  if (!postData) return [];
+  const trimmed = postData.trim();
+  try {
+    if (trimmed.startsWith("{")) {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return Object.keys(parsed as Record<string, unknown>).map((key) => key.slice(0, 40)).sort();
+      }
+      return [];
+    }
+  } catch {
+    return [];
+  }
+  if (/^[^=&\s]+=/.test(trimmed)) {
+    return [...new URLSearchParams(trimmed).keys()].map((key) => key.slice(0, 40)).sort();
+  }
+  return [];
+}
+
+/**
+ * Resumen saneado de la respuesta de users/login: el código y el mensaje de
+ * error si los hay (error.code, error.message, code, message), y los nombres de
+ * las claves de primer nivel. Nada de valores de usuario ni de sesión.
+ */
+export function loginResponseSummary(status: number, bodyText: string): string {
+  const parts = [`status=${status}`];
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    parsed = null;
+  }
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const record = parsed as Record<string, unknown>;
+    const error = record.error && typeof record.error === "object" ? (record.error as Record<string, unknown>) : null;
+    const code = error?.code ?? record.code ?? record.errorCode;
+    const message = error?.message ?? (typeof record.error === "string" ? record.error : undefined) ?? record.message;
+    if (typeof code === "string" || typeof code === "number") parts.push(`error.code=${scrubText(String(code)).slice(0, 40)}`);
+    if (typeof message === "string" && message) parts.push(`error.message="${scrubText(message)}"`);
+    parts.push(`claves=${Object.keys(record).map((key) => key.slice(0, 30)).sort().join(",") || "-"}`);
+  } else if (bodyText) {
+    parts.push(`cuerpo=no-json longitud=${bodyText.length}`);
+  } else {
+    parts.push("cuerpo=vacio");
+  }
+  return parts.join(" ");
+}
+
+export function armLoginDiagnostics(
+  context: BrowserContext,
+  accountId: string,
+  log: (line: string) => void = console.info,
+): void {
+  const onRequest = (request: Request) => {
+    const kind = loginDiagKind(request.url());
+    if (kind !== "login") return;
+    const names = bodyFieldNames(request.postData());
+    log(`[fanlink:login] cuenta=${accountId} envio=users/login metodo=${request.method()} campos=${names.join(",") || "-"}`);
+  };
+  const onResponse = (response: Response) => {
+    const kind = loginDiagKind(response.url());
+    if (!kind) return;
+    const status = response.status();
+    if (kind === "captcha") {
+      // Del captcha nunca se lee el cuerpo: puede llevar el token.
+      log(`[fanlink:login] cuenta=${accountId} captcha=${safeRoute(response.url())} status=${status}`);
+      return;
+    }
+    void response
+      .text()
+      .then((text) => log(`[fanlink:login] cuenta=${accountId} respuesta=users/login ${loginResponseSummary(status, text)}`))
+      .catch(() => log(`[fanlink:login] cuenta=${accountId} respuesta=users/login status=${status} cuerpo=ilegible`));
+  };
+  try {
+    context.on("request", onRequest);
+    context.on("response", onResponse);
+  } catch {
+    // Contexto de prueba.
+  }
+}

@@ -10,6 +10,7 @@ import { deskPageOpenPrefix, deskPagePathMatches, deskPageUrl, liveSectionPageUr
 import { BROWSER_FINGERPRINT, browserChannel } from "../sessions/browser-factory.ts";
 import { isLiveChallengeText, isLiveLoginText, LIVE_CHALLENGE_NOTICE, LIVE_LOGIN_NOTICE } from "./challenge.ts";
 import { loginUserAgentOverride } from "./fingerprint.ts";
+import { nativeIdentityEnabled } from "../sessions/native-identity.ts";
 import { captureSharp, SharpStill } from "./sharp.ts";
 import { isTargetClosedMessage, LIVE_CLOSED_NOTICE } from "./closed.ts";
 import { clearancePresent, liveChallengeUrl, liveRequestTrace, liveViewDebug, vaultCdnTrace, vaultWebTrace } from "./debug.ts";
@@ -200,8 +201,10 @@ export async function startLiveCast(input: {
   };
   page.on("response", onResponse);
   const hints = await input.context.newCDPSession(page);
-  // Como en el Mac: la huella fija siempre, también con Chrome estable (FANLINK_BROWSER_CHANNEL=chrome).
-  await hints.send("Emulation.setUserAgentOverride", loginUserAgentOverride() as never).catch(() => undefined);
+  // Mac / Chromium de Playwright: huella fija. Chrome estable en el servidor: identidad nativa, sin override.
+  if (!nativeIdentityEnabled()) {
+    await hints.send("Emulation.setUserAgentOverride", loginUserAgentOverride() as never).catch(() => undefined);
+  }
   let hiddenLogged = false;
   let windowWatch: ReturnType<typeof setInterval> | null = null;
   let tuckChain: Promise<void> = Promise.resolve();
