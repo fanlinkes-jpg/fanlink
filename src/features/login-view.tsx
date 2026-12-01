@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent, type WheelEvent } from "react";
 import { createMoveThrottle, type MoveThrottle } from "@/lib/move-throttle";
 import { containedCanvasPoint } from "@/lib/live-pointer";
+import { paintFrameOnCanvas } from "@/lib/frame-canvas";
 import { classifyKey, textFromComposition, textFromInput } from "@/lib/login-keys";
 import { openLoginView } from "@/lib/of-sessions";
 
@@ -28,6 +29,7 @@ export function LoginView({ creatorId, onClosed }: { creatorId: string; onClosed
       finished = true;
       closedRef.current(reason, text);
     };
+    const logical = { current: null as { width: number; height: number } | null };
     const paint = {
       busy: false,
       pending: null as ArrayBuffer | null,
@@ -37,10 +39,8 @@ export function LoginView({ creatorId, onClosed }: { creatorId: string; onClosed
           const bitmap = await createImageBitmap(new Blob([data], { type: "image/jpeg" }));
           const canvas = canvasRef.current;
           if (canvas && !cancelled) {
-            // Buffer = tamaño real del fotograma (1440x900, o 2880x1800 en la captura nítida). Sin reescalar aquí.
-            if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-            if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
-            canvas.getContext("2d", { alpha: false })?.drawImage(bitmap, 0, 0);
+            // Buffer estable (2x del viewport): el 1x se escala y la captura nítida va nativa. Sin vaciar el canvas al alternar.
+            logical.current = paintFrameOnCanvas(canvas, bitmap, logical.current);
             setReady(true);
           }
           bitmap.close();
