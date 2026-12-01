@@ -69,6 +69,7 @@ import { replyBarTitle, replyQuoteText, type MessageMenuAction, type ReplyTarget
 import { mergeHistoryMessages, rememberThreadMessages } from "@/lib/chat-history";
 import { VAULT_THUMB_MISSING, vaultMediaSrc } from "@/lib/chat-media";
 import { VaultBrowser } from "@/features/vault-browser";
+import { VaultModalFrame } from "@/features/vault-modal-frame";
 
 function madridClock(value: string): string {
   const date = new Date(value);
@@ -2188,9 +2189,8 @@ export function RealChatsPage() {
                   />
                 </div>
               ) : null}
-              {panel === "vault" ? (
-                <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-[3vmin]">
-                  <div className="flex h-[94vh] w-[94vw] min-h-0 flex-col overflow-hidden rounded-2xl border border-[#e6e8ee] bg-white shadow-xl">
+              {panel === "vault" && typeof document !== "undefined" ? createPortal(
+                <VaultModalFrame onClose={() => setPanel(null)}>
                     <ComposerPanelBody
                       panel={panel}
                       vaultItems={vaultItems}
@@ -2221,8 +2221,8 @@ export function RealChatsPage() {
                       onVaultMore={() => void loadOfVault(vaultPage.current.listId, vaultPage.current.offset)}
                       onOpenFolder={(listId) => void loadOfVault(listId ?? "all", 0)}
                     />
-                  </div>
-                </div>
+                </VaultModalFrame>,
+                document.body,
               ) : panel === "etiqueta" ? (
                 <div className="absolute inset-x-2 bottom-full z-20 mb-1 flex max-h-[min(60vh,32rem)] flex-col overflow-hidden rounded-2xl border border-[#e6e8ee] bg-white shadow-xl">
                   <ComposerPanelBody

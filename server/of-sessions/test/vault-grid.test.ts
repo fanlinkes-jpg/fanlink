@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { chromium, type Page } from "playwright";
 import { VAULT_CARD_FRAME, VAULT_CARD_IMAGE } from "../../../src/lib/vault-card-frame.ts";
-import { vaultGridColumns } from "../../../src/lib/vault-grid.ts";
+import { vaultGridColumns, vaultModalBox } from "../../../src/lib/vault-grid.ts";
 import { assertDevPortFree, forgetPgliteDir, privatePgliteDir, shotFile } from "../../../src/lib/dev-test-server.ts";
 
 const root = path.resolve(import.meta.dirname, "../../..");
@@ -142,10 +143,7 @@ test("el panel real del chat monta VaultBrowser con tarjetas cuadradas", async (
     assert.ok(box, "VaultBrowser no pintó tarjetas");
     assert.ok(box.height >= 80, `alto ${box.height}`);
     assert.ok(Math.abs(box.width - box.height) <= 8, `no es cuadrada ${box.width}x${box.height}`);
-    const panelBox = await panel.boundingBox();
-    assert.ok(panelBox, "el modal no tiene caja");
-    assert.ok(panelBox.width >= 1440 * 0.9, `ancho modal ${panelBox.width}`);
-    assert.ok(panelBox.height >= 900 * 0.9, `alto modal ${panelBox.height}`);
+    await assertVaultModalFits(page, { width: 1440, height: 900 });
     await panel.getByText("Publicado").first().waitFor();
     await panel.getByText("Enviado 2").waitFor();
     const cardBox = await panel.locator("[data-vault-card]").first().boundingBox();
@@ -167,14 +165,20 @@ test("el panel real del chat monta VaultBrowser con tarjetas cuadradas", async (
     while (vaultReads < 1 && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
     const cards = panel.locator("[data-vault-card]");
     assert.equal(await cards.count(), 40);
-    assert.equal(await firstRowCount(cards), vaultGridColumns(1440));
-    await page.setViewportSize({ width: 2000, height: 1000 });
-    assert.equal(await firstRowCount(cards), vaultGridColumns(2000));
+    assert.equal(await firstRowCount(cards), await gridColumnCount(panel));
+    await captureVaultFits(page, panel, [
+      { width: 1024, height: 640, name: "boveda-modal-1024x640-menu-plegado.png", sidebar: "plegado" },
+      { width: 1024, height: 640, name: "boveda-modal-1024x640-menu-abierto.png", sidebar: "abierto" },
+      { width: 1280, height: 800, name: "boveda-modal-1280x800.png" },
+      { width: 1920, height: 1080, name: "boveda-modal-1920x1080.png" },
+      { width: 2000, height: 1000, name: "boveda-modal-2000x1000.png" },
+    ]);
     await page.setViewportSize({ width: 1440, height: 900 });
+    assert.equal(await firstRowCount(cards), await gridColumnCount(panel));
     const last = cards.last();
     await last.scrollIntoViewIfNeeded();
     const lastBox = await last.boundingBox();
-    const gridBox = await panel.locator(".overflow-y-auto").last().boundingBox();
+    const gridBox = await panel.locator("[data-vault-grid]").boundingBox();
     assert.ok(lastBox && gridBox, "la última tarjeta no se pudo medir");
     assert.ok(lastBox.y >= gridBox.y - 4 && lastBox.y + lastBox.height <= gridBox.y + gridBox.height + 4, `la última tarjeta queda fuera ${lastBox.y}/${gridBox.y}`);
     const more = Date.now() + 5_000;
@@ -185,7 +189,7 @@ test("el panel real del chat monta VaultBrowser con tarjetas cuadradas", async (
     const longName = panel.getByText("INDIVID. MASTURB CON MAQUINA #2", { exact: false }).first();
     const nameBox = await longName.boundingBox();
     assert.ok(nameBox && nameBox.height > 24, `el nombre largo no pasa a 2 líneas (${nameBox?.height})`);
-    const shotPath = await savePanelShot(page);
+    const shotPath = await savePanelShot(page, "boveda-panel-1440.png");
     assert.ok(shotPath.endsWith("boveda-panel-1440.png"));
     await panel.getByRole("button", { name: /LA DUCHA/ }).click();
     await page.waitForFunction(() => document.querySelectorAll("[data-vault-card]").length === 3);
@@ -301,6 +305,124 @@ test("pulsar una carpeta durante la carga no vuelve a Todos", async () => {
   }
 });
 
+test("el modal y el visor se cierran con Esc, la X y un clic fuera; Esc cierra primero el visor", async () => {
+  const port = await freePort();
+  const server = await startDev(port);
+  const browser = await chromium.launch();
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await stubVaultChat(page, png);
+    await openVaultPanel(page, port);
+    const panel = page.getByRole("region", { name: "Panel Add from media vault" });
+    const modal = page.locator("[data-vault-modal]");
+    const closeVault = page.getByRole("button", { name: "Cerrar bóveda" });
+    await closeVault.waitFor();
+
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+
+    await page.getByRole("button", { name: "Add from media vault", exact: true }).click();
+    await modal.waitFor();
+    await closeVault.click();
+    await modal.waitFor({ state: "hidden" });
+
+    await page.getByRole("button", { name: "Add from media vault", exact: true }).click();
+    await modal.waitFor();
+    const box = await modal.boundingBox();
+    assert.ok(box, "el modal no tiene caja");
+    await page.mouse.click(Math.max(8, box.x - 8), box.y + box.height / 2);
+    await modal.waitFor({ state: "hidden" });
+
+    await page.getByRole("button", { name: "Add from media vault", exact: true }).click();
+    await modal.waitFor();
+    await panel.getByRole("button", { name: "Ver clip" }).click();
+    const preview = page.getByRole("dialog", { name: "Vista previa" });
+    await preview.waitFor();
+    await page.evaluate(() => {
+      (window as unknown as { __rivalEscape?: boolean }).__rivalEscape = false;
+      window.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") (window as unknown as { __rivalEscape?: boolean }).__rivalEscape = true;
+      }, true);
+    });
+    await page.keyboard.press("Escape");
+    await preview.waitFor({ state: "hidden" });
+    assert.equal(await modal.isVisible(), true, "Esc no debe cerrar el modal si el visor estaba abierto");
+    assert.equal(await page.evaluate(() => (window as unknown as { __rivalEscape?: boolean }).__rivalEscape === true), false, "Esc no debe llegar a otros listeners");
+
+    await panel.getByRole("button", { name: "Ver clip" }).click();
+    await preview.waitFor();
+    await preview.getByRole("button", { name: "Cerrar vista previa" }).click();
+    await preview.waitFor({ state: "hidden" });
+    assert.equal(await modal.isVisible(), true);
+
+    await panel.getByRole("button", { name: "Ver clip" }).click();
+    await preview.waitFor();
+    const previewBox = await preview.boundingBox();
+    assert.ok(previewBox, "el visor no tiene caja");
+    await page.mouse.click(previewBox.x + 12, previewBox.y + 12);
+    await preview.waitFor({ state: "hidden" });
+    assert.equal(await modal.isVisible(), true);
+
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+  } finally {
+    await browser.close().catch(() => undefined);
+    server.kill("SIGTERM");
+  }
+});
+
+async function stubVaultChat(page: Page, png: Buffer): Promise<void> {
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    const url = request.url();
+    if (url.includes("/api/vault-media")) {
+      await route.fulfill({ status: 200, contentType: "image/png", body: png });
+      return;
+    }
+    if (request.headers()["x-tsr-serverfn"] === "true" && serverExport(url).includes("listCreatorChats")) {
+      await route.fulfill({ status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ result: chatList() }) });
+      return;
+    }
+    if (request.headers()["x-tsr-serverfn"] === "true" && serverExport(url).includes("readChatVault")) {
+      await route.fulfill({
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ result: { items: [], reason: null, hasMore: false, nextOffset: 0, cached: false } }),
+      });
+      return;
+    }
+    if (request.headers()["x-tsr-serverfn"] === "true" && isVaultQuery(url)) {
+      await route.fulfill({
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ result: vaultView(folderOf(request.postData() ?? "")) }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+}
+
+async function openVaultPanel(page: Page, port: number): Promise<void> {
+  await waitForServer(`http://127.0.0.1:${port}/mensajes`);
+  await page.goto(`http://127.0.0.1:${port}/mensajes`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Enviar" }).waitFor();
+  await page.evaluate(async () => {
+    const load = new Function("specifier", "return import(specifier)") as (specifier: string) => Promise<{
+      useCrm: { setState: (patch: Record<string, unknown>) => void };
+    }>;
+    const mod = await load("/src/lib/crm.ts");
+    mod.useCrm.setState({
+      creators: [{ id: "3zk7kbr", name: "Jose", handle: "@jose", platform: "onlyfans", city: "Madrid", subscribers: 10, revenue30: null, growth: 0, split: 20, status: "activa", hue: 200, proxy: "" }],
+      creatorId: "3zk7kbr",
+    });
+  });
+  await page.getByText("Fan de prueba").first().waitFor();
+  await page.getByRole("button", { name: "Add from media vault", exact: true }).click();
+  await page.getByRole("region", { name: "Panel Add from media vault" }).getByText("B/G LA DUCHA").waitFor();
+}
+
 function chatList() {
   const thread = {
     creatorId: "3zk7kbr",
@@ -349,6 +471,73 @@ function folderOf(raw: string | null): string | null {
   }
 }
 
+async function gridContentWidth(panel: ReturnType<Page["locator"]>): Promise<number> {
+  return panel.locator("[data-vault-grid]").evaluate((node) => {
+    const style = getComputedStyle(node);
+    return node.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+  });
+}
+
+async function gridColumnCount(panel: ReturnType<Page["locator"]>): Promise<number> {
+  return vaultGridColumns(await gridContentWidth(panel));
+}
+
+async function assertVaultModalFits(page: Page, viewport: { width: number; height: number }): Promise<void> {
+  const expected = vaultModalBox(viewport.width, viewport.height);
+  const modal = page.locator("[data-vault-modal]");
+  const box = await modal.boundingBox();
+  assert.ok(box, "el modal no tiene caja");
+  assert.ok(box.x >= -1, `el modal se sale por la izquierda ${box.x}`);
+  assert.ok(box.y >= -1, `el modal se sale por arriba ${box.y}`);
+  assert.ok(box.x + box.width <= viewport.width + 1, `el modal se sale por la derecha ${box.x + box.width}/${viewport.width}`);
+  assert.ok(box.y + box.height <= viewport.height + 1, `el modal se sale por abajo ${box.y + box.height}/${viewport.height}`);
+  assert.ok(Math.abs(box.width - expected.width) <= 2, `ancho modal ${box.width}, esperado ${expected.width}`);
+  assert.ok(Math.abs(box.height - expected.height) <= 2, `alto modal ${box.height}, esperado ${expected.height}`);
+  const add = page.getByRole("region", { name: "Panel Add from media vault" }).getByRole("button", { name: /^Añadir/ });
+  const addBox = await add.boundingBox();
+  assert.ok(addBox, "no está el botón Añadir");
+  assert.ok(addBox.x >= box.x - 1, `Añadir se sale por la izquierda ${addBox.x}`);
+  assert.ok(addBox.x + addBox.width <= box.x + box.width + 1, `Añadir se sale por la derecha ${addBox.x + addBox.width}/${box.x + box.width}`);
+  assert.ok(addBox.y + addBox.height <= box.y + box.height + 1, `Añadir se sale por abajo ${addBox.y + addBox.height}/${box.y + box.height}`);
+  const panel = page.getByRole("region", { name: "Panel Add from media vault" });
+  const cards = panel.locator("[data-vault-card]");
+  const row = await firstRowCount(cards);
+  const expectedCols = await gridColumnCount(panel);
+  assert.equal(row, expectedCols, `columnas ${row}, cabían ${expectedCols}`);
+  const first = await cards.first().boundingBox();
+  const lastInRow = await cards.nth(row - 1).boundingBox();
+  const gridBox = await panel.locator("[data-vault-grid]").boundingBox();
+  assert.ok(first && lastInRow && gridBox, "no se midió la fila de miniaturas");
+  assert.ok(first.x >= gridBox.x - 1, `la primera miniatura se recorta ${first.x}/${gridBox.x}`);
+  assert.ok(lastInRow.x + lastInRow.width <= gridBox.x + gridBox.width + 1, `la última columna se recorta ${lastInRow.x + lastInRow.width}/${gridBox.x + gridBox.width}`);
+}
+
+async function setSidebar(page: Page, mode: "abierto" | "plegado"): Promise<void> {
+  const open = page.getByRole("button", { name: "Ampliar menú" });
+  const close = page.getByRole("button", { name: "Cerrar menú" });
+  const wantOpen = mode === "abierto";
+  if (wantOpen && await close.count()) return;
+  if (!wantOpen && await open.count()) return;
+  if (wantOpen) await open.click({ force: true });
+  else await close.click({ force: true });
+  await page.waitForTimeout(150);
+}
+
+async function captureVaultFits(
+  page: Page,
+  panel: ReturnType<Page["locator"]>,
+  shots: Array<{ width: number; height: number; name: string; sidebar?: "abierto" | "plegado" }>,
+): Promise<void> {
+  for (const shot of shots) {
+    await page.setViewportSize({ width: shot.width, height: shot.height });
+    if (shot.sidebar) await setSidebar(page, shot.sidebar);
+    await panel.locator("[data-vault-card]").first().waitFor();
+    await assertVaultModalFits(page, { width: shot.width, height: shot.height });
+    await savePanelShot(page, shot.name);
+  }
+  await setSidebar(page, "plegado");
+}
+
 async function firstRowCount(cards: ReturnType<Page["locator"]>): Promise<number> {
   return cards.evaluateAll((nodes) => {
     const tops = nodes.map((node) => Math.round(node.getBoundingClientRect().top));
@@ -372,18 +561,26 @@ function serverExport(url: string): string {
   }
 }
 
-async function savePanelShot(page: Page): Promise<string> {
-  const name = "boveda-panel-1440.png";
+async function savePanelShot(page: Page, name: string): Promise<string> {
   const shotPath = shotFile(name);
+  const copies = [shotPath];
   try {
     await page.screenshot({ path: shotPath });
-    return shotPath;
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
     if (code !== "EACCES" && code !== "ENOENT") throw error;
-    const shotPath = path.join(tmpdir(), name);
-    await page.screenshot({ path: shotPath });
-    return shotPath;
+    const fallback = path.join(tmpdir(), name);
+    await page.screenshot({ path: fallback });
+    copies[0] = fallback;
+  }
+  const publicDir = "/workspace/fanlink-boveda-capturas";
+  try {
+    mkdirSync(publicDir, { recursive: true });
+    const dest = path.join(publicDir, name);
+    copyFileSync(copies[0], dest);
+    return dest;
+  } catch {
+    return copies[0];
   }
 }
 

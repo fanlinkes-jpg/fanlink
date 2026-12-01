@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { MediaLightbox } from "@/features/media-lightbox";
 import { SfwMedia } from "@/components/sfw-media";
 import { queryVaultMirror } from "@/lib/of-sessions";
 import { VAULT_THUMB_MISSING, vaultMediaSrc } from "@/lib/chat-media";
@@ -259,7 +260,7 @@ export function VaultBrowser({
             </div>
           </aside>
           <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="border-b border-[#eceff3] px-4 py-3">
+            <div className="border-b border-[#eceff3] px-4 py-3 pr-12">
               <p className="text-sm font-semibold uppercase tracking-wide">{folderName}</p>
             </div>
             <p className="px-4 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[#8a96a3]">RECIENTE</p>
@@ -283,6 +284,7 @@ export function VaultBrowser({
             </div>
             {notice && notice !== "Sin datos" ? <p className="px-4 py-2 text-xs text-[#8a5a12]">{notice}</p> : null}
             <div
+              data-vault-grid
               className={VAULT_GRID_CLASS}
               onScroll={(event) => {
                 const el = event.currentTarget;
@@ -371,18 +373,15 @@ export function VaultBrowser({
           </button>
         </div>
         {preview ? (
-          <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-6" role="dialog" aria-label="Vista previa">
-            <button type="button" className="absolute inset-0" aria-label="Cerrar vista previa" onClick={() => setPreview(null)} />
-            <div data-preview-stage className="relative z-10 h-[80vh] w-[80vw]">
-              {preview.kind === "video" ? (
-                <SfwMedia className="block h-full w-full"><VaultPlayback src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} /></SfwMedia>
-              ) : preview.kind === "audio" ? (
-                <audio controls className="h-full w-full" src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} />
-              ) : (
-                <SfwMedia className="block h-full w-full"><img alt={preview.title} className="h-full w-full object-contain" src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} /></SfwMedia>
-              )}
-            </div>
-          </div>
+          <MediaLightbox label="Vista previa" onClose={() => setPreview(null)} stageClassName="relative z-10 h-[80vh] w-[80vw]">
+            {preview.kind === "video" ? (
+              <SfwMedia className="block h-full w-full"><VaultPlayback src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} /></SfwMedia>
+            ) : preview.kind === "audio" ? (
+              <audio controls className="h-full w-full" src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} />
+            ) : (
+              <SfwMedia className="block h-full w-full"><img alt={preview.title} className="h-full w-full object-contain" src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} /></SfwMedia>
+            )}
+          </MediaLightbox>
         ) : null}
       </div>
     );
@@ -490,18 +489,15 @@ export function VaultBrowser({
           ))}
         </div>
         {preview ? (
-          <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-6" role="dialog" aria-label="Vista previa">
-            <button type="button" className="absolute inset-0" aria-label="Cerrar vista previa" onClick={() => setPreview(null)} />
-            <div data-preview-stage className="relative z-10 h-[80vh] w-[80vw]">
-              {preview.kind === "video" ? (
-                <SfwMedia className="block h-full w-full"><VaultPlayback src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} /></SfwMedia>
-              ) : preview.kind === "audio" ? (
-                <audio controls className="h-full w-full" src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} />
-              ) : (
-                <SfwMedia className="block h-full w-full"><img alt={preview.title} className="h-full w-full object-contain" src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} /></SfwMedia>
-              )}
-            </div>
-          </div>
+          <MediaLightbox label="Vista previa" onClose={() => setPreview(null)} stageClassName="relative z-10 h-[80vh] w-[80vw]">
+            {preview.kind === "video" ? (
+              <SfwMedia className="block h-full w-full"><VaultPlayback src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} /></SfwMedia>
+            ) : preview.kind === "audio" ? (
+              <audio controls className="h-full w-full" src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} />
+            ) : (
+              <SfwMedia className="block h-full w-full"><img alt={preview.title} className="h-full w-full object-contain" src={vaultMediaSrc(creatorId, preview.id, "full", thumbPage)} /></SfwMedia>
+            )}
+          </MediaLightbox>
         ) : null}
       </section>
     </div>

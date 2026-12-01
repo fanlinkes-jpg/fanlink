@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import { CreatorMark } from "@/components/creator-mark";
 import { SfwMedia } from "@/components/sfw-media";
 import { VaultPlayback } from "@/features/vault-browser";
+import { useOverlayEscape } from "@/lib/overlay-escape";
 import { AddContentDialog } from "@/features/vault-pro/add-content-dialog";
 import { vaultMediaSrc, VAULT_THUMB_MISSING } from "@/lib/chat-media";
 import { useCrm } from "@/lib/crm";
@@ -1072,13 +1073,7 @@ function SelectionBar({
 }
 
 function PreviewModal({ creatorId, item, stat, moneyHidden, onClose }: { creatorId: string; item: Card; stat: VaultStat | null; moneyHidden: boolean; onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useOverlayEscape(true, onClose);
   const src = vaultMediaSrc(creatorId, item.id, "full");
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0f1a]/80 p-6" role="dialog" aria-label="Vista previa">
