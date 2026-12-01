@@ -25,13 +25,7 @@ import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
-  openSync,
-  closeSync,
   readFileSync,
-  writeFileSync,
-  renameSync,
-  chmodSync,
-  rmSync,
   statSync,
   readdirSync,
   readlinkSync,
@@ -41,6 +35,15 @@ import {
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import {
+  creatorColumns,
+  deleteAccounts,
+  removeFromAccountsFile,
+  removeAccountFiles,
+  scrubWorkspace,
+} from "../server/of-sessions/store/account-cleanup.mjs";
+
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 export function dataPaths(env = process.env, cwd = process.cwd()) {
@@ -204,23 +207,7 @@ export async function openPglite(dir) {
   return pg;
 }
 
-/** Tablas y columnas reales de esta base que apuntan a una creadora. No se inventan nombres. */
-export async function creatorColumns(pg) {
-  const rows = await pg.query(
-    `select c.table_name, c.column_name, c.data_type
-       from information_schema.columns c
-       join information_schema.tables t
-         on t.table_schema = c.table_schema and t.table_name = c.table_name
-      where c.table_schema = 'public' and t.table_type = 'BASE TABLE'
-        and (c.column_name in ('creator_id', 'creator_ids'))
-      order by c.table_name, c.column_name`,
-  );
-  return rows.rows.map((row) => ({
-    table: row.table_name,
-    column: row.column_name,
-    type: row.data_type,
-  }));
-}
+export { creatorColumns, deleteAccounts, removeFromAccountsFile, removeAccountFiles, scrubWorkspace };
 
 export async function loadAccounts(pg) {
   const check = await pg.query(
@@ -336,99 +323,6 @@ export function formatList(rows, options = {}) {
 function pad(value, width) {
   const text = String(value ?? "");
   return text.length >= width ? `${text.slice(0, width - 1)}…` : text.padEnd(width);
-}
-
-export function scrubWorkspace(state, creatorIds) {
-  if (!state || typeof state !== "object") return state;
-  const drop = new Set(creatorIds);
-  const next = Array.isArray(state) ? [...state] : { ...state };
-  if (Array.isArray(next)) {
-    return next
-      .filter((item) => !pointsAt(item, drop))
-      .map((item) => (item && typeof item === "object" ? scrubWorkspace(item, creatorIds) : item));
-  }
-  for (const [key, value] of Object.entries(next)) {
-    if (key === "creators" && Array.isArray(value)) {
-      next[key] = value.filter((item) => !(item && drop.has(item.id)));
-      continue;
-    }
-    if (Array.isArray(value)) {
-      next[key] = value
-        .filter((item) => !pointsAt(item, drop))
-        .map((item) => (item && typeof item === "object" ? scrubWorkspace(item, creatorIds) : item));
-    } else if (value && typeof value === "object") {
-      next[key] = scrubWorkspace(value, creatorIds);
-    }
-  }
-  return next;
-}
-
-function pointsAt(item, drop) {
-  if (!item || typeof item !== "object") return false;
-  const id = item.creatorId ?? item.creator_id;
-  return typeof id === "string" && drop.has(id);
-}
-
-export async function deleteAccounts(pg, { accounts, creatorIds, columns }) {
-  const accountIds = accounts.map((row) => row.id);
-  for (const col of columns) {
-    if (col.table === "of_session_account") continue;
-    if (col.column === "creator_ids") {
-      await pg.query(
-        `update "${col.table}"
-            set creator_ids = coalesce((
-              select jsonb_agg(value)
-                from jsonb_array_elements_text(coalesce(creator_ids, '[]'::jsonb)) as t(value)
-               where value <> all($1::text[])
-            ), '[]'::jsonb)
-          where creator_ids is not null`,
-        [creatorIds],
-      );
-      continue;
-    }
-    await pg.query(`delete from "${col.table}" where creator_id = any($1::text[])`, [creatorIds]);
-  }
-  await pg.query("delete from of_session_account where id = any($1::text[])", [accountIds]);
-}
-
-export function removeFromAccountsFile(filePath, accountIds) {
-  if (!existsSync(filePath)) return { removed: 0, kept: 0 };
-  const raw = readFileSync(filePath, "utf8");
-  const parsed = JSON.parse(raw);
-  if (parsed.version !== 1 || !Array.isArray(parsed.accounts)) {
-    throw new Error("accounts.json no es válido");
-  }
-  const drop = new Set(accountIds);
-  const kept = parsed.accounts.filter((item) => item && !drop.has(item.id));
-  const removed = parsed.accounts.length - kept.length;
-  const tmp = `${filePath}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ version: 1, accounts: kept }, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, filePath);
-  try {
-    chmodSync(filePath, 0o600);
-  } catch {
-    // el modo ya quedó en el write
-  }
-  return { removed, kept: kept.length };
-}
-
-export function removeAccountFiles(dataDir, accountIds) {
-  const removed = [];
-  for (const id of accountIds) {
-    if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) continue;
-    for (const rel of [
-      path.join("profiles", id),
-      path.join("sessions", `${id}.json`),
-      path.join("proxies", `${id}.bin`),
-      path.join("live-ready", id),
-    ]) {
-      const target = path.join(dataDir, rel);
-      if (!existsSync(target)) continue;
-      rmSync(target, { recursive: true, force: true });
-      removed.push(rel);
-    }
-  }
-  return removed;
 }
 
 export function normalizeCuenta(value) {
