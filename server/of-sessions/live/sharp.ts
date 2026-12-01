@@ -32,10 +32,25 @@ export class SharpStill {
   private readonly capture: () => Promise<Buffer | null>;
   private readonly deliver: (jpeg: Buffer) => void;
   private readonly quietMs: number;
-  constructor(capture: () => Promise<Buffer | null>, deliver: (jpeg: Buffer) => void, quietMs = SHARP_QUIET_MS) {
+  private readonly canCapture: () => boolean;
+  private readonly onSkip: (() => void) | undefined;
+  /**
+   * `canCapture` devuelve false si el socket aún tiene datos por enviar: la
+   * captura 2x pesa y retrasaría los fotogramas normales. Se omite y se
+   * reintenta tras otro intervalo quieto. `onSkip` cuenta cada omisión.
+   */
+  constructor(
+    capture: () => Promise<Buffer | null>,
+    deliver: (jpeg: Buffer) => void,
+    quietMs = SHARP_QUIET_MS,
+    canCapture: () => boolean = () => true,
+    onSkip?: () => void,
+  ) {
     this.capture = capture;
     this.deliver = deliver;
     this.quietMs = quietMs;
+    this.canCapture = canCapture;
+    this.onSkip = onSkip;
   }
 
   /** Llamar con cada fotograma del screencast y cada entrada. */
@@ -50,6 +65,11 @@ export class SharpStill {
   private async fire(mine: number): Promise<void> {
     this.timer = null;
     if (this.stopped || this.busy || mine !== this.generation) return;
+    if (!this.canCapture()) {
+      this.onSkip?.();
+      this.timer = setTimeout(() => void this.fire(mine), this.quietMs);
+      return;
+    }
     this.busy = true;
     try {
       const jpeg = await this.capture();
