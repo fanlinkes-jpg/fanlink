@@ -1,6 +1,7 @@
 /**
  * Pausa del CRM (Creator.status "pausa"), distinta de la pausa 429 de OnlyFans.
- * El registro en memoria lo refrescan las listas y las acciones de desactivar/borrar;
+ * El registro vive en globalThis para que las dos copias del runtime del build lo compartan.
+ * Se carga desde la base al arrancar (y lo refrescan las listas y desactivar/borrar);
  * netFetch lo consulta en sincrónico para no salir a la red.
  */
 
@@ -13,44 +14,61 @@ export class CreatorPausedError extends Error {
   }
 }
 
-const pausedCreatorIds = new Set<string>();
-const pausedAccountIds = new Set<string>();
+const PAUSED_CREATORS_KEY = Symbol.for("fanlink.of.pausedCreatorIds");
+const PAUSED_ACCOUNTS_KEY = Symbol.for("fanlink.of.pausedAccountIds");
+
+type PauseGlobal = typeof globalThis & {
+  [PAUSED_CREATORS_KEY]?: Set<string>;
+  [PAUSED_ACCOUNTS_KEY]?: Set<string>;
+};
+
+function pausedCreatorIds(): Set<string> {
+  const g = globalThis as PauseGlobal;
+  g[PAUSED_CREATORS_KEY] ??= new Set<string>();
+  return g[PAUSED_CREATORS_KEY];
+}
+
+function pausedAccountIds(): Set<string> {
+  const g = globalThis as PauseGlobal;
+  g[PAUSED_ACCOUNTS_KEY] ??= new Set<string>();
+  return g[PAUSED_ACCOUNTS_KEY];
+}
 
 export function resetPausedCreators(): void {
-  pausedCreatorIds.clear();
-  pausedAccountIds.clear();
+  pausedCreatorIds().clear();
+  pausedAccountIds().clear();
 }
 
 export function setPausedCreators(
   ids: Iterable<string>,
   accounts?: ReadonlyArray<{ id: string; creatorId?: string | null }>,
 ): void {
-  pausedCreatorIds.clear();
-  pausedAccountIds.clear();
-  for (const id of ids) if (id) pausedCreatorIds.add(id);
+  pausedCreatorIds().clear();
+  pausedAccountIds().clear();
+  for (const id of ids) if (id) pausedCreatorIds().add(id);
   if (accounts) {
     for (const account of accounts) {
-      if (account.creatorId && pausedCreatorIds.has(account.creatorId)) pausedAccountIds.add(account.id);
+      if (account.creatorId && pausedCreatorIds().has(account.creatorId)) pausedAccountIds().add(account.id);
     }
   }
 }
 
 export function rememberAccountPause(accountId: string, creatorId: string | null | undefined, paused: boolean): void {
   if (paused) {
-    pausedAccountIds.add(accountId);
-    if (creatorId) pausedCreatorIds.add(creatorId);
+    pausedAccountIds().add(accountId);
+    if (creatorId) pausedCreatorIds().add(creatorId);
     return;
   }
-  pausedAccountIds.delete(accountId);
-  if (creatorId) pausedCreatorIds.delete(creatorId);
+  pausedAccountIds().delete(accountId);
+  if (creatorId) pausedCreatorIds().delete(creatorId);
 }
 
 export function isPausedCreator(creatorId: string | null | undefined): boolean {
-  return Boolean(creatorId && pausedCreatorIds.has(creatorId));
+  return Boolean(creatorId && pausedCreatorIds().has(creatorId));
 }
 
 export function isPausedAccount(accountId: string | null | undefined): boolean {
-  return Boolean(accountId && pausedAccountIds.has(accountId));
+  return Boolean(accountId && pausedAccountIds().has(accountId));
 }
 
 export function creatorPausedGate(paused: boolean): { allowed: boolean; reason: string } {

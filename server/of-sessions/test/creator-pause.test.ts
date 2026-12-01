@@ -21,6 +21,7 @@ import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL, fileURLToPath } from "node:url";
 
 test("el registro de pausa y la puerta no dejan pasar a una creadora desactivada", () => {
   resetPausedCreators();
@@ -172,4 +173,16 @@ test("pruneAccountBackups conserva 30 días o las más recientes", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("la pausa se ve desde otra copia del módulo porque vive en globalThis", async () => {
+  resetPausedCreators();
+  const url = pathToFileURL(fileURLToPath(new URL("../store/creator-pause.ts", import.meta.url))).href;
+  const other = await import(`${url}?copia=otra`);
+  setPausedCreators(["c-pausa"], [{ id: "acc-1", creatorId: "c-pausa" }]);
+  assert.equal(other.isPausedCreator("c-pausa"), true);
+  assert.equal(other.isPausedAccount("acc-1"), true);
+  other.resetPausedCreators();
+  assert.equal(isPausedCreator("c-pausa"), false);
+  assert.equal(isPausedAccount("acc-1"), false);
 });
