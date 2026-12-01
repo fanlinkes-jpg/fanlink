@@ -253,6 +253,7 @@ type CrmState = DataSlice & {
   ensureEmployees: (people: Array<{ id: string; name: string; role: Role }>) => void;
   addCreator: (input: { name: string; nick: string; handle: string; platform: Platform; city: string; tag: string; gender?: string; photoUrl?: string }) => string;
   updateCreator: (id: string, patch: Partial<Pick<Creator, "name" | "nick" | "handle" | "platform" | "city" | "tag" | "status" | "gender" | "notes" | "photoUrl">>) => void;
+  removeCreator: (id: string) => void;
   addStopWord: (word: string) => void;
   removeStopWord: (word: string) => void;
   setCopilot: (on: boolean) => void;
@@ -396,6 +397,7 @@ function cleanCreatorPatch(patch: Partial<Pick<Creator, "name" | "nick" | "handl
   if (typeof next.gender === "string") next.gender = next.gender.trim();
   if (typeof next.notes === "string") next.notes = next.notes.trim();
   if (typeof next.photoUrl === "string") next.photoUrl = next.photoUrl.trim();
+  if (next.status != null && next.status !== "activa" && next.status !== "pausa") delete next.status;
   return next;
 }
 
@@ -666,6 +668,10 @@ export const useCrm = create<CrmState>()((set, get) => ({
       updateCreator: (id, patch) =>
         set((s) => ({
           creators: s.creators.map((item) => (item.id === id ? { ...item, ...cleanCreatorPatch(patch) } : item)),
+        })),
+      removeCreator: (id) =>
+        set((s) => ({
+          creators: s.creators.filter((item) => item.id !== id),
         })),
       addStopWord: (word) =>
         set((s) => {

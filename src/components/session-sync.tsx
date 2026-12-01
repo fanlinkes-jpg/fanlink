@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
 import { useCrm } from "@/lib/crm";
 import { adoptStaffDisplayName, loadWorkspace, saveWorkspace, snapshot, type SharedSlice } from "@/lib/workspace";
-import { createWorkspaceSaver } from "@/lib/workspace-sync";
+import { createWorkspaceSaver, registerWorkspaceReload } from "@/lib/workspace-sync";
 
 const LEGACY_KEY = "fanlink-management-v2";
 
@@ -141,6 +141,7 @@ export function SessionSync() {
     }
 
     void pull();
+    registerWorkspaceReload(pull);
     const unsub = useCrm.subscribe(() => {
       if (!ready || applying) return;
       clearTimeout(timer);
@@ -152,6 +153,7 @@ export function SessionSync() {
     const poll = setInterval(() => void pull(), 4000);
     return () => {
       stop = true;
+      registerWorkspaceReload(null);
       unsub();
       clearInterval(poll);
       clearTimeout(timer);

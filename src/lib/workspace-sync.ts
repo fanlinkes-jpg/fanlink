@@ -149,3 +149,15 @@ export function createWorkspaceSaver(deps: {
     },
   };
 }
+
+
+let workspaceReloader: (() => Promise<void>) | null = null;
+
+export function registerWorkspaceReload(fn: (() => Promise<void>) | null): void {
+  workspaceReloader = fn;
+}
+
+export async function reloadSharedWorkspace(): Promise<void> {
+  if (!workspaceReloader) return;
+  await workspaceReloader();
+}
