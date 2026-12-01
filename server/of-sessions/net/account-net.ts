@@ -48,11 +48,25 @@ export type AccountNetDeps = {
    * lanza ProxyFailedError. En el Mac el proxy sigue siendo opcional.
    */
   requireProxy?: boolean;
+  /** Registra la duración de cada llamada api2. Por defecto sí (FANLINK_NET_TIMING=false lo apaga). */
+  timing?: boolean;
 };
 
 /** Cada cuánto se repite la línea `salida=` de una misma cuenta y tipo. */
 export const ROUTE_LOG_EVERY_MS = 10 * 60_000;
 const FAIL_LOG_EVERY_MS = 60_000;
+
+/** Ruta sin query ni ids (la query puede llevar parámetros firmados). */
+export function timingPath(input: string | URL | Request): string {
+  try {
+    const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    return new URL(raw).pathname.replace(/\/\d{3,}/g, "/:id").slice(0, 80);
+  } catch {
+    return "?";
+  }
+}
+
+const TIMED_KINDS: ReadonlySet<NetKind> = new Set(["api2-lectura", "api2-envio", "avisos"]);
 
 export function createAccountNet(deps: AccountNetDeps) {
   const direct = deps.direct ?? ((input, init) => globalThis.fetch(input, init));
@@ -72,6 +86,21 @@ export function createAccountNet(deps: AccountNetDeps) {
   };
   const noteRoute = (who: string, kind: NetKind, salida: "proxy" | "directa") => {
     noteOnce(`r:${who}:${kind}:${salida}`, ROUTE_LOG_EVERY_MS, `[fanlink:red] cuenta=${who} tipo=${kind} salida=${salida}`);
+  };
+  const timingOn = deps.timing ?? process.env.FANLINK_NET_TIMING?.trim().toLowerCase() !== "false";
+  /** Duración de cada llamada api2 (con el proxy dentro). Solo ruta sin query, método, estado y ms. */
+  const timed = async (who: string, kind: NetKind, via: "proxy" | "directa", input: string | URL | Request, init: RequestInit | undefined, run: () => Promise<Response>): Promise<Response> => {
+    if (!timingOn || !TIMED_KINDS.has(kind)) return run();
+    const started = now();
+    const method = (init?.method ?? (typeof input === "object" && "method" in input ? input.method : "GET")).toUpperCase();
+    try {
+      const response = await run();
+      log(`[fanlink:red] llamada cuenta=${who} tipo=${kind} ${method} ${timingPath(input)} status=${response.status} ms=${now() - started} salida=${via}`);
+      return response;
+    } catch (error) {
+      log(`[fanlink:red] llamada cuenta=${who} tipo=${kind} ${method} ${timingPath(input)} status=error ms=${now() - started} salida=${via}`);
+      throw error;
+    }
   };
   const noteFail = (who: string, kind: NetKind, motivo: string) => {
     noteOnce(`f:${who}:${kind}:${motivo}`, FAIL_LOG_EVERY_MS, `[fanlink:red] proxy=fallo cuenta=${who} tipo=${kind} motivo=${motivo} salida=ninguna`);
@@ -104,7 +133,7 @@ export function createAccountNet(deps: AccountNetDeps) {
             throw new ProxyFailedError("proxy-falta");
           }
           noteRoute(who, kind, "directa");
-          return direct(input, init);
+          return timed(who, kind, "directa", input, init, () => direct(input, init));
         }
         if (found.kind === "broken") {
           noteFail(who, kind, "proxy-ilegible");
@@ -113,7 +142,7 @@ export function createAccountNet(deps: AccountNetDeps) {
         const client = clientFor(accountId, found.proxy);
         noteRoute(who, kind, "proxy");
         try {
-          return await client.fetch(input, init);
+          return await timed(who, kind, "proxy", input, init, () => client.fetch(input, init));
         } catch (error) {
           if (init?.signal?.aborted || isAbort(error)) throw error;
           const motivo = failureMotivo(error);
