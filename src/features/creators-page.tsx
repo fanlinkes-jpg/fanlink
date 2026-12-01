@@ -13,7 +13,8 @@ import { PLATFORMS } from "@/features/growth-pages";
 import { listCreatorAssignments, setCreatorAssignees, type AssignedEmployee, type CreatorAssignment } from "@/lib/creators";
 import { connectivityOf, moneyUsd, todaySalesCents } from "@/lib/creator-board";
 import { staffNamesFor as namesFromAssignments } from "@/lib/creator-assignments";
-import { setCreatorProxy } from "@/lib/of-sessions";
+import { deleteCreatorAccount, setCreatorPaused, setCreatorProxy } from "@/lib/of-sessions";
+import { reloadSharedWorkspace } from "@/lib/workspace-sync";
 import { useCreatorSessions, sessionErrorText } from "@/lib/use-creator-sessions";
 import { useOfReads } from "@/lib/use-of-reads";
 import { sourceLabel, syncStatusOf } from "@/lib/sync-status";
@@ -54,6 +55,7 @@ export function CreatorsPage() {
   const creators = useCrm((state) => state.creators);
   const addCreator = useCrm((state) => state.addCreator);
   const updateCreator = useCrm((state) => state.updateCreator);
+  const removeCreator = useCrm((state) => state.removeCreator);
   const teamAccess = useCrm((state) => state.teamAccess);
   const sessions = useCreatorSessions();
   const reads = useOfReads("dashboard");
@@ -72,6 +74,7 @@ export function CreatorsPage() {
   const [connecting, setConnecting] = useState<{ mode: "new" | "reconnect"; creator: Creator | null } | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
   const [menuId, setMenuId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Creator | null>(null);
   const menuAnchor = useRef<HTMLElement | null>(null);
 
   const refreshAssignments = useCallback(async () => {
@@ -139,10 +142,24 @@ export function CreatorsPage() {
   }
 
   const canAdd = teamAccess?.role === "owner";
+  const canDelete = teamAccess?.role === "owner";
   const canEdit = hasPerm(teamAccess, "equipo");
   const canManageSession = canManageOfSessions(teamAccess);
 
+  async function pauseCreator(creator: Creator, paused: boolean) {
+    setMenuId(null);
+    try {
+      const result = await setCreatorPaused({ data: { creatorId: creator.id, paused } });
+      updateCreator(creator.id, { status: result.status });
+      await reloadSharedWorkspace();
+      toast.success(paused ? `${creator.name} queda en pausa.` : `${creator.name} vuelve a estar activa.`);
+    } catch (error) {
+      toast.error(errorText(error));
+    }
+  }
+
   if (!allowed && !canEdit) {
+
     return (
       <div className="space-y-4 p-4 md:p-6">
         <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted">No tienes permiso para gestionar las creadoras.</p>
@@ -404,6 +421,29 @@ export function CreatorsPage() {
                             {expired ? "Reconectar" : "Conectar OnlyFans"}
                           </button>
                         ) : null}
+                        {canManageSession ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="block w-full rounded px-3 py-2 text-left hover:bg-raised"
+                            onClick={() => void pauseCreator(creator, creator.status !== "pausa")}
+                          >
+                            {creator.status === "pausa" ? "Reactivar" : "Desactivar"}
+                          </button>
+                        ) : null}
+                        {canDelete ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="block w-full rounded px-3 py-2 text-left text-danger hover:bg-raised"
+                            onClick={() => {
+                              setMenuId(null);
+                              setDeleting(creator);
+                            }}
+                          >
+                            Borrar
+                          </button>
+                        ) : null}
                         {canManageSession && reason ? (
                           <p className="px-3 py-2 text-xs text-muted" title={reason}>
                             Último aviso: {reason}
@@ -467,7 +507,23 @@ export function CreatorsPage() {
           }}
         />
       )}
+      {deleting && canDelete && (
+        <DeleteCreatorDialog
+          creator={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={async () => {
+            const id = deleting.id;
+            const name = deleting.name;
+            removeCreator(id);
+            setDeleting(null);
+            await reloadSharedWorkspace();
+            void sessions.refresh?.();
+            toast.success(`${name} se ha borrado.`);
+          }}
+        />
+      )}
       {tagsOpen && (
+
         <TagsDialog
           tags={tags}
           creators={creators}
@@ -857,3 +913,61 @@ function TagsDialog({
     </Shell>
   );
 }
+
+function DeleteCreatorDialog({
+  creator,
+  onClose,
+  onDeleted,
+}: {
+  creator: Creator;
+  onClose: () => void;
+  onDeleted: () => Promise<void>;
+}) {
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const matches = typed.trim() === creator.name.trim();
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!matches) {
+      toast.error("Escribe el nombre exactamente como aparece.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await deleteCreatorAccount({ data: { creatorId: creator.id, confirmName: typed } });
+      await onDeleted();
+    } catch (error) {
+      toast.error(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Shell title={`Borrar a ${creator.name}`} onClose={onClose} label={`Borrar a ${creator.name}`}>
+      <form className="space-y-3" onSubmit={(event) => void submit(event)} data-testid="delete-creator-form">
+        <p className="text-sm text-muted">
+          Se borra la ficha, la sesión de OnlyFans, los datos de esta creadora en la base y los ficheros del perfil.
+          Antes se guarda una copia en el servidor. Esta acción no se puede deshacer desde aquí.
+        </p>
+        <label className="block text-sm">
+          <span className="mb-1 block font-medium">Escribe {creator.name} para confirmar</span>
+          <Field
+            value={typed}
+            onChange={(event) => setTyped(event.target.value)}
+            aria-label="Nombre de la creadora para confirmar"
+            autoComplete="off"
+          />
+        </label>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="soft" onClick={onClose}>Cancelar</Button>
+          <Button type="submit" className="bg-red-600 hover:bg-red-700" disabled={busy || !matches}>
+            {busy ? "Borrando…" : "Borrar"}
+          </Button>
+        </div>
+      </form>
+    </Shell>
+  );
+}
+

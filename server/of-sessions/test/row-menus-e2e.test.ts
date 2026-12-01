@@ -52,8 +52,20 @@ test("el menú Más de Empleados y el ⋮ de Creadoras salen del recuadro en un 
     const creatorMenu = page.getByTestId("fixed-menu");
     await creatorMenu.waitFor();
     await creatorMenu.getByRole("menuitem", { name: "Editar detalles" }).waitFor();
+    await creatorMenu.getByRole("menuitem", { name: "Desactivar" }).waitFor();
+    await creatorMenu.getByRole("menuitem", { name: "Borrar" }).waitFor();
     await assertMenuFloats(page, lastCreator.getByRole("button", { name: "Más acciones de Alba" }), creatorMenu);
     await page.screenshot({ path: shotFile("creadoras-menu-ultima-fila.png") });
+
+    await page.keyboard.press("Escape");
+    await creatorMenu.waitFor({ state: "detached" });
+    const firstCreator = page.getByTestId("creator-row").first();
+    assert.match(await firstCreator.innerText(), /Francia Elena Valencia/);
+    await firstCreator.scrollIntoViewIfNeeded();
+    await firstCreator.getByRole("button", { name: "Más acciones de Francia Elena Valencia" }).click();
+    await creatorMenu.waitFor();
+    await creatorMenu.getByRole("menuitem", { name: "Reactivar" }).waitFor();
+    await creatorMenu.getByRole("menuitem", { name: "Borrar" }).waitFor();
   } finally {
     await browser.close();
     server.kill("SIGTERM");
@@ -99,7 +111,7 @@ async function seed(dir: string): Promise<void> {
     await pg.query("insert into _migrations (name) values ($1) on conflict do nothing", [name]);
   }
   const creators = [
-    { id: "c-francia", name: "Francia Elena Valencia", nick: "Francia", handle: "@franciaelena", platform: "OnlyFans", city: "España", subscribers: 10, revenue30: null, growth: 0, split: 25, status: "activa", hue: 200, proxy: "", tag: "vip", staff: [] },
+    { id: "c-francia", name: "Francia Elena Valencia", nick: "Francia", handle: "@franciaelena", platform: "OnlyFans", city: "España", subscribers: 10, revenue30: null, growth: 0, split: 25, status: "pausa", hue: 200, proxy: "", tag: "vip", staff: [] },
     { id: "c-alba", name: "Alba", nick: "Alba", handle: "@alba", platform: "OnlyFans", city: "España", subscribers: 10, revenue30: null, growth: 0, split: 25, status: "activa", hue: 40, proxy: "", tag: "general", staff: [] },
   ];
   await pg.query(
