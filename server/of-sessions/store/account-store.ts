@@ -126,6 +126,16 @@ export class AccountStore implements AccountRepository {
     });
   }
 
+  async delete(id: string): Promise<boolean> {
+    return this.enqueue(async () => {
+      const index = this.accounts.findIndex((item) => item.id === id);
+      if (index < 0) return false;
+      this.accounts.splice(index, 1);
+      await this.persist();
+      return true;
+    });
+  }
+
   private async enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.tail.then(fn, fn);
     this.tail = run.then(
