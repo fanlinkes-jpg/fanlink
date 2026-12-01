@@ -20,6 +20,7 @@ import { useOfReads } from "@/lib/use-of-reads";
 import { sourceLabel, syncStatusOf } from "@/lib/sync-status";
 import { creatorAvatarOf } from "@/lib/creator-avatar";
 import { canManageOfSessions, hasPerm } from "@/lib/access-policy";
+import { creatorHandleCell, NO_HANDLE_LABEL, ofHandleLabel, reconcileCreatorHandle } from "@/lib/creator-handle";
 
 const LINK = "text-[#1d9bf0] hover:underline";
 const BLUE_BUTTON = "bg-[#1d9bf0] hover:bg-[#1a8cd8]";
@@ -283,7 +284,7 @@ export function CreatorsPage() {
               const read = reads.byCreator.get(creator.id);
               const conn = connectivityOf(live ? { status: live.status, signedReadsBlocked: live.readsBlocked } : undefined);
               const employees = namesFromAssignments(assignments, creator.id);
-              const handle = handleOf(live?.identityHandle) || handleOf(creator.handle) || "—";
+              const handle = creatorHandleCell(live?.identityHandle, creator.handle);
               const nick = (creator.nick ?? live?.identityName ?? "").trim() || "—";
               const avatar = creator.photoUrl || creatorAvatarOf(live) || live?.avatarUrl || null;
               const status = syncStatusOf({
@@ -325,7 +326,7 @@ export function CreatorsPage() {
                     </span>
                   </td>
                   <td className={TD_CLASS}>
-                    <span className={LINK}>{handle}</span>
+                    <span className={handle === NO_HANDLE_LABEL ? "text-muted" : LINK}>{handle}</span>
                   </td>
                   <td className={`${TD_CLASS} max-w-[14rem]`}>
                     {employees.length === 0 ? (
@@ -664,7 +665,7 @@ function EditCreatorForm({
   const canManageSession = canManageOfSessions(teamAccess);
   const [name, setName] = useState(creator.name);
   const [nick, setNick] = useState(creator.nick ?? "");
-  const [handle, setHandle] = useState(creator.handle);
+  const [handle] = useState(creator.handle);
   const [gender, setGender] = useState(creator.gender ?? "");
   const [tag, setTag] = useState(creator.tag ?? "");
   const [notes, setNotes] = useState(creator.notes ?? "");
@@ -676,7 +677,8 @@ function EditCreatorForm({
   const sessions = useCreatorSessions();
   const live = sessions.byCreator.get(creator.id) ?? session;
   const avatar = photoUrl || creatorAvatarOf(live) || live?.avatarUrl || null;
-  const linkedHandle = handleOf(live?.identityHandle) || handleOf(handle);
+  // Solo el username de OnlyFans de la sesión. Sin dato, «Sin datos»; no se usa el @ de la ficha.
+  const linkedHandle = ofHandleLabel(live?.identityHandle);
   const proxyOn = Boolean(live?.proxyLabel);
   const available = staff.filter((item) => !picked.includes(item.id));
 
@@ -688,7 +690,7 @@ function EditCreatorForm({
     }
     setBusy(true);
     try {
-      await onSaved({ name, nick, handle, tag, gender, notes, photoUrl }, picked);
+      await onSaved({ name, nick, handle: reconcileCreatorHandle(handle, live?.identityHandle), tag, gender, notes, photoUrl }, picked);
     } finally {
       setBusy(false);
     }
@@ -733,7 +735,7 @@ function EditCreatorForm({
           {live ? (
             <div className="flex flex-wrap items-center gap-3">
               <CreatorMark name={live.identityName || name} hue={creator.hue} avatarUrl={live.avatarUrl} size="md" />
-              <span className={LINK}>{linkedHandle || "Cuenta conectada"}</span>
+              <span className={linkedHandle ? LINK : "text-sm text-muted"}>{linkedHandle ?? NO_HANDLE_LABEL}</span>
               {canManageSession ? (
                 <Link to="/conectar" search={{ creadora: creator.id }} className={`ml-auto text-sm ${LINK}`}>
                   Desvincular
