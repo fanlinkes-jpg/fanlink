@@ -2,7 +2,7 @@ import { chromium, type BrowserContext } from "playwright";
 import type { LiveLaunchMode } from "../live/headless.ts";
 import path from "node:path";
 import { messages } from "../messages.ts";
-import { releaseStaleProfileLock } from "./profile-lock.ts";
+import { holdProfileOwner, profileOwnerFresh, readProfileLock, releaseStaleProfileLock } from "./profile-lock.ts";
 import { chromeLaunchErrorSummary, launchFlagNames } from "./launch-log.ts";
 import { browserEnvFix, browserEnvSummary } from "./browser-env.ts";
 import { markProfileCleanExit } from "./profile-prefs.ts";
@@ -183,6 +183,12 @@ export function createPlaywrightFactory(): BrowserFactory {
       if (lock !== "sin-cerrojo" && lock !== "vivo") {
         console.info(`[fanlink:navegador] perfil=${perfil} cerrojo=limpiado motivo=${lock}`);
       }
+      if (lock === "vivo" && (await profileOwnerFresh(userDataDir).catch(() => false))) {
+        // Otro Chrome (quizá en otro contenedor) tiene el perfil y su propietario está fresco: no se lanza un segundo.
+        const holder = await readProfileLock(userDataDir).catch(() => null);
+        console.info(`[fanlink:navegador] perfil=${perfil} cerrojo=ajeno propietario=fresco host=${holder?.host || "desconocido"} accion=no-lanza`);
+        throw new Error(messages.profileInUse);
+      }
       if (process.platform === "linux") {
         // Sin «¿Restaurar páginas?» tras un stop del contenedor. En el Mac no se toca.
         const exit = await markProfileCleanExit(userDataDir).catch(() => "ilegible" as const);
@@ -193,7 +199,7 @@ export function createPlaywrightFactory(): BrowserFactory {
         console.info(`[fanlink:navegador] perfil=${perfil} entorno=corregido ${envFix.fixed} (home=${envFix.home || "sin-definir"} no escribible)`);
       }
       try {
-        return await chromium.launchPersistentContext(userDataDir, {
+        const context = await chromium.launchPersistentContext(userDataDir, {
           ...persistentContextLaunchOptions({
             ...options,
             ...(channel ? { channel } : {}),
@@ -201,6 +207,8 @@ export function createPlaywrightFactory(): BrowserFactory {
           }),
           ...(envFix.env ? { env: envFix.env } : {}),
         });
+        holdProfileOwner(userDataDir, context);
+        return context;
       } catch (error) {
         const origen = options.executablePath ? "ruta" : channel ?? "testing";
         console.error(
