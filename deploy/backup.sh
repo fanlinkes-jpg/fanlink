@@ -59,10 +59,13 @@ if [ "${0##*/}" = "backup.sh" ]; then
   require_nonempty "${DEST}/fanlink.dump" "Postgres"
 
   docker run --rm -v "${VOL}:/data:ro" -v "${DEST}:/backup" alpine \
-    tar czf /backup/fanlink-data.tgz -C /data .
+    tar czf /backup/fanlink-data.tgz --exclude=backups -C /data .
   require_nonempty "${DEST}/fanlink-data.tgz" "volumen data"
 
-  # Retención: 7 diarios (por fecha). Ajustar si se añaden copias semanales a otro sitio.
+  # Retención de estas copias diarias del host: 7 días (por fecha).
+  # Las copias de un borrado de creadora viven en el volumen, en data/backups
+  # (cuenta-<id>-<fecha Europe/Madrid>), y no entran en este tar. Allí se
+  # conservan 30 días o las 30 más recientes, lo que cubra más.
   find "$DEST_ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf {} +
 
   echo "backup listo: $DEST"

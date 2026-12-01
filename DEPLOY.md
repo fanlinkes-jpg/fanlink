@@ -187,7 +187,14 @@ Cron, por ejemplo a las 03:15 hora de Europe/Madrid, conservando 7 días (el pro
 15 3 * * * root FANLINK_COMPOSE_DIR=/opt/fanlink BACKUP_DIR=/var/backups/fanlink /opt/fanlink/deploy/backup.sh >> /var/log/fanlink-backup.log 2>&1
 ```
 
-Cada pasada deja `/var/backups/fanlink/AAAAMMDD-HHMM/fanlink.dump` (formato custom de `pg_dump`) y `fanlink-data.tgz` (profiles, sessions, proxies).
+Cada pasada deja `/var/backups/fanlink/AAAAMMDD-HHMM/fanlink.dump` (formato custom de `pg_dump`) y `fanlink-data.tgz` (profiles, sessions, proxies). El tar no incluye `data/backups`: las copias de un borrado de creadora no se mezclan con la copia diaria del host.
+
+### 2d-bis. Copias al borrar una creadora
+
+Al borrar una creadora desde Administrar → Creadoras (dueña o admin), primero se escribe una copia en el volumen de datos, en `data/backups/cuenta-<id>-<AAAAMMDD-HHMMSS>` (hora de Europe/Madrid), con permisos `700`/`600`. Ahí quedan `db.json` (filas de esa cuenta), `manifest.json`, un `pglite/` o `fanlink.dump` (`pg_dump -Fc`; la contraseña va en `PGPASSWORD`, no en la línea de comandos) y, si había ficheros, `archivos.tar.gz` (perfil, sesión, proxy y live-ready). Si esa copia falla, el borrado se aborta.
+
+Esas carpetas se conservan 30 días o las 30 más recientes (lo que cubra más). No sustituyen la copia diaria del host. En el contenedor la ruta es `/app/data/backups`.
+
 
 Restauración: hazla en un compose de prueba, nunca sobre el único original, y para la app antes de tocar el volumen:
 
