@@ -3,8 +3,7 @@ services:
     image: postgres:16
     restart: unless-stopped
     init: true
-    env_file:
-      - .env
+    # Sin env_file: Postgres solo usa POSTGRES_* de environment, no los secretos del .env.
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-fanlink}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}

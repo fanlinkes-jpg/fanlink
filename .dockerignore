@@ -4,6 +4,7 @@ data
 .vercel
 .env*
 !deploy/env.example
+*.bak
 dist
 .output
 *.log
