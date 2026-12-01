@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import { canManageOfSessions } from "@/lib/access-policy";
+import { useCrm } from "@/lib/crm";
+import { reconcileCreatorHandle } from "@/lib/creator-handle";
 import {
   checkCreatorSession,
   connectCreatorSession,
@@ -74,6 +77,19 @@ export function useCreatorSessions() {
   const byCreator = new Map(
     sessions.map((session) => [session.creatorId, session]),
   );
+
+  // El @ de la ficha es el username de OnlyFans de la sesión (identityHandle). Si la ficha tiene el de relleno
+  // («@nueva») o ninguno, se sustituye por el real. Solo quien gestiona sesiones; un @ escrito a mano no se pisa.
+  const creators = useCrm((state) => state.creators);
+  const teamAccess = useCrm((state) => state.teamAccess);
+  const updateCreator = useCrm((state) => state.updateCreator);
+  useEffect(() => {
+    if (!canManageOfSessions(teamAccess)) return;
+    for (const creator of creators) {
+      const next = reconcileCreatorHandle(creator.handle, sessions.find((item) => item.creatorId === creator.id)?.identityHandle);
+      if (next !== creator.handle) updateCreator(creator.id, { handle: next });
+    }
+  }, [creators, sessions, teamAccess, updateCreator]);
   return { sessions, byCreator, ready, error, refresh, connect, check };
 }
 
