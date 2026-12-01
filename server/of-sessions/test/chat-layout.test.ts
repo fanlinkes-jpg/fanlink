@@ -114,7 +114,9 @@ test("el botón Enviar se ve entero sin scroll de página", async () => {
         if (name === "GIF") await region.getByText("Sin datos. Hace falta una clave de API para buscar GIF.").waitFor();
         if (name === "Format text") await region.getByRole("button", { name: "Color Gris" }).waitFor();
         if (name === "Translation") await region.getByText("Traducir mi mensaje").waitFor();
-        await composer.getByRole("button", { name, exact: true }).click();
+        // El modal de la bóveda cubre el compositor: se cierra con la X, no pulsando otra vez el icono.
+        if (name === "Add from media vault") await page.getByRole("button", { name: "Cerrar bóveda" }).click();
+        else await composer.getByRole("button", { name, exact: true }).click();
         await region.waitFor({ state: "hidden" });
       }
       await composer.getByRole("button", { name: "Schedule your message", exact: true }).click();
