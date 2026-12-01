@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { writeAccountProxy } from "../proxy.ts";
 import {
+  PROXY_BIN_UNREADABLE,
   PROXY_IN_USE,
   PROXY_NONE_FREE,
   PROXY_POOL_INVALID,
@@ -50,8 +51,12 @@ test("parseProxyPool rechaza un inventario inválido sin devolver secretos", () 
   }
 });
 
-test("proxyServerKey iguala el mismo host y puerto con distinta mayúscula", () => {
-  assert.equal(proxyServerKey("http://127.0.0.1:9001"), proxyServerKey("HTTP://127.0.0.1:9001"));
+test("proxyServerKey iguala mayúsculas, localhost y otro esquema en el mismo host:puerto", async () => {
+  const a = await proxyServerKey("http://127.0.0.1:9001");
+  assert.equal(a, await proxyServerKey("HTTP://127.0.0.1:9001"));
+  assert.equal(a, await proxyServerKey("http://localhost:9001"));
+  assert.equal(a, await proxyServerKey("socks5://127.0.0.1:9001"));
+  assert.equal(a, "127.0.0.1:9001");
 });
 
 test("poolFromPorts monta un proxy por puerto, rango o lista, e ignora el puerto del host", () => {
@@ -132,11 +137,11 @@ test("occupiedProxyServers lista servidores usados y firstFreeProxy coge el prim
     await mkdir(path.join(dataDir, "proxies"), { recursive: true });
     await writeAccountProxy(path.join(dataDir, "proxies", `${used}.bin`), entry(9001), TEST_SESSION_KEY);
     const occupied = await occupiedProxyServers(dataDir, TEST_SESSION_KEY);
-    assert.equal(occupied.get(proxyServerKey("http://127.0.0.1:9001")), used);
+    assert.equal(occupied.get(await proxyServerKey("http://127.0.0.1:9001")), used);
     const pool = parseProxyPool([entry(9001), entry(9002), entry(9003)]);
-    const free = firstFreeProxy(pool, occupied);
+    const free = await firstFreeProxy(pool, occupied);
     assert.equal(free?.server, "http://127.0.0.1:9002");
-    assert.equal(firstFreeProxy(parseProxyPool([entry(9001)]), occupied), null);
+    assert.equal(await firstFreeProxy(parseProxyPool([entry(9001)]), occupied), null);
   } finally {
     await removeDir(dataDir);
   }
@@ -238,13 +243,23 @@ test("los errores del inventario no incluyen usuario, contraseña ni el host", a
   }
 });
 
-test("un fichero que no es de una cuenta no cuenta como ocupado", async () => {
+test("un .bin ilegible no cuenta como libre: error claro", async () => {
   const dataDir = await tempDataDir();
   try {
     await mkdir(path.join(dataDir, "proxies"), { recursive: true });
     await writeFile(path.join(dataDir, "proxies", "nota.bin"), "no-es-una-cuenta");
-    const occupied = await occupiedProxyServers(dataDir, TEST_SESSION_KEY);
-    assert.equal(occupied.size, 0);
+    await assert.rejects(occupiedProxyServers(dataDir, TEST_SESSION_KEY), { message: PROXY_BIN_UNREADABLE });
+    const used = "00000000-0000-4000-8000-000000000009";
+    await writeAccountProxy(path.join(dataDir, "proxies", `${used}.bin`), entry(9001), Buffer.alloc(32, 9));
+    await assert.rejects(
+      assignFreeProxy({
+        dataDir,
+        key: TEST_SESSION_KEY,
+        accountId: "00000000-0000-4000-8000-00000000000a",
+        env: { FANLINK_PROXY_HOST: "127.0.0.1", FANLINK_PROXY_PORTS: "9001-9002", DECODO_PROXY_USER: "usuario", DECODO_PROXY_PASS: SECRET },
+      }),
+      { message: PROXY_BIN_UNREADABLE },
+    );
   } finally {
     await removeDir(dataDir);
   }

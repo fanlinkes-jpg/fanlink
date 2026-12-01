@@ -13,6 +13,7 @@
 import {
   existsSync,
   readFileSync,
+  readdirSync,
   writeFileSync,
   renameSync,
   chmodSync,
@@ -178,6 +179,23 @@ export function removeAccountFiles(dataDir, accountIds) {
       if (!existsSync(target)) continue;
       rmSync(target, { recursive: true, force: true });
       removed.push(rel);
+    }
+    const portsDir = path.join(dataDir, "proxies", "ports");
+    try {
+      for (const name of readdirSync(portsDir)) {
+        const target = path.join(portsDir, name);
+        let owner = "";
+        try {
+          owner = readFileSync(target, "utf8").trim();
+        } catch {
+          continue;
+        }
+        if (owner !== id) continue;
+        rmSync(target, { force: true });
+        removed.push(path.join("proxies", "ports", name));
+      }
+    } catch (error) {
+      if (error && error.code !== "ENOENT") throw error;
     }
   }
   return removed;

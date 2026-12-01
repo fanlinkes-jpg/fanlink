@@ -1,4 +1,5 @@
-import { chmod, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lookup as dnsLookup } from "node:dns/promises";
+import { chmod, mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { decryptBytes, encryptBytes } from "./crypto.ts";
 import { parseAccountProxy, readAccountProxy, removeAccountProxy, uniqueTmpPath, writeAccountProxy, type AccountProxy } from "./proxy.ts";
@@ -6,6 +7,8 @@ import { assertAccountId } from "./types.ts";
 
 /** Inventario cifrado en el data dir. Fuera del repo. */
 export const PROXY_POOL_FILENAME = "proxy-pool.bin";
+/** Reserva exclusiva entre procesos: un fichero por host:puerto, creado con `wx`. */
+export const PROXY_PORT_RESERVE_DIR = path.join("proxies", "ports");
 
 export const PROXY_POOL_MISSING = "No hay un inventario de proxies en el servidor.";
 export const PROXY_POOL_UNREADABLE = "El inventario de proxies no se puede leer.";
@@ -13,6 +16,7 @@ export const PROXY_POOL_INVALID = "El inventario de proxies no es válido.";
 export const PROXY_NONE_FREE = "No quedan IPs dedicadas libres en el servidor.";
 export const PROXY_IN_USE = "Ese proxy ya está asignado a otra cuenta.";
 export const PROXY_ACCOUNT_UNREADABLE = "El proxy de esta cuenta no se puede leer.";
+export const PROXY_BIN_UNREADABLE = "Hay un fichero de proxy que no se puede leer.";
 
 export type ProxyPoolSource = "file" | "env-ports";
 
@@ -21,10 +25,30 @@ export type LoadedProxyPool = {
   source: ProxyPoolSource;
 };
 
-/** Clave de unicidad: esquema + host + puerto, sin usuario ni contraseña. */
-export function proxyServerKey(server: string): string {
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1", "https://example.net/id/garnet"]);
+
+const WRITE_QUEUE_KEY = "__fanlinkProxyWriteQueue";
+
+type QueueHolder = typeof globalThis & { [WRITE_QUEUE_KEY]?: Promise<unknown> };
+
+/**
+ * Clave de unicidad: host:puerto, sin esquema. `localhost` y `127.0.0.1` son lo mismo.
+ * Si el host tiene una IP en DNS, se usa esa; si no resuelve, se compara por nombre.
+ */
+export async function proxyServerKey(server: string, resolved: Map<string, string> = new Map()): Promise<string> {
   const url = new URL(server);
-  return `${url.protocol}//${url.host}`.toLowerCase();
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const port = url.port || defaultPort(url.protocol);
+  return `${await resolveProxyHost(host, resolved)}:${port}`;
+}
+
+export function reservationFileName(serverKey: string): string {
+  const safe = serverKey.replace(/[^A-Za-z0-9._-]/g, "_");
+  return safe.slice(0, 180) || "puerto";
+}
+
+export function reservationPath(dataDir: string, serverKey: string): string {
+  return path.join(dataDir, PROXY_PORT_RESERVE_DIR, reservationFileName(serverKey));
 }
 
 export function parseProxyPool(input: unknown): AccountProxy[] {
@@ -38,9 +62,9 @@ export function parseProxyPool(input: unknown): AccountProxy[] {
     } catch {
       throw new Error(PROXY_POOL_INVALID);
     }
-    const key = proxyServerKey(parsed.server);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const fallback = fallbackServerKey(parsed.server);
+    if (seen.has(fallback)) continue;
+    seen.add(fallback);
     entries.push(parsed);
   }
   return entries;
@@ -161,9 +185,15 @@ export async function loadProxyPool(
   throw new Error(PROXY_POOL_MISSING);
 }
 
+/**
+ * Puertos ocupados según los `.bin` legibles. Un `.bin` ilegible no cuenta como
+ * libre: si no hay reserva de esa cuenta, se lanza un error claro. La unicidad
+ * entre procesos la garantiza la reserva `wx` en `data/proxies/ports/`.
+ */
 export async function occupiedProxyServers(dataDir: string, key: Buffer): Promise<Map<string, string>> {
-  const dir = path.join(dataDir, "proxies");
   const occupied = new Map<string, string>();
+  const resolved = new Map<string, string>();
+  const dir = path.join(dataDir, "proxies");
   let names: string[];
   try {
     names = await readdir(dir);
@@ -173,26 +203,28 @@ export async function occupiedProxyServers(dataDir: string, key: Buffer): Promis
   }
   for (const name of names) {
     if (!name.endsWith(".bin")) continue;
+    const file = path.join(dir, name);
     const accountId = name.slice(0, -4);
-    try {
-      assertAccountId(accountId);
-    } catch {
+    const proxy = await readAccountProxy(file, key);
+    if (proxy) {
+      const serverKey = await proxyServerKey(proxy.server, resolved);
+      const owner = isAccountId(accountId) ? accountId : `fichero:${name}`;
+      if (!occupied.has(serverKey)) occupied.set(serverKey, owner);
       continue;
     }
-    const proxy = await readAccountProxy(path.join(dir, name), key);
-    if (!proxy) continue;
-    const serverKey = proxyServerKey(proxy.server);
-    if (!occupied.has(serverKey)) occupied.set(serverKey, accountId);
+    if (isAccountId(accountId) && await accountHasReservation(dataDir, accountId)) continue;
+    throw new Error(PROXY_BIN_UNREADABLE);
   }
   return occupied;
 }
 
-export function firstFreeProxy(
+export async function firstFreeProxy(
   pool: readonly AccountProxy[],
   occupied: Map<string, string>,
-): AccountProxy | null {
+): Promise<AccountProxy | null> {
+  const resolved = new Map<string, string>();
   for (const entry of pool) {
-    if (!occupied.has(proxyServerKey(entry.server))) return entry;
+    if (!occupied.has(await proxyServerKey(entry.server, resolved))) return entry;
   }
   return null;
 }
@@ -207,13 +239,18 @@ export async function saveAccountProxyExclusive(options: {
     const accountId = assertAccountId(options.accountId);
     const file = path.join(options.dataDir, "proxies", `${accountId}.bin`);
     if (options.proxy == null) {
+      const previous = await readAccountProxy(file, options.key);
       await removeAccountProxy(file);
+      await releaseAccountReservations(options.dataDir, accountId, previous?.server);
       return null;
     }
     const parsed = parseAccountProxy(options.proxy);
-    const occupied = await occupiedProxyServers(options.dataDir, options.key);
-    const owner = occupied.get(proxyServerKey(parsed.server));
-    if (owner && owner !== accountId) throw new Error(PROXY_IN_USE);
+    const previous = await readAccountProxy(file, options.key);
+    const reserved = await reservePort(options.dataDir, parsed.server, accountId);
+    if (!reserved) throw new Error(PROXY_IN_USE);
+    if (previous && (await proxyServerKey(previous.server)) !== (await proxyServerKey(parsed.server))) {
+      await releaseAccountReservations(options.dataDir, accountId, previous.server);
+    }
     await writeAccountProxy(file, parsed, options.key);
     return parsed;
   });
@@ -233,18 +270,76 @@ export async function assignFreeProxy(options: {
     if (existing) return { proxy: existing, created: false };
     const pool = await loadProxyPool(options.dataDir, options.key, options.env ?? process.env);
     const occupied = await occupiedProxyServers(options.dataDir, options.key);
-    const free = firstFreeProxy(pool.entries, occupied);
-    if (!free) throw new Error(PROXY_NONE_FREE);
-    await writeAccountProxy(file, free, options.key);
-    return { proxy: free, created: true };
+    const resolved = new Map<string, string>();
+    for (const entry of pool.entries) {
+      const serverKey = await proxyServerKey(entry.server, resolved);
+      const owner = occupied.get(serverKey);
+      if (owner && owner !== accountId) continue;
+      const reserved = await reservePort(options.dataDir, entry.server, accountId, resolved);
+      if (!reserved) continue;
+      try {
+        await writeAccountProxy(file, entry, options.key);
+        return { proxy: entry, created: true };
+      } catch (error) {
+        await releaseAccountReservations(options.dataDir, accountId, entry.server);
+        throw error;
+      }
+    }
+    throw new Error(PROXY_NONE_FREE);
   });
 }
 
-let writeQueue: Promise<unknown> = Promise.resolve();
+/** Quita las reservas de `data/proxies/ports` de esas cuentas. Lo usa también el borrado. */
+export async function releaseAccountReservations(dataDir: string, accountId: string, server?: string | null): Promise<void> {
+  if (server) {
+    await unlink(reservationPath(dataDir, await proxyServerKey(server))).catch(() => undefined);
+  }
+  const dir = path.join(dataDir, PROXY_PORT_RESERVE_DIR);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const name of names) {
+    const file = path.join(dir, name);
+    let owner = "";
+    try {
+      owner = (await readFile(file, "utf8")).trim();
+    } catch {
+      continue;
+    }
+    if (owner !== accountId) continue;
+    await unlink(file).catch(() => undefined);
+  }
+}
+
+
+async function accountHasReservation(dataDir: string, accountId: string): Promise<boolean> {
+  const dir = path.join(dataDir, PROXY_PORT_RESERVE_DIR);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  for (const name of names) {
+    try {
+      if ((await readFile(path.join(dir, name), "utf8")).trim() === accountId) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
 
 function enqueueProxyWrite<T>(fn: () => Promise<T>): Promise<T> {
-  const run = writeQueue.then(fn, fn);
-  writeQueue = run.then(
+  const holder = globalThis as QueueHolder;
+  const previous = holder[WRITE_QUEUE_KEY] ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  holder[WRITE_QUEUE_KEY] = run.then(
     () => undefined,
     () => undefined,
   );
@@ -261,6 +356,88 @@ async function readExistingAccountProxy(file: string, key: Buffer): Promise<Acco
   const proxy = await readAccountProxy(file, key);
   if (!proxy) throw new Error(PROXY_ACCOUNT_UNREADABLE);
   return proxy;
+}
+
+async function reservePort(
+  dataDir: string,
+  server: string,
+  accountId: string,
+  resolved: Map<string, string> = new Map(),
+): Promise<boolean> {
+  const serverKey = await proxyServerKey(server, resolved);
+  const file = reservationPath(dataDir, serverKey);
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  try {
+    const handle = await open(file, "wx");
+    try {
+      await handle.writeFile(accountId, "utf8");
+    } finally {
+      await handle.close();
+    }
+    await chmod(file, 0o600).catch(() => undefined);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    let owner = "";
+    try {
+      owner = (await readFile(file, "utf8")).trim();
+    } catch {
+      return false;
+    }
+    return owner === accountId;
+  }
+}
+
+async function resolveProxyHost(host: string, cache: Map<string, string>): Promise<string> {
+  if (LOOPBACK.has(host)) return "127.0.0.1";
+  const known = cache.get(host);
+  if (known) return known;
+  if (isLiteralIp(host)) {
+    cache.set(host, host);
+    return host;
+  }
+  try {
+    const found = await dnsLookup(host);
+    const address = LOOPBACK.has(found.address) ? "127.0.0.1" : found.address;
+    cache.set(host, address);
+    return address;
+  } catch {
+    cache.set(host, host);
+    return host;
+  }
+}
+
+function fallbackServerKey(server: string): string {
+  try {
+    const url = new URL(server);
+    const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const port = url.port || defaultPort(url.protocol);
+    const normalized = LOOPBACK.has(host) ? "127.0.0.1" : host;
+    return `${normalized}:${port}`;
+  } catch {
+    return server.toLowerCase();
+  }
+}
+
+function defaultPort(protocol: string): string {
+  if (protocol === "https:") return "443";
+  if (protocol === "http:") return "80";
+  if (protocol === "socks5:") return "1080";
+  return "";
+}
+
+function isLiteralIp(host: string): boolean {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return true;
+  return host.includes(":");
+}
+
+function isAccountId(value: string): boolean {
+  try {
+    assertAccountId(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const MAX_POOL_PORTS = 2048;
