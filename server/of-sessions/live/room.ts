@@ -295,13 +295,14 @@ async function openCast(room: Room, ticket: LiveTicket, context: BrowserContext)
     // La captura nítida (2x) solo si ningún socket tiene datos pendientes.
     canSendSharp: () => room.viewers.every((viewer) => viewer.socket.readyState !== viewer.socket.OPEN || viewer.socket.bufferedAmount === 0),
     onSharpSkipped: () => stats.sharpSkip(),
+    onSharpCapture: () => stats.sharpCapture(),
     onInput: () => stats.input(),
     onFrame: (frame) => {
       for (const viewer of room.viewers) {
         if (!viewer.out) {
-          viewer.out = new FrameSender(viewer.socket, { onSent: (bytes) => stats.sentFrame(bytes, Date.now()), onReplaced: () => stats.replacedFrame() });
+          viewer.out = new FrameSender(viewer.socket, { onSent: (bytes, kind) => stats.sentFrame(bytes, Date.now(), kind), onReplaced: () => stats.replacedFrame() });
         }
-        viewer.out.push(frame.jpeg);
+        viewer.out.push(frame.jpeg, frame.sharp ? "2x" : "1x");
       }
       const line = stats.report(ticket.accountId, liveQuality(process.env.FANLINK_LIVE_QUALITY));
       if (line) console.info(line);
