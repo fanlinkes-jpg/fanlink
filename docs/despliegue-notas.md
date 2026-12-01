@@ -36,22 +36,22 @@ Los Chrome del servidor van con ventana sobre Xvfb. Eso no se enseña en el CRM.
 
 ## Proxies
 
-Proxies HTTP del proveedor contratado, con usuario y contraseña, un puerto fijo por cuenta. El bot del servidor escribe el fichero cifrado; este repo no lleva host, usuario, contraseña, ids de cuenta ni puertos.
+Proxies HTTP del proveedor contratado, con usuario y contraseña comunes a todos los puertos, un puerto fijo por cuenta. Este repo no lleva host, usuario, contraseña, ids de cuenta ni puertos.
 
-| Cuenta        | Puerto         |
-|---------------|----------------|
-| `<id-cuenta>` | `<puerto>`     |
+El inventario se configura en el `.env` del servidor con `FANLINK_PROXY_HOST`, `FANLINK_PROXY_PORTS` (lista o rango inclusivo), `DECODO_PROXY_USER` y `DECODO_PROXY_PASS`. Alternativa: `data/proxy-pool.bin` cifrado con `FANLINK_SESSION_KEY`. Si el fichero existe y se puede leer, se usa ese y no las variables de lista. Detalle en `DEPLOY.md` §3a.
 
-Formato que entiende el almacén: `http://HOST:PUERTO` más usuario y contraseña, cifrado con `FANLINK_SESSION_KEY` en `data/proxies/<accountId>.bin`. Para escribirlo, `source ~/.fanlink-session-key` en el host (nunca `echo` ni `printenv` de la clave). No se imprimen cookies, tokens ni credenciales del proxy.
+Al conectar con «Proxy seguro de Fanlink», la app crea la sesión si falta y escribe `data/proxies/<accountId>.bin` con el primer puerto libre. Si la cuenta ya tiene `.bin`, lo reutiliza. Si no queda ninguno, no abre Chrome y muestra «No quedan IPs dedicadas libres en el servidor.» Un mismo host:puerto no se comparte. Al borrar el proxy o la cuenta se elimina el `.bin` y el puerto vuelve al pool.
 
-Si falta el fichero de una cuenta, el supervisor lo reintenta a los 5 minutos por si ya se ha escrito.
+Formato de cada `.bin`: `http://HOST:PUERTO` más usuario y contraseña, cifrado con `FANLINK_SESSION_KEY`. No se imprimen cookies, tokens ni credenciales del proxy.
+
+Con el supervisor encendido, sin `.bin` no se lanza Chrome y las lecturas no salen por la IP del servidor. Si falta el fichero de una cuenta ya conectada, el supervisor lo reintenta a los 5 minutos por si ya se ha escrito.
 
 ## Cómo probarlo en el servidor
 
 Después de desplegar el SHA de esta rama en `feat/despliegue-servidor` (nunca en `main`):
 
 1. Confirmar variables en el contenedor: `FANLINK_BROWSER_SUPERVISOR=true`, `FANLINK_BROWSER_CHANNEL=chrome`, `DISPLAY=:99`. El compose carga `.env` (`env_file`). No hace falta tocar el puerto 8080. En el primer arranque como `pwuser`, confirmar que el volumen `fanlink-data` es de uid 1000 (`chown` del entrypoint, o a mano si el contenedor no arranca como root).
-2. Escribir, si aún no existen, los `data/proxies/<accountId>.bin` de cada cuenta (puerto y credenciales, fuera del repo). Sin fichero, esa cuenta no abre Chrome y el dashboard muestra el aviso de proxy.
+2. Confirmar en el `.env` del servidor `FANLINK_PROXY_HOST`, `FANLINK_PROXY_PORTS`, `DECODO_PROXY_USER` y `DECODO_PROXY_PASS` (solo en el servidor, no en el repo). Las cuentas nuevas reciben un `.bin` al conectar. Las que ya tenían `.bin` lo reutilizan. Sin fichero y sin inventario, esa cuenta no abre Chrome y el dashboard muestra el aviso de proxy.
 3. Reiniciar la app con SIGTERM (`docker compose up -d --build` o `stop`/`up`). No hace falta `--force-recreate`: el entrypoint quita un `/tmp/.X99-lock` huérfano (y los pid de x11vnc/noVNC) si el proceso ya no es un Xvfb vivo, espera a que el display :99 responda y entonces arranca la app y el supervisor. Tras el health 200, en los logs debe verse `supervisor=encendido` y `supervisor perfil=<id> estado=abierto` por cada cuenta conectada. `google-chrome --version` sigue siendo la estable de la imagen.
 4. Comprobar en noVNC que hay un Chrome headed por cuenta, con su perfil, no headless.
 5. Un `docker compose stop` y `up` (sin `--force-recreate`) debe arrancar Xvfb otra vez, sin quedarse en «Server is already active for display 99», y reabrir los mismos perfiles sin pedir login (si la sesión de OnlyFans sigue viva).

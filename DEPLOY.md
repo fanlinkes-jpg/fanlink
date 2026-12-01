@@ -205,11 +205,21 @@ Si el volumen aún no existe, un `docker compose up -d` previo lo crea vacío y 
 
 ## 3. Proxy por cuenta
 
+En Proxys, o en Administrar → Creadoras (Más), la dueña puede guardar un proxy `http://`, `https://` o `socks5://` (cambio manual). El usuario y la contraseña se cifran con `FANLINK_SESSION_KEY` en `data/proxies/<cuenta>.bin`. Chromium de esa cuenta lo usa al conectar, comprobar y sincronizar. La contraseña no vuelve a la pantalla ni al log. Un mismo `server` (host y puerto) no se puede asignar a dos cuentas: «Ese proxy ya está asignado a otra cuenta.»
 
+Al conectar una cuenta nueva, el paso «Proxy seguro de Fanlink» asigna solo el primer puerto libre del inventario. La sesión de OnlyFans se crea antes de ese paso. Si la cuenta ya tiene `.bin`, se reutiliza. Si no queda ninguno: «No quedan IPs dedicadas libres en el servidor.» y no se abre Chrome. Borrar el proxy o la cuenta elimina `data/proxies/<cuenta>.bin` y ese puerto vuelve al pool.
 
-En Proxys, o en Administrar → Creadoras (Más), la dueña guarda un proxy `http://`, `https://` o `socks5://`. El usuario y la contraseña se cifran con `FANLINK_SESSION_KEY` en `data/proxies/<cuenta>.bin`. Chromium de esa cuenta lo usa al conectar, comprobar y sincronizar. La contraseña no vuelve a la pantalla ni al log.
+Con el supervisor encendido el proxy es obligatorio: sin `.bin` esa cuenta no arranca, el dashboard muestra «Falta el proxy de esta cuenta. No se ha abierto el navegador.» y las lecturas firmadas (también `readChatsDirect`, sin Chrome) no salen por la IP del servidor: devuelven «El proxy de la cuenta no responde. No se usa la IP del servidor.» El procedimiento de proxies (sin ids ni puertos en el repo) está en `docs/despliegue-notas.md`. Las credenciales no van en el repo ni en los logs.
 
-Con el supervisor encendido el proxy es obligatorio: sin `data/proxies/<cuenta>.bin` esa cuenta no arranca y el dashboard muestra «Falta el proxy de esta cuenta. No se ha abierto el navegador.» El procedimiento de proxies (sin ids ni puertos en el repo) está en `docs/despliegue-notas.md`. Las credenciales las escribe el bot del servidor; no van en el repo ni en los logs.
+### 3a. Inventario en el servidor
+
+Los valores no van en el repo. En el `.env` del servidor:
+
+- `FANLINK_PROXY_HOST` — host del proveedor, con o sin esquema (`http` por defecto). Si trae puerto, se ignora.
+- `FANLINK_PROXY_PORTS` — lista o rango inclusivo (inicio-fin), o ambos, separados por comas o espacios.
+- `DECODO_PROXY_USER` y `DECODO_PROXY_PASS` — comunes a todos los puertos.
+
+Alternativa: `data/proxy-pool.bin`, cifrado con `FANLINK_SESSION_KEY`, con la lista JSON `{server, username, password}`. Si ese fichero existe y se puede leer, se usa y no las variables de lista. Si existe y no se puede leer, no hay reserva a las variables.
 
 ### 3b. Todo el tráfico de la cuenta por su proxy
 
