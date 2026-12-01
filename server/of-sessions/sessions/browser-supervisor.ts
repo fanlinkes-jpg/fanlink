@@ -107,7 +107,7 @@ export type SupervisorDeps = {
   /** Al arrancar, revive una cuenta caída si la API firmada la acepta. */
   reviveIfApiAccepts?: (accountId: string) => Promise<string>;
   markLoginRequired: (accountId: string) => Promise<void>;
-  keepAlive?: (accountId: string, context: BrowserContext) => Promise<{ logout: boolean }>;
+  keepAlive?: (accountId: string, context: BrowserContext) => Promise<{ logout: boolean; status?: number | null }>;
   /** Tras abrir: deja la ventana visible en la sesión (no en about:blank). */
   showHome?: (accountId: string, context: BrowserContext) => Promise<string>;
   isLoginUrl?: (url: string) => boolean;
@@ -373,11 +373,14 @@ export class BrowserSupervisor {
         await this.onLogout(accountId, "401");
         return;
       }
-      // Primer keepalive bueno: el Chrome es estable, el contador de intentos vuelve a 0.
-      if (this.attempts.has(accountId)) this.attempts.delete(accountId);
-      if (!this.verified.has(accountId)) {
-        this.verified.add(accountId);
-        await this.deps.clearStopped?.(accountId).catch(() => undefined);
+      // Solo un keepalive con status 200 cuenta como estable. Un status null
+      // (sin pestaña, sin UA, sin sesión) no pone el contador a 0.
+      if (result.status === 200) {
+        if (this.attempts.has(accountId)) this.attempts.delete(accountId);
+        if (!this.verified.has(accountId)) {
+          this.verified.add(accountId);
+          await this.deps.clearStopped?.(accountId).catch(() => undefined);
+        }
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "error";

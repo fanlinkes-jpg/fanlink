@@ -670,7 +670,7 @@ type Harness = {
   dieAndRestart: () => Promise<number | null>;
 };
 
-function harness(options: { keepAlive?: () => Promise<{ logout: boolean }> } = {}): Harness {
+function harness(options: { keepAlive?: () => Promise<{ logout: boolean; status?: number | null }> } = {}): Harness {
   const contexts: Array<BrowserContext & EventEmitter> = [];
   const timers = new Map<number, { fn: () => void; ms: number }>();
   const waits: number[] = [];
@@ -698,7 +698,7 @@ function harness(options: { keepAlive?: () => Promise<{ logout: boolean }> } = {
       return { context, release: async () => undefined };
     },
     markLoginRequired: async () => undefined,
-    keepAlive: options.keepAlive ?? (async () => ({ logout: false })),
+    keepAlive: options.keepAlive ?? (async () => ({ logout: false, status: 200 })),
     now: () => clock.now,
     setTimeout: ((fn: () => void, ms?: number) => {
       const id = nextId++;
@@ -783,6 +783,21 @@ test("el primer keepalive bueno pone el contador de intentos a 0 y quita el avis
   await h.flush();
   assert.deepEqual(h.cleared, ["acc-ok"]);
   assert.equal(await h.dieAndRestart(), 1_000);
+  await h.supervisor.stop();
+});
+
+test("un keepalive con status null no pone el contador de intentos a 0", async () => {
+  const h = harness({ keepAlive: async () => ({ logout: false, status: null }) });
+  await h.supervisor.adopt("acc-ok");
+  assert.equal(await h.dieAndRestart(), 1_000);
+  assert.equal(await h.dieAndRestart(), 2_000);
+  const keepAlive = [...h.timers.entries()].find(([, timer]) => timer.ms >= 100_000);
+  assert.ok(keepAlive);
+  h.timers.delete(keepAlive[0]);
+  keepAlive[1].fn();
+  await h.flush();
+  assert.deepEqual(h.cleared, []);
+  assert.equal(await h.dieAndRestart(), 4_000);
   await h.supervisor.stop();
 });
 

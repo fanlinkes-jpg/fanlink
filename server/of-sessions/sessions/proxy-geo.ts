@@ -1,4 +1,4 @@
-import { browserAcceptLanguage, browserLocale, browserTimezone } from "./browser-factory.ts";
+import { browserLocale, browserTimezone } from "./browser-factory.ts";
 import { proxyPort } from "../proxy.ts";
 
 /**
@@ -21,7 +21,7 @@ export function proxyCountryNotice(
 ): { level: "info" | "warn"; line: string } {
   const country = declaredProxyCountry(env);
   const port = proxyPort(proxy);
-  const env_ = `locale=${browserLocale(env)} tz=${browserTimezone(env)} accept-language=${browserAcceptLanguage(env)}`;
+  const env_ = `locale=${browserLocale(env)} tz=${browserTimezone(env)} accept-language=${browserLocale(env)}`;
   const who = `${accountId ? ` cuenta=${accountId}` : ""}${port ? ` proxy.puerto=${port}` : ""}`;
   if (country) {
     return {
