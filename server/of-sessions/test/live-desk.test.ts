@@ -195,7 +195,14 @@ test("el ratón del canvas cae en el viewport y Enter no es texto", () => {
   assert.equal(paste?.method, "Input.insertText");
   const line = liveLog("control", { accountId: "acc", userId: "ana", fps: 4 });
   assert.equal(line.includes("hola"), false);
-  assert.match(line, /\[fanlink:live\] control cuenta=acc control=ana fps=4/);
+  assert.match(line, /\[fanlink:live\] control cuenta=acc control=[0-9a-f]{8} fps=4/);
+  assert.equal(line.includes("ana"), false, "el identificador de quien controla no sale en claro");
+  assert.equal(liveLog("control", { accountId: "acc", userId: "ana" }), liveLog("control", { accountId: "acc", userId: "ana" }), "la marca es estable");
+  assert.notEqual(liveLog("control", { accountId: "acc", userId: "ana" }), liveLog("control", { accountId: "acc", userId: "bea" }));
+  const secret = "3f9c1d2e-7a4b-4c8e-9f10-aabbccddeeff";
+  const noisy = liveLog("error", { accountId: "acc", userId: secret, detail: `fallo en https://onlyfans.com/x?token=abc123 ticket=${secret} sess=zzz ${"A".repeat(40)}` });
+  for (const leak of [secret, "abc123", "zzz", "https://", "A".repeat(40)]) assert.equal(noisy.includes(leak), false, `no debe salir ${leak.slice(0, 8)}`);
+  assert.match(noisy, /fallo en <url>/);
 });
 
 test("el evento del cliente tiene esquema, tope y límite por segundo", () => {

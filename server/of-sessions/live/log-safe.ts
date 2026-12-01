@@ -1,0 +1,15 @@
+import { createHash } from "node:crypto";
+
+/** Marca corta y estable de un identificador para el log: sirve para comparar entre líneas, no para recuperar el valor. */
+export function logMark(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 8);
+}
+
+const URL_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+const SECRET_PAIR = /\b(token|ticket|cookie|sess|session|authorization|bearer|password|secret|signature|policy|key)\b\s*[=:]\s*\S+/gi;
+const LONG_TOKEN = /[A-Za-z0-9_\-+/=.~]{24,}/g;
+
+/** Texto libre para el log (mensajes de error): sin URLs, sin pares clave=valor secretos y sin cadenas largas tipo token. */
+export function logSafeText(text: string): string {
+  return text.replace(URL_TEXT, "<url>").replace(SECRET_PAIR, "$1=[omitido]").replace(LONG_TOKEN, "<id>");
+}
