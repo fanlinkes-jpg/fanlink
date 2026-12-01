@@ -13,8 +13,13 @@ RUN npm run build
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=Europe/Madrid
 USER root
+# postgresql-client-16 del repo PGDG: el cliente de jammy es 14 y no sirve para el Postgres 16 del compose.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends xvfb x11vnc novnc websockify tzdata wget gnupg ca-certificates \
+    && wget -qO- https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt jammy-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-16 \
     && ln -fs /usr/share/zoneinfo/Europe/Madrid /etc/localtime \
     && if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
          wget -qO- https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
