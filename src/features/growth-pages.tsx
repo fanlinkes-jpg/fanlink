@@ -5,7 +5,6 @@ import { money, pct } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { useCrm, type Platform } from "@/lib/crm";
 import { Badge, Button, Field, Panel, Select } from "@/components/ui";
-import { MassComposer } from "@/features/mass-composer";
 import { SmartListsPanel } from "@/features/smart-lists-panel";
 import { VaultBrowser } from "@/features/vault-browser";
 
@@ -17,103 +16,6 @@ export function ListsPage() {
         <p className="text-sm text-muted">Listas por creadora calculadas con los fans reales sincronizados de OnlyFans. Edita las cifras de las listas base o crea las tuyas con varios filtros.</p>
       </div>
       <SmartListsPanel />
-    </div>
-  );
-}
-
-export function CampaignsPage() {
-  const campaigns = useCrm((s) => s.campaigns);
-  const lists = useCrm((s) => s.lists);
-  const addCampaign = useCrm((s) => s.addCampaign);
-  const setCampaignStatus = useCrm((s) => s.setCampaignStatus);
-  const [name, setName] = useState("");
-  const [listId, setListId] = useState(lists[0]?.id ?? "");
-  const [body, setBody] = useState("");
-  const [price, setPrice] = useState("");
-  const [trigger, setTrigger] = useState("Manual");
-
-  return (
-    <div className="space-y-4 p-4 md:p-6">
-      <div>
-        <div className="flex gap-4 border-b border-line text-sm">
-          <span className="border-b-2 border-primary pb-2 font-medium text-primary">Mensajes masivos</span>
-          <span className="pb-2 text-muted">Mensajes automáticos</span>
-        </div>
-        <p className="mt-3 text-sm text-muted">Masivo general u online por grupos de fans sincronizados. Solo borrador o programado: no se envía nada. Abajo queda la tabla antigua de ejemplo.</p>
-      </div>
-      <MassComposer />
-      <Panel title="Nueva campaña">
-        <form
-          className="grid gap-2 md:grid-cols-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            addCampaign({
-              name,
-              listId,
-              body,
-              price: Number(price) || undefined,
-              status: "programada",
-              trigger,
-            });
-            setName("");
-            setBody("");
-            setPrice("");
-            toast.success("Campaña programada");
-          }}
-        >
-          <Field value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre" required />
-          <Select value={listId} onChange={(e) => setListId(e.target.value)} aria-label="Lista">
-            {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-          </Select>
-          <Select value={trigger} onChange={(e) => setTrigger(e.target.value)} aria-label="Disparador">
-            {["Manual", "Nuevo suscriptor", "Expiración", "Compra", "Fan en línea"].map((t) => <option key={t}>{t}</option>)}
-          </Select>
-          <Field value={price} onChange={(e) => setPrice(e.target.value)} placeholder="Precio base $" inputMode="numeric" />
-          <textarea value={body} onChange={(e) => setBody(e.target.value)} required rows={3} placeholder="Hola {nombre}, tengo un set para ti" className="rounded-md border border-line bg-bg px-3 py-2 text-sm md:col-span-2" />
-          <p className="text-xs text-muted md:col-span-2">{"{nombre}"} se cambia por el nombre de cada fan. Si el precio se parte en varios tramos, la app manda un masivo por tramo.</p>
-          <Button type="submit">Guardar</Button>
-        </form>
-      </Panel>
-      <div className="overflow-x-auto rounded-xl border border-line bg-white">
-        <table className="w-full min-w-[860px] text-left text-sm">
-          <thead className="text-xs text-muted">
-            <tr>
-              {["Campaña", "Estado", "Fecha", "Lista", "Enviados", "Abiertos", "Masivos", "Ingresos", ""].map((h) => (
-                <th key={h || "accion"} className="px-3 py-2 font-medium">{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {campaigns.map((c) => {
-              const list = lists.find((l) => l.id === c.listId);
-              const whenSent = "Sin enviar";
-              return (
-                <tr key={c.id} className="border-t border-line align-top">
-                  <td className="px-3 py-3">
-                    <p className="font-medium">{c.name}</p>
-                    <p className="max-w-xs truncate text-xs text-muted">{c.body}</p>
-                  </td>
-                  <td className="px-3 py-3"><Badge tone={c.status === "enviada" ? "primary" : c.status === "pausada" ? "danger" : "gold"}>{c.status}</Badge></td>
-                  <td className="px-3 py-3 text-xs">{whenSent}</td>
-                  <td className="px-3 py-3">{list?.name ?? "—"}</td>
-                  <td className="px-3 py-3 text-muted">—</td>
-                  <td className="px-3 py-3 text-muted">—</td>
-                  <td className="px-3 py-3 text-muted">—</td>
-                  <td className="px-3 py-3 text-muted">Sin envío</td>
-                  <td className="px-3 py-3">
-                    <div className="flex flex-col gap-1">
-                      <Button disabled title="Envío real desactivado">Envío real desactivado</Button>
-                      <Button variant="ghost" onClick={() => setCampaignStatus(c.id, c.status === "pausada" ? "activa" : "pausada")}>
-                        {c.status === "pausada" ? "Reanudar" : "Pausar"}
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
     </div>
   );
 }

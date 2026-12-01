@@ -1,94 +1,85 @@
-# Masivos
+# Masivos y mensajes automáticos
 
-Fase 1 de los mensajes masivos de Fanlink. Se compone, se segmenta y se simula. No se envía nada.
+Diseño cerrado con el dueño (copiado de Infloww, con nuestros nombres). Funciones → Mensajes masivos tiene dos pestañas: **Mensajes masivos** y **Mensajes automáticos**.
 
-El borrador antiguo de Campañas (`of_campaign_draft`) sigue igual. Esta fase no toca el chat ni el envío 1 a 1.
+Todo lo que viene de Infloww está **sin probar contra OnlyFans**. Ningún número de esta pantalla se presenta como comprobado en OnlyFans.
 
-## Qué no hace
+## Barrera de envío real (solo cuentas de prueba)
 
-- No firma peticiones ni llama a la API de OnlyFans.
-- No lee ni escribe la clave de cifrado de la sesión.
-- El envío real está apagado. Hace falta `FANLINK_ENABLE_SEND=true`, `FANLINK_ENABLE_MASS_SEND=true` y que la cuenta esté en `FANLINK_SEND_ALLOW_ACCOUNTS` (ids separados por comas). Cualquier otro valor deja la compuerta cerrada.
-- Lanzarlo son dos peticiones del mismo admin. La primera guarda el hash del token, quién lo pidió y una caducidad de 2 minutos según `now()` de la base. La segunda lo consume en la misma sentencia que pasa a `sent`. Un token vivo no se pisa. `updateMassStatus` no puede marcar `sent`. Crear el borrador lo puede hacer la dueña o quien tenga el permiso `masivos`.
-- Aunque la compuerta se abra, `dryRunMass` devuelve `delivered: false` y `network: "sin-llamada"`. No hay transporte.
+El envío real de un masivo solo es posible si se cumplen las tres cosas (`src/lib/mass/gates.ts`):
 
-## Modelo
+- `FANLINK_ENABLE_SEND=true` (mismo criterio que el 1:1),
+- `FANLINK_ENABLE_MASS_SEND=true` (exactamente `true`),
+- la cuenta está en `FANLINK_MASS_TEST_ACCOUNTS`.
 
-Un masivo es una fila de `of_mass_message` (migración `0027`). En código es `MassDraft`.
+`FANLINK_MASS_TEST_ACCOUNTS` es una lista propia de masivos, separada de `FANLINK_SEND_ALLOW_ACCOUNTS`. Solo acepta ids de cuenta completos con forma de UUID. `*`, `all`, `true`, handles o trozos de id se ignoran. Por defecto está vacía, y `FANLINK_ENABLE_MASS_SEND` está en `false`. La única cuenta prevista para las pruebas es la de Jose (`c312c7d3-b3ad-4bef-a0ce-1e0cc3696ccf`), y solo cuando el dueño dé el OK.
 
-| Campo                               | Significado                                                                                                                                                                                                                                                  |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `creator_id`                        | Cuenta. En el dominio se llama `accountId`.                                                                                                                                                                                                                  |
-| `body` / `body_json`                | Texto plano y el mismo texto en trozos con marca: negrita, cursiva, subrayado, tachado. `{nombre}`, `{nombrecompleto}` y `{usuario}` se rellenan con el fan sincronizado. Si el nombre o el usuario no están, el token se queda y la vista dice «Sin datos». |
-| `price_cents`                       | `null` es gratis. Un PPV es un entero de 3 a 200 USD (300–20000 céntimos).                                                                                                                                                                                   |
-| `vault_ids` / `preview_vault_ids`   | Arrays JSON de la bóveda. La vista previa es un subconjunto y solo existe en un PPV.                                                                                                                                                                         |
-| `scheduled_at`                      | Cuándo empezaría la cola. Vacío: se simula desde «ahora».                                                                                                                                                                                                    |
-| `segment_json`                      | Audiencia de abajo.                                                                                                                                                                                                                                          |
-| `unsend_after_hours`                | Plan, de 1 a 168 horas, para quitar lo no comprado. No se ejecuta.                                                                                                                                                                                           |
-| `follow_up_json`                    | Texto para quien no compre, pasado ese plazo. Los destinatarios salen «Sin datos» hasta que haya un registro de envío.                                                                                                                                       |
-| `created_by_id` / `created_by_name` | Chatter que lo creó. Si falta, la estadística dice «Sin datos».                                                                                                                                                                                              |
-| `rotate` / `exclude_bought`         | Por defecto activos si hay media.                                                                                                                                                                                                                            |
-| `idempotency_key`                   | Estable en el mismo clic. Un segundo guardado con la misma clave y cuenta no crea otra fila.                                                                                                                                                                 |
-| `status`                            | `draft`, `scheduled`, `held` (palabra prohibida), `cancelled`, `sent` o `retry`.                                                                                                                                                                             |
+Aunque la barrera se abriera, el transporte del masivo es `unverifiedTransport`, que se niega: **sin probar contra OnlyFans**. «Lanzar» siempre devuelve «bloqueado» y no abre red.
 
-La audiencia lee un `MassSnapshot`, no la red:
+El envío masivo desde la bóveda (`/api/vault-send`, modo `mass`) ya no devuelve `sent: true` sin transporte: solo es `true` si el transporte confirma la entrega.
 
-- Fans: `of_fan_read` (`status`, `spent_cents`, nombre, handle).
-- Actividad: último mensaje del fan en `of_chat_message`.
-- Gasto a 30 días y última compra: `of_transaction`, con la misma regla de cobertura que el perfil del fan. Si el historial no cubre la ventana, el importe es null y ese fan no entra en el tramo.
-- Precio y compra de PPV: `price_cents` y `purchased` del chat. `purchased` null no cuenta como compra ni como no compra.
-- Listas de OnlyFans, qué medio iba en cada mensaje y cuántos masivos lleva la cuenta hoy: el sync no los trae. En el snapshot van `null`.
+## Modelo de datos (uno solo)
 
-Los colores de gasto son los de `src/lib/spend-tiers.ts`: 0 gris, hasta 50 USD verde, hasta 200 azul, hasta 1000 morado y por encima dorado. El masivo puede recibir otros cortes, pero el defecto es ese. Ballena no es el dorado: es el mismo corte de 100 USD que el perfil del fan.
+`of_campaign_draft` + `of_mass_recipient` (migración `0082`). El asistente guarda aquí y la pantalla lee de aquí.
 
-`lifetime` usa `spent_cents`. `spend30` usa los 30 días cubiertos.
+Se ha quitado el modelo duplicado que no usaba ninguna pantalla: el dominio de `of_mass_message` (`src/lib/mass/{access,composer,dry-run,from-synced,queue,segments,smart,spend,stats,status,text,types,index}.ts`, `campaigns/mass-store.ts`) y el compositor antiguo de Campañas (`mass-composer.tsx`, `campaign-draft.tsx`, `of-campaigns.ts`, `campaign-runtime.server.ts`, `saveMass`/`previewMass`). La tabla `of_mass_message` (migración `0027`) sigue en la base: no se borra nada.
 
-## Flujo
+| Campo de `wizard_json` | Significado |
+| --- | --- |
+| `kind` | `general` o `prioritario`. |
+| `audience.include` / `exclude` | Listas de OnlyFans (`of:fans`, `of:following`, `of:rebill_on`, `of:rebill_off`…), listas del CRM (`list:<id>`) o grupos inteligentes. |
+| `audience.spendCents` / `tipsCents` | Gasto total y propinas (céntimos). Un fan sin el dato queda fuera como «sin datos». |
+| `audience.online` / `months` / `onlyActive` | Solo prioritario. |
+| `messages[]` | El general lleva 1; el prioritario hasta 5. Cada uno: `body`, `vaultIds`, `ppvVaultIds` (los que van como PPV), `prices` por tipo de fan y `delayMinutes`. |
+| `tagCreatorIds` | Creadoras etiquetadas. Sin probar contra OnlyFans. |
+| `limits` | Límite por fan y enfriamiento. Editable en el prioritario; el general usa el de por defecto. |
+| `unsend` | Solo prioritario: retirar lo gratis y los PPV sin comprar pasadas `hours` h y `minutes` min. Sin probar contra OnlyFans. |
+| `stopOnReply` | Solo prioritario: si el fan responde no recibe los que quedan. Marcado por defecto. |
+| `skipAfterAutoHours` | Mejora 1. |
+| `excludeBoughtPpv` | Mejora 2. Marcado por defecto. |
 
-1. `composeMass` valida texto, media, precio, horario, unsend, follow-up y que haya una audiencia. Sin audiencia explícita (`includeAll` u otro filtro) no hay borrador.
-2. `resolveSegment` cruza la audiencia. Todas las condiciones de entrada se suman. Luego se restan exclusiones manuales, listas, quien ya compró ese medio y quien ya lo recibió.
-3. `suggestPrice` mira los PPV comprados del segmento (mediana, redondeada al dólar, dentro de 3–200). `bestSendHour` usa la zona horaria de la cuenta. Sin zona o sin mensajes del fan, «Sin datos». No se propone una hora ni un precio por defecto.
-4. `buildQueue` ordena a ritmo humano: pausa de 45–90 s según el fan, tope de 30 por hora y 200 por día, en la zona horaria de la cuenta. Es una política de Fanlink, no un cupo medido. Si no hay uso sincronizado o no hay zona, el dry-run queda en `sin_datos` y no coloca a nadie: no se supone que el uso es 0. Los fans repetidos se quedan una sola vez. Lo que pasa del tope del día queda en espera; no se programa al día siguiente.
-5. `dryRunMass` devuelve la vista. Quien no tiene permiso `masivos` (ni es la dueña) queda rechazado. `massStatsForRole` oculta ingresos y buy rate a un chatter. La longitud de la cola no es «enviados».
+## Masivo general
 
-Si falta un dato necesario, el estado es `sin_datos` y la cola no se da por lista:
+El «OF mass message» de Infloww. Dos bloques:
 
-- Pedir una lista de OnlyFans sin catálogo.
-- Adjuntar media sin la bóveda cargada, o sin saber quién recibió o compró ese medio (rotación y exclusión activas).
-- Un filtro de gasto, actividad o compra donde nadie se puede clasificar.
-- No hay uso de envío sincronizado, o no hay zona horaria de la cuenta. `snapshotFromSynced` los deja en null porque el CRM no guarda ni la zona ni el cupo de masivos. No se rellenan con `Europe/Madrid` ni con cero.
+1. **Enviar a**: listas de OnlyFans y del CRM para incluir y excluir, con su número de fans y buscador; filtro por gasto total y por propinas. El número de una lista de OnlyFans sale de `of_list_sync.fans_count` si la última lectura llegó al final; si no, «Sin datos», y esa lista no aporta fans (la audiencia queda con el aviso).
+2. **Mensaje**: un solo mensaje con texto y emojis, `{name}`, medios de la bóveda (los NO VENDER salen bloqueados), cuáles van como PPV, precio por tipo de fan y creadoras etiquetadas.
 
-Un fan concreto sin ese campo se omite y se lista. No se le trata como si gastara 0 o llevara días sin entrar.
+## Masivo prioritario
 
-## Fases
+Lo mismo y además: filtro online (solo en línea / quitar a los que están en línea; exige leer la lista de conectados), exclusiones (meses suscrito, solo suscripción activa, límite por fan y enfriamiento), colección de hasta 5 mensajes con espera entre ellos, desenvío automático y «parar la secuencia si el fan responde».
 
-1. **Esta.** Modelo, compositor, segmentos, planes (precio, hora, unsend, follow-up, rotación) y dry-run. Tabla `of_mass_message`. Tests de dominio.
-2. **Pantalla.** Sustituir el borrador de Campañas por este modelo, sin activar el envío.
-3. **Transporte.** Reutilizar el conector que apruebe el envío 1 a 1. Este módulo no llama a la API. Unsend y follow-up solo se ejecutan con la compuerta abierta y la cuenta en la allowlist. El reintento no reenvía a quien ya recibió el masivo: hace falta una fila por destinatario, descrita abajo. No se crea en esta fase (las migraciones `0028` y `0029` están reservadas a otro PR).
-4. **Cifras vivas.** Vistos, compras e ingresos cuando el sync los ate a ese masivo. Hasta entonces la ficha muestra «Sin datos».
+Límites que enseña Infloww: 5.000 fans por masivo prioritario y 700 mensajes por hora por creadora. El asistente no deja guardar un prioritario de más de 5.000 fans. **Dato de Infloww, sin probar contra OnlyFans.**
 
-## Reintento por destinatario (fase 3)
+Al pasar de prioritario a general sale un aviso de confirmación con lo que se pierde (mensajes 2 y siguientes, filtro online, exclusiones, desenvío).
 
-Hoy el estado `retry` es del masivo entero. Reenviar el masivo volvería a tocar a quien ya lo compró o ya lo recibió. En la fase 3 cada destinatario tendrá su propia fila, todavía sin tabla:
+## Mejoras aprobadas por el dueño
 
-| Campo                 | Uso                                                                  |
-| --------------------- | -------------------------------------------------------------------- |
-| `mass_id` + `fan_key` | Una fila por fan. Clave primaria.                                    |
-| `state`               | `pendiente`, `enviado`, `fallido` u `omitido`.                       |
-| `attempt`             | Cuántas veces se intentó con ese fan.                                |
-| `sent_at`             | Cuándo quedó `enviado`. Vacío si no salió.                           |
-| `content_hash`        | El mensaje que se le mandó, para no repetirlo si el borrador cambia. |
-| `last_error`          | El fallo del último intento. Vacío si no hubo.                       |
+1. **No pisar a los automáticos**: se salta a quien recibió un automático en las últimas X horas (6 por defecto). Lee `of_auto_send`. Hoy no hay motor de automáticos, así que esa tabla está vacía y no salta a nadie.
+2. **No volver a vender lo ya comprado**: quita a quien ya compró alguno de los PPV del masivo según `of_vault_fan_send.purchased = true`. `purchased` nulo no cuenta como compra. Lo comprado fuera de lo que registra el CRM no se ve.
+3. **Precio por tipo de fan**: cada mensaje lleva un precio por cluster de gasto (los de `src/lib/spend-tiers.ts`), con el sugerido de lo que han pagado de verdad en PPV o «Sin datos».
+4. **Resultados por masivo**: enviados, pendientes, fallidos y omitidos salen de `of_mass_recipient`. Vistos, comprados e ingresos van «Sin datos»: OnlyFans no los ata hoy a un masivo del CRM.
 
-Pasar el masivo a `retry` solo vuelve a encolar `state = fallido` por debajo del tope de intentos. Quien está `enviado` u `omitido` no sale otra vez. El transporte lee esa tabla; no recorre de nuevo la audiencia entera. Esta fase no crea la tabla ni escribe esas filas.
+## `{name}`
 
-## Estadísticas
+Orden del dueño (`massNameOf` en `src/lib/fan-name.ts`):
 
-| Cifra    | Cuándo hay número                                                                                      |
-| -------- | ------------------------------------------------------------------------------------------------------ |
-| Enviados | Entregas con estado `enviado`. Sin registro: «Sin datos».                                              |
-| Vistos   | Todas esas entregas traen `viewed`. Si falta en alguna: «Sin datos».                                   |
-| Compras  | Igual con `purchased`.                                                                                 |
-| Buy rate | Compras / enviados, solo si ambos son números y enviados es mayor que 0. Un chatter no lo ve.          |
-| Ingresos | Suma de precios de lo comprado. Si a una compra le falta el precio: «Sin datos». Un chatter no los ve. |
-| Chatter  | Nombre guardado al crear. Si no hay: «Sin datos».                                                      |
+1. El apodo de la ficha del fan, si alguien lo puso (no cuenta la copia del nombre de OnlyFans ni un nombre automático).
+2. El primer nombre real del fan tal cual viene de OnlyFans (primera palabra del nombre visible).
+3. «baby» si no hay nombre o es el automático de OnlyFans (`u` + dígitos, p. ej. `u123456789`).
+
+Nunca se deja el hueco. Sin probar contra OnlyFans.
+
+## Mensajes automáticos (fase 1)
+
+Lista de 7 plantillas (online, bienvenida, compra PPV, caduca pronto, caducado, resuscripción y cumpleaños) y «empezar desde cero». El editor guarda en `of_auto_message`: disparador, frecuencia (una vez por fan / siempre), inicio y fin, días antes (caduca pronto), colección de mensajes con `{name}`, desenvío y «parar si responde».
+
+**No hay motor**: guardar no activa nada y ningún automático se dispara. Los disparadores son de Infloww y están sin probar contra OnlyFans. El CRM no lee hoy el cumpleaños del fan.
+
+## Pendiente (sin probar contra OnlyFans)
+
+- Transporte del masivo y del automático (cola de OnlyFans, envío por fan, bandeja prioritaria, etiquetas, desenvío).
+- «Masivos de OF»: leer los masivos hechos en OnlyFans. El chip enseña el aviso y ninguna fila.
+- Programador: un masivo «programado» no se lanza solo.
+- Motor de automáticos.
+- Vistos, compras e ingresos por masivo.
