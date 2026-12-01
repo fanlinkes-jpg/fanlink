@@ -80,10 +80,12 @@ import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
 import { accountApiBusy, awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
+import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
 import { shouldKickCreatorRead } from "./first-sync.ts";
 import { bindSignedViews, listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
 
 export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView };
+export { timedServerFn };
 import { loadSignRules } from "../../server/of-sessions/sync/of-sign.ts";
 import { prepareVaultSend } from "../../server/of-sessions/sync/vault-store.ts";
 import { canSeeOnlineFans, cancelOnlineBroadcast, deliverTextReplyPost, emptyOnlineBroadcast, onlineBroadcastGate, refuseOnlineBroadcast, sendOnlineBroadcast, type OnlineBroadcastResult } from "../../server/of-sessions/send/online-broadcast.ts";
@@ -356,7 +358,7 @@ async function syncOfListsQuietly(sessions: SessionManager, sql: Awaited<ReturnT
       accountId,
     };
     const inner = signedGet(state, deps);
-    await syncOfUserLists(sql, creatorId, (path) => withAccountApi(accountId, () => inner(path)), new Date(), (line) => console.info(line));
+    await syncOfUserLists(sql, creatorId, (path) => withAccountApi(accountId, () => inner(path), "background"), new Date(), (line) => console.info(line));
   } catch (error) {
     const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
     console.info(`[fanlink:listas-of] creator=${creatorId} estado=error motivo=${text}`);
@@ -567,6 +569,7 @@ export async function rememberCreatorAccounts(): Promise<void> {
   }
 }
 
+
 function bootHistoryLoop(sessions: SessionManager): void {
   if (!historyLoopEnabled(process.env.FANLINK_HISTORY_ENABLED)) return;
   if (process.execArgv.includes("--test")) return;
@@ -610,9 +613,10 @@ async function pullOlder(sessions: SessionManager, accountId: string, creatorId:
   await noteHistoryCursor(sql, creatorId);
   const open = await listOpenHistory(sql, creatorId);
   const known = open.find((item) => item.threadKey === threadKey) ?? null;
+  if (known?.done) return { status: "done", hasMore: false, retryAfterMs: 0 };
   if (!known) {
     const stored = await listThreadHistory(sql, creatorId, threadKey);
-    if (stored.done && stored.messages.length > 0) return { status: "done", hasMore: false, retryAfterMs: 0 };
+    if (stored.done) return { status: "done", hasMore: false, retryAfterMs: 0 };
   }
   if (options?.yieldIfBusy && accountApiBusy(accountId)) return { status: "busy", hasMore: true, retryAfterMs: 0 };
   const cursor = known && known.stored > 0 ? known.cursor : null;
@@ -1072,6 +1076,13 @@ export async function listCreatorChatViews(userId: string, open: { creatorId: st
   // Resumen acotado: el historial va por readThreadHistory y el hilo abierto por `open`.
   const stored = await listChats(sql, creatorIds, { messages: "digest", open });
   const running = new Set(sessions.readingIds());
+  const [pending, profiles, flags, ofChatUnread, notes] = await Promise.all([
+    pendingWithMatches(sql, creatorIds),
+    listFanProfiles(sql, creatorIds),
+    listFanFlags(sql, creatorIds),
+    ofChatUnreadFor(sql, creatorIds),
+    listFanNotes(sql, creatorIds),
+  ]);
   return {
     runningCreatorIds: visibleRunning(accounts, null, running),
     threads: stored.threads.map((thread) => ({
@@ -1133,11 +1144,11 @@ export async function listCreatorChatViews(userId: string, open: { creatorId: st
       status: item.status,
       reason: publicSyncReason(item.reason),
     })),
-    pending: await pendingWithMatches(sql, creatorIds),
-    profiles: await listFanProfiles(sql, creatorIds),
-    flags: await listFanFlags(sql, creatorIds),
-    ofChatUnread: await ofChatUnreadFor(sql, creatorIds),
-    notes: await listFanNotes(sql, creatorIds),
+    pending: pending,
+    profiles,
+    flags,
+    ofChatUnread,
+    notes,
     accounts: accounts.flatMap((account) => account.creatorId && creatorIds.includes(account.creatorId) ? [{
       creatorId: account.creatorId,
       sessionRejected: account.sessionRejected,
@@ -1859,7 +1870,7 @@ export async function resolveChatSendHooks(
 
 export async function readChatVaultView(
   userId: string,
-  input: { creatorId: string; threadKey: string; listId?: string; offset?: number },
+  input: { creatorId: string; threadKey: string; listId?: string; offset?: number; refresh?: boolean },
   deps?: Partial<VaultReadDeps>,
 ): Promise<VaultPageResult> {
   const own = deps?.access ? null : await accessFor(userId);
@@ -2205,6 +2216,16 @@ export async function ensureNotificationTabView(userId: string, input: { creator
   const listType = ofListType(input.tab);
   const key = `${input.creatorId}:${listType ?? "all"}`;
   if (noticeTabFresh(noticeTabAt.get(key) ?? null, Date.now())) return { ok: true, fresh: true };
+  const synced = await notificationSyncState(await getSql(), input.creatorId).catch(() => null);
+  if (synced?.ok) {
+    // La UI ya pinta lo guardado (listCreatorNotifications). El refresco de OnlyFans no la bloquea.
+    void refreshNoticeTab(input, key, listType).catch(() => undefined);
+    return { ok: true, fresh: false };
+  }
+  return refreshNoticeTab(input, key, listType);
+}
+
+async function refreshNoticeTab(input: { creatorId: string; tab: NotificationTab }, key: string, listType: ReturnType<typeof ofListType>): Promise<{ ok: boolean; fresh: boolean }> {
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return { ok: false, fresh: false };
