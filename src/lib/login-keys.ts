@@ -72,3 +72,17 @@ export function textFromInput(event: { inputType: string; data: string | null; i
 export function textFromComposition(data: string | null | undefined): string | null {
   return data && data.length > 0 ? data : null;
 }
+
+/** ASCII imprimible (espacio a ~). El login lo manda como keyDown+keyUp con `text`. */
+export function isPrintableAscii(char: string): boolean {
+  return char.length === 1 && char.charCodeAt(0) >= 0x20 && char.charCodeAt(0) <= 0x7e;
+}
+
+export const LOGIN_KEY_GAP_MIN_MS = 25;
+export const LOGIN_KEY_GAP_MAX_MS = 80;
+
+/** Pausa variable entre keyDown y keyUp (y entre caracteres) en el login embebido. */
+export function loginKeyGapMs(random: () => number = Math.random): number {
+  const span = LOGIN_KEY_GAP_MAX_MS - LOGIN_KEY_GAP_MIN_MS + 1;
+  return LOGIN_KEY_GAP_MIN_MS + Math.floor(random() * span);
+}

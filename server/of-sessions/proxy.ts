@@ -39,6 +39,20 @@ export function proxyLabel(proxy: AccountProxy | null): string | null {
   }
 }
 
+/** Puerto del proxy (sin host ni credenciales). */
+export function proxyPort(proxy: { server: string } | null | undefined): string | null {
+  if (!proxy?.server) return null;
+  try {
+    const url = new URL(proxy.server);
+    if (url.port) return url.port;
+    if (url.protocol === "https:") return "443";
+    if (url.protocol === "socks5:") return "1080";
+    return "80";
+  } catch {
+    return null;
+  }
+}
+
 export async function writeAccountProxy(filePath: string, proxy: AccountProxy, key: Buffer): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const payload = encryptBytes(Buffer.from(JSON.stringify(proxy)), key);
