@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Field, Select } from "@/components/ui";
 import { LoginView } from "@/features/login-view";
 import { useCrm, type Creator } from "@/lib/crm";
-import { cancelLogin, setCreatorProxy } from "@/lib/of-sessions";
+import { assignCreatorDedicatedProxy, cancelLogin, ensureCreatorOfSession, setCreatorProxy } from "@/lib/of-sessions";
 import { sessionErrorText, useCreatorSessions } from "@/lib/use-creator-sessions";
 
 /**
@@ -89,6 +89,7 @@ export function ConnectCreatorFlow({
     return (
       <ProxyStep
         creatorId={creatorId}
+        label={(current?.name ?? "Creadora").trim().slice(0, 80)}
         assigned={live?.proxyLabel ?? null}
         onClose={onClose}
         onSaved={() => void sessions.refresh?.()}
@@ -266,22 +267,37 @@ function PlatformStep({ onClose, onNext }: { onClose: () => void; onNext: () => 
   );
 }
 
-function ProxyStep({ creatorId, assigned, onClose, onSaved, onNext }: { creatorId: string; assigned: string | null; onClose: () => void; onSaved: () => void; onNext: () => void }) {
+function ProxyStep({ creatorId, label, assigned, onClose, onSaved, onNext }: { creatorId: string; label: string; assigned: string | null; onClose: () => void; onSaved: () => void; onNext: () => void }) {
   const [choice, setChoice] = useState<"fanlink" | "custom">("fanlink");
   const [server, setServer] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
-  const canGo = choice === "fanlink" ? Boolean(assigned) : server.trim().length > 0;
+  const saved = useRef(onSaved);
+  saved.current = onSaved;
+  useEffect(() => {
+    let cancelled = false;
+    void ensureCreatorOfSession({ data: { creatorId, label } })
+      .then(() => {
+        if (!cancelled) saved.current();
+      })
+      .catch((error) => {
+        if (!cancelled) toast.error(sessionErrorText(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [creatorId, label]);
+  const canGo = choice === "fanlink" || server.trim().length > 0;
   const next = async () => {
-    if (choice === "fanlink") {
-      onNext();
-      return;
-    }
     setSaving(true);
     try {
-      await setCreatorProxy({ data: { creatorId, proxy: { server: server.trim(), username, password } } });
-      setPassword("");
+      if (choice === "fanlink") {
+        await assignCreatorDedicatedProxy({ data: { creatorId, label } });
+      } else {
+        await setCreatorProxy({ data: { creatorId, label, proxy: { server: server.trim(), username, password } } });
+        setPassword("");
+      }
       onSaved();
       onNext();
     } catch (error) {
@@ -297,7 +313,7 @@ function ProxyStep({ creatorId, assigned, onClose, onSaved, onNext }: { creatorI
       onClose={onClose}
       footer={
         <button type="button" className={`${BTN} ${BLUE}`} disabled={!canGo || saving} onClick={() => void next()}>
-          {saving ? "Guardando…" : "Conectar OnlyFans"}
+          {saving ? (choice === "fanlink" ? "Asignando…" : "Guardando…") : "Conectar OnlyFans"}
         </button>
       }
     >
@@ -308,7 +324,7 @@ function ProxyStep({ creatorId, assigned, onClose, onSaved, onNext }: { creatorI
           onSelect={() => setChoice("fanlink")}
           icon={<ShieldCheck className="h-5 w-5" aria-hidden />}
           title="Proxy seguro de Fanlink"
-          text={assigned ? `IP dedicada asignada: ${assigned}` : "Esta cuenta aún no tiene IP dedicada en el servidor. Pídesela al administrador o usa la tuya."}
+          text={assigned ? `IP dedicada asignada: ${assigned}` : "Al conectar se le asignará la primera IP dedicada libre del servidor."}
         />
         <ChoiceCard
           selected={choice === "custom"}

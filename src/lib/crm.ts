@@ -656,7 +656,7 @@ export const useCrm = create<CrmState>()((set, get) => ({
               split: 25,
               status: "activa",
               hue: Math.floor(Math.random() * 360),
-              proxy: "IP dedicada · pendiente",
+              proxy: "",
               staff: [],
             },
           ],
