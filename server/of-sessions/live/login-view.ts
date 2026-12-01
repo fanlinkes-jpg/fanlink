@@ -1,6 +1,7 @@
 import type { CDPSession, Page } from "playwright";
 import type { RawData, WebSocket } from "ws";
-import { deskCommand, parseLiveEvent, type DeskInput } from "./desk.ts";
+import { deskCommand, parseLiveEvent, type DeskCommand, type DeskInput } from "./desk.ts";
+import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { captureSharp, SharpStill } from "./sharp.ts";
 
 /** Calidad del screencast en movimiento: equilibrio entre nitidez y latencia (≈15-60 KB por fotograma). */
@@ -17,6 +18,19 @@ export const LOGIN_MAX_BUFFERED = 160_000;
  * Chrome del servidor sigue en segundo plano (el supervisor lo retoma).
  */
 export type LoginTicket = { userId: string; accountId: string; creatorId: string };
+
+function isPrintableAscii(char: string): boolean {
+  return char.length === 1 && char.charCodeAt(0) >= 0x20 && char.charCodeAt(0) <= 0x7e;
+}
+
+const LOGIN_KEY_GAP_MIN_MS = 25;
+const LOGIN_KEY_GAP_MAX_MS = 80;
+
+export function loginKeyGapMs(random: () => number = Math.random): number {
+  const span = LOGIN_KEY_GAP_MAX_MS - LOGIN_KEY_GAP_MIN_MS + 1;
+  return LOGIN_KEY_GAP_MIN_MS + Math.floor(random() * span);
+}
+
 
 const LOGIN_TICKET_MS = 30_000;
 const WAIT_PAGE_MS = 45_000;
@@ -58,10 +72,75 @@ function send(socket: WebSocket, payload: unknown): void {
   socket.send(JSON.stringify(payload));
 }
 
-/** Solo ratón, rueda, teclado y texto. El tamaño de la página no cambia (huella). */
-export function loginInputCommand(input: DeskInput, viewport: { width: number; height: number }) {
+export type LoginInputCommand = DeskCommand & { delayBeforeMs?: number };
+
+function asciiKeyEvent(char: string, down: boolean): LoginInputCommand {
+  const isLetter = /^[a-z]$/i.test(char);
+  const isDigit = /^[0-9]$/.test(char);
+  const code = isLetter ? `Key${char.toUpperCase()}` : isDigit ? `Digit${char}` : "";
+  const vk = char.toUpperCase().charCodeAt(0);
+  return {
+    method: "Input.dispatchKeyEvent",
+    params: {
+      type: down ? "keyDown" : "keyUp",
+      key: char,
+      ...(code ? { code } : {}),
+      windowsVirtualKeyCode: vk,
+      nativeVirtualKeyCode: vk,
+      ...(down ? { text: char, unmodifiedText: char } : {}),
+    },
+  };
+}
+
+function enterKeyEvent(down: boolean, modifiers?: number): LoginInputCommand {
+  return {
+    method: "Input.dispatchKeyEvent",
+    params: {
+      type: down ? "keyDown" : "keyUp",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+      ...(down ? { text: "\r", unmodifiedText: "\r" } : {}),
+      ...(modifiers ? { modifiers } : {}),
+    },
+  };
+}
+
+/** Expande el texto ASCII del login a keyDown (con `text`) + keyUp, con pausas. Lo que no es ASCII sigue en insertText. */
+export function loginInputCommands(
+  input: DeskInput,
+  viewport: { width: number; height: number },
+  random: () => number = Math.random,
+): LoginInputCommand[] | null {
   if (input.type === "resize") return null;
-  return deskCommand(input, viewport, true);
+  if (input.type === "text") {
+    const out: LoginInputCommand[] = [];
+    for (const char of [...input.text.slice(0, 4000)]) {
+      if (isPrintableAscii(char)) {
+        out.push({ ...asciiKeyEvent(char, true), delayBeforeMs: out.length === 0 ? undefined : loginKeyGapMs(random) });
+        out.push({ ...asciiKeyEvent(char, false), delayBeforeMs: loginKeyGapMs(random) });
+      } else {
+        out.push({ method: "Input.insertText", params: { text: char }, delayBeforeMs: out.length === 0 ? undefined : loginKeyGapMs(random) });
+      }
+    }
+    return out.length > 0 ? out : null;
+  }
+  if (input.type === "key" && input.key === "Enter") {
+    return [enterKeyEvent(input.down, input.modifiers)];
+  }
+  if (input.type === "key" && isPrintableAscii(input.key) && (input.modifiers ?? 0) === 0) {
+    return [{ ...asciiKeyEvent(input.key, input.down), delayBeforeMs: input.down ? undefined : loginKeyGapMs(random) }];
+  }
+  const command = deskCommand(input, viewport, true);
+  if (!command || command.method === "resize") return null;
+  return [command];
+}
+
+/** Compatibilidad: el primer comando, sin pausa. */
+export function loginInputCommand(input: DeskInput, viewport: { width: number; height: number }) {
+  const list = loginInputCommands(input, viewport, () => 0);
+  return list?.[0] ?? null;
 }
 
 export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, deps: LoginViewDeps): Promise<void> {
@@ -85,7 +164,7 @@ export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, dep
     socket.close();
     return;
   }
-  const viewport = page.viewportSize() ?? { width: 1440, height: 900 };
+  const viewport = page.viewportSize() ?? { width: BROWSER_FINGERPRINT.viewport.width, height: BROWSER_FINGERPRINT.viewport.height };
   let cdp: CDPSession | null = null;
   try {
     cdp = await page.context().newCDPSession(page);
@@ -120,14 +199,21 @@ export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, dep
   send(socket, { type: "status", role: "control", send: false });
   send(socket, { type: "phase", name: "listo" });
   console.info(`[fanlink:login] vista=crm abierta cuenta=${ticket.accountId}`);
+  let inputQueue: Promise<void> = Promise.resolve();
   socket.on("message", (data: RawData, isBinary: boolean) => {
     if (isBinary) return;
     const event = parseLiveEvent(typeof data === "string" ? data : data.toString("utf8"));
     if (!event || event.type === "auth" || event.type === "file" || event.type === "release" || event.type === "claim") return;
-    const command = loginInputCommand(event, viewport);
-    if (!command || command.method === "resize") return;
+    const commands = loginInputCommands(event, viewport);
+    if (!commands) return;
     sharp.touch();
-    void session.send(command.method as "Input.dispatchMouseEvent", command.params as never).catch(() => undefined);
+    inputQueue = inputQueue.then(async () => {
+      for (const command of commands) {
+        if (closed) return;
+        if (command.delayBeforeMs) await wait(command.delayBeforeMs);
+        await session.send(command.method as "Input.dispatchMouseEvent", command.params as never).catch(() => undefined);
+      }
+    });
   });
   try {
     for (;;) {

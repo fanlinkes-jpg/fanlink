@@ -1,4 +1,4 @@
-import type { BrowserContext, Request, Response } from "playwright";
+import type { BrowserContext, Page, Request, Response } from "playwright";
 
 /**
  * Diagnóstico del login embebido: qué responde OnlyFans a /api2/v2/users/login
@@ -72,6 +72,37 @@ export function bodyFieldNames(postData: string | null | undefined): string[] {
   return [];
 }
 
+export type LoginRejectKind = "captcha" | "401" | "403" | "otro";
+
+function loginErrorFields(bodyText: string): { code?: string | number; message?: string } {
+  try {
+    const parsed = JSON.parse(bodyText) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const record = parsed as Record<string, unknown>;
+    const error = record.error && typeof record.error === "object" ? (record.error as Record<string, unknown>) : null;
+    const code = error?.code ?? record.code ?? record.errorCode;
+    const message = error?.message ?? (typeof record.error === "string" ? record.error : undefined) ?? record.message;
+    return {
+      ...(typeof code === "string" || typeof code === "number" ? { code } : {}),
+      ...(typeof message === "string" && message ? { message } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/** Distingue 400/102 (captcha), 401 y 403. No cambia el flujo: solo el log. */
+export function loginRejectKind(status: number, bodyText: string): LoginRejectKind | null {
+  if (status === 401) return "401";
+  if (status === 403) return "403";
+  if (status < 400) return null;
+  const { code, message } = loginErrorFields(bodyText);
+  if (status === 400 && (code === 102 || code === "102" || (typeof message === "string" && /captcha/i.test(message)))) {
+    return "captcha";
+  }
+  return "otro";
+}
+
 /**
  * Resumen saneado de la respuesta de users/login: el código y el mensaje de
  * error si los hay (error.code, error.message, code, message), y los nombres de
@@ -79,6 +110,8 @@ export function bodyFieldNames(postData: string | null | undefined): string[] {
  */
 export function loginResponseSummary(status: number, bodyText: string): string {
   const parts = [`status=${status}`];
+  const reject = loginRejectKind(status, bodyText);
+  if (reject) parts.push(`rechazo=${reject}`);
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(bodyText);
@@ -132,4 +165,20 @@ export function armLoginDiagnostics(
   } catch {
     // Contexto de prueba.
   }
+}
+
+/**
+ * Mide navigator.webdriver en la pestaña de login y anota el puerto del pool.
+ * No hay bucle de reintentos tras «Captcha wrong»: OnlyFans procesa el POST
+ * y, si responde 400/102, el dueño pulsa Reconectar a mano.
+ */
+export async function logLoginEnvironment(
+  page: Page,
+  accountId: string,
+  port: string | null,
+  log: (line: string) => void = console.info,
+): Promise<void> {
+  const measured = await page.evaluate(() => navigator.webdriver).catch(() => null);
+  const webdriver = measured === true ? "si" : measured === false ? "no" : "desconocido";
+  log(`[fanlink:login] cuenta=${accountId} webdriver=${webdriver} proxy.puerto=${port ?? "ninguno"}`);
 }

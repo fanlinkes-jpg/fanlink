@@ -52,7 +52,8 @@ import { createAccountNet, diskProxyLookup, PROXY_FAILED_LABEL, type AccountNet,
 import { ProfileOwner, type ProfileLease } from "./profile-owner.ts";
 import { syncBrowserCookies } from "./cookie-sync.ts";
 import { armPageFingerprint } from "./page-fingerprint.ts";
-import { armLoginDiagnostics } from "./login-diag.ts";
+import { armLoginDiagnostics, logLoginEnvironment } from "./login-diag.ts";
+import { proxyPort } from "../proxy.ts";
 import { nativeIdentityEnabled } from "./native-identity.ts";
 import { PROXY_REQUIRED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
 import { isPausedAccount, isPausedCreator, pausedFetch, resolveCreatorFetch } from "../store/creator-pause.ts";
@@ -1240,6 +1241,8 @@ export class SessionManager {
         timeout: this.options.config.probeTimeoutMs,
       });
       this.log.info(`login window opened account=${accountId}`);
+      const assigned = await this.accountProxy(accountId).catch(() => null);
+      await logLoginEnvironment(page, accountId, proxyPort(assigned));
       if (this.options.afterLoginPageOpen) {
         await this.options.afterLoginPageOpen(page, accountId);
       }
@@ -1587,7 +1590,7 @@ export class SessionManager {
         proxy,
       });
       this.openContexts.add(context);
-      armPageFingerprint(context);
+      await armPageFingerprint(context);
       try {
         await this.seedPersistentProfile(context, accountId);
       } catch (error) {
@@ -1601,7 +1604,7 @@ export class SessionManager {
     try {
       const context = await browser.newContext({ storageState: plainPath, proxy: await this.launchProxy(accountId) });
       this.openContexts.add(context);
-      armPageFingerprint(context);
+      await armPageFingerprint(context);
       return context;
     } finally {
       await rm(plainPath, { force: true });
@@ -1645,7 +1648,7 @@ export class SessionManager {
       console.info(`[fanlink:navegador] vista=live lanza perfil=${accountId} modo=${choice.visibility} origen=${chrome.source} proxy=${proxy ? "si" : "no"}${missing}`);
       const context = await this.launchLiveBrowser(profile, mode, choice.visibility === "minimized", proxy, chrome);
       this.openContexts.add(context);
-      armPageFingerprint(context);
+      await armPageFingerprint(context);
       this.liveContexts.add(context);
       const origen = liveChromeOrigin();
       console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=${nativeIdentityEnabled() ? "no" : "si"} oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
@@ -1674,7 +1677,7 @@ export class SessionManager {
     try {
       const context = await browser.newContext({ storageState: plainPath, proxy: await this.launchProxy(accountId) });
       this.openContexts.add(context);
-      armPageFingerprint(context);
+      await armPageFingerprint(context);
       return context;
     } finally {
       await rm(plainPath, { force: true });
@@ -1939,7 +1942,7 @@ export class SessionManager {
       proxy: await this.launchProxy(accountId),
     });
     this.openContexts.add(context);
-      armPageFingerprint(context);
+      await armPageFingerprint(context);
     try {
       await chmod(profileDir, 0o700);
     } catch (error) {

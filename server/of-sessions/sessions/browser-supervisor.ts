@@ -11,6 +11,8 @@ export const KEEP_ALIVE_PATH = "/api2/v2/users/notifications/count";
 export const PROXY_REQUIRED_LABEL = "Falta el proxy de esta cuenta. No se ha abierto el navegador.";
 const DEFAULT_KEEP_ALIVE_MS = 3 * 60_000;
 const BACKOFF_CAP_MS = 5 * 60_000;
+/** Tope de relanzamientos seguidos de un Chrome que no arranca o se cierra. */
+export const RESTART_MAX_ATTEMPTS = 8;
 const PROXY_RETRY_MS = 5 * 60_000;
 
 export type SupervisedAccount = Pick<
@@ -45,10 +47,14 @@ export function keepAliveDelay(baseMs: number, random: () => number = Math.rando
   return Math.max(1_000, Math.round(baseMs * (1 - jitter + random() * jitter * 2)));
 }
 
-/** 1s, 2s, 4s… hasta 5 min. */
-export function restartBackoffMs(attempt: number): number {
+/** 1s, 2s, 4s… hasta 5 min, con jitter de ±20 %. */
+export function restartBackoffMs(attempt: number, random: () => number = Math.random): number {
   const exp = 1_000 * 2 ** Math.max(0, Math.min(16, attempt));
-  return Math.min(BACKOFF_CAP_MS, exp);
+  return keepAliveDelay(Math.min(BACKOFF_CAP_MS, exp), random);
+}
+
+export function shouldRestartChrome(attempt: number): boolean {
+  return attempt < RESTART_MAX_ATTEMPTS;
 }
 
 export function shouldSupervise(account: SupervisedAccount): boolean {
@@ -233,10 +239,14 @@ export class BrowserSupervisor {
         this.schedule(accountId, PROXY_RETRY_MS);
         return;
       }
-      const attempt = this.attempts.get(accountId) ?? 0;
-      this.attempts.set(accountId, attempt + 1);
-      const wait = restartBackoffMs(attempt);
-      this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=reintento espera=${wait}ms motivo="${launchErrorHeadline(error)}"`);
+      const failed = (this.attempts.get(accountId) ?? 0) + 1;
+      this.attempts.set(accountId, failed);
+      if (!shouldRestartChrome(failed)) {
+        this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=parado motivo=reintentos-agotados intentos=${failed}`);
+        return;
+      }
+      const wait = restartBackoffMs(failed - 1, this.random);
+      this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=reintento intento=${failed} espera=${wait}ms motivo="${launchErrorHeadline(error)}"`);
       this.schedule(accountId, wait);
     }
   }
@@ -256,9 +266,15 @@ export class BrowserSupervisor {
     this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=cerrado`);
     await this.yield(accountId);
     if (this.stopped) return;
-    const attempt = this.attempts.get(accountId) ?? 0;
-    this.attempts.set(accountId, attempt + 1);
-    this.schedule(accountId, restartBackoffMs(attempt));
+    const failed = (this.attempts.get(accountId) ?? 0) + 1;
+    this.attempts.set(accountId, failed);
+    if (!shouldRestartChrome(failed)) {
+      this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=parado motivo=reintentos-agotados intentos=${failed}`);
+      return;
+    }
+    const wait = restartBackoffMs(failed - 1, this.random);
+    this.deps.log?.(`[fanlink:navegador] supervisor perfil=${accountId} estado=reintento intento=${failed} espera=${wait}ms motivo=cerrado`);
+    this.schedule(accountId, wait);
   }
 
   private async onLogout(accountId: string, reason: "login" | "challenge" | "401"): Promise<void> {
