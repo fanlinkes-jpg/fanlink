@@ -164,11 +164,11 @@ export function pgConnectionForDump(databaseUrl: string): { dbname: string; env:
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.DATABASE_URL;
   if (password) env.PGPASSWORD = password;
-  const redact = (text: string) =>
-    text
-      .replaceAll(url, "[omitido]")
-      .replaceAll(password, "[omitido]")
-      .replace(/postgres(?:ql)?:\/\/\S+/gi, "[omitido]");
+  const redact = (text: string) => {
+    let out = text.replaceAll(url, "[omitido]");
+    if (password) out = out.replaceAll(password, "[omitido]");
+    return out.replace(/postgres(?:ql)?:\/\/\S+/gi, "[omitido]");
+  };
   return { dbname, env, redact };
 }
 
@@ -204,6 +204,7 @@ export function pruneAccountBackups(
   const keepCount = options.keepCount ?? ACCOUNT_BACKUP_KEEP_COUNT;
   const cutoff = now.getTime() - keepDays * 24 * 60 * 60 * 1000;
   const dirs = readdirSync(backupsRoot)
+    .filter((name) => name.startsWith("cuenta-"))
     .map((name) => {
       const dir = path.join(backupsRoot, name);
       let mtime = 0;
@@ -362,3 +363,32 @@ export function creatorNameFromState(state: unknown, creatorId: string): string 
 }
 
 export { pausedCreatorIdsFromState, recordDeletedCreators };
+
+/** Tras quitar la cuenta del almacén, si el borrado SQL falla se devuelve o se avisa. */
+export const DELETE_TX_FAILED_RESTORED =
+  "No se pudo borrar la creadora. La sesión se ha recuperado; la creadora sigue desactivada. Puedes intentarlo de nuevo.";
+export const DELETE_TX_FAILED_UNRESTORED =
+  "No se pudo borrar la creadora. La sesión se quitó y no se pudo devolver al almacén. Reconecta la cuenta; los ficheros y la copia en data/backups siguen ahí.";
+
+export async function afterDropCommitRows<T extends { id: string }>(input: {
+  account: T | null;
+  drop: (accountId: string) => Promise<unknown>;
+  restore: (account: T) => Promise<unknown>;
+  commit: () => Promise<unknown>;
+}): Promise<void> {
+  const snapshot = input.account;
+  if (snapshot) await input.drop(snapshot.id);
+  try {
+    await input.commit();
+  } catch (error) {
+    if (snapshot) {
+      try {
+        await input.restore(snapshot);
+      } catch {
+        throw new Error(DELETE_TX_FAILED_UNRESTORED);
+      }
+      throw new Error(DELETE_TX_FAILED_RESTORED);
+    }
+    throw error;
+  }
+}

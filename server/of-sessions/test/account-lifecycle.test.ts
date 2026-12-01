@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync, utimesSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,11 +8,16 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   accountBackupDirName,
+  afterDropCommitRows,
   backupCreatorAccount,
   confirmCreatorName,
   creatorNameFromState,
+  DELETE_TX_FAILED_RESTORED,
+  DELETE_TX_FAILED_UNRESTORED,
   deleteCreatorRows,
   madridStamp,
+  pgConnectionForDump,
+  pruneAccountBackups,
   setCreatorStatusInWorkspace,
 } from "../store/account-lifecycle.ts";
 import { AccountStore } from "../store/account-store.ts";
@@ -272,5 +277,86 @@ test("checkpoint se llama antes de copiar pglite", async () => {
   } finally {
     await pg.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("pgConnectionForDump no hace replaceAll si no hay contraseña", () => {
+  const { dbname, env, redact } = pgConnectionForDump("postgres://user@127.0.0.1:5432/fanlink");
+  assert.equal(env.PGPASSWORD, undefined);
+  assert.match(dbname, /127\.0\.0\.1:5432\/fanlink/);
+  const messy = redact("abcdefgh");
+  assert.equal(messy, "abcdefgh");
+  assert.equal(messy.includes("[omitido]"), false);
+  assert.equal(redact("falló postgres://user@127.0.0.1:5432/fanlink").includes("postgres://"), false);
+});
+
+test("si la transacción de borrado falla, se devuelve la cuenta o se avisa", async () => {
+  const dropped: string[] = [];
+  const restored: string[] = [];
+  const account = { id: "acc-1" };
+  await assert.rejects(
+    () => afterDropCommitRows({
+      account,
+      drop: async (id) => { dropped.push(id); },
+      restore: async (item) => { restored.push(item.id); },
+      commit: async () => { throw new Error("fallo sql"); },
+    }),
+    (error: unknown) => {
+      assert.equal(error instanceof Error && error.message, DELETE_TX_FAILED_RESTORED);
+      return true;
+    },
+  );
+  assert.deepEqual(dropped, ["acc-1"]);
+  assert.deepEqual(restored, ["acc-1"]);
+
+  dropped.length = 0;
+  restored.length = 0;
+  await assert.rejects(
+    () => afterDropCommitRows({
+      account,
+      drop: async (id) => { dropped.push(id); },
+      restore: async () => { throw new Error("no se pudo adoptar"); },
+      commit: async () => { throw new Error("fallo sql"); },
+    }),
+    (error: unknown) => {
+      assert.equal(error instanceof Error && error.message, DELETE_TX_FAILED_UNRESTORED);
+      return true;
+    },
+  );
+  assert.deepEqual(dropped, ["acc-1"]);
+  assert.deepEqual(restored, []);
+});
+
+test("pruneAccountBackups no borra carpetas que no empiezan por cuenta-", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "fanlink-prune-ajenas-"));
+  try {
+    const backups = path.join(root, "backups");
+    mkdirSync(backups);
+    const oldCuenta = path.join(backups, "cuenta-old-20260101-000000");
+    const newCuenta = path.join(backups, "cuenta-new-20261201-120000");
+    const ajenas = path.join(backups, "otros-20200101-000000");
+    const diaria = path.join(backups, "daily-host");
+    mkdirSync(oldCuenta);
+    mkdirSync(newCuenta);
+    mkdirSync(ajenas);
+    mkdirSync(diaria);
+    writeFileSync(path.join(oldCuenta, "db.json"), "{}\n");
+    writeFileSync(path.join(newCuenta, "db.json"), "{}\n");
+    writeFileSync(path.join(ajenas, "keep.txt"), "ok\n");
+    writeFileSync(path.join(diaria, "keep.txt"), "ok\n");
+    utimesSync(oldCuenta, new Date("2026-01-02"), new Date("2026-01-02"));
+    utimesSync(newCuenta, new Date("2026-12-01"), new Date("2026-12-01"));
+    utimesSync(ajenas, new Date("2026-01-02"), new Date("2026-01-02"));
+    utimesSync(diaria, new Date("2026-01-02"), new Date("2026-01-02"));
+    const removed = pruneAccountBackups(backups, new Date("2026-12-01T12:00:00Z"), { keepDays: 30, keepCount: 1 });
+    assert.equal(removed.includes("cuenta-old-20260101-000000"), true);
+    assert.equal(existsSync(oldCuenta), false);
+    assert.equal(existsSync(newCuenta), true);
+    assert.equal(existsSync(ajenas), true);
+    assert.equal(existsSync(diaria), true);
+    assert.equal(removed.includes("otros-20200101-000000"), false);
+    assert.equal(removed.includes("daily-host"), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
