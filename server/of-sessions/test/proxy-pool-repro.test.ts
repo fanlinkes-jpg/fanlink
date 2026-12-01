@@ -3,13 +3,16 @@ import { test } from "node:test";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { readdir } from "node:fs/promises";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { readAccountProxy, writeAccountProxy } from "../proxy.ts";
 import {
   PROXY_BIN_UNREADABLE,
   PROXY_IN_USE,
+  PROXY_NONE_FREE,
   assignFreeProxy,
   proxyServerKey,
+  reconcileProxyReservations,
   saveAccountProxyExclusive,
 } from "../proxy-pool.ts";
 import { removeAccountFiles } from "../store/account-cleanup.mjs";
@@ -121,6 +124,15 @@ test("R7 un .bin ilegible no cuenta como libre", async () => {
       }),
       { message: PROXY_BIN_UNREADABLE },
     );
+    await assert.rejects(
+      saveAccountProxyExclusive({
+        dataDir,
+        key,
+        accountId: "00000000-0000-4000-8000-000000000003",
+        proxy: { server: "http://proxy.example:10001" },
+      }),
+      { message: PROXY_BIN_UNREADABLE },
+    );
   } finally {
     await removeDir(dataDir);
   }
@@ -164,4 +176,120 @@ test("R8 dos procesos a la vez sobre el mismo data dir (1 puerto libre), 15 rond
     await removeDir(dataDir);
   }
   assert.equal(doubles, 0);
+});
+
+test("R7b .bin legado legible sin reserva: el personalizado y el alta no lo duplican", async () => {
+  const dataDir = await tempDataDir();
+  try {
+    const legacy = "00000000-0000-4000-8000-000000000001";
+    await writeAccountProxy(
+      path.join(dataDir, "proxies", `${legacy}.bin`),
+      { server: "http://10.9.9.9:10001", username: "u", password: "p" },
+      key,
+    );
+    await assert.rejects(
+      saveAccountProxyExclusive({
+        dataDir,
+        key,
+        accountId: "00000000-0000-4000-8000-000000000002",
+        proxy: { server: "http://10.9.9.9:10001" },
+      }),
+      { message: PROXY_IN_USE },
+    );
+    const migrated = await reconcileProxyReservations({ dataDir, key, knownAccountIds: [legacy] });
+    assert.equal(migrated.migrated, 1);
+    const reserved = await readdir(path.join(dataDir, "proxies", "ports"));
+    assert.equal(reserved.includes("10.9.9.9_10001"), true);
+    const auto = await assignFreeProxy({
+      dataDir,
+      key,
+      accountId: "00000000-0000-4000-8000-000000000003",
+      env: { FANLINK_PROXY_HOST: "http://10.9.9.9", FANLINK_PROXY_PORTS: "10001-10002", DECODO_PROXY_USER: "u", DECODO_PROXY_PASS: "p" },
+    });
+    assert.equal(auto.proxy.server, "http://10.9.9.9:10002");
+  } finally {
+    await removeDir(dataDir);
+  }
+});
+
+test("R8b reserva huérfana tras un crash se barre al arrancar", async () => {
+  const dataDir = await tempDataDir();
+  try {
+    const owner = "00000000-0000-4000-8000-000000000001";
+    const other = "00000000-0000-4000-8000-000000000002";
+    await mkdir(path.join(dataDir, "proxies", "ports"), { recursive: true });
+    await writeFile(path.join(dataDir, "proxies", "ports", "10.9.9.9_10001"), owner);
+    const swept = await reconcileProxyReservations({ dataDir, key, knownAccountIds: [owner, other] });
+    assert.equal(swept.swept, 1);
+    assert.deepEqual(await readdir(path.join(dataDir, "proxies", "ports")), []);
+    const otra = await assignFreeProxy({
+      dataDir,
+      key,
+      accountId: other,
+      env: { FANLINK_PROXY_HOST: "http://10.9.9.9", FANLINK_PROXY_PORTS: "10001", DECODO_PROXY_USER: "u", DECODO_PROXY_PASS: "p" },
+    });
+    assert.equal(otra.proxy.server, "http://10.9.9.9:10001");
+    await assert.rejects(
+      assignFreeProxy({
+        dataDir,
+        key,
+        accountId: owner,
+        env: { FANLINK_PROXY_HOST: "http://10.9.9.9", FANLINK_PROXY_PORTS: "10001", DECODO_PROXY_USER: "u", DECODO_PROXY_PASS: "p" },
+      }),
+      { message: PROXY_NONE_FREE },
+    );
+  } finally {
+    await removeDir(dataDir);
+  }
+});
+
+test("R8c DNS que rota IPs no desdobla el mismo host:puerto", async () => {
+  const require = createRequire(import.meta.url);
+  const dnsp = require("node:dns/promises") as { lookup: (...args: unknown[]) => Promise<unknown> };
+  const orig = dnsp.lookup;
+  let n = 0;
+  dnsp.lookup = async () => ({ address: `203.0.113.${(n++ % 12) + 1}`, family: 4 });
+  syncBuiltinESMExports();
+  const dataDir = await tempDataDir();
+  const gateEnv = {
+    FANLINK_PROXY_HOST: "http://gate.proveedor.test",
+    FANLINK_PROXY_PORTS: "10001",
+    DECODO_PROXY_USER: "u",
+    DECODO_PROXY_PASS: "p",
+  };
+  try {
+    assert.equal(proxyServerKey("http://gate.proveedor.test:10001"), "gate.proveedor.test:10001");
+    const a = await assignFreeProxy({
+      dataDir,
+      key,
+      accountId: "00000000-0000-4000-8000-000000000001",
+      env: gateEnv,
+    });
+    assert.equal(a.proxy.server, "http://gate.proveedor.test:10001");
+    await assert.rejects(
+      assignFreeProxy({
+        dataDir,
+        key,
+        accountId: "00000000-0000-4000-8000-000000000002",
+        env: gateEnv,
+      }),
+      { message: PROXY_NONE_FREE },
+    );
+    await assert.rejects(
+      saveAccountProxyExclusive({
+        dataDir,
+        key,
+        accountId: "00000000-0000-4000-8000-000000000003",
+        proxy: { server: "http://gate.proveedor.test:10001" },
+      }),
+      { message: PROXY_IN_USE },
+    );
+    assert.equal(n, 0);
+    const reserved = await readdir(path.join(dataDir, "proxies", "ports"));
+    assert.deepEqual(reserved, ["gate.proveedor.test_10001"]);
+  } finally {
+    dnsp.lookup = orig;
+    syncBuiltinESMExports();
+    await removeDir(dataDir);
+  }
 });

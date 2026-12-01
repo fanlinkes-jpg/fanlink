@@ -51,12 +51,14 @@ test("parseProxyPool rechaza un inventario inválido sin devolver secretos", () 
   }
 });
 
-test("proxyServerKey iguala mayúsculas, localhost y otro esquema en el mismo host:puerto", async () => {
-  const a = await proxyServerKey("http://127.0.0.1:9001");
-  assert.equal(a, await proxyServerKey("HTTP://127.0.0.1:9001"));
-  assert.equal(a, await proxyServerKey("http://localhost:9001"));
-  assert.equal(a, await proxyServerKey("socks5://127.0.0.1:9001"));
+test("proxyServerKey iguala mayúsculas, localhost y otro esquema, y no resuelve DNS", () => {
+  const a = proxyServerKey("http://127.0.0.1:9001");
+  assert.equal(a, proxyServerKey("HTTP://127.0.0.1:9001"));
+  assert.equal(a, proxyServerKey("http://localhost:9001"));
+  assert.equal(a, proxyServerKey("socks5://127.0.0.1:9001"));
+  assert.equal(a, proxyServerKey("http://[::1]:9001"));
   assert.equal(a, "127.0.0.1:9001");
+  assert.equal(proxyServerKey("http://gate.proveedor.test:10001"), "gate.proveedor.test:10001");
 });
 
 test("poolFromPorts monta un proxy por puerto, rango o lista, e ignora el puerto del host", () => {
