@@ -6,6 +6,7 @@ import {
   nativeIdentityEnabled,
   nativeUserAgentKnown,
   normalizeChromeVersion,
+  readStoredIdentity,
   rememberNativeUserAgent,
 } from "./native-identity.ts";
 
@@ -55,8 +56,13 @@ export async function bootNativeIdentity(dataDir: string, deps: IdentityBootDeps
   });
   const binary = await (deps.binaryVersion ?? (() => readChromeBinaryVersion()))().catch(() => null);
   configureNativeIdentity({ dataDir, chromeVersion: binary });
+  const previous = await readStoredIdentity(dataDir).catch(() => null);
   const loaded = await loadStoredNativeUserAgent(dataDir, binary).catch(() => "sin-fichero" as const);
   log(`[fanlink:navegador] identidad=nativa fichero=${loaded} binario=${binary ?? "desconocido"}`);
+  if (loaded === "otra-version" && previous) {
+    // Otro Chrome en la imagen (p. ej. un --build que rehízo la capa de apt): cambian UA, client hints y WebGL.
+    log(`[fanlink:navegador] AVISO chrome-version=cambia antes=${previous.chromeVersion} ahora=${binary ?? "desconocido"} huella=cambia-con-la-version`);
+  }
   const attempt = async (index: number): Promise<boolean> => {
     try {
       const read = await probe();

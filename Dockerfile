@@ -1,12 +1,11 @@
 FROM mcr.microsoft.com/playwright:v1.64.0-jammy
 
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
-COPY . .
-ENV NITRO_PRESET=node-server
-RUN npm run build
-
+# La capa de apt (Chrome estable, Xvfb, cliente de Postgres) va antes de copiar
+# el código: un cambio de código no la invalida y un --build normal no trae otro
+# Chrome. Solo se rehace si cambia esta capa o la imagen base, o con --no-cache /
+# --pull. Chrome no se fija a una versión (Google no mantiene las viejas en su
+# repositorio); al arrancar, si cambia, el log dice «AVISO chrome-version=cambia».
 # Xvfb + x11vnc + noVNC: Conectar/Reconectar en un VPS sin pantalla física.
 # El puerto 5900 no se publica al host; noVNC queda en 127.0.0.1:6080 (compose).
 # tzdata pregunta la zona en apt si no está en modo no interactivo.
@@ -28,6 +27,12 @@ RUN apt-get update \
          && apt-get install -y --no-install-recommends google-chrome-stable; \
        fi \
     && rm -rf /var/lib/apt/lists/*
+
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+ENV NITRO_PRESET=node-server
+RUN npm run build
 
 ENV HOST=0.0.0.0
 ENV PORT=8080

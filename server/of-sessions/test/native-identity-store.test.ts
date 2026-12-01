@@ -218,3 +218,33 @@ test("las peticiones firmadas esperan al UA nativo antes de pedir nada", async (
     resetNativeUserAgent();
   });
 });
+
+test("al arrancar con otro Chrome que el del fichero, el log avisa del cambio de versión", async () => {
+  const dir = await tempDir();
+  const logs: string[] = [];
+  try {
+    await writeStoredIdentity(dir, { userAgent: LINUX_UA, chromeVersion: "156.0.8078.47", savedAt: new Date().toISOString() });
+    await bootNativeIdentity(dir, {
+      env: CHROME,
+      binaryVersion: async () => "158.0.8127.88",
+      probe: async () => ({ userAgent: LINUX_UA, version: "158.0.8127.88" }),
+      schedule: () => undefined,
+      log: (line) => logs.push(line),
+    });
+    assert.equal(logs.some((line) => line.includes("fichero=otra-version")), true);
+    assert.equal(logs.some((line) => line.includes("AVISO chrome-version=cambia antes=156.0.8078.47 ahora=158.0.8127.88")), true);
+    logs.length = 0;
+    await flushNativeIdentityWrites();
+    await bootNativeIdentity(dir, {
+      env: CHROME,
+      binaryVersion: async () => "158.0.8127.88",
+      probe: async () => ({ userAgent: LINUX_UA, version: "158.0.8127.88" }),
+      schedule: () => undefined,
+      log: (line) => logs.push(line),
+    });
+    assert.equal(logs.some((line) => line.includes("AVISO chrome-version")), false, "misma versión: sin aviso");
+  } finally {
+    resetNativeUserAgent();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
