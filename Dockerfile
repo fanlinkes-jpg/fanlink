@@ -33,6 +33,8 @@ RUN npm ci
 COPY . .
 ENV NITRO_PRESET=node-server
 RUN npm run build
+# Tras el build (npm ci y vite necesitan las devDependencies): el servidor corre en producción.
+ENV NODE_ENV=production
 
 ENV HOST=0.0.0.0
 ENV PORT=8080
