@@ -879,7 +879,7 @@ export async function setCreatorProxy(userId: string, creatorId: string, input: 
 
 export async function ensureCreatorOfSession(userId: string, creatorId: string, label?: string): Promise<CreatorSessionView> {
   const access = await accessFor(userId);
-  if (access.role !== "owner") throw new WorkspaceAccessError("Solo la dueña guarda el proxy.");
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden conectar OnlyFans.");
   const id = parseCreatorId(creatorId);
   const sessions = await getOfSessionManager();
   const account = await sessions.ensureAccount(sessionLabel(label, await creatorName(id)), id);
@@ -894,7 +894,7 @@ export async function ensureCreatorOfSession(userId: string, creatorId: string, 
 
 export async function assignCreatorDedicatedProxy(userId: string, creatorId: string, label?: string): Promise<CreatorSessionView> {
   const access = await accessFor(userId);
-  if (access.role !== "owner") throw new WorkspaceAccessError("Solo la dueña guarda el proxy.");
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden conectar OnlyFans.");
   const id = parseCreatorId(creatorId);
   const sessions = await getOfSessionManager();
   const account = await sessions.ensureAccount(sessionLabel(label, await creatorName(id)), id);
