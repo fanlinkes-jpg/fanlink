@@ -3,8 +3,12 @@ import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import type { Page } from "playwright";
 import type { WebSocket } from "ws";
-import { issueLoginTicket, loginInputCommand, serveLoginView, takeLoginTicket } from "../live/login-view.ts";
+import { issueLoginTicket, loginInputCommand, loginInputCommands, loginKeyGapMs, serveLoginView, takeLoginTicket } from "../live/login-view.ts";
 import { loginUpgradeAllowed } from "../live/attach.ts";
+
+function keyParams(command: { params: Record<string, unknown> } | { params: object } | undefined): Record<string, unknown> {
+  return (command?.params ?? {}) as Record<string, unknown>;
+}
 
 test("login embebido: el pase es de un solo uso y caduca", () => {
   const id = issueLoginTicket({ userId: "u", accountId: "a", creatorId: "c" }, 1_000);
@@ -24,7 +28,10 @@ test("login embebido: socket solo desde la misma app y sin pase en la URL", () =
 test("login embebido: teclado sí, cambiar el tamaño de la página no", () => {
   const viewport = { width: 1440, height: 900 };
   assert.equal(loginInputCommand({ type: "resize", width: 800, height: 600 }, viewport), null);
-  assert.equal(loginInputCommand({ type: "text", text: "hola" }, viewport)?.method, "Input.insertText");
+  const typed = loginInputCommand({ type: "text", text: "hola" }, viewport);
+  assert.equal(typed?.method, "Input.dispatchKeyEvent");
+  assert.equal((typed?.params as Record<string, unknown>).type, "keyDown");
+  assert.equal((typed?.params as Record<string, unknown>).text, "h");
   const click = loginInputCommand({ type: "mouse", action: "down", x: 720, y: 450, canvasWidth: 1440, canvasHeight: 900, button: "left" }, viewport);
   assert.equal(click?.method, "Input.dispatchMouseEvent");
 });
@@ -126,5 +133,44 @@ test("login embebido: Ctrl+A llega como atajo con modificador y el texto sin mod
     selectAll && "params" in selectAll ? { type: selectAll.params.type, modifiers: (selectAll.params as Record<string, unknown>).modifiers, vk: (selectAll.params as Record<string, unknown>).windowsVirtualKeyCode } : null,
     { type: "rawKeyDown", modifiers: 2, vk: 65 },
   );
-  assert.deepEqual(loginInputCommand({ type: "text", text: "@" }, viewport), { method: "Input.insertText", params: { text: "@" } });
+  const at = loginInputCommand({ type: "text", text: "@" }, viewport);
+  assert.equal(at?.method, "Input.dispatchKeyEvent");
+  assert.equal((at?.params as Record<string, unknown>).type, "keyDown");
+  assert.equal((at?.params as Record<string, unknown>).text, "@");
+});
+
+test("login embebido: ASCII va en keyDown+keyUp con text y pausas; lo no ASCII en insertText; Enter lleva \\r", () => {
+  const viewport = { width: 1920, height: 1080 };
+  const randoms = [0, 0.5, 1, 0.2, 0.8, 0.1, 0.9, 0];
+  let i = 0;
+  const random = () => randoms[i++ % randoms.length]!;
+  const hello = loginInputCommands({ type: "text", text: "abñ" }, viewport, random);
+  assert.ok(hello);
+  assert.equal(hello.length, 5);
+  assert.equal(hello[0]!.method, "Input.dispatchKeyEvent");
+  const first = keyParams(hello[0]);
+  assert.deepEqual(
+    { type: first.type, key: first.key, text: first.text, unmodifiedText: first.unmodifiedText },
+    { type: "keyDown", key: "a", text: "a", unmodifiedText: "a" },
+  );
+  assert.equal(hello[0]!.delayBeforeMs, undefined);
+  assert.equal(keyParams(hello[1]).type, "keyUp");
+  assert.equal("text" in keyParams(hello[1]), false);
+  assert.ok((hello[1]!.delayBeforeMs ?? 0) >= 25 && (hello[1]!.delayBeforeMs ?? 0) <= 80);
+  assert.equal(keyParams(hello[2]).type, "keyDown");
+  assert.equal(keyParams(hello[2]).text, "b");
+  assert.equal(hello[4]!.method, "Input.insertText");
+  assert.deepEqual(hello[4]!.params, { text: "ñ" });
+  const enterDown = loginInputCommands({ type: "key", key: "Enter", code: "Enter", down: true }, viewport)!;
+  const enter = keyParams(enterDown[0]);
+  assert.equal(enter.type, "keyDown");
+  assert.equal(enter.text, "\r");
+  assert.equal(enter.unmodifiedText, "\r");
+  assert.equal(enter.windowsVirtualKeyCode, 13);
+  const enterUp = loginInputCommands({ type: "key", key: "Enter", code: "Enter", down: false }, viewport)!;
+  assert.equal(keyParams(enterUp[0]).type, "keyUp");
+  assert.equal("text" in keyParams(enterUp[0]), false);
+  const gap = loginKeyGapMs(() => 0);
+  assert.equal(gap, 25);
+  assert.equal(loginKeyGapMs(() => 0.999), 80);
 });

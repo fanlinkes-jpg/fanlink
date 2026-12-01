@@ -13,7 +13,7 @@ import { clearancePresent, liveRequestTrace, liveViewDebug, vaultCdnTrace, vault
 import { liveLaunchMode, liveVisibility } from "../live/headless.ts";
 import { profileSaveReason } from "../sessions/profile-owner.ts";
 import { hideLiveProcess, liveContextOpen, liveHideScript, liveWindowTuckNeeded, tuckLiveWindow } from "../live/window.ts";
-import { browserChannel, nativeIdentityEnabled, LIVE_BASE_ARGS, LIVE_HEADLESS_ARGS, LIVE_IGNORED_DEFAULT_ARGS, LIVE_WINDOW_ARGS, persistentContextLaunchOptions } from "../sessions/browser-factory.ts";
+import { ACCOUNT_BASE_ARGS, DISPLAY_SIZE, browserChannel, browserLocale, browserTimezone, nativeIdentityEnabled, LIVE_BASE_ARGS, LIVE_HEADLESS_ARGS, LIVE_IGNORED_DEFAULT_ARGS, LIVE_WINDOW_ARGS, persistentContextLaunchOptions } from "../sessions/browser-factory.ts";
 import { chooseLiveChrome } from "../live/chrome.ts";
 import { minimizeLiveWindow } from "../live/window.ts";
 import { ProfileOwner } from "../sessions/profile-owner.ts";
@@ -48,6 +48,7 @@ test("la vista usa la huella de Conectar y apaga webdriver en la ventana", () =>
   assert.equal((offscreen.args ?? []).join(" ").includes("window-position"), false);
   assert.equal(offscreen.userAgent?.includes("Chrome/131.0.0.0"), true);
   assert.deepEqual(offscreen.viewport, { width: 1440, height: 900 });
+  assert.deepEqual(offscreen.screen, DISPLAY_SIZE);
   assert.equal(offscreen.ignoreDefaultArgs?.includes("--enable-automation"), true);
   assert.equal(offscreen.ignoreDefaultArgs?.includes("--disable-component-update"), true);
   assert.equal((offscreen.args ?? []).join(" ").includes("disable-component-update"), false);
@@ -62,6 +63,10 @@ test("la vista usa la huella de Conectar y apaga webdriver en la ventana", () =>
   assert.equal(work.headless, true);
   assert.equal(work.userAgent?.includes("Chrome/131"), true);
   assert.equal(work.ignoreDefaultArgs, undefined);
+  assert.deepEqual(work.args, [...ACCOUNT_BASE_ARGS]);
+  assert.equal((work.args ?? []).join(" ").includes("AutomationControlled"), true);
+  assert.deepEqual(work.viewport, { width: 1440, height: 900 });
+  assert.deepEqual(work.screen, DISPLAY_SIZE);
   const windowed = persistentContextLaunchOptions({ headless: false, live: "window", minimized: false });
   assert.equal(windowed.userAgent?.includes("Chrome/131.0.0.0"), true);
   assert.deepEqual(windowed.args, [...LIVE_BASE_ARGS]);
@@ -248,6 +253,7 @@ test("la huella de la vista coincide con Chrome/131 y no con el binario", () => 
   const override = loginUserAgentOverride();
   assert.equal(override.userAgent.includes("Chrome/131.0.0.0"), true);
   assert.equal(override.userAgentMetadata.brands.some((item) => item.brand === "Google Chrome" && item.version === "131"), true);
+  assert.equal("acceptLanguage" in override, false);
   assert.equal(LOGIN_CLIENT_HINTS.fullVersion.startsWith("131."), true);
   assert.equal(isLiveLoginText("Iniciar sesión para continuar"), true);
   assert.equal(isLiveLoginText("Just a moment..."), false);
@@ -586,4 +592,17 @@ test("la ventana del supervisor abre la sesión y cierra las pestañas en blanco
   const still = await showSiteHome({ pages: () => quiet.filter((p) => !p.closed) as never[], newPage: async () => make("about:blank") as never } as never, "https://onlyfans.com/", { navigate: false });
   assert.deepEqual([still.result, still.closed], ["sin-navegar", 1]);
   assert.equal(quiet[0].u, "about:blank");
+});
+
+test("locale y zona horaria son configurables y por defecto es-ES / Europe/Madrid (sin comprobar el país del proxy)", () => {
+  assert.equal(browserLocale({}), "es-ES");
+  assert.equal(browserTimezone({}), "Europe/Madrid");
+  const custom = persistentContextLaunchOptions({ headless: true }, { FANLINK_BROWSER_LOCALE: "pt-PT", FANLINK_BROWSER_TIMEZONE: "Europe/Lisbon" });
+  assert.equal(custom.locale, "pt-PT");
+  assert.equal(custom.timezoneId, "Europe/Lisbon");
+  const login = persistentContextLaunchOptions({ headless: false, channel: "chrome" }, {});
+  assert.deepEqual(login.viewport, { width: 1440, height: 900 });
+  assert.deepEqual(login.screen, DISPLAY_SIZE);
+  assert.equal((login.args ?? []).join(" ").includes("AutomationControlled"), true);
+  assert.equal((login.args ?? []).join(" ").includes("--enable-automation"), false);
 });
