@@ -79,6 +79,8 @@ test("login embebido: emite frames, lleva el ratón y se cierra sola al terminar
       if (ticks === 1) {
         cdp.emit("Page.screencastFrame", { data: Buffer.from("jpeg").toString("base64"), sessionId: 7 });
         socket.emit("message", Buffer.from(JSON.stringify({ type: "mouse", action: "down", x: 10, y: 10, canvasWidth: 1440, canvasHeight: 900, button: "left" })), false);
+        // El panel puede cambiar de tamaño: el login y el captcha siguen en 1440x900.
+        socket.emit("message", Buffer.from(JSON.stringify({ type: "resize", width: 775, height: 885 })), false);
       }
       if (ticks === 2) running = false;
       await new Promise((resolve) => setImmediate(resolve));
@@ -90,6 +92,9 @@ test("login embebido: emite frames, lleva el ratón y se cierra sola al terminar
   assert.ok(methods.includes("Page.screencastFrameAck"));
   assert.ok(methods.includes("Input.dispatchMouseEvent"));
   assert.ok(methods.includes("Page.stopScreencast"));
+  assert.ok(!methods.includes("Emulation.setDeviceMetricsOverride"), "el login no cambia el viewport");
+  const cast = cdp.calls.find(([method]) => method === "Page.startScreencast")?.[1] as { maxWidth: number; maxHeight: number };
+  assert.deepEqual([cast.maxWidth, cast.maxHeight], [1440, 900]);
   assert.ok(socket.sent.some((item) => Buffer.isBuffer(item)));
   assert.ok(socket.sent.some((item) => typeof item === "string" && item.includes('"done"')));
   assert.equal(socket.readyState, 3);
