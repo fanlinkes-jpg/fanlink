@@ -20,6 +20,9 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
   useEffect(() => {
     let cancelled = false;
     let socket: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let generation = 0;
+    let closedByServer = false;
     const logical = { current: null as { width: number; height: number } | null };
     const paint = {
       busy: false,
@@ -56,7 +59,16 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
       socketRef.current = null;
     };
 
-    const start = async () => {
+    const start = async (attempt = 0) => {
+      const gen = ++generation;
+      closedByServer = false;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      disconnect();
+      if (cancelled) return;
+      readyOnce.current = false;
       setReady(false);
       setNotice("");
       setMessage("Preparando el navegador…");
@@ -65,8 +77,13 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
         ticket: null,
         reason: "No se ha podido abrir la vista nativa.",
       }));
-      if (cancelled) return;
+      if (cancelled || gen !== generation) return;
       if (!result.ok || !result.ticket) {
+        // Mismo backoff que el login embebido: hasta 5 reintentos, 800 ms.
+        if (attempt < 5) {
+          reconnectTimer = setTimeout(() => void start(attempt + 1), 800);
+          return;
+        }
         setMessage(explainLiveReason(result.reason));
         return;
       }
@@ -75,16 +92,17 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
       socket.binaryType = "arraybuffer";
       socketRef.current = socket;
       socket.addEventListener("open", () => {
-        if (cancelled || !socket) return;
+        if (cancelled || gen !== generation || !socket) return;
         socket.send(JSON.stringify({ type: "auth", ticket: result.ticket }));
         publishSize();
       });
       socket.addEventListener("message", (event) => {
-        if (cancelled) return;
+        if (cancelled || gen !== generation) return;
         if (typeof event.data === "string") {
           try {
             const payload = JSON.parse(event.data) as { type?: string; reason?: string; name?: string; role?: "control" | "view"; send?: boolean };
             if (payload.type === "bye") {
+              closedByServer = true;
               setReady(false);
               setMessage(payload.reason || "La vista nativa se ha cerrado.");
               return;
@@ -116,8 +134,14 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
         void paint.draw(buffer);
       });
       socket.addEventListener("close", () => {
-        if (cancelled) return;
+        if (cancelled || gen !== generation) return;
         setReady(false);
+        if (closedByServer) return;
+        // Mismo backoff que el login embebido: hasta 5 reintentos, 800 ms.
+        if (attempt < 5) {
+          reconnectTimer = setTimeout(() => void start(attempt + 1), 800);
+          return;
+        }
         setMessage((current) => current || "La conexión con la vista nativa se ha cerrado.");
       });
     };
@@ -144,6 +168,7 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
     void start().then(() => publishSize());
     return () => {
       cancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (resizeTimer) clearTimeout(resizeTimer);
       observer?.disconnect();
       disconnect();

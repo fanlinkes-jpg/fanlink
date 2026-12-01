@@ -18,6 +18,7 @@ import {
   liveQuality,
   liveCastQuality,
   liveCastFps,
+  liveSharpEnabled,
   liveLog,
   liveOriginAllowed,
   liveOutgoingSocketBlocked,
@@ -398,4 +399,16 @@ test("la calidad por defecto es 80, fija, y FANLINK_LIVE_QUALITY la baja o sube"
   assert.equal(liveCastQuality(200), 92);
   assert.equal(liveCastFps(16, false), 16);
   assert.equal(liveCastFps(16, true), 30);
+});
+
+test("la captura nítida 2x va encendida por defecto y FANLINK_LIVE_SHARP=false la apaga", () => {
+  assert.equal(liveSharpEnabled(undefined), true);
+  assert.equal(liveSharpEnabled(""), true);
+  assert.equal(liveSharpEnabled("true"), true);
+  assert.equal(liveSharpEnabled("1"), true);
+  assert.equal(liveSharpEnabled("false"), false);
+  assert.equal(liveSharpEnabled("0"), false);
+  assert.equal(liveSharpEnabled("off"), false);
+  assert.equal(liveSharpEnabled("no"), false);
+  assert.equal(liveSharpEnabled(" FALSE "), false);
 });
