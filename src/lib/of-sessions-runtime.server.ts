@@ -79,8 +79,11 @@ import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api
 import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
-import { accountApiBusy, awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
+import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
+import { logMark } from "../../server/of-sessions/live/log-safe.ts";
+import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
+import { idleListGet, idleRefreshEnv, refreshIdleSpend, refreshIdleVault } from "../../server/of-sessions/sync/idle-refresh-run.ts";
 import { shouldKickCreatorRead } from "./first-sync.ts";
 import { bindSignedViews, listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
 
@@ -131,6 +134,7 @@ const globalRef = globalThis as typeof globalThis & {
   __ofChatLoop__?: { stop: () => void };
   __ofNotificationLoop__?: boolean;
   __ofApiList__?: boolean;
+  __ofIdleRefresh__?: boolean;
 };
 
 export function ensureSyncScheduler(): void {
@@ -183,6 +187,7 @@ async function createManager(): Promise<SessionManager> {
   bootApiListLoop(runtime.sessions);
   bootHistoryLoop(runtime.sessions);
   bootNotificationLoop(runtime.sessions);
+  bootIdleRefreshLoop(runtime.sessions);
   return runtime.sessions;
 }
 
@@ -570,6 +575,124 @@ export async function rememberCreatorAccounts(): Promise<void> {
 }
 
 
+function bootIdleRefreshLoop(sessions: SessionManager): void {
+  if (!idleRefreshEnv().enabled) return;
+  if (process.execArgv.includes("--test")) return;
+  if (globalRef.__ofIdleRefresh__) return;
+  globalRef.__ofIdleRefresh__ = true;
+  const startedAt = Date.now();
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  void (async () => {
+    await sleep(30_000);
+    while (true) {
+      try {
+        const cfg = idleRefreshEnv();
+        if (!cfg.enabled) {
+          await sleep(IDLE_REFRESH_TICK_MS_DEFAULT);
+          continue;
+        }
+        for (const account of await sessions.listAccounts()) {
+          if (!account.creatorId || account.identityState === "mismatch" || signedReadsBlocked(account)) continue;
+          const accountId = account.id;
+          const creatorId = account.creatorId;
+          await runIdleRefreshTick({
+            accountId,
+            now: Date.now(),
+            startedAt,
+            enabled: cfg.enabled,
+            idleMs: cfg.idleMs,
+            dailyLimit: cfg.dailyLimit,
+            gapMs: cfg.gapMs,
+            jitterMs: cfg.jitterMs,
+            urgentWaiting: () => accountApiUrgentWaiting(accountId),
+            busy: () => accountApiBusy(accountId),
+            refresh: {
+              spend: () => idleRefreshSpend(sessions, accountId, creatorId, cfg.dailyLimit, sleep),
+              lists: () => idleRefreshLists(sessions, accountId, creatorId, cfg, sleep),
+              vault: () => idleRefreshVaultPage(sessions, accountId, creatorId, cfg.dailyLimit, sleep),
+              history: () => idleRefreshHistory(sessions, account, sleep),
+            },
+            sleep,
+            log: (line) => console.info(`${line} cuenta=${logMark(accountId)}`),
+          });
+        }
+      } catch (error) {
+        const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+        console.info(`[fanlink:reposo] estado=error motivo=${text}`);
+      }
+      await sleep(IDLE_REFRESH_TICK_MS_DEFAULT);
+    }
+  })();
+}
+
+async function idleRefreshSpend(sessions: SessionManager, accountId: string, creatorId: string, dailyLimit: number, sleep: (ms: number) => Promise<void>): Promise<number> {
+  const state = await sessions.readStorageState(accountId);
+  const get = signedGet(state, { fetch: sessions.netFetch(accountId, "api2-lectura"), now: () => Date.now(), sleep, minGapMs: REQUEST_GAP_MS, accountId });
+  return refreshIdleSpend({
+    accountId,
+    creatorId,
+    sql: await getSql(),
+    now: Date.now(),
+    cap: Math.min(10, dailyLimit),
+    request: async (path) => {
+      const page = await withAccountApi(accountId, () => get(path), "background");
+      return {
+        ok: page.ok,
+        status: page.status ?? 0,
+        body: page.body,
+        retryAfterMs: page.status === 429 ? 15_000 : 0,
+        sessionRejected: page.status === 401,
+      };
+    },
+  });
+}
+
+async function idleRefreshLists(sessions: SessionManager, accountId: string, creatorId: string, cfg: ReturnType<typeof idleRefreshEnv>, sleep: (ms: number) => Promise<void>): Promise<number> {
+  const sql = await getSql();
+  const state = await sessions.readStorageState(accountId);
+  const inner = signedGet(state, { fetch: sessions.netFetch(accountId, "api2-lectura"), now: () => Date.now(), sleep, minGapMs: REQUEST_GAP_MS, accountId });
+  const pages = { count: 0 };
+  const cap = remainingCap(accountId, cfg.dailyLimit);
+  const get = idleListGet({
+    accountId,
+    get: inner,
+    urgentWaiting: () => accountApiUrgentWaiting(accountId),
+    cap,
+    pages,
+  });
+  await syncOfUserLists(sql, creatorId, get, new Date(), (line) => console.info(line));
+  return pages.count;
+}
+
+async function idleRefreshVaultPage(sessions: SessionManager, accountId: string, creatorId: string, dailyLimit: number, sleep: (ms: number) => Promise<void>): Promise<number> {
+  return refreshIdleVault({
+    creatorId,
+    accountId,
+    state: await sessions.readStorageState(accountId),
+    fetch: sessions.netFetch(accountId, "api2-lectura"),
+    sql: await getSql(),
+    now: () => Date.now(),
+    sleep,
+    cap: Math.min(3, dailyLimit),
+  });
+}
+
+async function idleRefreshHistory(sessions: SessionManager, account: Account, sleep: (ms: number) => Promise<void>): Promise<number> {
+  if (!account.creatorId) return 0;
+  const open = await listOpenHistory(await getSql(), account.creatorId);
+  const next = open.find((item) => !item.done);
+  if (!next) return 0;
+  if (accountApiUrgentWaiting(account.id) || accountApiBusy(account.id)) return 0;
+  const got = await pullOlder(sessions, account.id, account.creatorId, next.threadKey, account.identityUserId, { yieldIfBusy: true, priority: "background" });
+  if (got.status === "saved" || got.status === "done" || got.status === "empty") return 1;
+  return 0;
+}
+
+function remainingCap(accountId: string, dailyLimit: number): number {
+  return Math.max(1, remainingDailyPages(accountBudget(accountId), Date.now(), dailyLimit));
+}
+
+
 function bootHistoryLoop(sessions: SessionManager): void {
   if (!historyLoopEnabled(process.env.FANLINK_HISTORY_ENABLED)) return;
   if (process.execArgv.includes("--test")) return;
@@ -607,7 +730,7 @@ function bootHistoryLoop(sessions: SessionManager): void {
   })();
 }
 
-async function pullOlder(sessions: SessionManager, accountId: string, creatorId: string, threadKey: string, accountUserId: string | null, options?: { yieldIfBusy?: boolean }): Promise<{ status: "saved" | "empty" | "busy" | "done" | "wait"; hasMore: boolean; retryAfterMs: number }> {
+async function pullOlder(sessions: SessionManager, accountId: string, creatorId: string, threadKey: string, accountUserId: string | null, options?: { yieldIfBusy?: boolean; priority?: "ui" | "background" }): Promise<{ status: "saved" | "empty" | "busy" | "done" | "wait"; hasMore: boolean; retryAfterMs: number }> {
   const sql = await getSql();
   await ensureHistoryThread(sql, creatorId, threadKey);
   await noteHistoryCursor(sql, creatorId);
@@ -637,7 +760,7 @@ async function pullOlder(sessions: SessionManager, accountId: string, creatorId:
     fanKey: null,
     accountUserId: accountUserId ?? "",
     oldestMessageId: cursor,
-  }));
+  }), options?.priority ?? "ui");
   if (page.retryAfterMs > 0) {
     noteAccountBlock(accountId, "429");
     return { status: "wait", hasMore: true, retryAfterMs: page.retryAfterMs };

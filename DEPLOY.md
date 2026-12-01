@@ -438,3 +438,7 @@ La UI pinta primero lo ya sincronizado y refresca detrás. `readChatVault` devue
 | Fans en línea | inmediato | se piden al abrir, TTL corto | API de online |
 | Notificaciones | inmediato | se piden al momento; cabeza 45 s | store de avisos + API |
 | Estado de la sesión | inmediato | 2 s si hay login en curso, 15 s si no | sesiones en memoria / store |
+
+### Refresco de reposo (datos persistentes)
+
+Con la cuenta en reposo (sin actividad del chatter durante `FANLINK_IDLE_REFRESH_IDLE_MIN` minutos, 5 por defecto, y sin peticiones urgentes en cola) un planificador por cuenta refresca de una en una, de forma incremental, el gasto, las listas, la bóveda y los mensajes antiguos. Cede en cuanto llega una petición de la UI. Ritmo suave: una lectura firmada a la vez, pausa `FANLINK_IDLE_REFRESH_GAP_MS` (2,5 s) más jitter (1,5 s) y tope diario `FANLINK_IDLE_REFRESH_DAILY_PAGES` (80). Se apaga con `FANLINK_IDLE_REFRESH=false` o con `FANLINK_SYNC_ENABLED=false`. Solo usa las rutas api2 que ya recorre el código. Log: `[fanlink:reposo] tipo=spend paginas=3 cupo=77 cuenta=<marca>`. Sin probar contra OnlyFans ni en el servidor.

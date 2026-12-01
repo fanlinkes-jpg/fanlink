@@ -113,3 +113,15 @@ function retryHeaderMs(header: string | null): number {
   if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
   return 15_000;
 }
+
+
+/** Escribe el gasto ya leído en of_chat_thread. Pisa el valor anterior: es el refresco incremental. */
+export async function saveFanSpendCents(sql: ReadSql, creatorId: string, byFan: ReadonlyMap<string, number | null>): Promise<number> {
+  let wrote = 0;
+  for (const [fanKey, cents] of byFan) {
+    if (cents == null || !/^\d{1,20}$/.test(fanKey)) continue;
+    await sql.query("update of_chat_thread set spent_cents = $3 where creator_id = $1 and fan_key = $2", [creatorId, fanKey, cents]);
+    wrote += 1;
+  }
+  return wrote;
+}

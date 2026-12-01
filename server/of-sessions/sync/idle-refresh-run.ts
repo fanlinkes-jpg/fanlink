@@ -1,0 +1,143 @@
+import { accountApiBusy, accountApiUrgentWaiting, REQUEST_GAP_MS, withAccountApi } from "./api-list-pace.ts";
+import { collectFanSpend } from "./fan-spend.ts";
+import { signedGet, syncOfUserLists, type OfGet, type OfPage } from "./of-user-lists.ts";
+import { saveFanSpendCents } from "./visible-spend.ts";
+import { walkVault } from "./vault-walk.ts";
+import type { ReadSql } from "./store.ts";
+import type { StorageStateFile } from "../sessions/storage-state.ts";
+import {
+  canStartIdleRefresh,
+  idlePageGapMs,
+  idleRefreshDailyPages,
+  idleRefreshEnabled,
+  idleRefreshGapMs,
+  idleRefreshIdleMs,
+  idleRefreshJitterMs,
+  remainingDailyPages,
+  runIdleRefreshTick,
+  type IdleRefreshKind,
+} from "./idle-refresh.ts";
+
+const spendCursor = new Map<string, number>();
+const vaultCursor = new Map<string, number>();
+
+export function clearIdleRefreshRun(): void {
+  spendCursor.clear();
+  vaultCursor.clear();
+}
+
+export type IdleAccount = {
+  id: string;
+  creatorId: string;
+  identityState: string;
+  sessionRejected?: boolean;
+};
+
+export type IdleSessions = {
+  listAccounts: () => Promise<Array<{ id: string; creatorId: string | null; identityState: string; sessionRejected?: boolean }>>;
+  readStorageState: (accountId: string) => Promise<StorageStateFile>;
+  netFetch: (accountId: string, kind: "api2-lectura") => typeof fetch;
+};
+
+export function idleRefreshEnv(env: NodeJS.ProcessEnv = process.env): {
+  enabled: boolean;
+  idleMs: number;
+  dailyLimit: number;
+  gapMs: number;
+  jitterMs: number;
+} {
+  return {
+    enabled: idleRefreshEnabled(env),
+    idleMs: idleRefreshIdleMs(env),
+    dailyLimit: idleRefreshDailyPages(env),
+    gapMs: idleRefreshGapMs(env),
+    jitterMs: idleRefreshJitterMs(env),
+  };
+}
+
+/** Un lote pequeño de fans de la cuenta: GET /users/{id} incremental, sin recorrer suscriptores. */
+export async function refreshIdleSpend(input: {
+  accountId: string;
+  creatorId: string;
+  sql: ReadSql;
+  request: (path: string, opts?: { concurrent?: boolean }) => Promise<{
+    ok: boolean;
+    status: number;
+    body: unknown;
+    retryAfterMs: number;
+    sessionRejected: boolean;
+  }>;
+  now: number;
+  cap: number;
+}): Promise<number> {
+  const take = Math.max(1, Math.min(10, input.cap));
+  const offset = spendCursor.get(input.accountId) ?? 0;
+  const rows = await input.sql.query<{ fan_key: string }>(
+    "select fan_key from of_chat_thread where creator_id = $1 and fan_key ~ '^[0-9]{1,20}$' order by fan_key offset $2 limit $3",
+    [input.creatorId, offset, take],
+  );
+  const ids = rows.map((row) => row.fan_key);
+  spendCursor.set(input.accountId, ids.length < take ? 0 : offset + ids.length);
+  if (!ids.length) return 0;
+  const read = await collectFanSpend({
+    accountId: input.accountId,
+    creatorId: input.creatorId,
+    threads: ids.map((id) => ({ fanKey: id, spentCents: null })),
+    visibleIds: ids,
+    refreshList: false,
+    request: input.request,
+    now: input.now,
+  });
+  await saveFanSpendCents(input.sql, input.creatorId, read.byFan);
+  return ids.length;
+}
+
+export function idleListGet(input: {
+  accountId: string;
+  get: OfGet;
+  urgentWaiting: () => boolean;
+  cap: number;
+  pages: { count: number };
+}): OfGet {
+  return async (path) => {
+    if (input.urgentWaiting() || input.pages.count >= input.cap) {
+      return { ok: false, status: 0, body: null, reason: input.urgentWaiting() ? "urgente" : "cupo", stop: true };
+    }
+    const page = await withAccountApi(input.accountId, () => input.get(path), "background");
+    input.pages.count += 1;
+    return page;
+  };
+}
+
+export async function refreshIdleVault(input: {
+  creatorId: string;
+  accountId: string;
+  state: StorageStateFile;
+  fetch: typeof fetch;
+  sql: ReadSql;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  cap: number;
+}): Promise<number> {
+  const offset = vaultCursor.get(input.accountId) ?? 0;
+  const walk = await walkVault({
+    creatorId: input.creatorId,
+    accountId: input.accountId,
+    state: input.state,
+    fetch: input.fetch,
+    sql: input.sql,
+    now: input.now,
+    sleep: input.sleep,
+    offset,
+    singlePage: true,
+    follow: false,
+    background: true,
+    budget: Math.max(1, input.cap),
+  });
+  vaultCursor.set(input.accountId, walk.hasMore ? walk.nextOffset : 0);
+  return 1;
+}
+
+export { canStartIdleRefresh, idlePageGapMs, remainingDailyPages, runIdleRefreshTick };
+export type { IdleRefreshKind };
+export { accountApiBusy, accountApiUrgentWaiting };
