@@ -16,7 +16,7 @@ const PROXY_RETRY_MS = 5 * 60_000;
 export type SupervisedAccount = Pick<
   Account,
   "id" | "hasStorageState" | "loginInProgress" | "identityState" | "sessionRejected" | "connection" | "status"
->;
+> & { paused?: boolean };
 
 export type ProfileLease = {
   context: BrowserContext;
@@ -52,6 +52,7 @@ export function restartBackoffMs(attempt: number): number {
 }
 
 export function shouldSupervise(account: SupervisedAccount): boolean {
+  if (account.paused) return false;
   if (!account.hasStorageState) return false;
   if (account.loginInProgress) return false;
   if (account.identityState === "mismatch") return false;

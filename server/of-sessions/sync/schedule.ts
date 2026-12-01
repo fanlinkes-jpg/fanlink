@@ -1,7 +1,7 @@
 import type { IdentityState, SessionStatus } from "../types.ts";
 import { signedReadsBlocked } from "./session-link.ts";
 
-export type SkipReason = "mismatch" | "expired" | "pending" | "in_progress" | "backoff" | "not_due";
+export type SkipReason = "mismatch" | "expired" | "pending" | "in_progress" | "backoff" | "not_due" | "paused";
 
 export type ScheduleAccount = {
   accountId: string;
@@ -13,6 +13,7 @@ export type ScheduleAccount = {
   lastAttemptAt: string | null;
   sessionRejected?: boolean;
   connection?: string | null;
+  paused?: boolean;
 };
 
 export type SchedulePick = {
@@ -119,6 +120,7 @@ export async function runSyncOnce(input: {
 }
 
 function skipReason(account: ScheduleAccount, now: Date, intervalMs: number, ignoreCadence: boolean): SkipReason | null {
+  if (account.paused) return "paused";
   if (signedReadsBlocked(account)) return "expired";
   if (account.identityState === "mismatch") return "mismatch";
   if (account.status === "expired") return "expired";

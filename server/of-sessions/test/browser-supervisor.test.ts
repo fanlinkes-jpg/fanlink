@@ -81,6 +81,7 @@ test("solo supervisa cuentas conectadas con perfil y sin login pendiente", () =>
   assert.equal(shouldSupervise(account({ id: "a", connection: "login_required" })), false);
   assert.equal(shouldSupervise(account({ id: "a", status: "expired" })), false);
   assert.equal(shouldSupervise(account({ id: "a", status: "pending_login" })), false);
+  assert.equal(shouldSupervise(account({ id: "ok", paused: true })), false);
 });
 
 test("arranca las cuentas conectadas con el mismo perfil y no las de 10 min", async () => {

@@ -161,3 +161,18 @@ test("el margen entre cuentas sale del azar y no es cero", () => {
   const mid = marginMs(() => 0.5, 15_000, 90_000);
   assert.ok(mid > 15_000 && mid < 90_000);
 });
+
+test("una cuenta en pausa no entra en la sincronización", () => {
+  const pick = selectSyncAccount({
+    now: NOW,
+    intervalMs: INTERVAL,
+    inProgressIds: new Set(),
+    accounts: [
+      account({ accountId: "paused", creatorId: "c-pausa", paused: true, hasStorageState: true, status: "active" }),
+      account({ accountId: "ok", creatorId: "c-ok", hasStorageState: true, status: "active" }),
+    ],
+  });
+  assert.equal(pick.accountId, "ok");
+  assert.equal(pick.skipped.find((item) => item.accountId === "paused")?.reason, "paused");
+});
+
