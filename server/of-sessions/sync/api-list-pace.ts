@@ -1,3 +1,4 @@
+import { noteChatterActivity } from "./idle-refresh.ts";
 /** Primera página de cada hilo abierto. */
 export const OPEN_PULL_MS = 2_000;
 /** Primera página de la lista. */
@@ -138,6 +139,7 @@ export function withAccountChatReader<T>(accountId: string, run: () => Promise<T
         pumpAccountApi(accountId);
       });
     };
+    if (priority === "ui") noteChatterActivity(accountId);
     const queue = pendingApi.get(accountId) ?? [];
     queue.push({ priority, start });
     pendingApi.set(accountId, queue);
