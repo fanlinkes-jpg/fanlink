@@ -7,6 +7,8 @@ export const FULL_LIST_MS = 120_000;
 /** Mínimo entre dos peticiones de la misma cuenta. */
 /** Espacio entre dos GET de la misma cuenta: bóveda, avisos e histórico. */
 export const REQUEST_GAP_MS = 1_500;
+/** Lecturas firmadas a la vez por cuenta: no se encolan de una en una. */
+export const ACCOUNT_API_CONCURRENCY = 3;
 /**
  * Primera página de notificaciones. 45 s está entre 30 y 60:
  * no se pide más de una vez por ese tramo.
@@ -74,8 +76,30 @@ export async function awaitAccountGap(accountId: string, now: () => number, slee
 export function clearAccountChatPace(): void {
   tails.clear();
   inflight.clear();
+  pendingApi.clear();
   paces.clear();
   lastRequestAt.clear();
+}
+
+/** Recorre `items` con como mucho `limit` tareas a la vez. */
+export async function mapLimited<T, R>(
+  items: readonly T[],
+  worker: (item: T, index: number) => Promise<R>,
+  limit = ACCOUNT_API_CONCURRENCY,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  if (items.length === 0) return out;
+  let next = 0;
+  async function run(): Promise<void> {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      out[index] = await worker(items[index]!, index);
+    }
+  }
+  const workers = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: workers }, () => run()));
+  return out;
 }
 
 /** La lectura en vivo ya ocupa la cuenta. El histórico no se encola delante. */
@@ -83,24 +107,53 @@ export function accountApiBusy(accountId: string): boolean {
   return (inflight.get(accountId) ?? 0) > 0;
 }
 
-/** Una llamada firmada a la vez por cuenta. La lista y marcar leído pasan por aquí. */
-export function withAccountApi<T>(accountId: string, run: () => Promise<T>): Promise<T> {
-  return withAccountChatReader(accountId, run);
+/** Hay una petición de la UI esperando o en curso: el refresco de reposo debe ceder. */
+export function accountApiUrgentWaiting(accountId: string): boolean {
+  return (pendingApi.get(accountId) ?? []).some((job) => job.priority === "ui");
 }
 
-/** Una lectura firmada a la vez por cuenta. La siguiente espera a la anterior. */
-export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>): Promise<T> {
-  const prev = tails.get(accountId) ?? Promise.resolve();
-  const next = prev.then(start, start);
-  tails.set(accountId, next.then(() => undefined, () => undefined));
-  return next;
+/** Una llamada firmada a la vez por cuenta. La lista y marcar leído pasan por aquí. */
+export type AccountApiPriority = "ui" | "background";
 
-  function start(): Promise<T> {
-    inflight.set(accountId, (inflight.get(accountId) ?? 0) + 1);
-    return run().finally(() => {
-      const left = (inflight.get(accountId) ?? 1) - 1;
-      if (left <= 0) inflight.delete(accountId);
-      else inflight.set(accountId, left);
-    });
+type AccountApiJob = {
+  priority: AccountApiPriority;
+  start: () => void;
+};
+
+const pendingApi = new Map<string, AccountApiJob[]>();
+
+/** Una lectura firmada a la vez por cuenta. Las de la UI se cuelan delante de las de fondo (listas de OnlyFans). */
+export function withAccountApi<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "ui"): Promise<T> {
+  return withAccountChatReader(accountId, run, priority);
+}
+
+export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "ui"): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = (): void => {
+      inflight.set(accountId, (inflight.get(accountId) ?? 0) + 1);
+      run().then(resolve, reject).finally(() => {
+        const left = (inflight.get(accountId) ?? 1) - 1;
+        if (left <= 0) inflight.delete(accountId);
+        else inflight.set(accountId, left);
+        pumpAccountApi(accountId);
+      });
+    };
+    const queue = pendingApi.get(accountId) ?? [];
+    queue.push({ priority, start });
+    pendingApi.set(accountId, queue);
+    pumpAccountApi(accountId);
+  });
+}
+
+function pumpAccountApi(accountId: string): void {
+  if ((inflight.get(accountId) ?? 0) > 0) return;
+  const queue = pendingApi.get(accountId);
+  if (!queue?.length) {
+    pendingApi.delete(accountId);
+    return;
   }
+  const index = queue.findIndex((job) => job.priority === "ui");
+  const job = index >= 0 ? queue.splice(index, 1)[0] : queue.shift();
+  if (!queue.length) pendingApi.delete(accountId);
+  job?.start();
 }
