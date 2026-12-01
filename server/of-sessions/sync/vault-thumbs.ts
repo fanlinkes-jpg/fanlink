@@ -1,4 +1,4 @@
-import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
+import { effectiveUserAgent } from "../sessions/native-identity.ts";
 import { mediaHostAllowed, nextMediaUrl } from "./history.ts";
 import { getVaultThumb, mediaHeaderAttempts, noteVaultThumb, noteVaultThumbRecovered, putVaultThumb, type MediaBytes } from "./media-bytes.ts";
 import { sessionForApi } from "./of-chat-api.ts";
@@ -72,7 +72,7 @@ export function sessionThumbHeaders(state: StorageStateFile, nowMs: number): Rec
     accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     referer: "https://onlyfans.com/",
     origin: "https://onlyfans.com",
-    "user-agent": BROWSER_FINGERPRINT.userAgent,
+    "user-agent": effectiveUserAgent(),
     cookie: auth.cookie,
   };
 }
