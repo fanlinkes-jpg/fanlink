@@ -225,6 +225,52 @@ Tampoco cambies `FANLINK_SESSION_KEY`: descifra las sesiones y los proxies (`.bi
 
 El nombre del volumen está fijado en el compose (`volumes.fanlink-data.name: fanlink_fanlink-data`). Antes de ese cambio era `<carpeta>_fanlink-data`; en `/opt/fanlink` daba el mismo `fanlink_fanlink-data` (comprobado con `docker compose config` en `fanlink/`, en otra carpeta y con `-p otro`). Antes del primer despliegue con este compose: `docker volume inspect fanlink_fanlink-data` tiene que existir; si no existe, para y avisa en vez de arrancar (se crearía uno vacío). `deploy/backup.sh` usa el volumen montado en `/app/data` y, si la app no corre, `fanlink_fanlink-data` (`FANLINK_DATA_VOLUME` lo cambia). `pgdata`, `caddy-data` y `caddy-config` siguen con el nombre del proyecto (`fanlink_…` desde `/opt/fanlink`).
 
+### 2d-quater. Desplegar sin perder perfiles: antes y después (bot Servidor)
+
+Hora en Europe/Madrid. No se abre nunca el perfil de una creadora para comprobar nada. Anota cada salida en el informe del despliegue.
+
+**Antes**
+
+```bash
+cd /opt/fanlink
+# 1. Copias previas: pg_dump y fanlink-data.tgz (mismo script que el cron).
+FANLINK_COMPOSE_DIR=/opt/fanlink BACKUP_DIR=/var/backups/fanlink ./deploy/backup.sh
+# 2. El volumen: anota Mountpoint y CreatedAt.
+docker volume inspect fanlink_fanlink-data --format '{{.Name}} {{.Mountpoint}} {{.CreatedAt}}'
+# 3. Lista (sin contenido) de perfiles, sesiones y proxies.
+docker compose exec -u pwuser app sh -c 'ls -1 /app/data/profiles; ls -1 /app/data/sessions /app/data/proxies | grep -v "^$"'
+# 4. Versión de Chrome que usa la app (línea binario= del arranque).
+docker compose logs app | grep -E "identidad=nativa fichero=" | tail -1
+```
+
+Si `docker volume inspect fanlink_fanlink-data` falla, **para**: el compose crearía un volumen nuevo y vacío.
+
+**Desplegar**
+
+```bash
+git pull
+docker compose up -d --build --force-recreate app
+```
+
+**Después**
+
+```bash
+# 5. El mismo volumen: Mountpoint y CreatedAt iguales que en el paso 2.
+docker volume inspect fanlink_fanlink-data --format '{{.Name}} {{.Mountpoint}} {{.CreatedAt}}'
+# 6. Chrome de la imagen nueva (comparar con el paso 4).
+docker compose logs --since 10m app | grep -E "identidad=nativa fichero=|chrome-version" | tail -3
+# 7. Cerrojos del contenedor anterior limpiados (otro hostname tras --force-recreate).
+docker compose logs --since 10m app | grep -E "cerrojo=(limpiado motivo=(otro-equipo|pid-muerto)|ajeno)"
+# 8. El supervisor reabre cada perfil sin pedir login.
+docker compose logs --since 10m app | grep -E "supervisor=encendido|supervisor perfil=.* estado=(abierto|sesion|parado)"
+# 9. Renderer WebGL con un perfil temporal (nunca el de una creadora).
+docker compose exec -u pwuser app node --experimental-strip-types deploy/check-webgl.ts
+```
+
+Debe salir `estado=abierto` por cada cuenta conectada y ningún `estado=sesion motivo=…` nuevo ni la pantalla de login. `cerrojo=ajeno propietario=fresco` justo tras recrear es normal si el contenedor viejo aún cerraba: el supervisor reintenta y a los 30 s debe abrir. Al terminar, deja escrito qué Chrome (`binario=` antes y después) y qué renderer (`[webgl] vendor=` y `renderer=`) salieron. En esta caja de pruebas (Chrome 156, Xvfb, sin GPU) salió `Google Inc. (Google)` / `ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)`; el servidor puede dar otro.
+
+Test automatizado del perfil con Chrome real (lento, con Xvfb): `FANLINK_FP_HEADED=1 node --experimental-strip-types --test server/of-sessions/test/profile-e2e.test.ts server/of-sessions/test/profile-owner-guard.test.ts`.
+
 ## 3. Proxy por cuenta
 
 En Proxys, o en Administrar → Creadoras (Más), la dueña puede guardar un proxy `http://`, `https://` o `socks5://` (cambio manual). El usuario y la contraseña se cifran con `FANLINK_SESSION_KEY` en `data/proxies/<cuenta>.bin`. Chromium de esa cuenta lo usa al conectar, comprobar y sincronizar. La contraseña no vuelve a la pantalla ni al log. Un mismo `server` (host y puerto) no se puede asignar a dos cuentas: «Ese proxy ya está asignado a otra cuenta.»
