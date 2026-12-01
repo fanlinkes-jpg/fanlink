@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { ComingSoonPage } from "@/features/coming-soon-page";
+import { ProfilePromotionsPage } from "@/features/profile-promotions-page";
 import { AutomationsPage, CampaignsPage, LinksPage, ListsPage, ScriptsPage, VaultPage } from "@/features/growth-pages";
 import { useCrm } from "@/lib/crm";
 import { FUNCTION_TABS, navRoleFromAccess, visibleFunctionTabs, type FunctionTabId } from "@/lib/nav-config";
@@ -57,7 +58,7 @@ function FunctionBody({ tab }: { tab: FunctionTabId }) {
     case "guiones":
       return <ScriptsPage />;
     case "promocion":
-      return <ComingSoonPage title="Promoción de perfil" hint="Pruebas y campañas" />;
+      return <ProfilePromotionsPage />;
     case "prueba":
       return <ComingSoonPage title="Enlaces de prueba gratuita" hint="Acceso gratuito" />;
     case "enlaces":
