@@ -43,6 +43,8 @@ export interface PersistentLaunchOptions {
   /** Google Chrome estable, para Widevine. No se combina con executablePath. */
   channel?: "chrome";
   executablePath?: string;
+  /** "mac" fuerza la huella fija del Mac también con Chrome estable. Por defecto, la de FANLINK_BROWSER_IDENTITY. */
+  identity?: "native" | "mac";
 }
 
 /**
@@ -51,6 +53,17 @@ export interface PersistentLaunchOptions {
  */
 export function browserChannel(env: NodeJS.ProcessEnv = process.env): "chrome" | undefined {
   return env.FANLINK_BROWSER_CHANNEL?.trim().toLowerCase() === "chrome" ? "chrome" : undefined;
+}
+
+/**
+ * Chrome estable en el servidor va con su identidad real (UA, platform y client
+ * hints del binario Linux). Fingir el Mac/131 en un Chrome Linux más nuevo deja
+ * WebGL, fuentes, APIs y los iframes de captcha diciendo otra cosa.
+ * FANLINK_BROWSER_IDENTITY=mac vuelve a la huella fija del Mac.
+ */
+export function nativeIdentityEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.FANLINK_BROWSER_IDENTITY?.trim().toLowerCase() === "mac") return false;
+  return browserChannel(env) === "chrome";
 }
 
 /**
@@ -92,7 +105,8 @@ export function persistentContextLaunchOptions(options: PersistentLaunchOptions)
   chromiumSandbox?: true;
 } {
   const useChrome = options.channel === "chrome" && !options.executablePath;
-  // Chrome estable va con la huella fija (UA del Mac) y nunca con --headless=new (dispara el reto de OnlyFans).
+  // Chrome estable va con su identidad real (salvo FANLINK_BROWSER_IDENTITY=mac) y nunca con --headless=new (dispara el reto de OnlyFans).
+  const native = useChrome && options.identity !== "mac";
   // En el contenedor hay Xvfb (DISPLAY=:99); en un Mac este canal no se activa solo.
   const live = useChrome && options.live === "headless" ? "offscreen" : options.live;
   const isLive = live === "headless" || live === "offscreen" || live === "window";
@@ -101,8 +115,8 @@ export function persistentContextLaunchOptions(options: PersistentLaunchOptions)
   return {
     headless: useChrome ? false : isLive ? false : options.headless,
     ...(isLive ? { ignoreDefaultArgs: [...LIVE_IGNORED_DEFAULT_ARGS], args: args ? [...args] : [] } : {}),
-    // Siempre la huella del Mac (UA Chrome/131), también con Chrome estable.
-    userAgent: BROWSER_FINGERPRINT.userAgent,
+    // Chromium de Playwright y el Mac: huella fija. Chrome estable: UA nativo, sin override.
+    ...(native ? {} : { userAgent: BROWSER_FINGERPRINT.userAgent }),
     viewport: BROWSER_FINGERPRINT.viewport,
     locale: BROWSER_FINGERPRINT.locale,
     timezoneId: BROWSER_FINGERPRINT.timezoneId,
@@ -142,7 +156,11 @@ export function createPlaywrightFactory(): BrowserFactory {
       }
       try {
         return await chromium.launchPersistentContext(userDataDir, {
-          ...persistentContextLaunchOptions({ ...options, ...(channel ? { channel } : {}) }),
+          ...persistentContextLaunchOptions({
+            ...options,
+            ...(channel ? { channel } : {}),
+            identity: options.identity ?? (nativeIdentityEnabled() ? "native" : "mac"),
+          }),
           ...(envFix.env ? { env: envFix.env } : {}),
         });
       } catch (error) {
@@ -170,7 +188,7 @@ export function createPlaywrightFactory(): BrowserFactory {
         newContext(options) {
           return browser.newContext({
             storageState: options.storageState,
-            userAgent: BROWSER_FINGERPRINT.userAgent,
+            ...(channel === "chrome" && nativeIdentityEnabled() ? {} : { userAgent: BROWSER_FINGERPRINT.userAgent }),
             viewport: BROWSER_FINGERPRINT.viewport,
             locale: BROWSER_FINGERPRINT.locale,
             timezoneId: BROWSER_FINGERPRINT.timezoneId,

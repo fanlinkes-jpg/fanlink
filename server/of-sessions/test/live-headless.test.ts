@@ -13,7 +13,7 @@ import { clearancePresent, liveRequestTrace, liveViewDebug, vaultCdnTrace, vault
 import { liveLaunchMode, liveVisibility } from "../live/headless.ts";
 import { profileSaveReason } from "../sessions/profile-owner.ts";
 import { hideLiveProcess, liveContextOpen, liveHideScript, liveWindowTuckNeeded, tuckLiveWindow } from "../live/window.ts";
-import { browserChannel, LIVE_BASE_ARGS, LIVE_HEADLESS_ARGS, LIVE_IGNORED_DEFAULT_ARGS, LIVE_WINDOW_ARGS, persistentContextLaunchOptions } from "../sessions/browser-factory.ts";
+import { browserChannel, nativeIdentityEnabled, LIVE_BASE_ARGS, LIVE_HEADLESS_ARGS, LIVE_IGNORED_DEFAULT_ARGS, LIVE_WINDOW_ARGS, persistentContextLaunchOptions } from "../sessions/browser-factory.ts";
 import { chooseLiveChrome } from "../live/chrome.ts";
 import { minimizeLiveWindow } from "../live/window.ts";
 import { ProfileOwner } from "../sessions/profile-owner.ts";
@@ -91,25 +91,34 @@ test("la vista prefiere Chrome estable y no toca una ruta que no existe", () => 
   assert.equal(asked.channel, "chrome");
 });
 
-test("FANLINK_BROWSER_CHANNEL=chrome lanza Chrome estable con la huella del Mac y sin headless=new", () => {
+test("FANLINK_BROWSER_CHANNEL=chrome lanza Chrome estable con su identidad nativa y sin headless=new", () => {
   assert.equal(browserChannel({}), undefined);
   assert.equal(browserChannel({ FANLINK_BROWSER_CHANNEL: "chrome" }), "chrome");
   assert.equal(browserChannel({ FANLINK_BROWSER_CHANNEL: "Chrome" }), "chrome");
   assert.equal(browserChannel({ FANLINK_BROWSER_CHANNEL: "chromium" }), undefined);
   const work = persistentContextLaunchOptions({ headless: true, channel: "chrome" });
   assert.equal(work.channel, "chrome");
-  assert.equal(work.userAgent?.includes("Chrome/131"), true);
-  assert.equal(work.userAgent?.includes("Macintosh"), true);
+  // Sin override: UA, navigator.platform y client hints salen del binario real.
+  assert.equal("userAgent" in work, false);
   assert.equal(work.headless, false);
   assert.equal((work.args ?? []).join(" ").includes("headless=new"), false);
   assert.equal(work.locale, "es-ES");
   assert.equal(work.timezoneId, "Europe/Madrid");
   const live = persistentContextLaunchOptions({ headless: false, live: "headless", channel: "chrome" });
   assert.equal(live.channel, "chrome");
-  assert.equal(live.userAgent?.includes("Chrome/131"), true);
+  assert.equal("userAgent" in live, false);
   assert.equal(live.headless, false);
   assert.equal((live.args ?? []).join(" ").includes("headless=new"), false);
   assert.deepEqual(live.args, [...LIVE_WINDOW_ARGS]);
+});
+
+test("FANLINK_BROWSER_IDENTITY=mac vuelve a la huella fija del Mac con Chrome estable", () => {
+  const mac = persistentContextLaunchOptions({ headless: true, channel: "chrome", identity: "mac" });
+  assert.equal(mac.userAgent?.includes("Chrome/131"), true);
+  assert.equal(mac.userAgent?.includes("Macintosh"), true);
+  assert.equal(nativeIdentityEnabled({ FANLINK_BROWSER_CHANNEL: "chrome" }), true);
+  assert.equal(nativeIdentityEnabled({ FANLINK_BROWSER_CHANNEL: "chrome", FANLINK_BROWSER_IDENTITY: "mac" }), false);
+  assert.equal(nativeIdentityEnabled({}), false);
 });
 
 test("el ocultado recorre todos los Chromium y no solo el primero", () => {
