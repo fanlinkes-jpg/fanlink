@@ -1,0 +1,90 @@
+/**
+ * Pausa del CRM (Creator.status "pausa"), distinta de la pausa 429 de OnlyFans.
+ * El registro en memoria lo refrescan las listas y las acciones de desactivar/borrar;
+ * netFetch lo consulta en sincrónico para no salir a la red.
+ */
+
+export const CREATOR_PAUSED_REASON = "La creadora está desactivada.";
+
+export class CreatorPausedError extends Error {
+  constructor(message = CREATOR_PAUSED_REASON) {
+    super(message);
+    this.name = "CreatorPausedError";
+  }
+}
+
+const pausedCreatorIds = new Set<string>();
+const pausedAccountIds = new Set<string>();
+
+export function resetPausedCreators(): void {
+  pausedCreatorIds.clear();
+  pausedAccountIds.clear();
+}
+
+export function setPausedCreators(
+  ids: Iterable<string>,
+  accounts?: ReadonlyArray<{ id: string; creatorId?: string | null }>,
+): void {
+  pausedCreatorIds.clear();
+  pausedAccountIds.clear();
+  for (const id of ids) if (id) pausedCreatorIds.add(id);
+  if (accounts) {
+    for (const account of accounts) {
+      if (account.creatorId && pausedCreatorIds.has(account.creatorId)) pausedAccountIds.add(account.id);
+    }
+  }
+}
+
+export function rememberAccountPause(accountId: string, creatorId: string | null | undefined, paused: boolean): void {
+  if (paused) {
+    pausedAccountIds.add(accountId);
+    if (creatorId) pausedCreatorIds.add(creatorId);
+    return;
+  }
+  pausedAccountIds.delete(accountId);
+  if (creatorId) pausedCreatorIds.delete(creatorId);
+}
+
+export function isPausedCreator(creatorId: string | null | undefined): boolean {
+  return Boolean(creatorId && pausedCreatorIds.has(creatorId));
+}
+
+export function isPausedAccount(accountId: string | null | undefined): boolean {
+  return Boolean(accountId && pausedAccountIds.has(accountId));
+}
+
+export function creatorPausedGate(paused: boolean): { allowed: boolean; reason: string } {
+  if (paused) return { allowed: false, reason: CREATOR_PAUSED_REASON };
+  return { allowed: true, reason: "" };
+}
+
+/** fetch que no toca la red: lo usan netFetch y los tests de la puerta. */
+export function pausedFetch(): typeof fetch {
+  return (async () => {
+    throw new CreatorPausedError();
+  }) as typeof fetch;
+}
+
+export const NO_ACCOUNT_DIRECT_BLOCKED = "No hay sesión de OnlyFans para esta creadora. No se usa la IP del servidor.";
+
+/**
+ * Elige el fetch de una creadora. Con el supervisor encendido, sin cuenta no sale directa.
+ * Si está en pausa, no hay petición.
+ */
+export function resolveCreatorFetch(input: {
+  account: { id: string } | undefined;
+  supervisor: boolean;
+  paused: boolean;
+  fetchFor: (accountId: string) => typeof fetch;
+  directFor: () => typeof fetch;
+  pausedFetch?: typeof fetch;
+}): typeof fetch {
+  if (input.paused) return input.pausedFetch ?? pausedFetch();
+  if (input.account) return input.fetchFor(input.account.id);
+  if (input.supervisor) {
+    return (async () => {
+      throw new Error(NO_ACCOUNT_DIRECT_BLOCKED);
+    }) as typeof fetch;
+  }
+  return input.directFor();
+}

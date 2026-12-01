@@ -15,6 +15,8 @@ export type ApiListAccount = {
   hasStorageState?: boolean;
   sessionRejected?: boolean;
   connection?: string | null;
+  /** Pausa del CRM (creadora desactivada), no la de un 429. */
+  paused?: boolean;
 };
 
 export type ApiListRead = {

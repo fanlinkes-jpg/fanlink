@@ -25,3 +25,19 @@ export async function readWhenFree<T extends { alreadyRunning?: boolean }>(
   }
   return result as T;
 }
+
+/** Espera a que terminen las lecturas o envíos en curso de una cuenta. No lanza otra petición. */
+export async function waitUntilAccountIdle(
+  busy: () => boolean,
+  options: { stepMs?: number; maxWaitMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<void> {
+  const step = options.stepMs ?? 2_000;
+  const maxWait = options.maxWaitMs ?? 180_000;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let waited = 0;
+  while (busy() && waited < maxWait) {
+    await sleep(step);
+    waited += step;
+  }
+  if (busy()) throw new Error("La cuenta sigue ocupada. Inténtalo de nuevo en un momento.");
+}
