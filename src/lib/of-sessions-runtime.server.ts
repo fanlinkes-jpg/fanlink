@@ -11,6 +11,7 @@ import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { dbSource, getSql, pgliteDataDir } from "@/lib/db";
 import { listDeletedCreators, readPausedCreatorIds, readWorkspaceState, removeAccountFiles, removeFromAccountsFile } from "../../server/of-sessions/store/account-cleanup.mjs";
 import {
+  afterDropCommitRows,
   backupCreatorAccount,
   confirmCreatorName,
   creatorNameFromState,
@@ -168,6 +169,7 @@ async function createManager(): Promise<SessionManager> {
   });
   sessions = runtime.sessions;
   await runtime.sessions.recoverInterruptedLogins();
+  await withPausedFlag(await sessions.listAccounts());
   const supervisor = bootBrowserSupervisor(runtime.sessions);
   attachFanlinkShutdown(runtime.sessions, supervisor);
   bootSyncLoop(runtime.sessions);
@@ -782,7 +784,10 @@ async function archivedBillingCreators(
   sql: Awaited<ReturnType<typeof getSql>>,
 ): Promise<Array<{ creatorId: string; name: string; deletedAt: string }>> {
   const rows = await listDeletedCreators((text: string, params?: unknown[]) => sql.query(text, params));
-  if (canSeeAgencyEarnings(access) || seesAllCreators(access)) return rows;
+  // Mismo permiso de ingresos que las activas: cifras solo con canSeeAgencyEarnings;
+  // el alcance es el de seesAllCreators o las asignadas, como dashboardCreatorIds.
+  if (!canSeeAgencyEarnings(access)) return [];
+  if (seesAllCreators(access)) return rows;
   const allowed = new Set(access.creatorIds);
   return rows.filter((row) => allowed.has(row.creatorId));
 }
@@ -2584,18 +2589,22 @@ export async function deleteCreatorAccountView(
     await withAccountApi(account.id, () => waitUntilAccountIdle(() => sessions.readsBusy(account.id)));
     const supervisor = getBrowserSupervisor();
     if (supervisor) await supervisor.yield(account.id);
-    await sessions.dropAccount(account.id);
   }
-  await sql.isolate(async (tx) => {
-    const run = (text: string, params?: unknown[]) => tx.query(text, params);
-    await run("begin");
-    try {
-      await deleteCreatorRows(run, { creatorId, accountIds, userId: access.userId, name });
-      await run("commit");
-    } catch (error) {
-      await run("rollback").catch(() => undefined);
-      throw error;
-    }
+  await afterDropCommitRows({
+    account: account ?? null,
+    drop: (accountId) => sessions.dropAccount(accountId),
+    restore: (item) => sessions.restoreAccount(item),
+    commit: () => sql.isolate(async (tx) => {
+      const run = (text: string, params?: unknown[]) => tx.query(text, params);
+      await run("begin");
+      try {
+        await deleteCreatorRows(run, { creatorId, accountIds, userId: access.userId, name });
+        await run("commit");
+      } catch (error) {
+        await run("rollback").catch(() => undefined);
+        throw error;
+      }
+    }),
   });
   if (!account) {
     const accountsFile = path.join(config.dataDir, "accounts.json");
