@@ -27,6 +27,7 @@ import {
 import { logUnparsed, shapeSummary } from "./shape.ts";
 import { statPath } from "./stats-capture.ts";
 import { fanPageUrls, logApiResponse, logSection, sectionWaitMs, settleUntil, TRANSACTIONS_GRACE_MS } from "./wait-for-data.ts";
+import { newArmedPage } from "../sessions/page-fingerprint.ts";
 
 export { takeContiguousTransactions };
 
@@ -84,7 +85,7 @@ export async function collectCreatorRead(
   };
   context.on("response", onResponse);
   try {
-    const page = await context.newPage();
+    const page = await newArmedPage(context);
     if (site.id === "onlyfans") {
       await warmOnlyFans(page, site, options, notes, pending);
       if (options.includeEarnings && notes.sawLoggedIn && !notes.loginRequired && (options.statsPages?.length ?? 0) > 0) {

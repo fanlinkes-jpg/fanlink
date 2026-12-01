@@ -29,9 +29,9 @@ export const LOGIN_CLIENT_HINTS = {
 } as const;
 
 /**
- * Sin `acceptLanguage`: Playwright ya lo pone con `locale` (es-ES).
- * Si el override CDP repite «es-ES,es;q=0.9», Chrome acaba mandando
- * «es-ES,es;q=0.9;q=0.9».
+ * Sin `acceptLanguage`: la cabecera la fija el contexto con `extraHTTPHeaders`
+ * (FANLINK_BROWSER_ACCEPT_LANGUAGE). Si el override CDP repite
+ * «es-ES,es;q=0.9», Chrome acaba mandando «es-ES,es;q=0.9;q=0.9».
  */
 export function loginUserAgentOverride(): {
   userAgent: string;
