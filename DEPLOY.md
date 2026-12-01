@@ -214,6 +214,16 @@ docker compose start app
 
 Si el volumen aún no existe, un `docker compose up -d` previo lo crea vacío y entonces ya se puede descomprimir encima.
 
+### 2d-bis-b. Limpiar la caché de un perfil (manual)
+
+Un perfil crece con `Default/Cache`, `Default/Code Cache` y `Default/GPUCache` (cientos de MB). Para liberar espacio, **con la cuenta parada** (creadora en pausa o la app parada):
+
+```bash
+docker compose exec -u pwuser app node --experimental-strip-types deploy/limpiar-cache-perfil.ts <id-de-cuenta>
+```
+
+Borra solo esas tres carpetas; no toca cookies, `Local Storage`, IndexedDB, `Preferences` ni `Local State`. Si el perfil tiene un Chrome vivo o un `.fanlink-owner` fresco, no hace nada y sale con 2 (`en-uso`). No lo lanza nada solo (ni cron ni el arranque).
+
 ### 2d-ter. No borres el volumen de datos
 
 `fanlink_fanlink-data` guarda los perfiles de Chrome, las sesiones cifradas y los proxies de todas las cuentas. Estos comandos lo **borran** y todas las creadoras vuelven a Conectar (y sus proxies hay que volver a darlos de alta):
