@@ -1,22 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FrameSender } from "../live/frame-sender.ts";
-import { FrameStats } from "../live/frame-stats.ts";
+import { formatMadridStamp, FrameStats } from "../live/frame-stats.ts";
 import { SharpStill } from "../live/sharp.ts";
 
-test("el log de fotogramas da el KB medio y los descartados, y no sale sin actividad", () => {
-  const stats = new FrameStats(0, 10_000);
-  assert.equal(stats.report("acc", 60, 5_000), null);
-  stats.sentFrame(20 * 1024);
-  stats.sentFrame(40 * 1024);
+test("el log de fotogramas separa 1x/2x, cuenta capturas y lleva hora de Madrid, y no sale sin actividad", () => {
+  const at = Date.parse("2026-12-02T00:34:12+01:00");
+  const stats = new FrameStats(at - 10_000, 10_000);
+  assert.equal(stats.report("acc", 60, at - 5_000), null);
+  stats.sentFrame(20 * 1024, at, "1x");
+  stats.sentFrame(40 * 1024, at, "2x");
+  stats.sharpCapture();
   stats.replacedFrame();
   stats.sharpSkip();
   stats.sharpSkip();
-  const line = stats.report("acc", 60, 10_000);
-  assert.equal(line, "[fanlink:live] fotogramas cuenta=acc enviados=2 kb-medio=30 descartados=1 nitida-omitida=2 kb-max=40 input-a-fotograma-ms=sin-gestos calidad=60 segundos=10");
+  const line = stats.report("acc", 60, at);
+  assert.equal(line, "[fanlink:live] fotogramas cuenta=acc enviados-1x=1 enviados-2x=1 capturas-nitida=1 kb-medio=30 descartados=1 nitida-omitida=2 kb-max=40 input-a-fotograma-ms=sin-gestos calidad=60 segundos=10 hora=2026-12-02T00:34:12+01:00");
   // Se reinicia y sin actividad no escribe.
-  assert.equal(stats.report("acc", 60, 20_000), null);
+  assert.equal(stats.report("acc", 60, at + 10_000), null);
   assert.ok(!/cookie|token|password/i.test(line ?? ""));
+});
+
+test("la hora del log de fotogramas usa Europe/Madrid con offset de verano", () => {
+  const at = Date.parse("2026-07-01T12:00:00+02:00");
+  assert.equal(formatMadridStamp(new Date(at)), "2026-07-01T12:00:00+02:00");
 });
 
 test("la captura nítida no se pide con el socket ocupado y se reintenta cuando se vacía", async () => {

@@ -2,8 +2,34 @@
  * Contador de fotogramas de la vista en vivo, para medir la lentitud sin
  * adivinar. Solo cifras: nada de cookies, URLs ni contenido.
  */
+export type FrameKind = "1x" | "2x";
+
+/** Hora local de Europe/Madrid con offset, p. ej. 2026-12-02T00:34:12+01:00. */
+export function formatMadridStamp(at: Date = new Date()): string {
+  const fmt = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Europe/Madrid",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const local = fmt.format(at).replace(" ", "T");
+  const asUtc = Date.parse(`${local}Z`);
+  const offsetMin = Math.round((asUtc - at.getTime()) / 60_000);
+  const sign = offsetMin >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMin);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `${local}${sign}${hh}:${mm}`;
+}
+
 export class FrameStats {
-  private sent = 0;
+  private sent1x = 0;
+  private sent2x = 0;
+  private captures = 0;
   private bytes = 0;
   private replaced = 0;
   private sharpSkipped = 0;
@@ -23,14 +49,20 @@ export class FrameStats {
     if (this.inputAt == null) this.inputAt = now;
   }
 
-  sentFrame(bytes: number, now: number = Date.now()): void {
-    this.sent += 1;
+  sentFrame(bytes: number, now: number = Date.now(), kind: FrameKind = "1x"): void {
+    if (kind === "2x") this.sent2x += 1;
+    else this.sent1x += 1;
     this.bytes += bytes;
     if (bytes > this.maxBytes) this.maxBytes = bytes;
     if (this.inputAt != null) {
       if (this.latencies.length < 500) this.latencies.push(Math.max(0, now - this.inputAt));
       this.inputAt = null;
     }
+  }
+
+  /** Una captura nítida (2x) se ha tomado, se envíe o no. */
+  sharpCapture(): void {
+    this.captures += 1;
   }
 
   /** Un fotograma que esperaba por el buffer lleno y se sustituyó por otro más nuevo. */
@@ -45,12 +77,16 @@ export class FrameStats {
   /** Devuelve la línea de log cuando pasó el intervalo y hubo actividad; reinicia el contador. */
   report(accountId: string, quality: number, now: number = Date.now()): string | null {
     if (now - this.since < this.intervalMs) return null;
-    const active = this.sent + this.replaced + this.sharpSkipped > 0;
+    const sent = this.sent1x + this.sent2x;
+    const active = sent + this.replaced + this.sharpSkipped + this.captures > 0;
     const seconds = Math.max(1, Math.round((now - this.since) / 1000));
+    const hora = formatMadridStamp(new Date(now));
     const line = active
-      ? `[fanlink:live] fotogramas cuenta=${accountId} enviados=${this.sent} kb-medio=${this.sent ? Math.round(this.bytes / this.sent / 1024) : 0} descartados=${this.replaced} nitida-omitida=${this.sharpSkipped} kb-max=${Math.round(this.maxBytes / 1024)} input-a-fotograma-ms=${this.latencyText()} calidad=${quality} segundos=${seconds}`
+      ? `[fanlink:live] fotogramas cuenta=${accountId} enviados-1x=${this.sent1x} enviados-2x=${this.sent2x} capturas-nitida=${this.captures} kb-medio=${sent ? Math.round(this.bytes / sent / 1024) : 0} descartados=${this.replaced} nitida-omitida=${this.sharpSkipped} kb-max=${Math.round(this.maxBytes / 1024)} input-a-fotograma-ms=${this.latencyText()} calidad=${quality} segundos=${seconds} hora=${hora}`
       : null;
-    this.sent = 0;
+    this.sent1x = 0;
+    this.sent2x = 0;
+    this.captures = 0;
     this.bytes = 0;
     this.replaced = 0;
     this.sharpSkipped = 0;
