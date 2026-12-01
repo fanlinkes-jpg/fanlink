@@ -6,7 +6,7 @@ import { loadMessageDashboard } from "../../server/of-sessions/metrics/message-d
 import { normalizeMessageQuery, type MessageDashboardView } from "./message-dashboard.ts";
 import { normalizeReportPrefs, REPORT_PREF_KEY, type ReportPrefs } from "./creator-report.ts";
 import { saveStatValues } from "../../server/of-sessions/metrics/stats-store.ts";
-import { assertCreatorAccess, assertOwnerForce, canManageOfSessions, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, hasPerm, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
+import { archivedBillingInScope, assertCreatorAccess, assertOwnerForce, canManageOfSessions, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, hasPerm, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { dbSource, getSql, pgliteDataDir } from "@/lib/db";
 import { listDeletedCreators, readPausedCreatorIds, readWorkspaceState, removeAccountFiles, removeFromAccountsFile } from "../../server/of-sessions/store/account-cleanup.mjs";
@@ -784,12 +784,7 @@ async function archivedBillingCreators(
   sql: Awaited<ReturnType<typeof getSql>>,
 ): Promise<Array<{ creatorId: string; name: string; deletedAt: string }>> {
   const rows = await listDeletedCreators((text: string, params?: unknown[]) => sql.query(text, params));
-  // Mismo permiso de ingresos que las activas: cifras solo con canSeeAgencyEarnings;
-  // el alcance es el de seesAllCreators o las asignadas, como dashboardCreatorIds.
-  if (!canSeeAgencyEarnings(access)) return [];
-  if (seesAllCreators(access)) return rows;
-  const allowed = new Set(access.creatorIds);
-  return rows.filter((row) => allowed.has(row.creatorId));
+  return archivedBillingInScope(access, rows);
 }
 
 function clipReadsToDeletedAt<T extends { creatorId: string; earnings?: Array<{ day: string }>; transactions?: Array<{ occurredAt: string }> }>(

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   assertOwnerForce,
   assertWorkspaceChange,
+  archivedBillingInScope,
   canManageOfSessions,
   canOperateCreator,
   emptyWorkspace,
@@ -65,4 +66,16 @@ test("solo la dueña o un admin gestionan la sesión de OnlyFans", () => {
   assert.equal(canManageOfSessions({ role: "member", level: "team_manager", roles: ["team_manager"] }), false);
   assert.equal(canManageOfSessions({ role: "member", level: "chatter", roles: ["chatter"] }), false);
   assert.equal(canManageOfSessions(null), false);
+});
+
+test("los ingresos de creadoras borradas exigen el permiso de ingresos; seesAllCreators no basta", () => {
+  const rows = [
+    { creatorId: "c-alba", name: "Alba" },
+    { creatorId: "c-nora", name: "Nora" },
+  ];
+  const todasSinIngresos: TeamAccess = { userId: "u-todas", role: "member", perms: ["todas"], creatorIds: [] };
+  const conIngresos: TeamAccess = { userId: "u-admin", role: "member", perms: ["estadisticas", "todas"], creatorIds: [] };
+  assert.deepEqual(archivedBillingInScope(todasSinIngresos, rows), []);
+  assert.deepEqual(archivedBillingInScope(conIngresos, rows), rows);
+  assert.deepEqual(archivedBillingInScope(owner, rows), rows);
 });

@@ -157,6 +157,17 @@ export function seesAllCreators(access: { role: TeamRole; perms?: readonly strin
   return access.role === "owner" || (access.perms?.includes("todas") ?? false);
 }
 
+/** Ingresos de creadoras borradas: solo con permiso de ingresos de la agencia. «todas» no basta. */
+export function archivedBillingInScope<T extends { creatorId: string }>(
+  access: { role: TeamRole; creatorIds: string[]; perms?: readonly string[] } | null,
+  rows: T[],
+): T[] {
+  if (!access || !canSeeAgencyEarnings(access)) return [];
+  if (seesAllCreators(access)) return rows;
+  const allowed = new Set(access.creatorIds);
+  return rows.filter((row) => allowed.has(row.creatorId));
+}
+
 export function canSeeChatterFigures(access: TeamAccess | null, subjectUserId: string): boolean {
   if (!access) return false;
   if (access.role === "owner" || canSeeAgencyEarnings(access)) return true;
