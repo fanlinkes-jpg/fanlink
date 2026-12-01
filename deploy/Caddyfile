@@ -19,7 +19,17 @@
 			roll_keep 5
 			roll_keep_for 720h
 		}
-		format json
+		# Sin tokens de /invitacion/<token>, /restablecer/<token> ni ?token=.
+		# Cookie y Authorization ya salen como REDACTED; aquí se omiten del todo.
+		format filter {
+			wrap json
+			request>uri regexp "(?i)(/(?:invitacion|restablecer)/|[?&]token=)[^/?&#]+" "${1}[omitido]"
+			request>headers>Referer regexp "(?i)(/(?:invitacion|restablecer)/|[?&]token=)[^/?&#]+" "${1}[omitido]"
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			resp_headers>Set-Cookie delete
+		}
 	}
 	encode gzip
 	reverse_proxy app:8080 {
