@@ -1,5 +1,5 @@
 import { deliverChatSend, type DeliverSale } from "../send/deliver.ts";
-import { deliverMassVault } from "../send/mass-vault.ts";
+import { deliverMassVault, type MassOpenResult } from "../send/mass-vault.ts";
 import { mediaHostAllowed } from "../sync/history.ts";
 import { loadSaleContext } from "../sync/vault-store.ts";
 import type { ReadSql } from "../sync/store.ts";
@@ -161,7 +161,7 @@ export async function handleVaultSend(request: Request, deps: {
   sql: ReadSql;
   env: MassEnv & { FANLINK_SEND_ALLOW_ACCOUNTS?: string };
   openChat?: () => Promise<{ messageId: string | null; reason: string | null }>;
-  openMass?: () => Promise<void>;
+  openMass?: () => Promise<MassOpenResult>;
 }): Promise<Response> {
   const actor = await deps.session();
   if (!actor) return new Response("Unauthorized", { status: 401 });
@@ -190,7 +190,7 @@ export async function handleVaultSend(request: Request, deps: {
       accountId,
       env: deps.env,
       sales,
-      open: deps.openMass ?? (async () => undefined),
+      open: deps.openMass,
     });
     const status = result.reason === "NO VENDER" ? 403 : 200;
     return Response.json(result, { status });
