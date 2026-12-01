@@ -102,6 +102,24 @@ export function loginInputCommand(input: DeskInput, viewport: { width: number; h
   return list?.[0] ?? null;
 }
 
+/** false solo si se sabe que en ese punto no hay botón ni enlace; ante la duda (error) true. */
+export async function canSubmitAt(page: Page, x: number, y: number): Promise<boolean> {
+  try {
+    if (typeof page.evaluate !== "function") return true;
+    return await page.evaluate(
+      ([px, py]) => {
+        const hit = document.elementFromPoint(px as number, py as number);
+        if (!hit) return false;
+        if (hit.tagName === "IFRAME") return false;
+        return Boolean(hit.closest("button, [role=button], input[type=submit], input[type=button], a, label, form [onclick]"));
+      },
+      [x, y],
+    );
+  } catch {
+    return true;
+  }
+}
+
 export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, deps: LoginViewDeps): Promise<void> {
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = deps.now ?? Date.now;
@@ -165,12 +183,30 @@ export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, dep
     if (isBinary) return;
     const event = parseLiveEvent(typeof data === "string" ? data : data.toString("utf8"));
     if (!event || event.type === "auth" || event.type === "file" || event.type === "release" || event.type === "claim") return;
-    const ignored = Boolean(loginSubmitInputKind(event) && guard.blocked(now()));
+    const at = now();
+    const submitKind = loginSubmitInputKind(event);
+    const ignored = Boolean(submitKind && guard.blocked(at));
     const line = loginInputLogLine(ticket.accountId, event, ignored);
     if (line) log(line);
     if (ignored) return;
+    // El mouse up y el Enter up pasan siempre; solo alargan la ventana ya armada.
+    if (!submitKind && ((event.type === "mouse" && event.action === "up") || (event.type === "key" && event.key === "Enter"))) {
+      guard.extendPending(at);
+    }
     const commands = loginInputCommands(event, viewport);
     if (!commands) return;
+    if (submitKind) {
+      // El bloqueo se arma aquí, al aceptar el clic/Enter, no cuando Playwright ve la petición.
+      const token = guard.arm(at);
+      const point = event.type === "mouse" ? commands[0] : null;
+      if (point && point.method === "Input.dispatchMouseEvent") {
+        const { x, y } = point.params as { x: number; y: number };
+        // Un clic que no cae en un botón (campo, captcha) suelta el bloqueo al momento.
+        void canSubmitAt(page, x, y).then((canSubmit) => {
+          if (!canSubmit) guard.disarm(token);
+        });
+      }
+    }
     sharp.touch();
     inputQueue = inputQueue.then(() =>
       runLoginCommands(
