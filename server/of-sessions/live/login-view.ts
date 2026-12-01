@@ -12,6 +12,7 @@ import {
 } from "./login-keyboard.ts";
 import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { captureSharp, SharpStill } from "./sharp.ts";
+import { accountLoginSubmitGuard, loginInputLogLine, loginSubmitInputKind } from "./login-submit-guard.ts";
 
 /** Calidad del screencast en movimiento: equilibrio entre nitidez y latencia (≈15-60 KB por fotograma). */
 export const LOGIN_CAST_QUALITY = 80;
@@ -64,6 +65,7 @@ export type LoginViewDeps = {
   loginStored?: (accountId: string) => Promise<boolean>;
   wait?: (ms: number) => Promise<void>;
   now?: () => number;
+  log?: (line: string) => void;
 };
 
 function send(socket: WebSocket, payload: unknown): void {
@@ -155,12 +157,18 @@ export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, dep
   sharp.touch();
   send(socket, { type: "status", role: "control", send: false });
   send(socket, { type: "phase", name: "listo" });
-  console.info(`[fanlink:login] vista=crm abierta cuenta=${ticket.accountId}`);
+  const log = deps.log ?? console.info;
+  const guard = accountLoginSubmitGuard(ticket.accountId);
+  log(`[fanlink:login] vista=crm abierta cuenta=${ticket.accountId}`);
   let inputQueue: Promise<void> = Promise.resolve();
   socket.on("message", (data: RawData, isBinary: boolean) => {
     if (isBinary) return;
     const event = parseLiveEvent(typeof data === "string" ? data : data.toString("utf8"));
     if (!event || event.type === "auth" || event.type === "file" || event.type === "release" || event.type === "claim") return;
+    const ignored = Boolean(loginSubmitInputKind(event) && guard.blocked(now()));
+    const line = loginInputLogLine(ticket.accountId, event, ignored);
+    if (line) log(line);
+    if (ignored) return;
     const commands = loginInputCommands(event, viewport);
     if (!commands) return;
     sharp.touch();
@@ -190,7 +198,7 @@ export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, dep
     sharp.stop();
     await session.send("Page.stopScreencast").catch(() => undefined);
     await session.detach().catch(() => undefined);
-    console.info(`[fanlink:login] vista=crm cerrada cuenta=${ticket.accountId}`);
+    log(`[fanlink:login] vista=crm cerrada cuenta=${ticket.accountId}`);
     if (!closed) socket.close();
   }
 }

@@ -1,4 +1,5 @@
 import type { BrowserContext, Page, Request, Response } from "playwright";
+import { accountLoginSubmitGuard } from "../live/login-submit-guard.ts";
 
 /**
  * Diagnóstico del login embebido: qué responde OnlyFans a /api2/v2/users/login
@@ -139,11 +140,13 @@ export function armLoginDiagnostics(
   accountId: string,
   log: (line: string) => void = console.info,
 ): void {
+  const guard = accountLoginSubmitGuard(accountId);
   const onRequest = (request: Request) => {
     const kind = loginDiagKind(request.url());
     if (kind !== "login") return;
     const names = bodyFieldNames(request.postData());
     log(`[fanlink:login] cuenta=${accountId} envio=users/login metodo=${request.method()} campos=${names.join(",") || "-"}`);
+    if (request.method() === "POST") guard.noteRequest();
   };
   const onResponse = (response: Response) => {
     const kind = loginDiagKind(response.url());
@@ -154,6 +157,7 @@ export function armLoginDiagnostics(
       log(`[fanlink:login] cuenta=${accountId} captcha=${safeRoute(response.url())} status=${status}`);
       return;
     }
+    guard.noteResponse(status);
     void response
       .text()
       .then((text) => log(`[fanlink:login] cuenta=${accountId} respuesta=users/login ${loginResponseSummary(status, text)}`))
@@ -169,8 +173,9 @@ export function armLoginDiagnostics(
 
 /**
  * Mide navigator.webdriver en la pestaña de login y anota el puerto del pool.
- * No hay bucle de reintentos tras «Captcha wrong»: OnlyFans procesa el POST
- * y, si responde 400/102, el dueño pulsa Reconectar a mano.
+ * No hay bucle de reintentos tras «Captcha wrong»: si users/login responde
+ * 400/102, no reenviamos el POST (shouldAutoRetryLogin es siempre false).
+ * El dueño puede pulsar el captcha visible en la misma vista.
  */
 export async function logLoginEnvironment(
   page: Page,
