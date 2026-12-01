@@ -92,8 +92,7 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
-    env_file:
-      - .env
+    # Sin env_file: Caddy solo necesita FANLINK_DOMAIN (va en environment), no los secretos de .env.
     depends_on:
       app:
         condition: service_healthy
