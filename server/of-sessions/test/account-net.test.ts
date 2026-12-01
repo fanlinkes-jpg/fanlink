@@ -6,7 +6,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { createAccountNet, diskProxyLookup, failureMotivo, isProxyFailure, PROXY_FAILED_LABEL } from "../net/account-net.ts";
+// Estos tests miran las líneas de ruta exactas: la duración de cada llamada va aparte (abajo).
+process.env.FANLINK_NET_TIMING = "false";
+import { createAccountNet, timingPath, diskProxyLookup, failureMotivo, isProxyFailure, PROXY_FAILED_LABEL } from "../net/account-net.ts";
 import { writeAccountProxy } from "../proxy.ts";
 import { createSessionRuntime } from "../runtime.ts";
 import { startFixture } from "./fixture-site.ts";
@@ -314,4 +316,27 @@ test("SessionManager: netFetch lee el proxy de la cuenta del mismo fichero que C
     await fixture.close();
     await removeDir(dataDir);
   }
+});
+
+test("duración de cada llamada api2: ruta sin query ni ids, método, estado y ms, sin secretos", async () => {
+  const lines: string[] = [];
+  let clock = 1_000;
+  const net1 = createAccountNet({
+    lookup: async () => ({ kind: "none" }),
+    direct: async () => {
+      clock += 360;
+      return new Response("{}", { status: 200 });
+    },
+    log: (line) => lines.push(line),
+    now: () => clock,
+    requireProxy: false,
+    timing: true,
+  });
+  await net1.fetchFor("acc_1", "api2-lectura")("https://onlyfans.com/api2/v2/chats/28022478/messages?limit=10&sign=SECRETO");
+  const call = lines.find((line) => line.includes("llamada"));
+  assert.equal(call, "[fanlink:red] llamada cuenta=acc_1 tipo=api2-lectura GET /api2/v2/chats/:id/messages status=200 ms=360 salida=directa");
+  assert.equal(lines.join("\n").includes("SECRETO"), false);
+  await net1.fetchFor("acc_1", "cdn")("https://cdn.onlyfans.com/a.jpg");
+  assert.equal(lines.filter((line) => line.includes("llamada")).length, 1, "el cdn no se registra");
+  assert.equal(timingPath("no es url"), "?");
 });
