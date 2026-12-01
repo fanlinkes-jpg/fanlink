@@ -78,6 +78,8 @@ export type OfUserRow = FanRow & {
   messagesCents: number | null;
   subscribesCents: number | null;
   postsCents: number | null;
+  /** Cuándo la creadora empezó a seguir al fan. Solo en la lista Seguidos, de subscribedByData. */
+  followedAt?: string | null;
 };
 
 export type OfListRead = {
@@ -117,6 +119,32 @@ export function breakdownOf(item: unknown): Pick<OfUserRow, "tipsCents" | "messa
     postsCents: moneyCents(source.postsSumm ?? source.postsSum),
     messagesCents: moneyCents(source.messagesSumm ?? source.messagesSum),
   };
+}
+
+
+/**
+ * Fecha real del follow: la suscripción de la creadora AL fan (`subscribedByData`),
+ * nunca la suscripción del fan a ella. Conserva la hora.
+ */
+export function followedAtOf(item: unknown): string | null {
+  const record = asRecord(item);
+  const by = asRecord(record?.subscribedByData);
+  if (!by) return null;
+  return stampOf(by.subscribeAt) ?? stampOf(by.subscribedAt) ?? stampOf(by.startDate) ?? stampOf(by.date);
+}
+
+function stampOf(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value) && value > 1_000_000_000) {
+    const millis = value > 10_000_000_000 ? value : value * 1000;
+    const date = new Date(millis);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+  if (typeof value !== "string") return null;
+  const match = value.match(/\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?/);
+  if (!match) return null;
+  const raw = match[0].includes(" ") ? match[0].replace(" ", "T") : match[0];
+  const date = new Date(raw.length === 10 ? `${raw}T00:00:00.000Z` : raw);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 export function listItems(body: unknown): unknown[] | null {
@@ -174,7 +202,8 @@ export async function readOfList(
       const item = fanSideOf(key, raw);
       const row = parseFansJson([item], now)[0];
       if (!row) continue;
-      byKey.set(row.fanKey, { ...row, status: forced ?? row.status, ...breakdownOf(item) });
+      const followedAt = key === "following" ? followedAtOf(raw) : null;
+      byKey.set(row.fanKey, { ...row, status: forced ?? row.status, ...breakdownOf(item), followedAt });
     }
     opts.onPage?.(key, byKey.size, pages);
     if (items.length === 0 || !hasMoreOf(read.body, items.length)) return { key, complete: true, pages, reason: null, fans: [...byKey.values()] };
@@ -360,10 +389,16 @@ export async function saveOfList(sql: ReadSql, creatorId: string, read: OfListRe
       await sql.query("delete from of_list_member where creator_id = $1 and list_key = $2", [creatorId, read.key]);
     }
     const keys = read.fans.map((row) => row.fanKey);
+    const followedAts = read.fans.map((row) => row.followedAt ?? null);
     if (keys.length) {
       await sql.query(
-        "insert into of_list_member (creator_id, list_key, fan_key, synced_at) select $1, $2, key, $4 from unnest($3::text[]) as key on conflict (creator_id, list_key, fan_key) do update set synced_at = excluded.synced_at",
-        [creatorId, read.key, keys, at],
+        `insert into of_list_member (creator_id, list_key, fan_key, synced_at, followed_at)
+         select $1, $2, t.key, $4, t.followed
+         from unnest($3::text[], $5::timestamptz[]) as t(key, followed)
+         on conflict (creator_id, list_key, fan_key) do update set
+           synced_at = excluded.synced_at,
+           followed_at = coalesce(excluded.followed_at, of_list_member.followed_at)`,
+        [creatorId, read.key, keys, at, followedAts],
       );
     }
     await sql.query(
