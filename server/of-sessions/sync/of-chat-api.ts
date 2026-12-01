@@ -1,4 +1,4 @@
-import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
+import { effectiveUserAgent } from "../sessions/native-identity.ts";
 import { domainMatches, isCookieUnexpired, type StorageCookie, type StorageStateFile } from "../sessions/storage-state.ts";
 import { backoffDelayMs } from "./backoff.ts";
 import { mergeMessages, mergeThreads, parseChatList, parseChatMessages, parsePreviewMessages, type ChatMessage, type ChatThread } from "./chats.ts";
@@ -86,7 +86,7 @@ export function sessionForApi(state: StorageStateFile, nowMs: number): { cookie:
 }
 
 /** Única función que arma las cabeceras firmadas. `signOnlyfans` solo calcula sign y time. */
-export function signedHeaders(rules: SignRules, pathWithQuery: string, auth: { cookie: string; userId: string; xBc: string }, timeMs: number, userAgent: string = BROWSER_FINGERPRINT.userAgent): Record<string, string> {
+export function signedHeaders(rules: SignRules, pathWithQuery: string, auth: { cookie: string; userId: string; xBc: string }, timeMs: number, userAgent: string = effectiveUserAgent()): Record<string, string> {
   const signed = signOnlyfans(rules, pathWithQuery, auth.userId, timeMs);
   const headers: Record<string, string> = {
     accept: "application/json, text/plain, */*",

@@ -1,5 +1,5 @@
+import { effectiveUserAgent } from "../sessions/native-identity.ts";
 import { DOMParser, XMLSerializer, type Element as XmlElement } from "@xmldom/xmldom";
-import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { nextMediaUrl } from "./history.ts";
 import { boundedSegmentRange } from "./media-bytes.ts";
 import { isClientAbort } from "../http/vault-http.ts";
@@ -454,7 +454,7 @@ function upstreamHeaders(absolute: string, ticket: Ticket, accept: string, range
     accept,
     referer: "https://onlyfans.com/",
     origin: "https://onlyfans.com",
-    "user-agent": BROWSER_FINGERPRINT.userAgent,
+    "user-agent": effectiveUserAgent(),
   };
   const cookie = cookieFor(absolute, ticket);
   if (cookie) headers.cookie = cookie;
@@ -482,7 +482,7 @@ async function licenseHeaders(absolute: string, ticket: Ticket, sign?: (pathWith
       "content-type": "application/octet-stream",
       origin: "https://onlyfans.com",
       referer: "https://onlyfans.com/",
-      "user-agent": BROWSER_FINGERPRINT.userAgent,
+      "user-agent": effectiveUserAgent(),
     };
   }
   if (url.pathname.includes("/api2/")) {

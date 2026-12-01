@@ -3,11 +3,11 @@
  * el corte de `signOnlyfans`: A firma el id real y manda user-id; B firma
  * con 0 y no manda esa cabecera. La salida es ruta, variante y estado.
  */
+import { effectiveUserAgent } from "../sessions/native-identity.ts";
 import { readFile } from "node:fs/promises";
 import { createAccountNet, diskProxyLookup } from "../net/account-net.ts";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { decryptBytes } from "../crypto.ts";
 import { loadConfig } from "../config.ts";
 import { parseStorageState } from "../sessions/storage-state.ts";
@@ -58,7 +58,7 @@ export function probeHeaders(
     cookie: auth.cookie,
     sign: signed.sign,
     time: signed.time,
-    "user-agent": BROWSER_FINGERPRINT.userAgent,
+    "user-agent": effectiveUserAgent(),
     "x-bc": auth.xBc,
     referer: "https://onlyfans.com/",
   };

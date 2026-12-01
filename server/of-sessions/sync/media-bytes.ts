@@ -1,8 +1,8 @@
+import { effectiveUserAgent } from "../sessions/native-identity.ts";
 import { errorCode, hostOf, vaultAccountProblem, vaultDiag } from "./vault-diag.ts";
 import { browserVideoType, videoContainer } from "./vault-model.ts";
 import { sessionForApi } from "./of-chat-api.ts";
 import { mediaHostAllowed, nextMediaUrl } from "./history.ts";
-import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 
 /** La descarga de un vídeo no espera más que esto a que el CDN conteste. */
 export const VIDEO_FETCH_TIMEOUT_MS = 20_000;
@@ -204,7 +204,7 @@ export async function readSessionMediaResult(
       accept: mediaAcceptHeader(target, header, options?.expectVideo === true),
       referer: "https://onlyfans.com/",
       origin: "https://onlyfans.com",
-      "user-agent": BROWSER_FINGERPRINT.userAgent,
+      "user-agent": effectiveUserAgent(),
     };
     if (cookie) headers.cookie = cookie;
     if (header) headers.range = header;
