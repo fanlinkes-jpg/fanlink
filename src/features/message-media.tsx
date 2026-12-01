@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Image as ImageIcon, Lock, Play, Tag, Video }
 import { chatMediaSrc } from "@/lib/chat-media";
 import { clipLabel } from "@/lib/ppv-timeline";
 import { SfwMedia } from "@/components/sfw-media";
+import { MediaLightbox } from "@/features/media-lightbox";
 
 export type MessageSlide = {
   index: number;
@@ -54,10 +55,9 @@ function Slide({ ids, slide }: { ids: Ids; slide: MessageSlide }) {
         </button>
       )}
       {open ? (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4" role="dialog" aria-label="Reproducir">
-          <button type="button" className="absolute right-4 top-4 rounded bg-white px-3 py-1 text-sm" onClick={() => setOpen(false)}>Cerrar</button>
+        <MediaLightbox label="Reproducir" closeLabel="Cerrar vista previa" onClose={() => setOpen(false)}>
           {slide.kind === "foto" ? <SfwMedia><img src={full} alt="" className="max-h-[80vh] max-w-full object-contain" /></SfwMedia> : <SfwMedia><video controls autoPlay src={full} className="max-h-[80vh] max-w-full" /></SfwMedia>}
-        </div>
+        </MediaLightbox>
       ) : null}
     </div>
   );

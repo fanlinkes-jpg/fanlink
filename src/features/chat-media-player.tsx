@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { chatMediaSrc } from "@/lib/chat-media";
 import { SfwMedia } from "@/components/sfw-media";
+import { MediaLightbox } from "@/features/media-lightbox";
 
 export function ChatMediaPlayer({
   creatorId,
@@ -40,10 +41,9 @@ export function ChatMediaPlayer({
         {kind === "video" && !failed ? <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1 text-[11px] text-white">Vídeo</span> : null}
       </button>
       {open ? (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4" role="dialog" aria-label="Reproducir">
-          <button type="button" className="absolute right-4 top-4 rounded bg-white px-3 py-1 text-sm" onClick={() => setOpen(false)}>Cerrar</button>
+        <MediaLightbox label="Reproducir" closeLabel="Cerrar vista previa" onClose={() => setOpen(false)}>
           {kind === "foto" ? <SfwMedia><img src={full} alt="" className="max-h-[80vh] max-w-full object-contain" /></SfwMedia> : <SfwMedia><video controls autoPlay src={full} className="max-h-[80vh] max-w-full" /></SfwMedia>}
-        </div>
+        </MediaLightbox>
       ) : null}
     </div>
   );

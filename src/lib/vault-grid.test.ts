@@ -1,18 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { VAULT_GRID_CLASS, vaultGridColumns } from "./vault-grid.ts";
+import {
+  VAULT_GRID_CLASS,
+  VAULT_MODAL_FRAME_CLASS,
+  vaultGridColumns,
+  vaultModalBox,
+} from "./vault-grid.ts";
 
-test("la cuadrícula se queda entre 5 y 8 columnas", () => {
-  for (const width of [320, 1440, 1499, 1500, 1699, 1700, 1899, 1900, 2560, 4000]) {
-    const columns = vaultGridColumns(width);
-    assert.ok(columns >= 5 && columns <= 8, `${width}px → ${columns}`);
-  }
-  assert.equal(vaultGridColumns(1440), 5);
-  assert.equal(vaultGridColumns(1600), 6);
-  assert.equal(vaultGridColumns(1800), 7);
-  assert.equal(vaultGridColumns(1920), 8);
-  assert.equal(vaultGridColumns(2560), 8);
-  assert.match(VAULT_GRID_CLASS, /grid-cols-5/);
-  assert.match(VAULT_GRID_CLASS, /min-\[1900px\]:grid-cols-8/);
-  assert.equal(VAULT_GRID_CLASS.includes("minmax(168px"), false);
+test("el modal cabe en la ventana y no supera 1200×900", () => {
+  assert.deepEqual(vaultModalBox(1024, 640), { width: 992, height: 608 });
+  assert.deepEqual(vaultModalBox(1280, 800), { width: 1200, height: 768 });
+  assert.deepEqual(vaultModalBox(1440, 900), { width: 1200, height: 868 });
+  assert.deepEqual(vaultModalBox(1920, 1080), { width: 1200, height: 900 });
+  assert.match(VAULT_MODAL_FRAME_CLASS, /min\(1200px,calc\(100vw-2rem\)\)/);
+  assert.match(VAULT_MODAL_FRAME_CLASS, /min\(900px,calc\(100dvh-2rem\)\)/);
+});
+
+test("la cuadrícula usa auto-fill y se adapta al ancho disponible", () => {
+  assert.equal(vaultGridColumns(320), 2);
+  assert.equal(vaultGridColumns(500), 3);
+  assert.equal(vaultGridColumns(660), 4);
+  assert.equal(vaultGridColumns(868), 5);
+  assert.equal(vaultGridColumns(1020), 6);
+  assert.equal(vaultGridColumns(2000), 13);
+  assert.match(VAULT_GRID_CLASS, /auto-fill,minmax\(140px,1fr\)/);
+  assert.match(VAULT_GRID_CLASS, /overflow-y-auto/);
 });
