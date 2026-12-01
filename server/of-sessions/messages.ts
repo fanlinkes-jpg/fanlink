@@ -8,6 +8,8 @@ export const messages = {
   noSession: "No hay sesión guardada",
   loginInProgress: "El login está en curso en la ventana del navegador",
   liveViewInProgress: "La vista nativa está usando el perfil de esta cuenta.",
+  profileRecreateFailed:
+    "Falta el perfil de Chrome de esta cuenta y la sesión guardada no se puede leer. No se abre un perfil en blanco. Pulsa Reconectar.",
   profileInUse: "Hay otro Chromium con el perfil de esta cuenta. Ciérralo y vuelve a abrir Notificaciones.",
   displayRequired:
     "Hace falta un escritorio gráfico (variable DISPLAY) para abrir la ventana de login.",

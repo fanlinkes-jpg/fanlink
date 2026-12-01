@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { statsPagesFromEnv } from "../sync/stats-capture.ts";
 import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -38,7 +37,6 @@ import {
   browserChannel,
   explainLaunchError,
   type BrowserFactory,
-  type ManagedBrowser,
 } from "./browser-factory.ts";
 import { assertLoginDisplay } from "./display.ts";
 import { profileHasClearanceName } from "../live/clearance-file.ts";
@@ -119,7 +117,6 @@ export class SessionManager {
   /** La vista nativa no reescribe la sesión cifrada si OnlyFans pide login. */
   private readonly liveContexts = new WeakSet<BrowserContext>();
   private readonly profiles: ProfileOwner;
-  private background: ManagedBrowser | null = null;
   private readTail: Promise<void> = Promise.resolve();
   private readonly reading = new Set<string>();
   private readonly watches = new Set<string>();
@@ -1097,10 +1094,6 @@ export class SessionManager {
     );
     await Promise.allSettled([...this.loginTasks.values()]);
     await this.net.close().catch(() => undefined);
-    if (this.background) {
-      await this.background.close().catch(() => undefined);
-      this.background = null;
-    }
   }
 
   private async reconcileOnStartup(accountId: string): Promise<void> {
@@ -1586,40 +1579,64 @@ export class SessionManager {
    */
   private async newRestoredContext(accountId: string): Promise<BrowserContext> {
     const profile = this.profileDir(accountId);
-    let profileExists = false;
+    const headless = this.options.config.headlessWork;
+    const proxy = await this.launchProxy(accountId);
+    const recreated = await this.ensureProfileFromSession(accountId, profile, "lectura");
+    console.info(`[fanlink:navegador] perfil=${accountId} headless=${String(headless)} proxy=${proxy ? "si" : "no"}`);
+    let context: BrowserContext;
     try {
-      profileExists = (await stat(profile)).isDirectory();
-    } catch {
-      profileExists = false;
-    }
-    if (profileExists) {
-      const headless = this.options.config.headlessWork;
-      const proxy = await this.launchProxy(accountId);
-      console.info(`[fanlink:navegador] perfil=${accountId} headless=${String(headless)} proxy=${proxy ? "si" : "no"}`);
-      const context = await this.options.browsers.launchPersistentContext(profile, {
+      context = await this.options.browsers.launchPersistentContext(profile, {
         headless,
         proxy,
       });
-      this.openContexts.add(context);
-      await armPageFingerprint(context);
-      try {
-        await this.seedPersistentProfile(context, accountId);
-      } catch (error) {
-        await this.forgetContext(context);
-        throw error;
-      }
-      return context;
+    } catch (error) {
+      if (recreated) await this.dropRecreatedProfile(accountId, profile);
+      throw error;
     }
-    const browser = await this.backgroundBrowser();
-    const plainPath = await this.materializePlainStorage(accountId);
+    this.openContexts.add(context);
+    await armPageFingerprint(context);
     try {
-      const context = await browser.newContext({ storageState: plainPath, proxy: await this.launchProxy(accountId) });
-      this.openContexts.add(context);
-      await armPageFingerprint(context);
-      return context;
-    } finally {
-      await rm(plainPath, { force: true });
+      await this.seedPersistentProfile(context, accountId);
+    } catch (error) {
+      await this.forgetContext(context);
+      if (recreated) await this.dropRecreatedProfile(accountId, profile);
+      throw error;
     }
+    return context;
+  }
+
+  /**
+   * Sin `data/profiles/<cuenta>` pero con sesión cifrada: se crea el perfil
+   * persistente (misma fábrica, misma huella) y luego se siembra. Nunca un
+   * contexto efímero. La sesión se descifra antes de crear el directorio: si no
+   * se puede, el error queda en la cuenta y no se abre un perfil en blanco.
+   * IndexedDB no se restaura (no está en la sesión cifrada) y Chrome genera
+   * semillas nuevas en `Local State` (client_id, low_entropy_source3).
+   */
+  private async ensureProfileFromSession(accountId: string, profile: string, use: "lectura" | "vista"): Promise<boolean> {
+    try {
+      if ((await stat(profile)).isDirectory()) return false;
+    } catch {
+      // No existe: se recrea desde la sesión.
+    }
+    try {
+      const encrypted = await readFile(this.storagePath(accountId));
+      parseStorageState(JSON.parse(decryptBytes(encrypted, this.requireSessionKey()).toString("utf8")) as unknown);
+    } catch (error) {
+      const message = error instanceof SessionCryptoError ? error.message : messages.profileRecreateFailed;
+      console.info(`[fanlink:navegador] cuenta=${accountId} perfil=ausente sesion=ilegible uso=${use} accion=no-abre`);
+      await this.options.store.update(accountId, { lastError: message }).catch(() => undefined);
+      throw error instanceof SessionCryptoError ? error : new Error(messages.profileRecreateFailed);
+    }
+    await preparePrivateDir(profile);
+    console.info(`[fanlink:navegador] cuenta=${accountId} perfil=recreado-desde-sesion uso=${use} indexeddb=no-restaurado`);
+    return true;
+  }
+
+  /** Solo el directorio que acaba de crear `ensureProfileFromSession` en esta llamada. */
+  private async dropRecreatedProfile(accountId: string, profile: string): Promise<void> {
+    await rm(profile, { recursive: true, force: true }).catch(() => undefined);
+    console.info(`[fanlink:navegador] cuenta=${accountId} perfil=recreado-descartado motivo=no-abre`);
   }
 
   /**
@@ -1645,54 +1662,50 @@ export class SessionManager {
     const headlessNote = choice.visibility === "headless" ? "si" : "no";
     const because = choice.visibility === "minimized" ? " porque=headless-new-dispara-el-reto" : "";
     console.info(`[fanlink:navegador] vista=live pide perfil=${accountId} modo=${choice.visibility} motivo=${choice.reason} cf_clearance=${clearanceFrom} ya-vista=${seen ? "si" : "no"} directorio=${profileExists ? "si" : "no"} headless=${headlessNote}${because}`);
-    if (profileExists) {
-      const lock = await waitForProfileLock(profile);
-      if (lock === "ajeno") {
-        console.info(`[fanlink:navegador] vista=live perfil=${accountId} lock=ajeno`);
-        throw new Error(messages.profileInUse);
-      }
-      const proxy = await this.launchProxy(accountId);
-      const chrome = chooseLiveChrome(process.env);
-      rememberLiveChrome(chrome);
-      setLiveProcessHide(chrome.source === "testing");
-      const missing = chrome.missingPath ? " motivo=ruta-ausente" : "";
-      console.info(`[fanlink:navegador] vista=live lanza perfil=${accountId} modo=${choice.visibility} origen=${chrome.source} proxy=${proxy ? "si" : "no"}${missing}`);
-      const context = await this.launchLiveBrowser(accountId, profile, mode, choice.visibility === "minimized", proxy, chrome);
-      this.openContexts.add(context);
-      await armPageFingerprint(context);
-      this.liveContexts.add(context);
-      const origen = liveChromeOrigin();
-      console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=${nativeIdentityEnabled() ? "no" : "si"} oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
-      if (choice.visibility === "minimized") {
-        const hidden = await this.minimizeLive(context);
-        const dock = origen === "testing" && hidden ? await hideLiveProcess(this.options.displayEnv.platform) : false;
-        const oculto = origen === "testing" ? (dock ? "osascript" : "no") : "cdp";
-        console.info(`[fanlink:navegador] vista=live minimizo perfil=${accountId} motivo=${choice.reason} ok=${hidden ? "si" : "no"} oculto=${oculto}`);
-      } else {
-        console.info(`[fanlink:navegador] vista=live ventana=si motivo=${choice.reason}`);
-      }
-      context.once("close", () => {
-        const reason = this.closeReasons.get(context) ?? "ajeno";
-        console.info(`[fanlink:navegador] vista=live perfil=${accountId} cerrado motivo=${reason}`);
-      });
-      try {
-        await this.seedPersistentProfile(context, accountId, false);
-      } catch (error) {
-        await this.forgetContext(context, "siembra");
-        throw error;
-      }
-      return context;
+    const lock = await waitForProfileLock(profile);
+    if (lock === "ajeno") {
+      console.info(`[fanlink:navegador] vista=live perfil=${accountId} lock=ajeno`);
+      throw new Error(messages.profileInUse);
     }
-    const browser = await this.backgroundBrowser();
-    const plainPath = await this.materializePlainStorage(accountId);
+    const proxy = await this.launchProxy(accountId);
+    const chrome = chooseLiveChrome(process.env);
+    rememberLiveChrome(chrome);
+    setLiveProcessHide(chrome.source === "testing");
+    const missing = chrome.missingPath ? " motivo=ruta-ausente" : "";
+    console.info(`[fanlink:navegador] vista=live lanza perfil=${accountId} modo=${choice.visibility} origen=${chrome.source} proxy=${proxy ? "si" : "no"}${missing}`);
+    const recreated = await this.ensureProfileFromSession(accountId, profile, "vista");
+    let context: BrowserContext;
     try {
-      const context = await browser.newContext({ storageState: plainPath, proxy: await this.launchProxy(accountId) });
-      this.openContexts.add(context);
-      await armPageFingerprint(context);
-      return context;
-    } finally {
-      await rm(plainPath, { force: true });
+      context = await this.launchLiveBrowser(accountId, profile, mode, choice.visibility === "minimized", proxy, chrome);
+    } catch (error) {
+      if (recreated) await this.dropRecreatedProfile(accountId, profile);
+      throw error;
     }
+    this.openContexts.add(context);
+    await armPageFingerprint(context);
+    this.liveContexts.add(context);
+    const origen = liveChromeOrigin();
+    console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=${nativeIdentityEnabled() ? "no" : "si"} oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
+    if (choice.visibility === "minimized") {
+      const hidden = await this.minimizeLive(context);
+      const dock = origen === "testing" && hidden ? await hideLiveProcess(this.options.displayEnv.platform) : false;
+      const oculto = origen === "testing" ? (dock ? "osascript" : "no") : "cdp";
+      console.info(`[fanlink:navegador] vista=live minimizo perfil=${accountId} motivo=${choice.reason} ok=${hidden ? "si" : "no"} oculto=${oculto}`);
+    } else {
+      console.info(`[fanlink:navegador] vista=live ventana=si motivo=${choice.reason}`);
+    }
+    context.once("close", () => {
+      const reason = this.closeReasons.get(context) ?? "ajeno";
+      console.info(`[fanlink:navegador] vista=live perfil=${accountId} cerrado motivo=${reason}`);
+    });
+    try {
+      await this.seedPersistentProfile(context, accountId, false);
+    } catch (error) {
+      await this.forgetContext(context, "siembra");
+      if (recreated) await this.dropRecreatedProfile(accountId, profile);
+      throw error;
+    }
+    return context;
   }
 
   /**
@@ -1824,7 +1837,10 @@ export class SessionManager {
       if (!current) return true;
       return savedCookieIsFresher(cookie, current);
     });
-    if (missing.length > 0) await context.addCookies(missing);
+    if (missing.length > 0) {
+      await context.addCookies(missing);
+      console.info(`[fanlink:perfil] cuenta=${accountId} siembra cookies=${missing.length}`);
+    }
     if (state.origins.length === 0) return;
     // La huella x-bc (bcTokenSha) va con la sesión: la web de OnlyFans la lee de
     // localStorage. Si el perfil tiene otra (perfil copiado de otro equipo), la
@@ -1852,35 +1868,10 @@ export class SessionManager {
     }, state.origins);
   }
 
-  /** Playwright lee un JSON en claro. Se descifra a un archivo temporal y se borra al cargar el contexto. */
-  private async materializePlainStorage(accountId: string): Promise<string> {
-    const sessionKey = this.requireSessionKey();
-    const encrypted = await readFile(this.storagePath(accountId));
-    const plain = decryptBytes(encrypted, sessionKey);
-    const tmp = path.join(
-      path.dirname(this.storagePath(accountId)),
-      `.${accountId}.${randomBytes(8).toString("hex")}.json`,
-    );
-    await writeFile(tmp, plain, { mode: 0o600 });
-    await chmod(tmp, 0o600);
-    return tmp;
-  }
-
   private requireSessionKey(): Buffer {
     const sessionKey = this.options.config.sessionKey;
     if (!sessionKey) throw new SessionCryptoError(messages.missingKey);
     return sessionKey;
-  }
-
-  private async backgroundBrowser(): Promise<ManagedBrowser> {
-    if (!this.background) {
-      try {
-        this.background = await this.options.browsers.launch();
-      } catch (error) {
-        throw explainLaunchError(error);
-      }
-    }
-    return this.background;
   }
 
   async readStorageState(accountId: string): Promise<StorageStateFile> {
