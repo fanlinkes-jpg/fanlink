@@ -28,15 +28,18 @@ export const LOGIN_CLIENT_HINTS = {
   wow64: false,
 } as const;
 
+/**
+ * Sin `acceptLanguage`: Playwright ya lo pone con `locale` (es-ES).
+ * Si el override CDP repite «es-ES,es;q=0.9», Chrome acaba mandando
+ * «es-ES,es;q=0.9;q=0.9».
+ */
 export function loginUserAgentOverride(): {
   userAgent: string;
-  acceptLanguage: string;
   platform: string;
   userAgentMetadata: typeof LOGIN_CLIENT_HINTS;
 } {
   return {
     userAgent: LOGIN_USER_AGENT,
-    acceptLanguage: "es-ES,es;q=0.9",
     platform: "MacIntel",
     userAgentMetadata: LOGIN_CLIENT_HINTS,
   };

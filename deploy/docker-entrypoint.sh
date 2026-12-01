@@ -28,7 +28,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if command -v Xvfb >/dev/null 2>&1; then
   clear_display_leftovers 99
   if ! pgrep -x Xvfb >/dev/null 2>&1; then
-    Xvfb :99 -screen 0 1440x900x24 -ac +extension RANDR >/tmp/xvfb.log 2>&1 &
+    Xvfb :99 -screen 0 1920x1080x24 -ac +extension RANDR >/tmp/xvfb.log 2>&1 &
     echo $! > /tmp/xvfb.pid
   fi
   export DISPLAY="${DISPLAY:-:99}"

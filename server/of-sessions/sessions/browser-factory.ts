@@ -14,10 +14,40 @@ export { chromeLaunchErrorSummary, redactLaunchText } from "./launch-log.ts";
  * OnlyFans ata la sesión al perfil: un Chromium nuevo, headless o con otro
  * user agent, recibe users/me de invitado aunque las cookies sigan guardadas.
  */
+
+/**
+ * `screen` del contexto Playwright: mayor que el viewport para que
+ * `window.outer` no rebase la pantalla (medido: outer 1448x1031 con
+ * screen 1440x900). Xvfb debe ser al menos igual de grande.
+ */
+export const DISPLAY_SIZE = { width: 1920, height: 1080 } as const;
+
+/**
+ * Locale y zona horaria del contexto. Por defecto es-ES / Europe/Madrid.
+ * Deben cuadrar con el país de la IP del proxy (sin comprobar: no se deduce
+ * de la IP). FANLINK_BROWSER_LOCALE, FANLINK_BROWSER_TIMEZONE y
+ * FANLINK_BROWSER_ACCEPT_LANGUAGE lo dejan configurable por cuenta del servidor.
+ */
+export function browserLocale(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.FANLINK_BROWSER_LOCALE?.trim();
+  return raw && raw.length <= 32 ? raw : "es-ES";
+}
+
+export function browserTimezone(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.FANLINK_BROWSER_TIMEZONE?.trim();
+  return raw && raw.length <= 64 ? raw : "Europe/Madrid";
+}
+
+export function browserAcceptLanguage(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.FANLINK_BROWSER_ACCEPT_LANGUAGE?.trim();
+  return raw && raw.length <= 80 ? raw : "es-ES,es;q=0.9";
+}
+
 export const BROWSER_FINGERPRINT = {
   userAgent:
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   viewport: { width: 1440, height: 900 },
+  screen: DISPLAY_SIZE,
   locale: "es-ES",
   timezoneId: "Europe/Madrid",
 } as const;
@@ -76,12 +106,19 @@ export function chromeSandboxEnabled(env: NodeJS.ProcessEnv = process.env): bool
   return env.FANLINK_CHROME_SANDBOX?.trim().toLowerCase() === "true";
 }
 
-/** Quita navigator.webdriver. Va en todos los modos de la vista, también la ventana. */
-export const LIVE_BASE_ARGS = ["--disable-blink-features=AutomationControlled"] as const;
+/**
+ * Apaga navigator.webdriver (Playwright 1.64 no pasa `--enable-automation`;
+ * lo activa `--remote-debugging-pipe` si falta este flag). Va en login,
+ * lecturas, supervisor, vista, launch() y la sonda de identidad.
+ */
+export const ACCOUNT_BASE_ARGS = ["--disable-blink-features=AutomationControlled"] as const;
+
+/** Alias histórico de la vista: la misma base que el resto de contextos. */
+export const LIVE_BASE_ARGS = ACCOUNT_BASE_ARGS;
 
 /**
  * Playwright mete `--disable-component-update`, que deja Widevine sin componente.
- * Se ignora solo en la vista. El resto de la huella no cambia.
+ * Se ignora solo en la vista. `--enable-automation` no lo pasa 1.64; se ignora por si acaso.
  */
 export const LIVE_IGNORED_DEFAULT_ARGS = ["--enable-automation", "--disable-component-update"] as const;
 
@@ -91,12 +128,13 @@ export const LIVE_HEADLESS_ARGS = ["--headless=new", ...LIVE_BASE_ARGS] as const
 /** La ventana real. Misma huella que Conectar, más el arranque minimizado. */
 export const LIVE_WINDOW_ARGS = ["--start-minimized", ...LIVE_BASE_ARGS] as const;
 
-export function persistentContextLaunchOptions(options: PersistentLaunchOptions): {
+export function persistentContextLaunchOptions(options: PersistentLaunchOptions, env: NodeJS.ProcessEnv = process.env): {
   headless: boolean;
   ignoreDefaultArgs?: string[];
   args?: string[];
   userAgent?: string;
-  viewport: { width: number; height: number } | null;
+  viewport: { width: number; height: number };
+  screen: { width: number; height: number };
   locale: string;
   timezoneId: string;
   proxy?: BrowserProxy;
@@ -111,15 +149,18 @@ export function persistentContextLaunchOptions(options: PersistentLaunchOptions)
   const live = useChrome && options.live === "headless" ? "offscreen" : options.live;
   const isLive = live === "headless" || live === "offscreen" || live === "window";
   const windowArgs = options.minimized === false ? [...LIVE_BASE_ARGS] : [...LIVE_WINDOW_ARGS];
-  const args = live === "headless" ? LIVE_HEADLESS_ARGS : isLive ? windowArgs : undefined;
+  const args = live === "headless" ? LIVE_HEADLESS_ARGS : isLive ? windowArgs : [...ACCOUNT_BASE_ARGS];
   return {
     headless: useChrome ? false : isLive ? false : options.headless,
-    ...(isLive ? { ignoreDefaultArgs: [...LIVE_IGNORED_DEFAULT_ARGS], args: args ? [...args] : [] } : {}),
+    // AutomationControlled en todos los modos. ignoreDefaultArgs solo en la vista (Widevine).
+    ...(isLive ? { ignoreDefaultArgs: [...LIVE_IGNORED_DEFAULT_ARGS] } : {}),
+    args: [...args],
     // Chromium de Playwright y el Mac: huella fija. Chrome estable: UA nativo, sin override.
     ...(native ? {} : { userAgent: BROWSER_FINGERPRINT.userAgent }),
     viewport: BROWSER_FINGERPRINT.viewport,
-    locale: BROWSER_FINGERPRINT.locale,
-    timezoneId: BROWSER_FINGERPRINT.timezoneId,
+    screen: DISPLAY_SIZE,
+    locale: browserLocale(env),
+    timezoneId: browserTimezone(env),
     ...(options.proxy ? { proxy: options.proxy } : {}),
     ...(options.executablePath ? { executablePath: options.executablePath } : {}),
     ...(options.channel && !options.executablePath ? { channel: options.channel } : {}),
@@ -181,6 +222,7 @@ export function createPlaywrightFactory(): BrowserFactory {
         ...(envFix.env ? { env: envFix.env } : {}),
         // Chrome estable en el contenedor va con Xvfb, no con --headless=new.
         headless: channel === "chrome" ? false : true,
+        args: [...ACCOUNT_BASE_ARGS],
         ...(channel ? { channel } : {}),
         ...(chromeSandboxEnabled() ? { chromiumSandbox: true } : {}),
       });
@@ -190,8 +232,9 @@ export function createPlaywrightFactory(): BrowserFactory {
             storageState: options.storageState,
             ...(channel === "chrome" && nativeIdentityEnabled() ? {} : { userAgent: BROWSER_FINGERPRINT.userAgent }),
             viewport: BROWSER_FINGERPRINT.viewport,
-            locale: BROWSER_FINGERPRINT.locale,
-            timezoneId: BROWSER_FINGERPRINT.timezoneId,
+            screen: DISPLAY_SIZE,
+            locale: browserLocale(),
+            timezoneId: browserTimezone(),
             ...(options.proxy ? { proxy: options.proxy } : {}),
           });
         },
@@ -221,13 +264,14 @@ export async function probeBrowserIdentity(timeoutMs = IDENTITY_PROBE_TIMEOUT_MS
       // Como el resto en el contenedor: Chrome estable con Xvfb, nunca --headless.
       headless: false,
       channel: "chrome",
-      args: ["--start-minimized"],
+      args: ["--start-minimized", ...ACCOUNT_BASE_ARGS],
       ...(chromeSandboxEnabled() ? { chromiumSandbox: true } : {}),
     });
     const context = await browser.newContext({
       viewport: BROWSER_FINGERPRINT.viewport,
-      locale: BROWSER_FINGERPRINT.locale,
-      timezoneId: BROWSER_FINGERPRINT.timezoneId,
+      screen: DISPLAY_SIZE,
+      locale: browserLocale(),
+      timezoneId: browserTimezone(),
     });
     const page = await context.newPage();
     await page.goto("about:blank");

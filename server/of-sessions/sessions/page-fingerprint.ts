@@ -13,32 +13,38 @@ import { nativeIdentityEnabled, rememberNativeUserAgent } from "./native-identit
  *   Ojo: el override va por la sesión CDP de la pestaña y no llega a los
  *   iframes de otro origen (OOPIF), como el del captcha.
  */
-export function armPageFingerprint(context: BrowserContext, env: NodeJS.ProcessEnv = process.env): void {
+async function applyPageFingerprint(context: BrowserContext, page: Page, native: boolean, onNative: (ua: string) => void): Promise<void> {
+  try {
+    if (native) {
+      const ua = await page.evaluate(() => navigator.userAgent);
+      onNative(ua);
+      return;
+    }
+    // La sesión CDP queda abierta: al soltarla, Chrome quita el override.
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setUserAgentOverride", loginUserAgentOverride() as never);
+    page.once("close", () => void cdp.detach().catch(() => undefined));
+  } catch {
+    // Pestaña ya cerrada.
+  }
+}
+
+/**
+ * Aplica la huella a las pestañas ya abiertas (y se espera) antes de navegar,
+ * para que el primer documento no salga con Sec-CH-UA «HeadlessChrome».
+ */
+export async function armPageFingerprint(context: BrowserContext, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const native = nativeIdentityEnabled(env);
   let read = false;
-  const apply = (page: Page) => {
-    void (async () => {
-      try {
-        if (native) {
-          if (read) return;
-          read = true;
-          const ua = await page.evaluate(() => navigator.userAgent);
-          rememberNativeUserAgent(ua);
-          return;
-        }
-        // La sesión CDP queda abierta: al soltarla, Chrome quita el override.
-        const cdp = await context.newCDPSession(page);
-        await cdp.send("Emulation.setUserAgentOverride", loginUserAgentOverride() as never);
-        page.once("close", () => void cdp.detach().catch(() => undefined));
-      } catch {
-        // Pestaña ya cerrada.
-        read = false;
-      }
-    })();
+  const remember = (ua: string) => {
+    if (read) return;
+    read = true;
+    rememberNativeUserAgent(ua);
   };
+  const apply = (page: Page) => applyPageFingerprint(context, page, native, remember).catch(() => undefined);
   try {
-    for (const page of context.pages()) apply(page);
-    context.on("page", apply);
+    context.on("page", (page) => { void apply(page); });
+    await Promise.all(context.pages().map((page) => apply(page)));
   } catch {
     // Contexto de prueba sin pestañas.
   }
