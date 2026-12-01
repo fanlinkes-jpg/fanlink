@@ -2,7 +2,8 @@ import { useNavigate } from "@tanstack/react-router";
 import { AutoFollowPage } from "@/features/auto-follow-page";
 import { ProfilePromotionsPage } from "@/features/profile-promotions-page";
 import { TrialLinksPage } from "@/features/trial-links-page";
-import { CampaignsPage, ListsPage, ScriptsPage, VaultPage } from "@/features/growth-pages";
+import { CampaignsPage, ListsPage, ScriptsPage } from "@/features/growth-pages";
+import { VaultProPage } from "@/features/vault-pro/vault-pro-page";
 import { useCrm } from "@/lib/crm";
 import { FUNCTION_TABS, navRoleFromAccess, visibleFunctionTabs, type FunctionTabId } from "@/lib/nav-config";
 
@@ -55,7 +56,7 @@ function FunctionBody({ tab }: { tab: FunctionTabId }) {
     case "auto-seguir":
       return <AutoFollowPage />;
     case "vault":
-      return <VaultPage />;
+      return <VaultProPage />;
     case "guiones":
       return <ScriptsPage />;
     case "promocion":
