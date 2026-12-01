@@ -25,8 +25,10 @@ export const DISPLAY_SIZE = { width: 1920, height: 1080 } as const;
 /**
  * Locale y zona horaria del contexto. Por defecto es-ES / Europe/Madrid.
  * Deben cuadrar con el país de la IP del proxy (sin comprobar: no se deduce
- * de la IP). FANLINK_BROWSER_LOCALE, FANLINK_BROWSER_TIMEZONE y
- * FANLINK_BROWSER_ACCEPT_LANGUAGE lo dejan configurable por cuenta del servidor.
+ * de la IP). FANLINK_BROWSER_LOCALE y FANLINK_BROWSER_TIMEZONE lo dejan
+ * configurable por cuenta del servidor. Accept-Language es el locale (es-ES):
+ * así la página y el iframe del captcha (otro origen, al que no llega un
+ * override CDP) quedan con la misma cabecera, navigator.languages e Intl.
  */
 export function browserLocale(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env.FANLINK_BROWSER_LOCALE?.trim();
@@ -36,36 +38,6 @@ export function browserLocale(env: NodeJS.ProcessEnv = process.env): string {
 export function browserTimezone(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env.FANLINK_BROWSER_TIMEZONE?.trim();
   return raw && raw.length <= 64 ? raw : "Europe/Madrid";
-}
-
-const ACCEPT_LANGUAGE_ITEM = /^(?:[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*|\*)(?:;q=(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?))?$/;
-export const DEFAULT_ACCEPT_LANGUAGE = "es-ES,es;q=0.9";
-
-/**
- * Accept-Language de las pestañas (FANLINK_BROWSER_ACCEPT_LANGUAGE, por defecto
- * «es-ES,es;q=0.9»). Solo vale una lista de idiomas con q opcional; si el valor
- * no tiene esa forma se usa el de por defecto. Playwright no deja fijarla con
- * `extraHTTPHeaders` (`locale` la pisa con «es-ES»): se aplica por pestaña con
- * `Emulation.setUserAgentOverride` (page-fingerprint.ts).
- */
-export function browserAcceptLanguage(env: NodeJS.ProcessEnv = process.env): string {
-  const raw = env.FANLINK_BROWSER_ACCEPT_LANGUAGE?.trim();
-  if (!raw || raw.length > 80) return DEFAULT_ACCEPT_LANGUAGE;
-  const items = raw.split(",").map((item) => item.trim());
-  return items.length > 0 && items.every((item) => ACCEPT_LANGUAGE_ITEM.test(item)) ? items.join(",") : DEFAULT_ACCEPT_LANGUAGE;
-}
-
-/**
- * Chrome construye la cabecera él mismo a partir de la lista de idiomas (añade
- * «;q=0.9» al segundo, etc.). Si el override CDP lleva ya los q, salen duplicados
- * («es-ES,es;q=0.9;q=0.9»). Aquí se pasa solo la lista: «es-ES,es».
- */
-export function acceptLanguageList(header: string): string {
-  return header
-    .split(",")
-    .map((item) => item.split(";")[0]?.trim() ?? "")
-    .filter(Boolean)
-    .join(",");
 }
 
 export const BROWSER_FINGERPRINT = {

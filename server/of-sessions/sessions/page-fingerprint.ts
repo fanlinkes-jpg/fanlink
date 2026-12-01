@@ -1,36 +1,35 @@
 import type { BrowserContext, Page } from "playwright";
 import { loginUserAgentOverride } from "../live/fingerprint.ts";
-import { acceptLanguageList, browserAcceptLanguage } from "./browser-factory.ts";
 import { nativeIdentityEnabled, rememberNativeUserAgent } from "./native-identity.ts";
 
 /**
  * Huella de cada pestaña.
  *
  * - Chrome estable en el servidor (identidad nativa): ningún override de UA,
- *   plataforma ni client hints (userAgent vacío = el del binario). Se lee el UA
- *   real del navegador para que las lecturas de Node (api2 firmada) usen el
- *   mismo y la `sess` vea una sola huella.
- * - En ambos modos se fija Accept-Language (FANLINK_BROWSER_ACCEPT_LANGUAGE)
- *   porque Playwright con `locale` solo manda «es-ES».
+ *   plataforma, client hints ni Accept-Language (userAgent vacío = el del
+ *   binario). Se lee el UA real del navegador para que las lecturas de Node
+ *   (api2 firmada) usen el mismo y la `sess` vea una sola huella.
  * - Mac / Chromium de Playwright: la huella fija del Mac (894e1ed): UA
- *   Chrome/131 macOS, brands Google Chrome/131, platform MacIntel, es-ES.
- *   Ojo: el override va por la sesión CDP de la pestaña y no llega a los
- *   iframes de otro origen (OOPIF), como el del captcha.
+ *   Chrome/131 macOS, brands Google Chrome/131, platform MacIntel.
+ *   El override CDP va por la sesión de la pestaña y no llega a los iframes
+ *   de otro origen (OOPIF), como el del captcha: por eso Accept-Language no
+ *   se pone aquí. Lo fija el `locale` del contexto (es-ES), que sí llega al
+ *   iframe: cabecera, navigator.languages e Intl quedan en «es-ES» en la
+ *   página y en el iframe. Una lista más larga (p. ej. es-ES,es) por CDP
+ *   dejaba el iframe en ['es-ES'] y la página en ['es-ES','es'];
+ *   `--accept-lang=es-ES,es` igualaba página e iframe, pero Intl daba «es».
  */
-async function applyPageFingerprint(
-  context: BrowserContext,
-  page: Page,
-  native: boolean,
-  acceptLanguage: string,
-  onNative: (ua: string) => void,
-): Promise<void> {
+async function applyPageFingerprint(context: BrowserContext, page: Page, native: boolean, onNative: (ua: string) => void): Promise<void> {
   try {
+    if (native) {
+      const ua = await page.evaluate(() => navigator.userAgent);
+      onNative(ua);
+      return;
+    }
     // La sesión CDP queda abierta: al soltarla, Chrome quita el override.
     const cdp = await context.newCDPSession(page);
-    const base = native ? { userAgent: "" } : loginUserAgentOverride();
-    await cdp.send("Emulation.setUserAgentOverride", { ...base, acceptLanguage } as never);
+    await cdp.send("Emulation.setUserAgentOverride", loginUserAgentOverride() as never);
     page.once("close", () => void cdp.detach().catch(() => undefined));
-    if (native) onNative(await page.evaluate(() => navigator.userAgent));
   } catch {
     // Pestaña ya cerrada.
   }
@@ -38,7 +37,6 @@ async function applyPageFingerprint(
 
 type Armed = {
   native: boolean;
-  acceptLanguage: string;
   listening: boolean;
   remembered: boolean;
   pages: WeakMap<Page, Promise<void>>;
@@ -49,10 +47,7 @@ const armedContexts = new WeakMap<BrowserContext, Armed>();
 function armedState(context: BrowserContext, env: NodeJS.ProcessEnv): Armed {
   let state = armedContexts.get(context);
   if (!state) {
-    state = {
-      native: nativeIdentityEnabled(env),
-      acceptLanguage: acceptLanguageList(browserAcceptLanguage(env)),
-      listening: false, remembered: false, pages: new WeakMap() };
+    state = { native: nativeIdentityEnabled(env), listening: false, remembered: false, pages: new WeakMap() };
     armedContexts.set(context, state);
   }
   return state;
@@ -62,7 +57,7 @@ function armedState(context: BrowserContext, env: NodeJS.ProcessEnv): Armed {
 function armPage(context: BrowserContext, page: Page, state: Armed): Promise<void> {
   const existing = state.pages.get(page);
   if (existing) return existing;
-  const done = applyPageFingerprint(context, page, state.native, state.acceptLanguage, (ua) => {
+  const done = applyPageFingerprint(context, page, state.native, (ua) => {
     if (state.remembered) return;
     state.remembered = true;
     rememberNativeUserAgent(ua);

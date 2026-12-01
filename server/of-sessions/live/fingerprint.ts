@@ -29,9 +29,10 @@ export const LOGIN_CLIENT_HINTS = {
 } as const;
 
 /**
- * Sin `acceptLanguage`: la cabecera la fija el contexto con `extraHTTPHeaders`
- * (FANLINK_BROWSER_ACCEPT_LANGUAGE). Si el override CDP repite
- * «es-ES,es;q=0.9», Chrome acaba mandando «es-ES,es;q=0.9;q=0.9».
+ * Sin `acceptLanguage`: lo fija el `locale` del contexto (es-ES), que sí
+ * llega a los iframes de otro origen. Si el override CDP lleva una lista
+ * con q («es-ES,es;q=0.9»), Chrome acaba mandando «es-ES,es;q=0.9;q=0.9»
+ * en la pestaña y el iframe del captcha se queda en «es-ES».
  */
 export function loginUserAgentOverride(): {
   userAgent: string;
