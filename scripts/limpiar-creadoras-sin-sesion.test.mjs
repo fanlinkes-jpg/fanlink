@@ -299,7 +299,9 @@ test("lista en seco y --borrar solo quita las que no tienen sesión, con depende
       const left = await pg2.query("select creator_id from of_session_account order by creator_id");
       assert.deepEqual(left.rows.map((row) => row.creator_id), ["3zk7kbr", "9ikis52", "u1fpdnp", "vtdcoi5"]);
       const earnings = await pg2.query("select creator_id from of_earning order by creator_id");
-      assert.deepEqual(earnings.rows.map((row) => row.creator_id), ["3zk7kbr"]);
+      assert.deepEqual(earnings.rows.map((row) => row.creator_id), ["3zk7kbr", "neztlav"]);
+      const archived = await pg2.query("select creator_id, name from of_deleted_creator order by creator_id");
+      assert.equal(archived.rows.some((row) => row.creator_id === "neztlav"), true);
       const threads = await pg2.query("select creator_id from of_chat_thread order by creator_id");
       assert.deepEqual(threads.rows.map((row) => row.creator_id), ["3zk7kbr"]);
       const notifs = await pg2.query("select count(*)::int as n from of_notification where creator_id = 'neztlav'");
