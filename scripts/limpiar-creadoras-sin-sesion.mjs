@@ -39,6 +39,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   creatorColumns,
   deleteAccounts,
+  recordDeletedCreators,
   removeFromAccountsFile,
   removeAccountFiles,
   scrubWorkspace,
@@ -442,6 +443,7 @@ export async function run(options) {
   await withPglite(pgliteDir, async (pg) => {
     await pg.transaction(async (tx) => {
       const current = await loadWorkspace(tx);
+      await recordDeletedCreators(tx, doomed.filter((row) => row.creatorId).map((row) => ({ creatorId: row.creatorId, name: row.name })), { now: options.now ?? new Date() });
       await deleteAccounts(tx, { accounts: doomed.map((row) => ({ id: row.accountId })), creatorIds, columns: listed.columns });
       if (current.state) {
         const next = scrubWorkspace(current.state, creatorIds);

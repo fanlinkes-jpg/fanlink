@@ -49,6 +49,26 @@ function assertIdent(value) {
   return value;
 }
 
+/**
+ * Tablas de facturación verificadas en el esquema. Al borrar una creadora no se tocan.
+ * of_earning, of_transaction y of_sale_attribution son ingresos y ventas.
+ * of_stat_value guarda cifras de Estadísticas de OnlyFans (incluye ganancias).
+ * of_dashboard_snapshot guarda métricas de los cortes del dashboard (online, visitantes, ranking, enlaces), no ventas; se conserva para el histórico del panel.
+ * of_deleted_creator guarda el nombre y la fecha de borrado.
+ */
+export const BILLING_TABLES = [
+  "of_earning",
+  "of_transaction",
+  "of_sale_attribution",
+  "of_stat_value",
+  "of_dashboard_snapshot",
+  "of_deleted_creator",
+];
+
+export function isBillingTable(table) {
+  return BILLING_TABLES.includes(table);
+}
+
 /** Tablas y columnas reales de esta base que apuntan a una creadora. No se inventan nombres. */
 /** @param {SqlSource} pgOrQuery
  *  @returns {Promise<CreatorColumn[]>} */
@@ -112,6 +132,7 @@ export async function deleteAccounts(pgOrQuery, { accounts, creatorIds, columns 
   const accountIds = accounts.map((/** @type {{ id: string }} */ row) => row.id);
   for (const col of columns) {
     if (col.table === "of_session_account") continue;
+    if (isBillingTable(col.table)) continue;
     const table = assertIdent(col.table);
     if (col.column === "creator_ids") {
       await query(
@@ -229,4 +250,44 @@ export async function readWorkspaceState(pgOrQuery) {
 export async function readPausedCreatorIds(pgOrQuery) {
   const { state } = await readWorkspaceState(pgOrQuery);
   return pausedCreatorIdsFromState(state);
+}
+
+/** Guarda el nombre y la fecha de borrado. Si ya había una fila, se actualiza. */
+/** @param {SqlSource} pgOrQuery
+ *  @param {ReadonlyArray<{ creatorId: string, name?: string | null }>} rows
+ *  @param {{ now?: Date, userId?: string | null }} [opts] */
+export async function recordDeletedCreators(pgOrQuery, rows, opts = {}) {
+  const query = asQuery(pgOrQuery);
+  const at = opts.now ?? new Date();
+  for (const row of rows) {
+    if (!row || !row.creatorId) continue;
+    const name = typeof row.name === "string" && row.name.trim() ? row.name.trim() : row.creatorId;
+    await query(
+      `insert into of_deleted_creator (creator_id, name, deleted_at, deleted_by)
+       values ($1, $2, $3::timestamptz, $4)
+       on conflict (creator_id) do update
+         set name = excluded.name, deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by`,
+      [row.creatorId, name, at.toISOString(), opts.userId ?? null],
+    );
+  }
+}
+
+/** @param {SqlSource} pgOrQuery
+ *  @returns {Promise<Array<{ creatorId: string, name: string, deletedAt: string }>>} */
+export async function listDeletedCreators(pgOrQuery) {
+  const query = asQuery(pgOrQuery);
+  let rows = [];
+  try {
+    rows = await query("select creator_id, name, deleted_at from of_deleted_creator order by deleted_at");
+  } catch {
+    return [];
+  }
+  return rows.flatMap((row) => {
+    const creatorId = typeof row.creator_id === "string" ? row.creator_id : "";
+    const name = typeof row.name === "string" ? row.name : "";
+    if (!creatorId) return [];
+    const raw = row.deleted_at;
+    const deletedAt = raw instanceof Date ? raw.toISOString() : raw ? new Date(String(raw)).toISOString() : "";
+    return [{ creatorId, name: name || creatorId, deletedAt }];
+  });
 }
