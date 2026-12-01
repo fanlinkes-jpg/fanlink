@@ -4,7 +4,7 @@ import { parseChatMessages } from "../sync/chats.ts";
 import { markLivePage } from "./pages.ts";
 import { liveChromeOrigin, widevineProbe } from "./chrome.ts";
 import { hideLiveProcess, liveProcessHideEnabled, liveWindowTuckNeeded, tuckLiveWindow } from "./window.ts";
-import { deskCommand, LIVE_BLOCKED_NOTICE, liveCastFps, liveCastQuality, liveCastStall, liveControlAllowed, liveFrameAllowed, liveFps, liveDeskPresentationSource, liveHistoryGuardSource, liveLog, liveOpenPageAllowed, livePageMetrics, liveQuality, liveViewportMode, LIVE_SHARP_QUALITY, liveSocketGuardSource, liveThreadClick, liveTypingEnabled, mapPointer, type DeskInput } from "./desk.ts";
+import { deskCommand, LIVE_BLOCKED_NOTICE, liveCastFps, liveCastQuality, liveCastStall, liveControlAllowed, liveFrameAllowed, liveFps, liveDeskPresentationSource, liveHistoryGuardSource, liveLog, liveOpenPageAllowed, livePageMetrics, liveQuality, liveSharpEnabled, liveViewportMode, LIVE_SHARP_QUALITY, liveSocketGuardSource, liveThreadClick, liveTypingEnabled, mapPointer, type DeskInput } from "./desk.ts";
 import { lastLivePage, rememberLivePage, safeLivePage } from "./last-page.ts";
 import { deskPageOpenPrefix, deskPagePathMatches, deskPageUrl, liveSectionPageUrl, parseDeskPage, type DeskPage, type DeskPageId, type LiveSection } from "./sections.ts";
 import { BROWSER_FINGERPRINT, browserChannel } from "../sessions/browser-factory.ts";
@@ -12,11 +12,12 @@ import { isLiveChallengeText, isLiveLoginText, LIVE_CHALLENGE_NOTICE, LIVE_LOGIN
 import { loginUserAgentOverride } from "./fingerprint.ts";
 import { nativeIdentityEnabled } from "../sessions/native-identity.ts";
 import { captureSharp, SharpStill } from "./sharp.ts";
+import { screencastFrameHash } from "./screencast-dedupe.ts";
 import { isTargetClosedMessage, LIVE_CLOSED_NOTICE } from "./closed.ts";
 import { clearancePresent, liveChallengeUrl, liveRequestTrace, liveViewDebug, vaultCdnTrace, vaultWebTrace } from "./debug.ts";
 import { newArmedPage } from "../sessions/page-fingerprint.ts";
 
-export type LiveFrame = { jpeg: Buffer; width: number; height: number };
+export type LiveFrame = { jpeg: Buffer; width: number; height: number; sharp?: boolean };
 
 export type LiveCast = {
   send(input: DeskInput): Promise<void>;
@@ -45,6 +46,8 @@ export async function startLiveCast(input: {
   onInput?: () => void;
   canSendSharp?: () => boolean;
   onSharpSkipped?: () => void;
+  /** Una captura nítida (2x) se ha tomado de verdad, se envíe o no. */
+  onSharpCapture?: () => void;
   onFile: () => void;
   onOwnMessage: (message: { messageId: string; body: string; priceCents: number | null; sentAt: string }) => void;
   onNotice?: (reason: string) => void;
@@ -397,13 +400,19 @@ export async function startLiveCast(input: {
   };
   const loginWatch = setInterval(() => void refreshLogin(), 5_000);
   loginWatch.unref?.();
-  const paintFrame = (jpeg: Buffer, width: number, height: number) => {
-    input.onFrame({ jpeg, width, height });
+  const paintFrame = (jpeg: Buffer, width: number, height: number, sharpFrame = false) => {
+    input.onFrame({ jpeg, width, height, sharp: sharpFrame });
   };
   // Con la pantalla quieta, una captura a 2x (sin tocar devicePixelRatio ni el viewport).
+  let lastCastHash: string | null = null;
   const sharp = new SharpStill(
-    async () => (cdp ? captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport, LIVE_SHARP_QUALITY) : null),
-    (jpeg) => paintFrame(jpeg, viewport.width, viewport.height),
+    async () => {
+      if (!cdp || !liveSharpEnabled()) return null;
+      const jpeg = await captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport, LIVE_SHARP_QUALITY);
+      if (jpeg) input.onSharpCapture?.();
+      return jpeg;
+    },
+    (jpeg) => paintFrame(jpeg, viewport.width, viewport.height, true),
     undefined,
     input.canSendSharp,
     input.onSharpSkipped,
@@ -422,18 +431,23 @@ export async function startLiveCast(input: {
   cdp.on("Page.screencastFrame", (event: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number } }) => {
     void cdp?.send("Page.screencastFrameAck", { sessionId: event.sessionId }).catch(() => undefined);
     const now = Date.now();
+    // El ack y el vigía de silencio siguen aunque el fotograma sea un clon del 1x anterior
+    // (lo emite captureScreenshot). No se pinta ni se llama touch(): eso reabría el bucle ~510 ms.
     lastImageAt = now;
     castRestarts = 0;
+    const hash = screencastFrameHash(event.data);
+    if (hash === lastCastHash) return;
     const hot = now < hotUntil;
     // 0,8: la fluctuación de Chrome (≈35 ms entre fotogramas) no debe tirar la mitad a 30 fps.
     const gap = Math.round((1000 / liveCastFps(fps, hot)) * 0.8);
     if (now - lastFrame < gap) return;
     lastFrame = now;
+    lastCastHash = hash;
     if (event.metadata?.deviceWidth && event.metadata.deviceHeight) {
       viewport = { width: event.metadata.deviceWidth, height: event.metadata.deviceHeight };
     }
     paintFrame(Buffer.from(event.data, "base64"), viewport.width, viewport.height);
-    sharp.touch();
+    if (liveSharpEnabled()) sharp.touch();
     if (!sawFrame) {
       sawFrame = true;
       console.info(liveLog("inicio", { accountId: input.accountId, detail: "imagen" }));

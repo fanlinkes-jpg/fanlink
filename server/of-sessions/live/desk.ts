@@ -31,6 +31,16 @@ export function liveCastQuality(base: number): number {
 /** Calidad de la captura nítida (2x) de la vista en vivo (la escala sigue en 2, sin tocar devicePixelRatio). */
 export const LIVE_SHARP_QUALITY = 82;
 
+/**
+ * Captura nítida 2x al quedar la vista quieta. Encendida por defecto.
+ * `FANLINK_LIVE_SHARP=false` (también `0`, `off` o `no`) la apaga.
+ */
+export function liveSharpEnabled(raw = process.env.FANLINK_LIVE_SHARP): boolean {
+  if (raw == null || raw.trim() === "") return true;
+  const value = raw.trim().toLowerCase();
+  return value !== "false" && value !== "0" && value !== "off" && value !== "no";
+}
+
 /** La pantalla de la huella. El visor puede ser otro tamaño; `screen` no. */
 export const LIVE_SCREEN = { width: DISPLAY_SIZE.width, height: DISPLAY_SIZE.height } as const;
 
