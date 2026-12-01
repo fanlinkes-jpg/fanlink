@@ -1,4 +1,5 @@
 import { noteOfListsFailure, ofListsRunning, signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
+import { bootNativeIdentity } from "../../server/of-sessions/sessions/native-identity-boot.ts";
 import { refreshFanLists } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
 import path from "node:path";
 import { loadMessageDashboard } from "../../server/of-sessions/metrics/message-dashboard.ts";
@@ -138,6 +139,8 @@ export function getOfSessionManager(): Promise<SessionManager> {
 
 async function createManager(): Promise<SessionManager> {
   const config = loadCrmSessionConfig();
+  // Antes de sync, sonda y peticiones internas: el UA real de Chrome (identidad nativa).
+  await bootNativeIdentity(config.dataDir).catch(() => "pendiente" as const);
   const sql = await getSql();
   const file = new AccountStore(path.join(config.dataDir, "accounts.json"));
   const db = new DbAccountStore(sql);

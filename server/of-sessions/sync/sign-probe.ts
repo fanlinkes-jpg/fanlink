@@ -4,6 +4,7 @@
  * con 0 y no manda esa cabecera. La salida es ruta, variante y estado.
  */
 import { effectiveUserAgent } from "../sessions/native-identity.ts";
+import { ensureNativeIdentityForCli } from "../sessions/native-identity-boot.ts";
 import { readFile } from "node:fs/promises";
 import { createAccountNet, diskProxyLookup } from "../net/account-net.ts";
 import path from "node:path";
@@ -84,6 +85,7 @@ export async function executeSignProbe(input: {
   const config = loadConfig(input.env);
   if (!config.sessionKey) throw new Error("Falta FANLINK_SESSION_KEY.");
   const auth = await loadProbeAuth(config.dataDir, input.account, config.sessionKey, input.now());
+  await ensureNativeIdentityForCli(config.dataDir, { env: input.env });
   const rules = input.rules ?? await loadSignRules(input.fetch, input.now());
   let first = true;
   for (const route of PROBE_PATHS) {

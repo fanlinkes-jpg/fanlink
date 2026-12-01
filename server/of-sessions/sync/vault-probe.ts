@@ -4,6 +4,7 @@
  * No imprime cookies, sign, sess, x-bc ni tokens.
  */
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { ensureNativeIdentityForCli } from "../sessions/native-identity-boot.ts";
 import { createAccountNet, diskProxyLookup } from "../net/account-net.ts";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -269,6 +270,7 @@ export async function executeVaultProbe(input: {
   pause?: (ms: number) => Promise<void>;
 }): Promise<string> {
   const config = loadConfig(input.env);
+  await ensureNativeIdentityForCli(config.dataDir, { env: input.env });
   if (!config.sessionKey) throw new Error("Falta FANLINK_SESSION_KEY.");
   const state = await loadProbeState(config.dataDir, input.account, config.sessionKey);
   const auth = sessionForApi(state, input.now());
@@ -471,6 +473,7 @@ export async function executeSubfolderCheck(input: {
 }): Promise<void> {
   const pause = input.pause ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   const config = loadConfig(input.env);
+  await ensureNativeIdentityForCli(config.dataDir, { env: input.env });
   if (!config.sessionKey) throw new Error("Falta FANLINK_SESSION_KEY.");
   const state = await loadProbeState(config.dataDir, input.account, config.sessionKey);
   const auth = sessionForApi(state, input.now());
