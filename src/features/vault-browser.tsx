@@ -598,7 +598,7 @@ function HoverClip({ src, title }: { src: string; title: string }) {
   );
 }
 
-function VaultPlayback({ src }: { src: string }) {
+export function VaultPlayback({ src }: { src: string }) {
   const node = useRef<HTMLVideoElement>(null);
   const [state, setState] = useState<"carga" | "ok" | "error">("carga");
   const [note, setNote] = useState("");
@@ -821,7 +821,7 @@ function readPlaybackHold(raw: string): { texto: string; abrir: boolean } {
   return { texto: text.slice(0, 160), abrir: false };
 }
 
-function VaultStill({ creatorId, mediaId, className, title = "", listId, offset, imageStyle }: { creatorId: string; mediaId: string; className: string; title?: string; listId: string; offset: number; imageStyle?: typeof VAULT_CARD_IMAGE }) {
+export function VaultStill({ creatorId, mediaId, className, title = "", listId, offset, imageStyle }: { creatorId: string; mediaId: string; className: string; title?: string; listId: string; offset: number; imageStyle?: typeof VAULT_CARD_IMAGE }) {
   const [missing, setMissing] = useState(false);
   if (missing) {
     return <span className={`grid place-items-center bg-[#f2f3f5] px-2 text-center text-[11px] text-[#5c6570] ${className}`}>{VAULT_THUMB_MISSING}</span>;

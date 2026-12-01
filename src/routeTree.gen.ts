@@ -38,6 +38,7 @@ import { Route as ApiStaffLoginRouteImport } from './routes/api/staff-login'
 import { Route as ApiVaultMediaRouteImport } from './routes/api/vault-media'
 import { Route as ApiVaultQueryRouteImport } from './routes/api/vault-query'
 import { Route as ApiVaultSendRouteImport } from './routes/api/vault-send'
+import { Route as ApiVaultUploadRouteImport } from './routes/api/vault-upload'
 import { Route as InvitacionTokenRouteImport } from './routes/invitacion.$token'
 import { Route as ProximamenteSeccionRouteImport } from './routes/proximamente.$seccion'
 import { Route as RestablecerTokenRouteImport } from './routes/restablecer.$token'
@@ -188,6 +189,11 @@ const ApiVaultSendRoute = ApiVaultSendRouteImport.update({
   path: '/api/vault-send',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiVaultUploadRoute = ApiVaultUploadRouteImport.update({
+  id: '/api/vault-upload',
+  path: '/api/vault-upload',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const InvitacionTokenRoute = InvitacionTokenRouteImport.update({
   id: '/invitacion/$token',
   path: '/invitacion/$token',
@@ -239,6 +245,7 @@ export interface FileRoutesByFullPath {
   '/api/vault-media': typeof ApiVaultMediaRoute
   '/api/vault-query': typeof ApiVaultQueryRoute
   '/api/vault-send': typeof ApiVaultSendRoute
+  '/api/vault-upload': typeof ApiVaultUploadRoute
   '/invitacion/$token': typeof InvitacionTokenRoute
   '/proximamente/$seccion': typeof ProximamenteSeccionRoute
   '/restablecer/$token': typeof RestablecerTokenRoute
@@ -274,6 +281,7 @@ export interface FileRoutesByTo {
   '/api/vault-media': typeof ApiVaultMediaRoute
   '/api/vault-query': typeof ApiVaultQueryRoute
   '/api/vault-send': typeof ApiVaultSendRoute
+  '/api/vault-upload': typeof ApiVaultUploadRoute
   '/invitacion/$token': typeof InvitacionTokenRoute
   '/proximamente/$seccion': typeof ProximamenteSeccionRoute
   '/restablecer/$token': typeof RestablecerTokenRoute
@@ -310,6 +318,7 @@ export interface FileRoutesById {
   '/api/vault-media': typeof ApiVaultMediaRoute
   '/api/vault-query': typeof ApiVaultQueryRoute
   '/api/vault-send': typeof ApiVaultSendRoute
+  '/api/vault-upload': typeof ApiVaultUploadRoute
   '/invitacion/$token': typeof InvitacionTokenRoute
   '/proximamente/$seccion': typeof ProximamenteSeccionRoute
   '/restablecer/$token': typeof RestablecerTokenRoute
@@ -347,6 +356,7 @@ export interface FileRouteTypes {
     | '/api/vault-media'
     | '/api/vault-query'
     | '/api/vault-send'
+    | '/api/vault-upload'
     | '/invitacion/$token'
     | '/proximamente/$seccion'
     | '/restablecer/$token'
@@ -382,6 +392,7 @@ export interface FileRouteTypes {
     | '/api/vault-media'
     | '/api/vault-query'
     | '/api/vault-send'
+    | '/api/vault-upload'
     | '/invitacion/$token'
     | '/proximamente/$seccion'
     | '/restablecer/$token'
@@ -417,6 +428,7 @@ export interface FileRouteTypes {
     | '/api/vault-media'
     | '/api/vault-query'
     | '/api/vault-send'
+    | '/api/vault-upload'
     | '/invitacion/$token'
     | '/proximamente/$seccion'
     | '/restablecer/$token'
@@ -453,6 +465,7 @@ export interface RootRouteChildren {
   ApiVaultMediaRoute: typeof ApiVaultMediaRoute
   ApiVaultQueryRoute: typeof ApiVaultQueryRoute
   ApiVaultSendRoute: typeof ApiVaultSendRoute
+  ApiVaultUploadRoute: typeof ApiVaultUploadRoute
   InvitacionTokenRoute: typeof InvitacionTokenRoute
   ProximamenteSeccionRoute: typeof ProximamenteSeccionRoute
   RestablecerTokenRoute: typeof RestablecerTokenRoute
@@ -664,6 +677,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiVaultSendRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/vault-upload': {
+      id: '/api/vault-upload'
+      path: '/api/vault-upload'
+      fullPath: '/api/vault-upload'
+      preLoaderRoute: typeof ApiVaultUploadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/invitacion/$token': {
       id: '/invitacion/$token'
       path: '/invitacion/$token'
@@ -725,6 +745,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiVaultMediaRoute: ApiVaultMediaRoute,
   ApiVaultQueryRoute: ApiVaultQueryRoute,
   ApiVaultSendRoute: ApiVaultSendRoute,
+  ApiVaultUploadRoute: ApiVaultUploadRoute,
   InvitacionTokenRoute: InvitacionTokenRoute,
   ProximamenteSeccionRoute: ProximamenteSeccionRoute,
   RestablecerTokenRoute: RestablecerTokenRoute,
@@ -733,3 +754,12 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
+
+import type { getRouter } from './router.tsx'
+import type { createStart } from '@tanstack/react-start'
+declare module '@tanstack/react-start' {
+  interface Register {
+    ssr: true
+    router: Awaited<ReturnType<typeof getRouter>>
+  }
+}
