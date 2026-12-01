@@ -17,6 +17,8 @@ import {
   orderlyShutdown,
   PROXY_REQUIRED_LABEL,
   restartBackoffMs,
+  shouldRestartChrome,
+  RESTART_MAX_ATTEMPTS,
   shouldSupervise,
   signedKeepAliveFromContext,
   supervisorEnabled,
@@ -60,10 +62,18 @@ test("el supervisor solo se enciende con un valor explícito", () => {
   assert.equal(envFlagOn("true"), true);
   assert.equal(keepAliveMs({}), 3 * 60_000);
   assert.equal(keepAliveMs({ FANLINK_BROWSER_KEEPALIVE_MS: "120000" }), 120_000);
-  assert.equal(restartBackoffMs(0), 1_000);
-  assert.equal(restartBackoffMs(1), 2_000);
-  assert.equal(restartBackoffMs(2), 4_000);
-  assert.equal(restartBackoffMs(20), 5 * 60_000);
+  const mid = () => 0.5;
+  assert.equal(restartBackoffMs(0, mid), 1_000);
+  assert.equal(restartBackoffMs(1, mid), 2_000);
+  assert.equal(restartBackoffMs(2, mid), 4_000);
+  assert.equal(restartBackoffMs(20, mid), 5 * 60_000);
+  // 1 s queda en 1000 por el mínimo de keepAliveDelay; el jitter se ve a partir de 2 s.
+  assert.equal(restartBackoffMs(0, () => 0), 1_000);
+  assert.equal(restartBackoffMs(3, () => 0), 6_400);
+  assert.equal(restartBackoffMs(3, () => 1), 9_600);
+  assert.equal(shouldRestartChrome(0), true);
+  assert.equal(shouldRestartChrome(RESTART_MAX_ATTEMPTS - 1), true);
+  assert.equal(shouldRestartChrome(RESTART_MAX_ATTEMPTS), false);
   const delay = keepAliveDelay(100_000, () => 0.5);
   assert.equal(delay, 100_000);
   const low = keepAliveDelay(100_000, () => 0);
@@ -597,5 +607,49 @@ test("al arrancar revisa las cuentas caídas con sesión guardada y no toca las 
   await supervisor.start();
   assert.deepEqual(checked, ["caida"]);
   assert.equal(logs.some((line) => line.includes("perfil=caida revisar-caida=revivida")), true);
+  await supervisor.stop();
+});
+
+test("el supervisor deja de relanzar Chrome al agotar los intentos", async () => {
+  const opened: string[] = [];
+  const logs: string[] = [];
+  const timers = new Map<number, () => void>();
+  let nextId = 1;
+  const supervisor = new BrowserSupervisor({
+    listAccounts: async () => [account({ id: "acc-ok" })],
+    hasProxy: async () => true,
+    markProxyMissing: async () => undefined,
+    leaseAlwaysOn: async () => {
+      opened.push("acc-ok");
+      throw new Error("no arranca");
+    },
+    markLoginRequired: async () => undefined,
+    setTimeout: ((fn: () => void) => {
+      const id = nextId++;
+      timers.set(id, fn);
+      return id;
+    }) as unknown as typeof setTimeout,
+    clearTimeout: ((id: number) => {
+      timers.delete(id);
+    }) as unknown as typeof clearTimeout,
+    random: () => 0.5,
+    log: (line) => logs.push(line),
+  });
+  await supervisor.adopt("acc-ok");
+  assert.equal(opened.length, 1);
+  for (let i = 0; i < RESTART_MAX_ATTEMPTS; i += 1) {
+    const pending = [...timers.values()];
+    timers.clear();
+    if (i === RESTART_MAX_ATTEMPTS - 1) {
+      assert.equal(pending.length, 0);
+      break;
+    }
+    assert.equal(pending.length > 0, true, `falta el reintento ${i + 1}`);
+    await pending.at(-1)?.();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  assert.equal(opened.length, RESTART_MAX_ATTEMPTS);
+  assert.equal(logs.some((line) => line.includes("estado=parado") && line.includes("reintentos-agotados")), true);
   await supervisor.stop();
 });
