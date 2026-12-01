@@ -1,4 +1,4 @@
-import { chmod, mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { decryptBytes, encryptBytes } from "./crypto.ts";
 import { parseAccountProxy, readAccountProxy, removeAccountProxy, uniqueTmpPath, writeAccountProxy, type AccountProxy } from "./proxy.ts";
@@ -8,6 +8,8 @@ import { assertAccountId } from "./types.ts";
 export const PROXY_POOL_FILENAME = "proxy-pool.bin";
 /** Reserva exclusiva entre procesos: un fichero por host:puerto, creado con `wx`. */
 export const PROXY_PORT_RESERVE_DIR = path.join("proxies", "ports");
+/** No se barre una reserva más reciente que esto (protege una asignación en curso). */
+export const PROXY_RESERVE_GRACE_MS = 60_000;
 
 export const PROXY_POOL_MISSING = "No hay un inventario de proxies en el servidor.";
 export const PROXY_POOL_UNREADABLE = "El inventario de proxies no se puede leer.";
@@ -291,17 +293,23 @@ export async function assignFreeProxy(options: {
 
 /**
  * Al arrancar: crea reservas `wx` para cada `.bin` legible (migración de
- * cuentas anteriores) y borra reservas huérfanas (sin `.bin`, o de una cuenta
- * que ya no está en el almacén y tampoco tiene `.bin`).
+ * cuentas anteriores) y borra reservas huérfanas. No se borra una reserva
+ * si su cuenta está en `knownAccountIds` (una asignación en curso de una
+ * cuenta viva), ni si el fichero es más reciente que `PROXY_RESERVE_GRACE_MS`.
+ * Solo se barre si no hay `.bin`, la cuenta no está en el almacén (o no se
+ * pasó la lista) y la reserva ya no es reciente.
  */
 export async function reconcileProxyReservations(options: {
   dataDir: string;
   key: Buffer | null;
   knownAccountIds?: Iterable<string>;
-}): Promise<{ migrated: number; swept: number }> {
+  now?: () => number;
+}): Promise<{ migrated: number; swept: number; unreserved: number }> {
   return enqueueProxyWrite(async () => {
     let migrated = 0;
     let swept = 0;
+    let unreserved = 0;
+    const known = options.knownAccountIds ? new Set(options.knownAccountIds) : null;
     const proxiesDir = path.join(options.dataDir, "proxies");
     if (options.key) {
       let names: string[] = [];
@@ -317,13 +325,23 @@ export async function reconcileProxyReservations(options: {
         const proxy = await readAccountProxy(path.join(proxiesDir, name), options.key);
         if (!proxy) continue;
         const file = reservationPath(options.dataDir, proxyServerKey(proxy.server));
+        let owner = "";
         try {
-          await readFile(file);
+          owner = (await readFile(file, "utf8")).trim();
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-          const reserved = await reservePort(options.dataDir, proxy.server, accountId);
-          if (reserved) migrated += 1;
         }
+        if (owner === accountId) continue;
+        if (owner) {
+          unreserved += 1;
+          continue;
+        }
+        const reserved = await reservePort(options.dataDir, proxy.server, accountId);
+        if (reserved) migrated += 1;
+        else unreserved += 1;
+      }
+      if (unreserved > 0) {
+        console.info(`[fanlink:proxy] migracion bins_sin_reserva=${unreserved} motivo=puerto-duplicado`);
       }
     }
     const portsDir = path.join(options.dataDir, PROXY_PORT_RESERVE_DIR);
@@ -331,9 +349,10 @@ export async function reconcileProxyReservations(options: {
     try {
       reserves = await readdir(portsDir);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { migrated, swept };
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { migrated, swept, unreserved };
       throw error;
     }
+    const now = options.now?.() ?? Date.now();
     for (const name of reserves) {
       const file = path.join(portsDir, name);
       let owner = "";
@@ -350,13 +369,18 @@ export async function reconcileProxyReservations(options: {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
-      // Sin .bin (crash a medias, o cuenta ya no está en el almacén). Si hay
-      // `.bin` se conserva la reserva para no liberar un puerto en uso.
       if (hasBin) continue;
+      if (known && owner && known.has(owner)) continue;
+      try {
+        const age = now - (await stat(file)).mtimeMs;
+        if (age < PROXY_RESERVE_GRACE_MS) continue;
+      } catch {
+        continue;
+      }
       await unlink(file).catch(() => undefined);
       swept += 1;
     }
-    return { migrated, swept };
+    return { migrated, swept, unreserved };
   });
 }
 

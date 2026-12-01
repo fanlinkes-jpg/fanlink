@@ -4,12 +4,13 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
 import { readAccountProxy, writeAccountProxy } from "../proxy.ts";
 import {
   PROXY_BIN_UNREADABLE,
   PROXY_IN_USE,
   PROXY_NONE_FREE,
+  PROXY_RESERVE_GRACE_MS,
   assignFreeProxy,
   proxyServerKey,
   reconcileProxyReservations,
@@ -212,34 +213,38 @@ test("R7b .bin legado legible sin reserva: el personalizado y el alta no lo dupl
   }
 });
 
-test("R8b reserva huérfana tras un crash se barre al arrancar", async () => {
+test("R8b knownAccountIds protege una reserva sin .bin; solo se barre si la cuenta ya no está y no es reciente", async () => {
+  const portsEnv = { FANLINK_PROXY_HOST: "http://10.9.9.9", FANLINK_PROXY_PORTS: "10001", DECODO_PROXY_USER: "u", DECODO_PROXY_PASS: "p" };
+  const owner = "00000000-0000-4000-8000-000000000001";
+  const other = "00000000-0000-4000-8000-000000000002";
   const dataDir = await tempDataDir();
   try {
-    const owner = "00000000-0000-4000-8000-000000000001";
-    const other = "00000000-0000-4000-8000-000000000002";
     await mkdir(path.join(dataDir, "proxies", "ports"), { recursive: true });
-    await writeFile(path.join(dataDir, "proxies", "ports", "10.9.9.9_10001"), owner);
-    const swept = await reconcileProxyReservations({ dataDir, key, knownAccountIds: [owner, other] });
-    assert.equal(swept.swept, 1);
-    assert.deepEqual(await readdir(path.join(dataDir, "proxies", "ports")), []);
-    const otra = await assignFreeProxy({
-      dataDir,
-      key,
-      accountId: other,
-      env: { FANLINK_PROXY_HOST: "http://10.9.9.9", FANLINK_PROXY_PORTS: "10001", DECODO_PROXY_USER: "u", DECODO_PROXY_PASS: "p" },
-    });
-    assert.equal(otra.proxy.server, "http://10.9.9.9:10001");
-    await assert.rejects(
-      assignFreeProxy({
-        dataDir,
-        key,
-        accountId: owner,
-        env: { FANLINK_PROXY_HOST: "http://10.9.9.9", FANLINK_PROXY_PORTS: "10001", DECODO_PROXY_USER: "u", DECODO_PROXY_PASS: "p" },
-      }),
-      { message: PROXY_NONE_FREE },
-    );
+    const fresh = path.join(dataDir, "proxies", "ports", "10.9.9.9_10001");
+    await writeFile(fresh, owner);
+    const oldStamp = new Date(Date.now() - PROXY_RESERVE_GRACE_MS - 1_000);
+    await utimes(fresh, oldStamp, oldStamp);
+    const kept = await reconcileProxyReservations({ dataDir, key, knownAccountIds: [owner, other] });
+    assert.equal(kept.swept, 0);
+    assert.deepEqual(await readdir(path.join(dataDir, "proxies", "ports")), ["10.9.9.9_10001"]);
+    await assert.rejects(assignFreeProxy({ dataDir, key, accountId: other, env: portsEnv }), { message: PROXY_NONE_FREE });
   } finally {
     await removeDir(dataDir);
+  }
+  const staleDir = await tempDataDir();
+  try {
+    const file = path.join(staleDir, "proxies", "ports", "10.9.9.9_10001");
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, owner);
+    const stale = new Date(Date.now() - PROXY_RESERVE_GRACE_MS - 1_000);
+    await utimes(file, stale, stale);
+    const swept = await reconcileProxyReservations({ dataDir: staleDir, key, knownAccountIds: [other] });
+    assert.equal(swept.swept, 1);
+    assert.deepEqual(await readdir(path.join(staleDir, "proxies", "ports")), []);
+    const otra = await assignFreeProxy({ dataDir: staleDir, key, accountId: other, env: portsEnv });
+    assert.equal(otra.proxy.server, "http://10.9.9.9:10001");
+  } finally {
+    await removeDir(staleDir);
   }
 });
 
@@ -290,6 +295,92 @@ test("R8c DNS que rota IPs no desdobla el mismo host:puerto", async () => {
   } finally {
     dnsp.lookup = orig;
     syncBuiltinESMExports();
+    await removeDir(dataDir);
+  }
+});
+
+test("CARRERA un segundo proceso no barre una reserva en curso de una cuenta conocida", { timeout: 60_000 }, async () => {
+  const dataDir = await tempDataDir();
+  const owner = "00000000-0000-4000-8000-000000000001";
+  const other = "00000000-0000-4000-8000-000000000002";
+  try {
+    await mkdir(path.join(dataDir, "proxies", "ports"), { recursive: true, mode: 0o700 });
+    await writeFile(path.join(dataDir, "proxies", "ports", "10.9.9.9_10001"), owner, { mode: 0o600 });
+    const child = await new Promise<string>((resolve) => {
+      const code = `import { reconcileProxyReservations } from ${JSON.stringify(poolModule)};
+        reconcileProxyReservations({ dataDir: ${JSON.stringify(dataDir)}, key: Buffer.alloc(32, 7), knownAccountIds: [${JSON.stringify(owner)}] })
+        .then((r) => console.log(JSON.stringify(r)), (e) => console.log("ERR " + e.message));`;
+      const proc = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", code], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      let out = "";
+      proc.stdout.on("data", (chunk) => {
+        out += chunk;
+      });
+      proc.on("close", () => resolve(out.trim()));
+    });
+    const result = JSON.parse(child) as { swept: number };
+    assert.equal(result.swept, 0);
+    assert.deepEqual(await readdir(path.join(dataDir, "proxies", "ports")), ["10.9.9.9_10001"]);
+    await writeAccountProxy(
+      path.join(dataDir, "proxies", `${owner}.bin`),
+      { server: "http://10.9.9.9:10001", username: "u", password: "p" },
+      key,
+    );
+    await assert.rejects(
+      assignFreeProxy({
+        dataDir,
+        key,
+        accountId: other,
+        env: { FANLINK_PROXY_HOST: "http://10.9.9.9", FANLINK_PROXY_PORTS: "10001", DECODO_PROXY_USER: "u", DECODO_PROXY_PASS: "p" },
+      }),
+      { message: PROXY_NONE_FREE },
+    );
+  } finally {
+    await removeDir(dataDir);
+  }
+});
+
+test("migración: un .bin duplicado queda sin reserva y se registra en el log", async () => {
+  const dataDir = await tempDataDir();
+  const lines: string[] = [];
+  const orig = console.info;
+  console.info = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await writeAccountProxy(
+      path.join(dataDir, "proxies", "00000000-0000-4000-8000-000000000001.bin"),
+      { server: "http://10.9.9.9:10001", username: "u", password: "p" },
+      key,
+    );
+    await writeAccountProxy(
+      path.join(dataDir, "proxies", "00000000-0000-4000-8000-000000000002.bin"),
+      { server: "http://10.9.9.9:10001", username: "secreto", password: "clave-oculta" },
+      key,
+    );
+    const first = await reconcileProxyReservations({
+      dataDir,
+      key,
+      knownAccountIds: ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+    });
+    const second = await reconcileProxyReservations({
+      dataDir,
+      key,
+      knownAccountIds: ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+    });
+    assert.equal(first.migrated, 1);
+    assert.equal(first.unreserved, 1);
+    assert.equal(second.migrated, 0);
+    assert.equal(second.unreserved, 1);
+    const notice = lines.find((line) => line.includes("[fanlink:proxy]") && line.includes("bins_sin_reserva=1"));
+    assert.equal(Boolean(notice), true);
+    assert.equal(notice?.includes("motivo=puerto-duplicado"), true);
+    assert.equal(notice?.includes("10.9.9.9"), false);
+    assert.equal(notice?.includes("clave-oculta"), false);
+    assert.equal(notice?.includes("secreto"), false);
+  } finally {
+    console.info = orig;
     await removeDir(dataDir);
   }
 });
