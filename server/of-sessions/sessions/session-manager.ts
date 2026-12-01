@@ -63,7 +63,7 @@ import type { TxCursor } from "../sync/parse.ts";
 import { accountPause, noteAccountBlock, pauseWaitReason } from "../sync/backoff.ts";
 import { chatPaceOf, planChatPull, rememberChatPace, withAccountApi } from "../sync/api-list-pace.ts";
 import { fetchSignedChats, fetchSignedUsersMe, type SignedChatOptions } from "../sync/of-chat-api.ts";
-import { applySignedRead, sessionRejectionConfirmed, signedReadsBlocked, successfulLoginPatch, SESSION_EXPIRED_LABEL, type SessionConfirmProbe } from "../sync/session-link.ts";
+import { applySignedRead, identityPatchFromRead, sessionRejectionConfirmed, signedReadsBlocked, successfulLoginPatch, SESSION_EXPIRED_LABEL, type SessionConfirmProbe } from "../sync/session-link.ts";
 import { collectChats, type CollectedChats } from "../sync/collect-chats.ts";
 import { writeCreatorAvatar } from "../sync/creator-avatar-cache.ts";
 import { dispatchNotificationMark, fetchSignedNotifications, type CollectedNotifications, type MarkNotificationsResult } from "../sync/of-notifications-api.ts";
@@ -540,6 +540,9 @@ export class SessionManager {
       if (read.signatureRejected) {
         await this.noteSignatureRejected(accountId).catch(() => undefined);
       }
+      // El username de users/me, que esta lectura ya pidió. Rellena el @ de una sesión que aún no lo tenía.
+      const identityPatch = this.sessionGeneration(accountId) === epoch ? identityPatchFromRead(account, read.identity, this.now().toISOString()) : null;
+      if (identityPatch) await this.options.store.update(accountId, identityPatch).catch(() => undefined);
       if (read.avatarUrl) {
         await writeCreatorAvatar(this.options.config.dataDir, accountId, read.avatarUrl, this.now().getTime()).catch(() => undefined);
       }
@@ -1226,6 +1229,7 @@ export class SessionManager {
       this.loginPages.set(accountId, page);
       armLoginDiagnostics(context, accountId);
       let sawLoggedInUser = false;
+      let loginIdentity: ReadIdentity | null = null;
       const loginPending: Promise<void>[] = [];
       context.on("response", (response) => {
         loginPending.push(
@@ -1234,6 +1238,7 @@ export class SessionManager {
             try {
               const verdict = usersMeVerdict(JSON.parse(await response.text()) as unknown);
               sawLoggedInUser = usersMeKeepsSession(verdict);
+              if (verdict.kind === "logged_in") loginIdentity = verdict.identity;
             } catch {
               // Una respuesta que no es el usuario actual no decide el login.
             }
@@ -1254,6 +1259,7 @@ export class SessionManager {
       await dashboard
         .waitForLoadState("load", { timeout: 15_000 })
         .catch(() => undefined);
+      await drain(loginPending);
       const storagePath = this.storagePath(accountId);
       await preparePrivateDir(path.dirname(storagePath));
       const exportedState = parseStorageState(await context.storageState());
@@ -1261,6 +1267,8 @@ export class SessionManager {
       this.rotateSessionEpoch(accountId);
       await this.options.store.update(accountId, {
         ...successfulLoginPatch(),
+        // El @ real de OnlyFans (users/me de este login). Sin él, el CRM no pone ninguno.
+        ...(identityPatchFromRead({ identityHandle: null, identityUserId: null }, loginIdentity, this.now().toISOString(), true) ?? {}),
         lastCheckedAt: this.now().toISOString(),
       });
       stored = true;
