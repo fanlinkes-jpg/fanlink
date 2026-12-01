@@ -256,14 +256,29 @@ export class ProfileOwner {
     for (const accountId of this.loginRelease.keys()) this.finishLoginGate(accountId);
   }
 
+  /**
+   * Cierra todas las cuentas a la vez (el stop_grace_period de Docker es de
+   * 60 s para todas). Cada una guarda su sesión (`persist`) antes de cerrar.
+   */
   async closeAll(): Promise<void> {
-    for (const accountId of [...this.slots.keys()]) {
-      await this.withLock(accountId, async () => {
-        const current = this.slots.get(accountId);
-        if (current) current.users = 0;
-        await this.dropSlot(accountId);
-      });
-      this.finishLoginGate(accountId);
+    const started = Date.now();
+    const accounts = [...this.slots.keys()];
+    const results = await Promise.allSettled(
+      accounts.map(async (accountId) => {
+        try {
+          await this.withLock(accountId, async () => {
+            const current = this.slots.get(accountId);
+            if (current) current.users = 0;
+            await this.dropSlot(accountId);
+          });
+        } finally {
+          this.finishLoginGate(accountId);
+        }
+      }),
+    );
+    const failed = results.filter((result) => result.status === "rejected").length;
+    if (accounts.length > 0) {
+      console.info(`[fanlink:navegador] cierre-total cuentas=${accounts.length} fallos=${failed} duracion=${Date.now() - started}ms`);
     }
   }
 
