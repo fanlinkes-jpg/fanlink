@@ -117,7 +117,13 @@ services:
 
 volumes:
   pgdata:
+  # Nombre fijo: sin él, el volumen es <carpeta o -p>_fanlink-data y lanzar el
+  # compose desde otra carpeta crea uno nuevo y vacío (sin perfiles, sesiones ni
+  # proxies). fanlink_fanlink-data es el que ya existe en /opt/fanlink.
+  # NO borrar: ni docker compose down -v, ni docker volume rm/prune, ni
+  # docker system prune --volumes (DEPLOY.md, «No borres el volumen de datos»).
   fanlink-data:
+    name: fanlink_fanlink-data
   caddy-data:
   caddy-config:
   kuma-data:

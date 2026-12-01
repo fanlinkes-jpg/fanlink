@@ -28,8 +28,11 @@ require_nonempty() {
   fi
 }
 
+# Nombre fijo del volumen (docker-compose.yml, volumes.fanlink-data.name): no
+# depende de la carpeta del compose ni de -p. FANLINK_DATA_VOLUME lo cambia.
+DATA_VOLUME="${FANLINK_DATA_VOLUME:-fanlink_fanlink-data}"
+
 resolve_data_volume() {
-  project=$1
   app_id=$(docker compose ps -q app 2>/dev/null || true)
   if [ -n "$app_id" ]; then
     vol=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Name}}{{end}}{{end}}' "$app_id" 2>/dev/null || true)
@@ -38,7 +41,7 @@ resolve_data_volume() {
       return 0
     fi
   fi
-  echo "${project}_fanlink-data"
+  echo "$DATA_VOLUME"
 }
 
 # Se puede sourcer para las pruebas; el CLI solo corre al ejecutarlo.
@@ -51,8 +54,7 @@ if [ "${0##*/}" = "backup.sh" ]; then
   chmod 700 "$DEST"
 
   cd "$COMPOSE_DIR"
-  PROJECT="$(basename "$(pwd)")"
-  VOL="$(resolve_data_volume "$PROJECT")"
+  VOL="$(resolve_data_volume)"
   require_volume "$VOL"
 
   docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-fanlink}" -d "${POSTGRES_DB:-fanlink}" -Fc > "${DEST}/fanlink.dump"

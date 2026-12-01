@@ -33,7 +33,7 @@ El 8080 ya no se publica; noVNC queda en `127.0.0.1:6080`.
 - La app tiene `init: true` (reapera zombies de Chrome) y `mem_limit: 8g`.
 - `VITE_AUTH_ENABLED` queda en `true`. Con `DATABASE_URL`, apagar el acceso dejaría la app cerrada a propósito.
 - Al arrancar el proceso con Postgres, el planificador de sincronización también arranca. No hace falta abrir antes una página.
-- `data/profiles` y `data/sessions` viven en el volumen `fanlink-data`, montado en `/app/data`.
+- `data/profiles`, `data/sessions` y `data/proxies` viven en el volumen `fanlink-data`, montado en `/app/data`. Su nombre en Docker es fijo, `fanlink_fanlink-data` (`name:` en `docker-compose.yml`): no depende de la carpeta desde la que lances el compose ni de `-p`. Ver «No borres el volumen de datos» (2d-ter).
 
 La imagen usa `NITRO_PRESET=node-server` y arranca con `node .output/server/index.mjs`. Playwright va en la imagen base.
 
@@ -211,6 +211,19 @@ docker compose start app
 ```
 
 Si el volumen aún no existe, un `docker compose up -d` previo lo crea vacío y entonces ya se puede descomprimir encima.
+
+### 2d-ter. No borres el volumen de datos
+
+`fanlink_fanlink-data` guarda los perfiles de Chrome, las sesiones cifradas y los proxies de todas las cuentas. Estos comandos lo **borran** y todas las creadoras vuelven a Conectar (y sus proxies hay que volver a darlos de alta):
+
+- `docker compose down -v` (el `-v` borra los volúmenes del compose; `docker compose down` sin `-v` no los toca);
+- `docker volume rm fanlink_fanlink-data`;
+- `docker volume prune` (con la app parada el volumen cuenta como «sin usar»);
+- `docker system prune --volumes`.
+
+Tampoco cambies `FANLINK_SESSION_KEY`: descifra las sesiones y los proxies (`.bin`). Con otra clave el perfil sigue en disco pero la cuenta no abre (la sesión no descifra) y hay que Reconectar todas.
+
+El nombre del volumen está fijado en el compose (`volumes.fanlink-data.name: fanlink_fanlink-data`). Antes de ese cambio era `<carpeta>_fanlink-data`; en `/opt/fanlink` daba el mismo `fanlink_fanlink-data` (comprobado con `docker compose config` en `fanlink/`, en otra carpeta y con `-p otro`). Antes del primer despliegue con este compose: `docker volume inspect fanlink_fanlink-data` tiene que existir; si no existe, para y avisa en vez de arrancar (se crearía uno vacío). `deploy/backup.sh` usa el volumen montado en `/app/data` y, si la app no corre, `fanlink_fanlink-data` (`FANLINK_DATA_VOLUME` lo cambia). `pgdata`, `caddy-data` y `caddy-config` siguen con el nombre del proyecto (`fanlink_…` desde `/opt/fanlink`).
 
 ## 3. Proxy por cuenta
 

@@ -167,3 +167,43 @@ test("el tar del volumen no incluye data/backups", async () => {
     assert.match(logged, /--exclude=backups/);
   });
 });
+
+test("sin contenedor app, el volumen es fanlink_fanlink-data aunque la carpeta del compose se llame de otra forma", async () => {
+  await withDir(async (dir) => {
+    const destRoot = path.join(dir, "backups");
+    const composeDir = path.join(dir, "otra-carpeta");
+    const logFile = path.join(dir, "volumes.txt");
+    await mkdir(composeDir);
+    const bin = path.join(dir, "bin");
+    const stub = [
+      "cmd=$1",
+      "shift || true",
+      `if [ "$cmd" = "volume" ] && [ "$1" = "inspect" ]; then echo "inspect $2" >> ${logFile}; exit 0; fi`,
+      'if [ "$cmd" = "compose" ] && [ "$1" = "ps" ]; then exit 0; fi',
+      'if [ "$cmd" = "compose" ] && [ "$1" = "exec" ]; then echo "pgdump-bytes"; exit 0; fi',
+      'if [ "$cmd" = "run" ]; then',
+      `  printf "run %s\\n" "$*" >> ${logFile}`,
+      "  backup=",
+      '  while [ "$#" -gt 0 ]; do',
+      '    if [ "$1" = "-v" ]; then',
+      "      shift",
+      '      dest=${1##*:}',
+      '      if [ "$dest" = "/backup" ]; then backup=${1%:*}; fi',
+      "    fi",
+      "    shift || true",
+      "  done",
+      '  if [ -n "$backup" ]; then echo data > "$backup/fanlink-data.tgz"; fi',
+      "  exit 0",
+      "fi",
+      "exit 0",
+    ].join("\n");
+    await writeDockerStub(bin, stub);
+    const result = sh(`PATH="${bin}:$PATH" FANLINK_COMPOSE_DIR="${composeDir}" BACKUP_DIR="${destRoot}" sh "${helper}"`);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const { readFile } = await import("node:fs/promises");
+    const logged = await readFile(logFile, "utf8");
+    assert.match(logged, /^inspect fanlink_fanlink-data$/m);
+    assert.match(logged, /-v fanlink_fanlink-data:\/data:ro/);
+    assert.doesNotMatch(logged, /otra-carpeta_fanlink-data/);
+  });
+});
