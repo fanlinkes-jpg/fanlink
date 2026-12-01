@@ -2,9 +2,12 @@
  * Nitidez de la vista sin tocar la huella. El screencast va a 1x (viewport
  * 1440x900, devicePixelRatio 1). Cuando la pantalla se queda quieta, se pide
  * una captura con clip.scale=2: Chrome rasteriza el texto al doble para esa
- * imagen y devicePixelRatio, el viewport y los eventos de la página no cambian
- * (comprobado: sin resize ni cambio de visualViewport). En Retina el texto
- * se ve a resolución nativa.
+ * imagen y devicePixelRatio, el viewport y los eventos de la página no cambian.
+ * Ojo: `Page.captureScreenshot` sí emite un fotograma extra del screencast 1x
+ * (a menudo idéntico al anterior, medido en Chrome). Si ese clon llama otra
+ * vez a `touch()`, se entra en un bucle de ~510 ms. El filtro por sha1 de
+ * `event.data` (screencast-dedupe.ts) lo evita: solo ack, sin pintar ni touch.
+ * En Retina el texto se ve a resolución nativa.
  */
 type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
