@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { shortSyncReason, sourceLabel, syncStatusOf } from "./sync-status.ts";
+import { creatorSyncTooltip, dashboardSyncErrors, shortSyncReason, sourceLabel, syncStatusOf } from "./sync-status.ts";
 
 const base = { earningsSyncedAt: null, fansSyncedAt: null, lastStatus: "idle" as const, lastReason: null };
 
@@ -62,4 +62,53 @@ test("un fallo genérico (login) afecta a las dos secciones y no enseña rutas",
   assert.equal(status.earnings.state, "error");
   assert.equal(status.fans.state, "error");
   assert.equal(shortSyncReason("redirigido a login https://onlyfans.com/x"), "Sesión caducada: pulsa Reconectar");
+});
+
+test("el dashboard solo avisa cuando hay un error real, no por un respaldo ni por falta de lectura", () => {
+  const ok = {
+    name: "Alba",
+    ...syncStatusOf({
+      earningsSyncedAt: "2026-11-28T10:00:00.000Z",
+      fansSyncedAt: "2026-11-28T10:00:00.000Z",
+      chatSyncedAt: "2026-11-28T10:00:00.000Z",
+      chatStatus: "ok" as const,
+      lastStatus: "ok" as const,
+      lastReason: null,
+    }),
+  };
+  const fallback = {
+    name: "Jose",
+    ...syncStatusOf({ ...base, earningsFallback: "notificaciones" as const, fansFallback: "chats" as const, chatSyncedAt: "2026-11-28T10:00:00.000Z", chatStatus: "ok" as const }),
+  };
+  const none = { name: "Nora", ...syncStatusOf(base) };
+  assert.deepEqual(dashboardSyncErrors([ok, fallback, none]), []);
+
+  const lucia = {
+    name: "Lucía",
+    ...syncStatusOf({
+      ...base,
+      chatSyncedAt: "2026-11-28T10:00:00.000Z",
+      chatStatus: "ok" as const,
+      lastStatus: "error" as const,
+      lastReason: "página cambiada (ingresos). sin datos todavía (fans)",
+    }),
+  };
+  assert.deepEqual(dashboardSyncErrors([ok, lucia]), [
+    "Ingresos de Lucía: error al sincronizar",
+    "Fans de Lucía: error al sincronizar",
+  ]);
+
+  const blocked = { name: "Jose", ...syncStatusOf({ ...base, readAllowed: false }) };
+  assert.deepEqual(dashboardSyncErrors([blocked]), [
+    "Ingresos de Jose: error al sincronizar",
+    "Fans de Jose: error al sincronizar",
+  ]);
+});
+
+test("el tooltip de Creadoras junta chats, ingresos y fans", () => {
+  const status = syncStatusOf(base);
+  const tip = creatorSyncTooltip(status);
+  assert.match(tip, /Chats sincronizados: Sin sincronizar/);
+  assert.match(tip, /Ingresos sincronizados: Sin sincronizar/);
+  assert.match(tip, /Fans: Sin sincronizar/);
 });

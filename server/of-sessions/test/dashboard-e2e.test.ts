@@ -48,16 +48,19 @@ test("Dashboard: Admin ve todo con el dinero de la agencia; el Chatter solo lo s
         await basisReady(page);
         const basis = page.getByTestId("basis-select");
         assert.equal(await basis.inputValue(), "net");
+        if (role !== "gap") {
+          assert.equal(await page.getByTestId("sources-status").count(), 0);
+        }
         if (role === "gap") {
-          // Una creadora sin ingresos ni fans leídos, y ningún corte guardado: el panel lo dice, no enseña un $0 como dato.
+          // Lucía tiene error de ingresos y de fans: un aviso compacto por error. Alba va bien, no aparece. El recuadro largo de estado ya no está.
           await page.getByTestId("sources-status").waitFor({ timeout: 60_000 });
-          await page.getByTestId("no-cut-notice").waitFor();
-          const row = page.locator('[data-testid="source-row"][data-creator="Lucía"]');
-          const line = await row.innerText();
-          assert.match(line, /Chats sincronizados: /);
-          assert.match(line, /Ingresos sincronizados: Error · página cambiada \(ingresos\)/);
-          assert.match(line, /Fans: Error · sin datos todavía \(fans\)/);
-          assert.equal(await page.locator('[data-testid="source-row"][data-creator="Alba"]').count(), 0);
+          const status = await page.getByTestId("sources-status").innerText();
+          assert.match(status, /Ingresos de Lucía: error al sincronizar/);
+          assert.match(status, /Fans de Lucía: error al sincronizar/);
+          assert.doesNotMatch(status, /Chats sincronizados/);
+          assert.doesNotMatch(status, /Alba/);
+          assert.equal(await page.getByTestId("no-cut-notice").count(), 0);
+          assert.equal(await page.locator('[data-testid="source-row"]').count(), 0);
           await settle(page);
           shots.push(await shoot(page, "dashboard-admin-sin-lectura.png"));
         } else if (role === "admin") {

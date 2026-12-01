@@ -17,7 +17,7 @@ import { deleteCreatorAccount, setCreatorPaused, setCreatorProxy } from "@/lib/o
 import { reloadSharedWorkspace } from "@/lib/workspace-sync";
 import { useCreatorSessions, sessionErrorText } from "@/lib/use-creator-sessions";
 import { useOfReads } from "@/lib/use-of-reads";
-import { sourceLabel, syncStatusOf } from "@/lib/sync-status";
+import { creatorSyncTooltip, sourceLabel, syncStatusOf } from "@/lib/sync-status";
 import { creatorAvatarOf } from "@/lib/creator-avatar";
 import { canManageOfSessions, hasPerm } from "@/lib/access-policy";
 import { creatorHandleCell, NO_HANDLE_LABEL, ofHandleLabel, reconcileCreatorHandle } from "@/lib/creator-handle";
@@ -368,9 +368,10 @@ export function CreatorsPage() {
                     )}
                   </td>
                   <td className={TD_CLASS}>
-                    <div className="space-y-0.5 text-xs" data-testid="creator-sync" title={reason ?? undefined}>
+                    <div className="space-y-0.5 text-xs" data-testid="creator-sync" title={creatorSyncTooltip(status)}>
                       <p data-testid="sync-chats">Chats sincronizados: {sourceLabel(status.chats)}</p>
                       <p data-testid="sync-earnings">Ingresos sincronizados: {sourceLabel(status.earnings)}</p>
+                      <p data-testid="sync-fans">Fans: {sourceLabel(status.fans)}</p>
                     </div>
                   </td>
                   <td className={`${TD_CLASS} tabular-nums`}>

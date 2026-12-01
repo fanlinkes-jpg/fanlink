@@ -48,6 +48,11 @@ test("Personal › Creadoras: tabla estilo Infloww, empleados de creator_grant y
     // Chats e ingresos se cuentan por separado y una fuente sin lectura no enseña un $0.
     assert.match(franciaText, /Chats sincronizados: /);
     assert.match(franciaText, /Ingresos sincronizados: Sin sincronizar/);
+    assert.match(franciaText, /Fans: Sin sincronizar/);
+    const syncTip = await francia.getByTestId("creator-sync").getAttribute("title");
+    assert.match(syncTip ?? "", /Chats sincronizados:/);
+    assert.match(syncTip ?? "", /Ingresos sincronizados: Sin sincronizar/);
+    assert.match(syncTip ?? "", /Fans: Sin sincronizar/);
     assert.doesNotMatch(franciaText, /\$0\.00/);
     assert.equal(await francia.getByRole("button", { name: "Reconectar" }).count(), 0);
     assert.equal(await francia.getByRole("button", { name: "Comprobar" }).count(), 0);

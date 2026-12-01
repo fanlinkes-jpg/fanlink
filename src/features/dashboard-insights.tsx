@@ -7,7 +7,7 @@ import { SIN_DATOS, widgetsFor, type DashboardAudience, type DashboardConfig } f
 import { CHANNEL_LABELS, CHANNELS, CREATOR_COLUMNS, DEFAULT_CREATOR_COLUMNS, dayKey, shiftDay, type Basis, type Channel, type CreatorColumnId, type Granularity, type Kpi } from "@/lib/dashboard-insights";
 import { changeText, columnKind, columnLabel, csvMoney, formatValue, greeting, moveColumn, readColumns, toCsv, WEEKDAY_SHORT, type ValueKind } from "@/lib/dashboard-format";
 import { cutLabel } from "@/lib/dashboard-cuts";
-import { sourceLabel } from "@/lib/sync-status";
+import { dashboardSyncErrors } from "@/lib/sync-status";
 import { formatCents } from "@/lib/format";
 import { FAN_SEGMENT_IDS, segmentDetail, segmentLabel, type FanSegmentId } from "@/lib/fan-segments";
 import { rememberOpenThread } from "@/lib/open-thread";
@@ -138,38 +138,17 @@ export function InsightsHeader({
   );
 }
 
-/**
- * Qué fuentes faltan, por creadora y por separado: chats, ingresos y fans. Que los chats vayan bien no
- * significa que haya ingresos. Sin avisos cuando todo está leído directamente de OnlyFans.
- */
+/** Aviso compacto solo si alguna cuenta tiene un error de sincronización. Si todo va bien, no se muestra nada. */
 function SourcesNotice({ view }: { view: DashboardInsightsView | null }) {
   if (!view) return null;
-  const rows = view.sources.filter((row) => !(row.earnings.state === "ok" && !row.earnings.fallback && row.fans.state === "ok" && !row.fans.fallback && row.chats.state === "ok"));
-  const noCut = view.updated.cutsEnabled && !view.updated.cutAt;
-  if (rows.length === 0 && !noCut) return null;
+  const lines = dashboardSyncErrors(view.sources);
+  if (lines.length === 0) return null;
   return (
-    <div className="rounded-md border border-[#e5c97a] bg-[#fff8e6] px-3 py-2 text-xs text-[#6b4a07]" data-testid="sources-status" role="status">
-      {noCut ? (
-        <p data-testid="no-cut-notice">
-          Todavía no hay ningún corte guardado: las cifras salen de lo último que se haya leído de cada creadora. El primer corte se hace solo al arrancar el servidor, si la cuenta está autorizada para lectura.
-        </p>
-      ) : null}
-      {rows.length > 0 ? (
-        <ul className="mt-1 space-y-1">
-          {rows.map((row) => (
-            <li key={row.creatorId} data-testid="source-row" data-creator={row.name}>
-              <span className="font-medium">{row.name}</span>
-              {": "}
-              <span>Chats sincronizados: {sourceLabel(row.chats)}</span>
-              {" · "}
-              <span>Ingresos sincronizados: {sourceLabel(row.earnings)}</span>
-              {" · "}
-              <span>Fans: {sourceLabel(row.fans)}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
+    <p className="text-xs text-[#8a5a12]" data-testid="sources-status" role="status">
+      {lines.map((line) => (
+        <span key={line} className="block" data-testid="source-error">{line}</span>
+      ))}
+    </p>
   );
 }
 

@@ -75,7 +75,7 @@ export function syncStatusOf(input: SyncStatusInput): CreatorSyncStatus {
   const earnings: SourceStatus = sourceOf(input.earningsSyncedAt, failed && earningsPart != null, earningsPart, input.readAllowed, input.earningsFallback ?? null);
   const earningsFinal: SourceStatus = earnings.state === "ok" || !input.earningsFallback
     ? earnings
-    : { state: "ok", at: earnings.at, reason: earnings.state === "error" ? earnings.reason : null, fallback: input.earningsFallback };
+    : { state: "ok", at: earnings.at, reason: earnings.state === "error" ? earnings.reason : null, fallback: earningsFallback };
   return {
     chats: sourceOf(input.chatSyncedAt ?? null, chatFailed, input.chatReason ?? null, null, null),
     earnings: earningsFinal,
@@ -106,4 +106,28 @@ function ageText(iso: string, now: number): string {
   const hours = Math.round(minutes / 60);
   if (hours < 48) return `hace ${hours} h`;
   return `hace ${Math.round(hours / 24)} d`;
+}
+
+const SOURCE_NAMES = { chats: "Chats", earnings: "Ingresos", fans: "Fans" } as const;
+
+/** Avisos de una línea para el dashboard. Solo errores; si todo va bien, no hay avisos. El detalle vive en Creadoras. */
+export function dashboardSyncErrors(rows: ReadonlyArray<{ name: string } & CreatorSyncStatus>): string[] {
+  const lines: string[] = [];
+  for (const row of rows) {
+    for (const key of ["chats", "earnings", "fans"] as const) {
+      const state = row[key].state;
+      if (state !== "error" && state !== "blocked") continue;
+      lines.push(`${SOURCE_NAMES[key]} de ${row.name}: error al sincronizar`);
+    }
+  }
+  return lines;
+}
+
+/** Texto largo de la sincronización, para el tooltip de la ficha en Creadoras. */
+export function creatorSyncTooltip(status: CreatorSyncStatus, now = Date.now()): string {
+  return [
+    `Chats sincronizados: ${sourceLabel(status.chats, now)}`,
+    `Ingresos sincronizados: ${sourceLabel(status.earnings, now)}`,
+    `Fans: ${sourceLabel(status.fans, now)}`,
+  ].join("\n");
 }
