@@ -5,7 +5,9 @@
  * (runMassBatch), que hoy no sale porque la compuerta y el transporte están cerrados.
  */
 import { withSqlTransaction, type ReadSql } from "../sync/store.ts";
-import { type MassKind, type MassRow, type MassRowStatus, type MassWizard, type RecipientState, type RunState } from "../../../src/lib/mass/wizard.ts";
+import { normalizeWizard, type MassKind, type MassRow, type MassRowStatus, type MassWizard, type RecipientState, type RunState } from "../../../src/lib/mass/wizard.ts";
+import { sentToLabel, triggerLabel, type MassReportRow, type ReportMessage } from "../../../src/lib/mass/report.ts";
+import { listAutoMessages } from "./auto-message-store.ts";
 
 export type WizardDraftInsert = {
   id: string;
@@ -59,6 +61,8 @@ type DraftRow = {
   wizard_json: string | null;
   run_state: string | null;
   created_by_name: string | null;
+  canceled_at: Date | string | null;
+  canceled_by_name: string | null;
   recipient_count: number | string;
   pendientes: number | string | null;
   enviados: number | string | null;
@@ -95,8 +99,9 @@ function wizardMeta(raw: string | null, priority: boolean): { kind: MassKind; me
   return { kind: priority ? "prioritario" : "general", messages: 1 };
 }
 
-/** Estado de la fila: pausado manda; luego lo que dicen los destinatarios; si no, borrador o programado. */
+/** Estado de la fila: cancelado y pausado mandan; luego lo que dicen los destinatarios; si no, borrador o programado. */
 export function rowStatus(input: { status: string; runState: string | null; pendientes: number; enviados: number }): MassRowStatus {
+  if (input.runState === "cancelado") return "cancelado";
   if (input.runState === "pausado") return "pausado";
   if (input.enviados > 0 && input.pendientes > 0) return "enviando";
   if (input.enviados > 0 && input.pendientes === 0) return "enviado";
@@ -107,7 +112,7 @@ export function rowStatus(input: { status: string; runState: string | null; pend
 export async function listMassRows(sql: ReadSql, creatorIds: readonly string[] | null): Promise<MassRow[]> {
   const rows = await sql.query<DraftRow>(
     `select d.id, d.creator_id, d.name, d.body, d.vault_ids, d.scheduled_at, d.created_at, d.status, d.prices_json,
-            d.priority, d.wizard_json, d.run_state, d.created_by_name, d.recipient_count,
+            d.priority, d.wizard_json, d.run_state, d.created_by_name, d.canceled_at, d.canceled_by_name, d.recipient_count,
             r.pendientes, r.enviados, r.last_sent
      from of_campaign_draft d
      left join (
@@ -153,7 +158,8 @@ export async function readDraftMeta(sql: ReadSql, id: string): Promise<{ creator
   const rows = await sql.query<{ creator_id: string; run_state: string | null }>("select creator_id, run_state from of_campaign_draft where id = $1", [id]);
   const row = rows[0];
   if (!row) return null;
-  return { creatorId: row.creator_id, runState: row.run_state === "pausado" ? "pausado" : "listo" };
+  const runState: RunState = row.run_state === "pausado" ? "pausado" : row.run_state === "cancelado" ? "cancelado" : "listo";
+  return { creatorId: row.creator_id, runState };
 }
 
 export async function loadRecipients(sql: ReadSql, id: string): Promise<TrackingRow[]> {
@@ -263,3 +269,156 @@ export async function loadMassResults(sql: ReadSql, id: string): Promise<MassRes
     ingresosCents: null,
   };
 }
+
+export async function loadWizardDraft(sql: ReadSql, id: string): Promise<{ creatorId: string; wizard: MassWizard } | null> {
+  const rows = await sql.query<{ creator_id: string; wizard_json: string | null; priority: boolean | null }>(
+    "select creator_id, wizard_json, priority from of_campaign_draft where id = $1",
+    [id],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return { creatorId: row.creator_id, wizard: normalizeWizard(row.wizard_json ? safeJson(row.wizard_json) : { kind: row.priority ? "prioritario" : "general" }) };
+}
+
+function safeJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function reportMessages(wizard: MassWizard): ReportMessage[] {
+  return wizard.messages.map((piece) => ({
+    body: piece.body,
+    attachments: piece.vaultIds.length,
+    delayMinutes: piece.delayMinutes,
+  }));
+}
+
+/** Cancela la cola del CRM: run_state cancelado y los pendientes pasan a omitido. No toca las filas ya enviadas. */
+export async function cancelMassDraft(
+  sql: ReadSql,
+  id: string,
+  by: { id: string; name: string | null },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const meta = await readDraftMeta(sql, id);
+  if (!meta) return { ok: false, reason: "Ese masivo no existe." };
+  if (meta.runState === "cancelado") return { ok: false, reason: "Ya está cancelado." };
+  const rows = await loadRecipients(sql, id);
+  const draft = await sql.query<{ status: string }>("select status from of_campaign_draft where id = $1", [id]);
+  const status = rowStatus({
+    status: draft[0]?.status ?? "draft",
+    runState: meta.runState,
+    pendientes: rows.filter((row) => row.state === "pendiente").length,
+    enviados: rows.filter((row) => row.state === "enviado").length,
+  });
+  if (status === "enviado") return { ok: false, reason: "Ya está enviado. No se deshace en OnlyFans." };
+  if (status !== "borrador" && status !== "programado" && status !== "enviando" && status !== "pausado") {
+    return { ok: false, reason: "Este masivo no se puede cancelar." };
+  }
+  await withSqlTransaction(sql, async (tx) => {
+    await tx.query(
+      "update of_campaign_draft set run_state = 'cancelado', canceled_at = now(), canceled_by_id = $2, canceled_by_name = $3 where id = $1",
+      [id, by.id, by.name],
+    );
+    await tx.query(
+      "update of_mass_recipient set state = 'omitido', last_error = 'Cancelado' where draft_id = $1 and state = 'pendiente'",
+      [id],
+    );
+  });
+  return { ok: true };
+}
+
+type ReportDraft = DraftRow;
+
+export async function listMassReportRows(sql: ReadSql, creatorIds: readonly string[] | null): Promise<MassReportRow[]> {
+  const drafts = await sql.query<ReportDraft>(
+    `select d.id, d.creator_id, d.name, d.body, d.vault_ids, d.scheduled_at, d.created_at, d.status, d.prices_json,
+            d.priority, d.wizard_json, d.run_state, d.created_by_name, d.canceled_at, d.canceled_by_name, d.recipient_count,
+            r.pendientes, r.enviados, r.last_sent
+     from of_campaign_draft d
+     left join (
+       select draft_id,
+              count(*) filter (where state = 'pendiente') as pendientes,
+              count(*) filter (where state = 'enviado') as enviados,
+              max(sent_at) as last_sent
+       from of_mass_recipient group by draft_id
+     ) r on r.draft_id = d.id
+     where ($1::text[] is null or d.creator_id = any($1::text[]))
+     order by d.created_at desc
+     limit 500`,
+    [creatorIds ? [...creatorIds] : null],
+  );
+  const masses: MassReportRow[] = drafts.map((row) => {
+    const prices = priceBounds(row.prices_json);
+    const pendientes = Number(row.pendientes ?? 0);
+    const enviados = Number(row.enviados ?? 0);
+    const meta = wizardMeta(row.wizard_json, row.priority === true);
+    const wizard = normalizeWizard(row.wizard_json ? safeJson(row.wizard_json) : { kind: meta.kind });
+    const messages = reportMessages(wizard);
+    return {
+      id: row.id,
+      source: "masivo",
+      kind: meta.kind,
+      creatorId: row.creator_id,
+      name: row.name,
+      body: row.body,
+      messages,
+      sendAt: iso(row.last_sent) ?? iso(row.scheduled_at),
+      createdAt: iso(row.created_at) ?? new Date(0).toISOString(),
+      startsAt: wizard.schedule.mode === "fecha" ? wizard.schedule.at : iso(row.scheduled_at),
+      endsAt: null,
+      senderName: row.created_by_name,
+      attachments: messages.reduce((sum, item) => sum + item.attachments, 0) || (row.vault_ids ? row.vault_ids.split(",").filter(Boolean).length : 0),
+      status: rowStatus({ status: row.status, runState: row.run_state, pendientes, enviados }),
+      trigger: null,
+      triggerId: null,
+      minPriceCents: prices.min,
+      maxPriceCents: prices.max,
+      enviados,
+      vistos: null,
+      comprados: null,
+      ingresosCents: null,
+      sentTo: sentToLabel(wizard.audience),
+      recipients: Number(row.recipient_count),
+      canceledBy: row.canceled_by_name,
+      canceledAt: iso(row.canceled_at),
+    };
+  });
+  const autos = await listAutoMessages(sql, creatorIds);
+  const autoRows: MassReportRow[] = autos.map((row) => {
+    const messages = row.messages.map((piece) => ({ body: piece.body, attachments: piece.vaultIds.length, delayMinutes: piece.delayMinutes }));
+    const prices = row.messages.flatMap((piece) => Object.values(piece.prices).filter((value): value is number => typeof value === "number"));
+    return {
+      id: row.id,
+      source: "automatico",
+      kind: "automatico",
+      creatorId: row.creatorId,
+      name: row.name,
+      body: row.messages[0]?.body ?? "",
+      messages,
+      sendAt: null,
+      createdAt: row.updatedAt,
+      startsAt: row.startsAt,
+      endsAt: row.endsAt,
+      senderName: row.createdByName,
+      attachments: messages.reduce((sum, item) => sum + item.attachments, 0),
+      status: "guardado",
+      trigger: triggerLabel(row.trigger),
+      triggerId: row.trigger,
+      minPriceCents: prices.length ? Math.min(...prices) : null,
+      maxPriceCents: prices.length ? Math.max(...prices) : null,
+      enviados: 0,
+      vistos: null,
+      comprados: null,
+      ingresosCents: null,
+      sentTo: triggerLabel(row.trigger) ?? "Automático",
+      recipients: 0,
+      canceledBy: null,
+      canceledAt: null,
+    };
+  });
+  return [...masses, ...autoRows];
+}
+

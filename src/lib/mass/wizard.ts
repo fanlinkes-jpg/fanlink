@@ -542,7 +542,7 @@ export function summarizeWizard(wizard: MassWizard, ctx: SummaryContext): string
 
 // ───────── Lista de mensajes ─────────
 
-export type MassRowStatus = "borrador" | "programado" | "pausado" | "enviando" | "enviado" | "bloqueado";
+export type MassRowStatus = "borrador" | "programado" | "pausado" | "enviando" | "enviado" | "bloqueado" | "cancelado";
 export const MASS_ROW_STATUS_LABELS: Record<MassRowStatus, string> = {
   borrador: "Borrador",
   programado: "Programado",
@@ -550,6 +550,7 @@ export const MASS_ROW_STATUS_LABELS: Record<MassRowStatus, string> = {
   enviando: "Enviando",
   enviado: "Enviado",
   bloqueado: "Bloqueado",
+  cancelado: "Cancelado",
 };
 
 export type MassRow = {
@@ -622,7 +623,7 @@ export const MASIVOS_OF_PENDIENTE = "SIN PROBAR CONTRA ONLYFANS: los masivos hec
 // ───────── Seguimiento ─────────
 
 export type RecipientState = "pendiente" | "enviado" | "fallido" | "omitido";
-export type RunState = "listo" | "pausado";
+export type RunState = "listo" | "pausado" | "cancelado";
 
 export type MassTracking = {
   total: number;
@@ -649,6 +650,7 @@ export function trackingOf(states: readonly RecipientState[]): MassTracking {
 
 /** Pausar o reanudar. Un masivo sin pendientes no se reanuda: no queda nada. */
 export function nextRunState(current: RunState, action: "pausar" | "reanudar", pendientes: number): { ok: true; state: RunState } | { ok: false; reason: string } {
+  if (current === "cancelado") return { ok: false, reason: "El masivo está cancelado." };
   if (action === "pausar") return current === "pausado" ? { ok: false, reason: "Ya está en pausa." } : { ok: true, state: "pausado" };
   if (current !== "pausado") return { ok: false, reason: "No está en pausa." };
   if (pendientes === 0) return { ok: false, reason: "No queda nadie pendiente." };

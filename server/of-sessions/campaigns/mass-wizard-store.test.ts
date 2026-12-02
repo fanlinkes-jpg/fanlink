@@ -9,13 +9,13 @@ import type { ReadSql } from "../sync/store.ts";
 import { emptyWizard, type MassWizard } from "../../../src/lib/mass/wizard.ts";
 import { newAuto } from "../../../src/lib/mass/auto.ts";
 import { deleteAutoMessage, listAutoMessages, readAutoCreator, saveAutoMessage } from "./auto-message-store.ts";
-import { listMassRows, loadAutoHistory, loadBoughtItems, loadMassHistory, loadMassResults, loadRecipients, readDraftMeta, recordRecipient, rowStatus, saveWizardDraft, setRunState } from "./mass-wizard-store.ts";
+import { cancelMassDraft, listMassReportRows, listMassRows, loadAutoHistory, loadBoughtItems, loadMassHistory, loadMassResults, loadRecipients, loadWizardDraft, readDraftMeta, recordRecipient, rowStatus, saveWizardDraft, setRunState } from "./mass-wizard-store.ts";
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
 
 async function db(): Promise<{ pg: PGlite; sql: ReadSql }> {
   const pg = new PGlite();
-  for (const file of ["0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql"]) {
+  for (const file of ["0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql", "0083_masivos_informe.sql"]) {
     await pg.exec(await readFile(path.join(dir, file), "utf8"));
   }
   return { pg, sql: { query: async <T>(text: string, params?: unknown[]) => (await pg.query<T>(text, params)).rows } };
@@ -144,6 +144,35 @@ test("automáticos: guardar, listar, no pisar otra creadora y borrar", async () 
     await assert.rejects(pg.query("insert into of_auto_message (id, creator_id, trigger, name, config_json) values ('a2', 'c', 'inventado', 'x', '{}')"));
     await deleteAutoMessage(sql, "a1");
     assert.deepEqual(await listAutoMessages(sql, null), []);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("cancelar deja registro y pasa los pendientes a omitido; un enviado no se toca ni se deshace", async () => {
+  const { pg, sql } = await db();
+  try {
+    await saveWizardDraft(sql, {
+      id: "m3", creatorId: "cuenta-prueba", wizard: wizard(),
+      recipients: [{ fanKey: "f1", priceCents: null }, { fanKey: "f2", priceCents: null }],
+      createdBy: { id: "u1", name: "Ana" }, scheduledAt: null,
+    });
+    await recordRecipient(sql, "m3", "f1", "enviado", null);
+    const done = await cancelMassDraft(sql, "m3", { id: "u2", name: "Luis" });
+    assert.equal(done.ok, true);
+    assert.equal((await listMassRows(sql, null))[0]!.status, "cancelado");
+    assert.deepEqual(await readDraftMeta(sql, "m3"), { creatorId: "cuenta-prueba", runState: "cancelado" });
+    const rec = await loadRecipients(sql, "m3");
+    assert.equal(rec.find((item) => item.fanKey === "f1")?.state, "enviado");
+    assert.equal(rec.find((item) => item.fanKey === "f2")?.state, "omitido");
+    const report = (await listMassReportRows(sql, null)).find((item) => item.id === "m3");
+    assert.equal(report?.canceledBy, "Luis");
+    assert.equal(report?.vistos, null);
+    assert.equal(report?.enviados, 1);
+    const again = await cancelMassDraft(sql, "m3", { id: "u2", name: "Luis" });
+    assert.equal(again.ok, false);
+    const copy = await loadWizardDraft(sql, "m3");
+    assert.equal(copy?.wizard.name, "Viernes");
   } finally {
     await pg.close();
   }
