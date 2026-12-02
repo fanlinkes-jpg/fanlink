@@ -60,3 +60,50 @@ test("logSafeText: tokens cortos, Bearer corto, Cookie con auth_id/fp, x-bc cort
   assert.match(logSafeText("GET /api2/v2/users/maria_perez falló"), /\/api2\/v2\/users\/:x falló/, "las palabras conocidas de la ruta se conservan");
   assert.equal(logSafeText("sin nada que ocultar: 3 listas"), "sin nada que ocultar: 3 listas");
 });
+
+test("logSafeText (BAJOS): claves entre comillas/JSON, %3D, pass=, dominio sin esquema, texto del fan en errores de Postgres", () => {
+  const casos: Array<[string, string[]]> = [
+    ['respuesta {"access_token":"abc9","fp":"ff11","x-bc":"q1"}', ["abc9", "ff11", "q1"]],
+    ["{'password': 'mi clave'}", ["mi clave"]],
+    ["fallo ?token%3Dabc9&otro=1", ["abc9"]],
+    ["falló pass=hunter2 y pwd:zz", ["hunter2", "zz"]],
+    ["user_session=s77 y auth_id=900", ["s77", "900"]],
+    ["visita onlyfans.com/maria_perez/media", ["maria_perez"]],
+    ["cdn2.onlyfans.com/files/a.jpg?Signature=abc", ["Signature", "abc"]],
+    ['invalid input syntax for type integer: "hola guapa, me llamo Ana"', ["hola guapa", "Ana"]],
+    ['syntax error at or near "te echo de menos"', ["te echo de menos"]],
+    ["Failing row contains (1, 'mi texto privado', 2026-12-01)", ["mi texto privado"]],
+    ["duplicate key value violates unique constraint. Key (fan_key)=(123456) already exists.", ["123456"]],
+    ['value "texto largo del fan" is out of range for type smallint', ["texto largo del fan"]],
+    ["error DETAIL: Key (text)=(un mensaje del fan) conflict", ["un mensaje del fan"]],
+  ];
+  for (const [input, secretos] of casos) {
+    const out = logSafeText(input);
+    for (const secreto of secretos) assert.equal(out.includes(secreto), false, `«${input}» → «${out}» filtra ${secreto}`);
+  }
+  // Sigue diciendo qué falló, sin el valor.
+  assert.match(logSafeText('invalid input syntax for type integer: "hola"'), /invalid input syntax for type integer/);
+  assert.match(logSafeText("Key (fan_key)=(123456) already exists"), /Key \(fan_key\)=\(<valor>\) already exists/);
+});
+
+test("logSafeText (BAJOS): no redacta de más rutas de fichero, session:, keyword:, fps:, passed:", () => {
+  const intactos = [
+    "falló en /workspace/fanlink/server/of-sessions/sync/parse.ts:12:3",
+    "at file:///app/src/lib/of-sessions-runtime.server.ts",
+    "ENOENT /home/app/.cache/ms-playwright/chromium/chrome",
+    "session: expirada, pulsa Reconectar",
+    "keyword: ofertas",
+    "fps: 30 y fps=24",
+    "passed: 12 tests",
+    "sin datos de keywords",
+    "/var/lib/postgresql/data/base/1/2",
+  ];
+  for (const input of intactos) assert.equal(logSafeText(input), input, input);
+});
+
+test("urlLogShape (BAJOS): un username en la ruta sale como :x, las palabras de OnlyFans y los ids se tratan aparte", () => {
+  assert.equal(urlLogShape("https://onlyfans.com/maria_perez"), "onlyfans.com/:x");
+  assert.equal(urlLogShape("https://onlyfans.com/maria_perez/media?x=1"), "onlyfans.com/:x/media");
+  assert.equal(urlLogShape("https://onlyfans.com/my/chats/chat/123456789"), "onlyfans.com/my/chats/chat/:id");
+  assert.equal(urlLogShape("https://onlyfans.com/api2/v2/users/maria_perez"), "onlyfans.com/api2/v2/users/:x");
+});
