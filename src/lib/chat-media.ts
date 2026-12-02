@@ -28,3 +28,8 @@ export function vaultMediaSrc(
   if (page?.part === "head") params.set("part", "head");
   return `/api/vault-media?${params.toString()}`;
 }
+
+export function vaultPieceName(title: string): string {
+  const clean = title.replace(/\s+/g, " ").trim();
+  return !clean || clean === "Sin datos" ? "" : clean;
+}
