@@ -91,6 +91,8 @@ export type CreatorEarningView = {
   kind: EarningKind;
   amountCents: number;
   currency: string;
+  /** Cuándo se guardó la fila: el gráfico cubre solo hasta esa hora. */
+  syncedAt?: string | null;
 };
 
 export type CreatorFanView = {
@@ -128,6 +130,10 @@ export type CreatorReadView = {
   lastAttemptAt: string | null;
   consecutiveFailures: number;
   lastStatus: "idle" | "ok" | "error";
+  /** Cuenta en pausa o desactivada: no deja la cifra de la agencia en «Sin datos» ni «Parcial». */
+  paused?: boolean;
+  /** Sesión caducada o sin conexión: si no trae datos del periodo, la cifra de la agencia es «Parcial». */
+  unavailable?: boolean;
   earnings: CreatorEarningView[] | null;
   fans: CreatorFanView[];
   /** Null si quien mira no es la dueña. */
