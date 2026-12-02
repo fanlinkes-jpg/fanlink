@@ -110,17 +110,36 @@ function ageText(iso: string, now: number): string {
 
 const SOURCE_NAMES = { chats: "Chats", earnings: "Ingresos", fans: "Fans" } as const;
 
-/** Avisos de una línea para el dashboard, sin jerga (los ve también el chatter). Solo errores; si todo va bien, no hay avisos. El motivo técnico vive en Creadoras. */
+/** Avisos de una línea para el dashboard, sin jerga (los ve también el chatter). Solo errores reales; el motivo técnico vive en Creadoras. Una fuente «blocked» o sin leer no es un error: va a dashboardPartialNotes. */
 export function dashboardSyncErrors(rows: ReadonlyArray<{ name: string } & CreatorSyncStatus>): string[] {
   const lines: string[] = [];
   for (const row of rows) {
     for (const key of ["chats", "earnings", "fans"] as const) {
-      const state = row[key].state;
-      if (state !== "error" && state !== "blocked") continue;
-      lines.push(`${SOURCE_NAMES[key]} de ${row.name}: ${state === "blocked" ? "sin lectura autorizada" : "no se han podido actualizar"}`);
+      if (row[key].state !== "error") continue;
+      lines.push(`${SOURCE_NAMES[key]} de ${row.name}: no se han podido actualizar`);
     }
   }
   return lines;
+}
+
+/**
+ * «Parcial»: faltan cuentas o fuentes (sin leer, sin permiso de lectura) o la cifra sale de un respaldo.
+ * Texto sencillo para el chatter: sin «blocked», sin variables de entorno, sin tono de error.
+ */
+export function dashboardPartialNotes(rows: ReadonlyArray<{ name: string } & CreatorSyncStatus>): { partial: boolean; lines: string[] } {
+  const lines: string[] = [];
+  for (const row of rows) {
+    const missing: string[] = [];
+    for (const key of ["chats", "earnings", "fans"] as const) {
+      const source = row[key];
+      if (source.state === "none" || source.state === "blocked") missing.push(SOURCE_NAMES[key].toLowerCase());
+      else if (source.state === "ok" && source.fallback) {
+        lines.push(`${SOURCE_NAMES[key]} de ${row.name}: ${source.fallback === "notificaciones" ? "solo con las notificaciones de compra" : "solo con lo visto en los chats"}`);
+      }
+    }
+    if (missing.length > 0) lines.push(`${row.name}: todavía sin datos de ${missing.join(", ")}`);
+  }
+  return { partial: lines.length > 0, lines };
 }
 
 /** Texto largo de la sincronización, para el tooltip de la ficha en Creadoras. */

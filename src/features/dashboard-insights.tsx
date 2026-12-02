@@ -7,7 +7,7 @@ import { SIN_DATOS, widgetsFor, type DashboardAudience, type DashboardConfig } f
 import { CHANNEL_LABELS, CHANNELS, CREATOR_COLUMNS, DEFAULT_CREATOR_COLUMNS, dayKey, shiftDay, type Basis, type Channel, type CreatorColumnId, type Granularity, type Kpi } from "@/lib/dashboard-insights";
 import { changeText, columnKind, columnLabel, csvMoney, formatValue, greeting, moveColumn, readColumns, toCsv, WEEKDAY_SHORT, type ValueKind } from "@/lib/dashboard-format";
 import { cutLabel } from "@/lib/dashboard-cuts";
-import { dashboardSyncErrors } from "@/lib/sync-status";
+import { dashboardPartialNotes, dashboardSyncErrors } from "@/lib/sync-status";
 import { formatCents } from "@/lib/format";
 import { FAN_SEGMENT_IDS, segmentDetail, segmentLabel, type FanSegmentId } from "@/lib/fan-segments";
 import { rememberOpenThread } from "@/lib/open-thread";
@@ -139,17 +139,30 @@ export function InsightsHeader({
   );
 }
 
-/** Aviso compacto solo si alguna cuenta tiene un error de sincronización. Si todo va bien, no se muestra nada. */
+/** Avisos compactos. Errores reales en ámbar; si faltan cuentas o fuentes, «Parcial» en gris y en palabras sencillas. Si todo va bien, nada. */
 function SourcesNotice({ view }: { view: DashboardInsightsView | null }) {
   if (!view) return null;
   const lines = dashboardSyncErrors(view.sources);
-  if (lines.length === 0) return null;
+  const partial = dashboardPartialNotes(view.sources);
+  if (lines.length === 0 && !partial.partial) return null;
   return (
-    <p className="text-xs text-[#8a5a12]" data-testid="sources-status" role="status">
-      {lines.map((line) => (
-        <span key={line} className="block" data-testid="source-error">{line}</span>
-      ))}
-    </p>
+    <div className="space-y-1">
+      {lines.length > 0 ? (
+        <p className="text-xs text-[#8a5a12]" data-testid="sources-status" role="status">
+          {lines.map((line) => (
+            <span key={line} className="block" data-testid="source-error">{line}</span>
+          ))}
+        </p>
+      ) : null}
+      {partial.partial ? (
+        <p className="text-xs text-muted" data-testid="sources-partial" role="status">
+          <span className="block font-medium">Parcial: hay cuentas o datos que todavía no se leen</span>
+          {partial.lines.map((line) => (
+            <span key={line} className="block" data-testid="source-partial">{line}</span>
+          ))}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
