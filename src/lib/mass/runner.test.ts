@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CAP_REACHED, launchNote, runMassBatch, TRANSPORT_PENDIENTE, unverifiedTransport, type RunnerInput, type RunnerRecipient } from "./runner.ts";
+import { CAP_REACHED, LOCK_LOST, launchNote, runMassBatch, TRANSPORT_PENDIENTE, unverifiedTransport, type RunnerInput, type RunnerRecipient } from "./runner.ts";
 import type { MassEnv } from "./gates.ts";
 
 /** Cuenta de prueba inventada para el test (UUID). */
@@ -232,4 +232,41 @@ test("el aviso para el chatter no enseña nada técnico", () => {
   assert.equal(launchNote({ status: "bloqueado", reason: TRANSPORT_PENDIENTE, attempted: 0 }).includes("ONLYFANS"), false);
   assert.match(launchNote({ status: "simulado", fans: 2, blocked: null }), /No se ha enviado nada/);
   assert.match(launchNote({ status: "parado", attempted: 1, sent: 0, failed: 0, check: 0, reason: "OnlyFans respondió 429" }), /esperar/);
+});
+
+test("si se pierde el candado durante la espera, no hay POST y el fan vuelve a pendiente", async () => {
+  const posts: string[] = [];
+  const recorded: string[] = [];
+  let holds = 0;
+  const value = await runMassBatch(base({
+    holdLock: () => {
+      holds += 1;
+      return holds < 3;
+    },
+    deliver: async (recipient, ctx) => {
+      for (let i = 0; i < 5; i += 1) {
+        if (!(await ctx.heartbeat())) return { ok: false, error: LOCK_LOST, outcome: "no-salio", stop: "parado" };
+      }
+      if (await ctx.beforeSend()) return { ok: false, error: "Parado antes de enviar", outcome: "no-salio", stop: "parado" };
+      posts.push(recipient.fanKey);
+      return { ok: true, messageId: "1" };
+    },
+    record: (fanKey, state) => void recorded.push(`${fanKey}:${state}`),
+  }));
+  assert.deepEqual(posts, []);
+  assert.equal(value.status, "parado");
+  assert.equal(value.status === "parado" && value.reason, LOCK_LOST);
+  assert.deepEqual(recorded, ["prueba-1:pendiente"]);
+});
+
+test("si el candado ya no es nuestro antes de reservar, no se reclama ningún fan", async () => {
+  const recorded: string[] = [];
+  const value = await runMassBatch(base({
+    holdLock: () => false,
+    claim: () => assert.fail("no debe reservar"),
+    deliver: async () => assert.fail("no debe enviar"),
+    record: (fanKey, state) => void recorded.push(`${fanKey}:${state}`),
+  }));
+  assert.equal(value.status, "parado");
+  assert.deepEqual(recorded, []);
 });

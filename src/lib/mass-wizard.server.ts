@@ -218,11 +218,14 @@ function launchEnv(): LaunchEnv {
   };
 }
 
-/** Lanzar un masivo: solo la dueña o un admin, y con acceso a esa creadora. Un chatter no lanza. */
-async function launcherFor(userId: string, id: string) {
+const LAUNCH_DENIED = "Solo la dueña o un admin pueden enviar un masivo.";
+export const RESOLVE_DENIED = "Solo la dueña o un admin pueden marcar si le llegó o no.";
+
+/** Lanzar un masivo (o marcar Salió/No salió): solo la dueña o un admin, y con acceso a esa creadora. */
+async function launcherFor(userId: string, id: string, denied = LAUNCH_DENIED) {
   const { sql, meta } = await draftFor(userId, id);
   const access = await accessFor(userId);
-  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden enviar un masivo.");
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError(denied);
   return { sql, meta, access };
 }
 
@@ -318,7 +321,7 @@ export async function confirmMassLaunchView(userId: string, input: { id: string;
 
 /** «Salió» / «No salió» en un fan por comprobar. Solo la dueña o un admin. «No salió» libera el tope. */
 export async function resolveCheckView(userId: string, input: { id: string; fanKey: string; action: "salio" | "no-salio" }): Promise<TrackingView> {
-  const { sql } = await launcherFor(userId, input.id);
+  const { sql } = await launcherFor(userId, input.id, RESOLVE_DENIED);
   const result = await resolveCheckRecipient(sql, { draftId: input.id, fanKey: input.fanKey, action: input.action });
   if (!result.ok) throw new WorkspaceAccessError(result.reason);
   return trackingView(userId, { id: input.id });

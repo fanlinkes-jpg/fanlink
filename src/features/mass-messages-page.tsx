@@ -225,6 +225,7 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
   const canLaunch = canManageOfSessions(teamAccess);
   const [prompt, setPrompt] = useState<LaunchPrompt | null>(null);
   const [who, setWho] = useState<string[]>([]);
+  const [confirmNo, setConfirmNo] = useState<{ fanKey: string; label: string } | null>(null);
 
   /** Paso 1: el servidor comprueba todo y da un código de 2 minutos. No envía nada. */
   async function askLaunch() {
@@ -318,7 +319,7 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
                     {canLaunch ? (
                       <span className="flex gap-1">
                         <Button variant="soft" disabled={busy} onClick={() => void resolve(item.fanKey, "salio")}>Salió</Button>
-                        <Button variant="ghost" disabled={busy} onClick={() => void resolve(item.fanKey, "no-salio")}>No salió</Button>
+                        <Button variant="ghost" disabled={busy} onClick={() => setConfirmNo({ fanKey: item.fanKey, label: item.label })}>No salió</Button>
                       </span>
                     ) : null}
                   </li>
@@ -331,6 +332,15 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
       ) : <p className="text-sm text-muted">{note ?? "Cargando…"}</p>}
       {view && note ? <p className="mt-2 text-sm text-muted">{note}</p> : null}
       {who.length ? <p className="mt-1 text-xs text-muted">Iría a: {who.join(", ")}</p> : null}
+      {confirmNo ? (
+        <Modal title="¿No le llegó?" onClose={() => setConfirmNo(null)}>
+          <p className="text-sm">¿Confirmas que a {confirmNo.label} no le llegó el mensaje? Si no le llegó, se le podrá volver a escribir en otro masivo. Si le llegó, pulsa Volver y marca Salió.</p>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" disabled={busy} onClick={() => setConfirmNo(null)}>Volver</Button>
+            <Button disabled={busy} onClick={() => { const item = confirmNo; setConfirmNo(null); void resolve(item.fanKey, "no-salio"); }}>No le llegó</Button>
+          </div>
+        </Modal>
+      ) : null}
       {prompt ? (
         <Modal title="¿Enviar este masivo?" onClose={() => setPrompt(null)}>
           <div className="space-y-3 text-sm">
