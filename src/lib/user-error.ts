@@ -79,3 +79,53 @@ export function logSafeError(error: unknown): string {
   const safe = text.replace(URL_TEXT, "<url>").replace(SECRET_PAIR, "$1=[omitido]").replace(LONG_TOKEN, "<id>");
   return `${name}: ${safe}`.slice(0, 300);
 }
+
+const ERROR_RETRY_STORAGE_KEY = "fanlink:error-retries";
+
+/** Vive fuera del componente: un reset() que lo desmonta no puede volver el recuento a 0. */
+let errorRetries = 0;
+
+function readStoredRetries(): number | null {
+  try {
+    const raw = globalThis.sessionStorage?.getItem(ERROR_RETRY_STORAGE_KEY);
+    if (raw == null) return null;
+    const n = Number.parseInt(raw, 10);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredRetries(n: number): void {
+  try {
+    if (typeof globalThis.sessionStorage === "undefined") return;
+    if (n <= 0) globalThis.sessionStorage.removeItem(ERROR_RETRY_STORAGE_KEY);
+    else globalThis.sessionStorage.setItem(ERROR_RETRY_STORAGE_KEY, String(n));
+  } catch {
+    /* SSR o almacenamiento bloqueado */
+  }
+}
+
+export function errorRetryCount(): number {
+  const stored = readStoredRetries();
+  if (stored != null && stored > errorRetries) errorRetries = stored;
+  return errorRetries;
+}
+
+export function canAutoRetryError(): boolean {
+  return errorRetryCount() < MAX_ERROR_RETRIES;
+}
+
+/** Reserva un reintento automático. False si ya se llegó al tope. */
+export function consumeErrorRetry(): boolean {
+  if (!canAutoRetryError()) return false;
+  errorRetries += 1;
+  writeStoredRetries(errorRetries);
+  return true;
+}
+
+/** La app cargó bien: el tope vuelve a empezar. */
+export function clearErrorRetries(): void {
+  errorRetries = 0;
+  writeStoredRetries(0);
+}
