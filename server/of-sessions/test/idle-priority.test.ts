@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { clearAccountChatPace, withAccountApi, withAccountApiUi } from "../sync/api-list-pace.ts";
+import { clearIdleRefresh, lastChatterActivity, runIdleRefreshTick } from "../sync/idle-refresh.ts";
+import { idleListGet, refreshIdleSpend } from "../sync/idle-refresh-run.ts";
+import { timedServerFn } from "../sync/server-fn-log.ts";
+import type { ReadSql } from "../sync/store.ts";
+
+test("withAccountApi es de fondo por defecto (no marca actividad); solo withAccountApiUi marca que un humano espera", async () => {
+  clearIdleRefresh();
+  clearAccountChatPace();
+  await withAccountApi("acc-p1", async () => 1);
+  assert.equal(lastChatterActivity("acc-p1"), null);
+  await withAccountApi("acc-p1", async () => 1, "background");
+  assert.equal(lastChatterActivity("acc-p1"), null);
+  await withAccountApiUi("acc-p1", async () => 1);
+  assert.notEqual(lastChatterActivity("acc-p1"), null);
+  clearIdleRefresh();
+  clearAccountChatPace();
+});
+
+test("las peticiones de UI pasan delante de las de fondo en cola", async () => {
+  clearAccountChatPace();
+  const order: string[] = [];
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const first = withAccountApi("acc-p2", async () => { await gate; order.push("primera"); });
+  const background = withAccountApi("acc-p2", async () => { order.push("fondo"); });
+  const ui = withAccountApiUi("acc-p2", async () => { order.push("ui"); });
+  release();
+  await Promise.all([first, background, ui]);
+  assert.deepEqual(order, ["primera", "ui", "fondo"]);
+  clearAccountChatPace();
+});
+
+test("timedServerFn solo mide: no marca actividad del chatter", async () => {
+  clearIdleRefresh();
+  const lines: string[] = [];
+  const original = console.info;
+  console.info = (line: unknown) => { lines.push(String(line)); };
+  try {
+    await timedServerFn("readVisibleFanSpend", "acc-p3", async () => 1);
+  } finally {
+    console.info = original;
+  }
+  assert.equal(lastChatterActivity("acc-p3"), null);
+  assert.ok(lines.some((line) => line.includes("[fanlink:serverfn] fn=readVisibleFanSpend")));
+});
+
+type Tick = Parameters<typeof runIdleRefreshTick>[0];
+const baseTick = (extra: Pick<Tick, "refresh"> & { paused: () => boolean }): Tick => ({
+  accountId: "acc-p4",
+  now: 10 * 60_000,
+  startedAt: 0,
+  enabled: true,
+  idleMs: 5 * 60_000,
+  dailyLimit: 80,
+  gapMs: 0,
+  jitterMs: 0,
+  urgentWaiting: () => false,
+  busy: () => false,
+  sleep: async () => undefined,
+  ...extra,
+});
+
+test("con la cuenta en pausa (429/400) el reposo no pide nada", async () => {
+  clearIdleRefresh();
+  const calls: string[] = [];
+  const refresh = {
+    spend: async () => { calls.push("spend"); return 1; },
+    lists: async () => { calls.push("lists"); return 1; },
+    vault: async () => { calls.push("vault"); return 1; },
+    history: async () => { calls.push("history"); return 1; },
+  };
+  const paused = await runIdleRefreshTick(baseTick({ paused: () => true, refresh }));
+  assert.equal(paused.reason, "paused");
+  assert.deepEqual(calls, []);
+  const free = await runIdleRefreshTick(baseTick({ paused: () => false, refresh }));
+  assert.equal(free.reason, "ok");
+  assert.equal(calls.length, 1);
+  clearIdleRefresh();
+});
+
+test("el gasto en reposo: un 429 pausa la cuenta y un 401 marca la sesión rechazada", async () => {
+  const sql = { query: async (text: string) => (text.startsWith("select") ? [{ fan_key: "101" }] : []) } as unknown as ReadSql;
+  const events: string[] = [];
+  const handlers = { onRateLimit: (reason: string) => { events.push(`pausa:${reason}`); }, onSessionRejected: async () => { events.push("401"); } };
+  const run = (status: number, accountId: string) => refreshIdleSpend({
+    ...handlers,
+    onRateLimit: handlers.onRateLimit as never,
+    accountId,
+    creatorId: "c1",
+    sql,
+    now: 1_700_000_000_000,
+    cap: 10,
+    request: async () => ({ ok: false, status, body: null, retryAfterMs: status === 429 ? 15_000 : 0, sessionRejected: status === 401 }),
+  });
+  await run(429, "acc-p5a");
+  await run(401, "acc-p5b");
+  assert.deepEqual(events, ["pausa:429", "401"]);
+});
+
+test("el recorrido de listas en reposo avisa del 401 y del 429", async () => {
+  const events: string[] = [];
+  const mk = (status: number, accountId: string) => idleListGet({
+    accountId,
+    get: async () => ({ ok: false, status, body: null, reason: "x", stop: true }),
+    urgentWaiting: () => false,
+    cap: 5,
+    pages: { count: 0 },
+    onRateLimit: ((reason: string) => { events.push(`pausa:${reason}`); }) as never,
+    onSessionRejected: async () => { events.push("401"); },
+  });
+  await mk(429, "acc-p6a")("/x");
+  await mk(401, "acc-p6b")("/x");
+  await mk(404, "acc-p6c")("/x");
+  assert.deepEqual(events, ["pausa:429", "401"]);
+});
