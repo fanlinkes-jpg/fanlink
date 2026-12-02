@@ -3,10 +3,13 @@
  * El estado es por cuenta, así lo comparten dos sockets abiertos a la vez.
  * Se descartan solo los eventos de bajada (mouse down, Enter down); los de subida pasan.
  * El bloqueo se arma al ACEPTAR un clic en un botón o un Enter (ventana de 3 s hasta que
- * llega la petición, o mientras siga en vuelo un captcha disparado tras ese clic) y luego
- * dura mientras haya un POST a users/login en vuelo. Cada POST se sigue por su objeto
+ * llega la petición, o mientras siga en vuelo un captcha que EMPEZÓ dentro de esa ventana) y
+ * luego dura mientras haya un POST a users/login en vuelo. Un captcha que empieza con la
+ * ventana ya caducada no bloquea nada. Solo el botón submit y Enter se descartan: un clic
+ * en un campo o en el iframe del captcha siempre pasa y no alarga la ventana. Cada POST se sigue por su objeto
  * Request y se libera en response, requestfailed o requestfinished. Pasados 30 s con el
- * POST aún vivo se registra aviso=sigue-en-vuelo>30s y el bloqueo se mantiene; un tope
+ * POST aún vivo (temporizador propio, sin depender de blocked()) se registra
+ * aviso=sigue-en-vuelo>30s y el bloqueo se mantiene; un tope
  * de 90 s y el reset al empezar el login o cerrar la pestaña de login impiden que quede
  * puesto para siempre. Tras un 400 no se bloquea: el dueño tiene que poder resolver el
  * captcha visible. Tras otra respuesta, un enfriamiento corto; tras un fallo de red, ninguno.
@@ -73,7 +76,7 @@ export type LoginSubmitGuard = {
   noteResponse(request: object, status: number, now?: number): void;
   /** requestfailed o requestfinished sin respuesta: libera sin enfriamiento. */
   noteSettled(request: object): void;
-  /** Petición a un proveedor de captcha: mantiene el bloqueo armado mientras vuela. */
+  /** Petición a un proveedor de captcha: solo mantiene el bloqueo si empieza dentro de la ventana armada. */
   noteCaptchaRequest(request: object, now?: number): void;
   noteCaptchaSettled(request: object): void;
   /** Quita todo el estado (al empezar el login y al cerrar la pestaña de login). */
@@ -90,23 +93,32 @@ export function createLoginSubmitGuard(
   const log = extras.log;
   const accountId = extras.accountId;
   const inFlight = new Map<object, number>();
+  /** Solo captchas que empezaron dentro de la ventana armada. */
   const captchaInFlight = new Map<object, number>();
   const warned = new Set<object>();
+  const warnTimers = new Map<object, ReturnType<typeof setTimeout>>();
   let cooldownUntil = 0;
   let pendingUntil = 0;
-  let awaitingLoginPost = false;
   let armSeq = 0;
-  const pruneMap = (map: Map<object, number>, now: number, warn: boolean) => {
+  const warn = (request: object) => {
+    if (warned.has(request)) return;
+    warned.add(request);
+    const who = accountId ? `cuenta=${accountId} ` : "";
+    log?.(`[fanlink:login] ${who}envio=users/login aviso=sigue-en-vuelo>30s`);
+  };
+  const clearWarnTimer = (request: object) => {
+    const timer = warnTimers.get(request);
+    if (timer !== undefined) clearTimeout(timer);
+    warnTimers.delete(request);
+  };
+  const pruneMap = (map: Map<object, number>, now: number, warnToo: boolean) => {
     for (const [request, since] of map) {
       const elapsed = now - since;
-      if (warn && elapsed >= warnAfterMs && !warned.has(request)) {
-        warned.add(request);
-        const who = accountId ? `cuenta=${accountId} ` : "";
-        log?.(`[fanlink:login] ${who}envio=users/login aviso=sigue-en-vuelo>30s`);
-      }
+      if (warnToo && elapsed >= warnAfterMs) warn(request);
       if (elapsed >= maxRequestMs) {
         map.delete(request);
         warned.delete(request);
+        clearWarnTimer(request);
       }
     }
   };
@@ -117,14 +129,13 @@ export function createLoginSubmitGuard(
   return {
     arm(now = Date.now()) {
       pendingUntil = now + pendingMs;
-      awaitingLoginPost = true;
       armSeq += 1;
       return armSeq;
     },
     disarm(token: number) {
       if (token === armSeq) {
         pendingUntil = 0;
-        awaitingLoginPost = false;
+        captchaInFlight.clear();
       }
     },
     extendPending(now = Date.now()) {
@@ -133,12 +144,21 @@ export function createLoginSubmitGuard(
     noteRequest(request: object, now = Date.now()) {
       inFlight.set(request, now);
       pendingUntil = 0;
-      awaitingLoginPost = false;
+      captchaInFlight.clear();
       cooldownUntil = 0;
+      clearWarnTimer(request);
+      // Temporizador propio: el aviso sale aunque nadie llame a blocked().
+      const timer = setTimeout(() => {
+        warnTimers.delete(request);
+        if (inFlight.has(request)) warn(request);
+      }, warnAfterMs);
+      timer.unref?.();
+      warnTimers.set(request, timer);
     },
     noteResponse(request: object, status: number, now = Date.now()) {
       if (!inFlight.delete(request)) return;
       warned.delete(request);
+      clearWarnTimer(request);
       if (status === 400) {
         cooldownUntil = 0;
         return;
@@ -148,25 +168,28 @@ export function createLoginSubmitGuard(
     noteSettled(request: object) {
       inFlight.delete(request);
       warned.delete(request);
+      clearWarnTimer(request);
     },
     noteCaptchaRequest(request: object, now = Date.now()) {
-      captchaInFlight.set(request, now);
+      // Fuera de la ventana armada (recarga, petición colgada o tardía) no bloquea nada.
+      if (now < pendingUntil) captchaInFlight.set(request, now);
     },
     noteCaptchaSettled(request: object) {
       captchaInFlight.delete(request);
     },
     reset() {
+      for (const timer of warnTimers.values()) clearTimeout(timer);
+      warnTimers.clear();
       inFlight.clear();
       captchaInFlight.clear();
       warned.clear();
       cooldownUntil = 0;
       pendingUntil = 0;
-      awaitingLoginPost = false;
     },
     blocked(now = Date.now()) {
       prune(now);
       if (inFlight.size > 0) return true;
-      if (awaitingLoginPost && captchaInFlight.size > 0) return true;
+      if (captchaInFlight.size > 0) return true;
       return now < pendingUntil || now < cooldownUntil;
     },
   };

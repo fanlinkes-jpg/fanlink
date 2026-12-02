@@ -263,6 +263,43 @@ test("la ventana armada por defecto dura 3 s y un captcha en vuelo la alarga", (
   assert.equal(guard.blocked(20_200), false, "soltar el armado no deja el captcha bloqueando");
 });
 
+test("un captcha que empieza con la ventana caducada no bloquea; uno colgado dentro de la ventana cae con el tope", () => {
+  const guard = createLoginSubmitGuard(1_500, 3_000, 90_000);
+  guard.arm(0);
+  const late = {};
+  guard.noteCaptchaRequest(late, 3_500);
+  assert.equal(guard.blocked(3_501), false, "captcha tardío (recarga o petición colgada) sin POST: no bloquea");
+  assert.equal(guard.blocked(60_000), false);
+
+  const inside = {};
+  guard.arm(100_000);
+  guard.noteCaptchaRequest(inside, 100_500);
+  assert.equal(guard.blocked(103_500), true, "captcha iniciado dentro de la ventana sigue bloqueando el botón");
+  assert.equal(guard.blocked(190_499), true);
+  assert.equal(guard.blocked(190_500), false, "cae con el tope de 90 s");
+});
+
+test("el aviso de POST vivo sale con su propio temporizador, sin llamar a blocked(), y no sale si el POST termina antes", async () => {
+  const lines: string[] = [];
+  const guard = createLoginSubmitGuard(1_500, 3_000, 90_000, { warnAfterMs: 60, accountId: "acc-timer", log: (line) => lines.push(line) });
+  const slow = {};
+  const quick = {};
+  guard.noteRequest(slow);
+  guard.noteRequest(quick);
+  guard.noteSettled(quick);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(lines, ["[fanlink:login] cuenta=acc-timer envio=users/login aviso=sigue-en-vuelo>30s"]);
+  guard.blocked();
+  assert.equal(lines.length, 1, "no se repite");
+
+  const gone: string[] = [];
+  const other = createLoginSubmitGuard(1_500, 3_000, 90_000, { warnAfterMs: 40, log: (line) => gone.push(line) });
+  other.noteRequest({});
+  other.reset();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.deepEqual(gone, [], "reset cancela el temporizador");
+});
+
 test("una respuesta de otra petición no libera un POST en vuelo", () => {
   const guard = createLoginSubmitGuard(1_500);
   const one = {};

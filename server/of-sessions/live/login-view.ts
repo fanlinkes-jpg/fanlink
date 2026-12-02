@@ -179,44 +179,81 @@ export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, dep
   const log = deps.log ?? console.info;
   const guard = accountLoginSubmitGuard(ticket.accountId);
   log(`[fanlink:login] vista=crm abierta cuenta=${ticket.accountId}`);
+  const loginPageNow = page;
+  /** Cuánto se espera a page.evaluate para saber si el clic cae en un botón; ante la duda, se trata como botón. */
+  const TARGET_MS = 750;
+  const targetIsButton = (x: number, y: number): Promise<boolean> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(true), TARGET_MS);
+      void canSubmitAt(loginPageNow, x, y).then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        () => {
+          clearTimeout(timer);
+          resolve(true);
+        },
+      );
+    });
+  // Un solo hilo por socket: cada evento se decide y se despacha en orden de llegada.
   let inputQueue: Promise<void> = Promise.resolve();
+  // Solo un mouse up / Enter up cuyo down fue aceptado y armó el bloqueo alarga la ventana.
+  let armedMouseDown = false;
+  let armedEnterDown = false;
+  const handle = async (event: DeskInput): Promise<void> => {
+    if (closed) return;
+    const submitKind = loginSubmitInputKind(event);
+    const commands = loginInputCommands(event, viewport);
+    // Se resuelve el objetivo ANTES de descartar: solo el botón submit y Enter se descartan.
+    let isSubmitTarget = submitKind === "enter";
+    if (submitKind === "mouse") {
+      const point = commands?.[0];
+      if (point && point.method === "Input.dispatchMouseEvent") {
+        const { x, y } = point.params as { x: number; y: number };
+        isSubmitTarget = await targetIsButton(x, y);
+      } else {
+        isSubmitTarget = true;
+      }
+    }
+    const at = now();
+    const ignored = Boolean(submitKind && isSubmitTarget && guard.blocked(at));
+    const line = loginInputLogLine(ticket.accountId, event, ignored);
+    if (line) log(line);
+    if (submitKind === "mouse") armedMouseDown = false;
+    if (submitKind === "enter") armedEnterDown = false;
+    if (ignored) return;
+    if (!submitKind) {
+      // El mouse up y el Enter up pasan siempre; solo alargan la ventana si su down la armó.
+      if (event.type === "mouse" && event.action === "up" && armedMouseDown) {
+        guard.extendPending(at);
+      }
+      if (event.type === "key" && event.key === "Enter" && armedEnterDown) {
+        guard.extendPending(at);
+      }
+      if (event.type === "mouse" && event.action === "up") armedMouseDown = false;
+      if (event.type === "key" && event.key === "Enter") armedEnterDown = false;
+    }
+    if (!commands) return;
+    if (submitKind && isSubmitTarget) {
+      // El bloqueo se arma aquí, al aceptar el clic en un botón o el Enter, no cuando Playwright ve la petición.
+      guard.arm(at);
+      if (submitKind === "mouse") armedMouseDown = true;
+      else armedEnterDown = true;
+    }
+    sharp.touch();
+    await runLoginCommands(
+      (method, params) => session.send(method as "Input.dispatchMouseEvent", params as never),
+      commands,
+      wait,
+      () => closed,
+    );
+  };
   socket.on("message", (data: RawData, isBinary: boolean) => {
     if (isBinary) return;
     const event = parseLiveEvent(typeof data === "string" ? data : data.toString("utf8"));
     if (!event || event.type === "auth" || event.type === "file" || event.type === "release" || event.type === "claim") return;
-    const at = now();
-    const submitKind = loginSubmitInputKind(event);
-    const ignored = Boolean(submitKind && guard.blocked(at));
-    const line = loginInputLogLine(ticket.accountId, event, ignored);
-    if (line) log(line);
-    if (ignored) return;
-    // El mouse up y el Enter up pasan siempre; solo alargan la ventana ya armada.
-    if (!submitKind && ((event.type === "mouse" && event.action === "up") || (event.type === "key" && event.key === "Enter"))) {
-      guard.extendPending(at);
-    }
-    const commands = loginInputCommands(event, viewport);
-    if (!commands) return;
-    if (submitKind) {
-      // El bloqueo se arma aquí, al aceptar el clic/Enter, no cuando Playwright ve la petición.
-      const token = guard.arm(at);
-      const point = event.type === "mouse" ? commands[0] : null;
-      if (point && point.method === "Input.dispatchMouseEvent") {
-        const { x, y } = point.params as { x: number; y: number };
-        // Un clic que no cae en un botón (campo, captcha) suelta el bloqueo al momento.
-        void canSubmitAt(page, x, y).then((canSubmit) => {
-          if (!canSubmit) guard.disarm(token);
-        });
-      }
-    }
-    sharp.touch();
-    inputQueue = inputQueue.then(() =>
-      runLoginCommands(
-        (method, params) => session.send(method as "Input.dispatchMouseEvent", params as never),
-        commands,
-        wait,
-        () => closed,
-      ),
-    );
+    inputQueue = inputQueue.then(() => handle(event)).catch(() => undefined);
   });
   try {
     for (;;) {
