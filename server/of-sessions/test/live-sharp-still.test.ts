@@ -17,7 +17,8 @@ test("un fotograma 1x idéntico se reconoce por sha1 de event.data", () => {
 test("eco: A,B,A,B no pinta; un cambio real, uno que se revierte dentro de la captura y un gesto se resuelven", async () => {
   let clock = 0;
   const changed: string[] = [];
-  const echo = new ScreencastEcho((data) => changed.push(data), 300, () => clock);
+  const calibrated: number[] = [];
+  const echo = new ScreencastEcho((data) => changed.push(data), 300, () => clock, () => calibrated.push(clock));
   const settle = () => new Promise((resolve) => setTimeout(resolve, 320));
   assert.equal(echo.frame("B"), "nuevo");
   echo.painted(screencastFrameHash("B"));
@@ -30,6 +31,7 @@ test("eco: A,B,A,B no pinta; un cambio real, uno que se revierte dentro de la ca
   assert.equal(echo.frame("B"), "ignorar");
   await settle();
   assert.deepEqual(changed, [], "el estado final es el pintado: no hay cambio");
+  assert.equal(calibrated.length, 1, "tras una calibración limpia se pide la captura de confirmación");
   assert.equal(echo.frame("A"), "ignorar", "A ya es un eco aprendido también fuera de ventana");
   // Segunda captura, ya calibrada: A,B no es cambio.
   clock += 1000;
@@ -75,6 +77,41 @@ test("un gesto cierra la ventana de eco: lo retenido sale ya y los fotogramas si
   echo.interrupt();
   echo.captureEnd();
   assert.equal(echo.frame("S3"), "nuevo");
+  echo.stop();
+});
+
+test("un gesto durante la captura no pinta los ecos ni pide otra captura", async () => {
+  const changed: string[] = [];
+  const echo = new ScreencastEcho((data) => changed.push(data), 300, () => 0);
+  echo.painted(screencastFrameHash("B"));
+  echo.captureStart();
+  assert.equal(echo.frame("A"), "ignorar");
+  echo.interrupt();
+  assert.deepEqual(changed, [], "los ecos de la captura en vuelo no se pintan");
+  assert.equal(echo.frame("S2"), "nuevo");
+  echo.captureEnd();
+  assert.equal(echo.frame("S3"), "nuevo", "captureEnd tras el gesto no reabre la ventana");
+  echo.stop();
+});
+
+test("calibración: un X que se revierte en la PRIMERA captura no se aprende como eco y se entrega el estado actual", async () => {
+  let clock = 0;
+  const changed: string[] = [];
+  const calibrated: number[] = [];
+  const echo = new ScreencastEcho((data) => changed.push(data), 300, () => clock, () => calibrated.push(1));
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 320));
+  echo.painted(screencastFrameHash("B"));
+  // Primera captura de una pantalla nueva: A, X (777), B. No aprender X.
+  echo.captureStart();
+  echo.frame("A");
+  echo.captureEnd();
+  echo.frame("X");
+  echo.frame("B");
+  await settle();
+  clock += 1000;
+  assert.deepEqual(changed, ["B"], "se entrega el estado actual para recapturar");
+  assert.deepEqual(calibrated, [], "no se calibra con un extraño en la ventana");
+  assert.equal(echo.frame("X"), "nuevo", "X no quedó aprendido como eco");
   echo.stop();
 });
 
@@ -166,16 +203,19 @@ test("session.ts real: una página estática no realimenta la captura nítida (m
 test("session.ts real: un cambio real tras la captura se repinta y se captura de nuevo", { timeout: 40_000 }, async () => {
   const live = await harness(PAGE_STATIC);
   try {
-    await until(() => live.captures() >= 1);
-    await quiet(1_000);
-    const before = live.captures();
-    assert.equal(before, 1, `primera captura: ${before}`);
-    await live.page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 250"; });
     await until(() => live.captures() >= 2);
     await quiet(1_000);
-    console.log(`[parpadeo] sesión real, cambio real: capturas=${live.captures()} pintados=${live.frames.map((f) => (f.sharp ? "2x" : "1x")).join(",")}`);
-    assert.equal(live.captures(), 2);
-    assert.deepEqual(live.frames.map((f) => (f.sharp ? "2x" : "1x")), ["1x", "2x", "1x", "2x"]);
+    const before = live.captures();
+    assert.equal(before, 2, `calibración + confirmación de la primera pantalla: ${before}`);
+    await live.page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 250"; });
+    await until(() => live.captures() >= 4);
+    await quiet(1_000);
+    const kinds = live.frames.map((f) => (f.sharp ? "2x" : "1x"));
+    console.log(`[parpadeo] sesión real, cambio real: capturas=${live.captures()} pintados=${kinds.join(",")}`);
+    assert.ok(live.captures() >= 4, `tras el cambio, calibración y confirmación (capturas=${live.captures()})`);
+    assert.ok(kinds.slice(0, 3).join(",") === "1x,2x,2x", kinds.join(","));
+    assert.ok(kinds.includes("1x", 3), "el cambio se pinta en 1x");
+    assert.equal(kinds.at(-1), "2x", "termina nítido");
   } finally {
     await live.close();
   }
@@ -200,21 +240,21 @@ test("session.ts real: un cambio que aparece y se revierte durante la captura no
     return send(method, params);
   });
   try {
-    await until(() => live.frames.some((f) => f.sharp));
+    await until(() => live.captures() >= 2 && live.frames.some((f) => f.sharp));
     await quiet(1_000);
     const calm = live.frames.filter((f) => f.sharp).at(-1)!;
     const sizeCalm = calm.jpeg.length;
     armed = true;
     await live.cast.send({ type: "wheel", x: 10, y: 10, canvasWidth: 775, canvasHeight: 885, deltaX: 0, deltaY: 0 });
-    await until(() => flips === 1 && live.captures() >= 3);
-    await quiet(800);
+    await until(() => flips === 1 && live.captures() >= 4 && live.frames.at(-1)?.sharp === true && live.frames.at(-1)?.jpeg.length === sizeCalm);
+    await quiet(500);
     const sharps = live.frames.filter((f) => f.sharp);
     console.log(`[parpadeo] cambio dentro de la captura: flips=${flips} capturas=${live.captures()} nitidas=${sharps.length} bytes=${sharps.map((f) => f.jpeg.length).join("/")}`);
     assert.equal(flips, 1);
-    assert.ok(sharps.length >= 3, `tras revertir debe haber otra 2x (nítidas=${sharps.length})`);
+    assert.ok(sharps.length >= 4, `tras revertir debe haber otra 2x (nítidas=${sharps.length})`);
     assert.equal(live.frames.at(-1)?.sharp, true, "termina nítido");
     assert.equal(live.frames.at(-1)?.jpeg.length, sizeCalm, "la última 2x es la de «Saldo 120», no la de 777");
-    assert.notEqual(sharps.at(-2)?.jpeg.length, sizeCalm, "la 2x intermedia sí era la de 777");
+    assert.ok(sharps.some((f) => f.jpeg.length !== sizeCalm), "hubo una 2x intermedia de «Saldo 777»");
   } finally {
     await live.close();
   }
@@ -266,5 +306,94 @@ test("session.ts real: con un textarea enfocado el cursor no reabre el bucle de 
     assert.ok(live.captures() <= 1, `capturas=${live.captures()} (máximo 1 con el campo enfocado)`);
   } finally {
     await live.close();
+  }
+});
+
+/**
+ * El 777 en la PRIMERA captura tras un cambio real (calibración): la 2x no se puede
+ * quedar en 777. Adaptado del test del Auditor (exp58), con aserción.
+ */
+test("session.ts real: un 777 en la primera captura tras una pantalla nueva no se queda (calibración)", { timeout: 40_000 }, async () => {
+  let armed = false;
+  let flips = 0;
+  const live = await harness(PAGE_STATIC, (page, send) => async (method, params) => {
+    if (method === "Page.captureScreenshot" && armed) {
+      armed = false;
+      flips += 1;
+      await page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 777"; });
+      const shot = await send(method, params);
+      setTimeout(() => void page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 250"; }), 100);
+      return shot;
+    }
+    return send(method, params);
+  });
+  try {
+    await until(() => live.captures() >= 2);
+    await quiet(1_000);
+    const before = live.captures();
+    await live.page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 250"; });
+    armed = true;
+    await until(() => flips === 1 && live.captures() >= before + 2);
+    await quiet(1_500);
+    const sharps = live.frames.filter((f) => f.sharp);
+    const last = live.frames.at(-1)!;
+    const cdp = await live.context.newCDPSession(live.page);
+    const shot = await cdp.send("Page.captureScreenshot", {
+      format: "jpeg",
+      quality: 82,
+      clip: { x: 0, y: 0, width: BROWSER_FINGERPRINT.viewport.width, height: BROWSER_FINGERPRINT.viewport.height, scale: 2 },
+    }) as { data: string };
+    const ref250 = Buffer.from(shot.data, "base64");
+    await cdp.detach().catch(() => undefined);
+    console.log(`[parpadeo] calibración: flips=${flips} capturas=${before}->${live.captures()} nitidas=${sharps.map((f) => f.jpeg.length).join("/")} ultimo=${last.sharp ? "2x" : "1x"} bytesUltimo=${last.jpeg.length} ref250=${ref250.length}`);
+    assert.equal(flips, 1);
+    assert.ok(live.captures() >= before + 2, `hace falta recaptura y confirmación (capturas=${live.captures()})`);
+    assert.equal(last.sharp, true, "termina nítido");
+    const mid = sharps.slice(before).find((f) => f.jpeg.length !== ref250.length && f.jpeg.length !== last.jpeg.length) ?? sharps[before];
+    assert.notEqual(last.jpeg.length, mid?.jpeg.length, "la última 2x no es la de «Saldo 777»");
+    assert.ok(Math.abs(last.jpeg.length - ref250.length) <= Math.abs(last.jpeg.length - (mid?.jpeg.length ?? 0)), "la última 2x está más cerca de «Saldo 250» que de 777");
+  } finally {
+    await live.close();
+  }
+});
+
+/** El cursor de un textarea dentro de un iframe también apaga la captura nítida. */
+test("session.ts real: con un textarea enfocado dentro de un iframe el cursor no reabre el bucle", { timeout: 40_000 }, async () => {
+  const inner = `<!doctype html><html><body style="margin:0"><textarea id="t" style="width:500px;height:200px;font:24px sans-serif"></textarea></body></html>`;
+  const form = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:#f4f4f4"><iframe id="f" src="https://onlyfans.com/embed-form" style="width:100%;height:100vh;border:0"></iframe></body></html>`;
+  const { chromium } = await import("playwright");
+  const launched = await chromium.launch({ headless: true });
+  try {
+    const viewport = BROWSER_FINGERPRINT.viewport;
+    const real = await launched.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: 1 });
+    await real.route("https://onlyfans.com/embed-form", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: inner }));
+    await real.route("https://onlyfans.com/**", (route) => {
+      if (route.request().url().includes("embed-form")) return route.fallback();
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: form });
+    });
+    const page = await real.newPage();
+    await page.goto("https://onlyfans.com/my/notifications", { waitUntil: "load" });
+    await page.frameLocator("#f").locator("#t").focus();
+    const frames: Array<{ sharp: boolean }> = [];
+    let captures = 0;
+    const { startLiveCast } = await import("../live/session.ts");
+    const cast = await startLiveCast({
+      context: real,
+      accountId: "acc-iframe",
+      threadKey: "",
+      fanKey: null,
+      accountUserId: null,
+      section: "notifications",
+      onFrame: (frame) => frames.push({ sharp: frame.sharp === true }),
+      onSharpCapture: () => { captures += 1; },
+      onFile: () => undefined,
+      onOwnMessage: () => undefined,
+    });
+    await quiet(9_000);
+    console.log(`[parpadeo] textarea en iframe 9 s: capturas=${captures} fotogramas=${frames.length}`);
+    assert.ok(captures <= 1, `capturas=${captures} (máximo 1 con el campo del iframe enfocado)`);
+    await cast.stop();
+  } finally {
+    await launched.close();
   }
 });
