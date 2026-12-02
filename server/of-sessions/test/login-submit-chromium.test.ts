@@ -309,21 +309,29 @@ test("Chromium real: captcha en vuelo mantiene el bloqueo con ventana inyectada 
 test("Chromium real: tope inyectado avisa y no suelta el POST vivo; el clic no dispara otro", async () => {
   const t = await setup("acc-tope", () => ({ kind: "hang" }), {
     pendingMs: 50,
-    warnAfterMs: 80,
-    maxRequestMs: 400,
+    warnAfterMs: 200,
+    maxRequestMs: 1_200,
   });
   try {
     const socket = await t.open();
     t.click(socket);
-    await sleep(150);
+    const started = Date.now();
+    while (t.server.posts < 1 && Date.now() - started < 2_000) await sleep(20);
     assert.equal(t.server.posts, 1);
     assert.equal(t.guard.blocked(), true);
-    assert.equal(t.logs.some((line) => line.includes("aviso=sigue-en-vuelo>30s")), true);
+    const afterPost = Date.now();
+    const hasWarn = () => t.logs.some((line) => line.includes("aviso=sigue-en-vuelo>30s"));
+    while (!hasWarn() && Date.now() - afterPost < 800) {
+      t.guard.blocked();
+      await sleep(20);
+    }
+    assert.equal(hasWarn(), true);
+    assert.equal(t.guard.blocked(), true, "el aviso no suelta el POST en vuelo");
     t.click(socket);
-    await sleep(100);
+    await sleep(200);
     assert.equal(t.server.posts, 1, "el aviso no suelta el POST en vuelo");
-    await sleep(250);
-    assert.equal(t.guard.blocked(), false, "el tope inyectado de 400 ms sí lo suelta");
+    await sleep(1_200);
+    assert.equal(t.guard.blocked(), false, "el tope inyectado de 1,2 s sí lo suelta");
   } finally {
     await t.close();
   }
