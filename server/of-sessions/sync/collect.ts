@@ -107,7 +107,7 @@ export async function collectCreatorRead(
       }
       await openFanPages(page, site, options, notes, pending);
     }
-    const markers = await page.evaluate(readSyncMarkers).catch(() => null);
+    const markers = await markersAfterDrain(() => page.evaluate(readSyncMarkers), pending);
     if (options.includeEarnings && notes.earnings.length === 0 && markers) {
       notes.earnings = parseEarningsDom(markers.earnings, now);
       if (notes.earnings.length > 0) notes.earningsOutcome = preferOutcome(notes.earningsOutcome, "ok");
@@ -532,6 +532,17 @@ export function readSyncMarkers(): {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Lee los marcadores del DOM y vacía las respuestas que siguen en vuelo ANTES y DESPUÉS: lo que llega mientras se lee la página
+ * (o justo tras la última página de fans) también cuenta para ingresos/fans antes de calcular el motivo.
+ */
+export async function markersAfterDrain<T>(read: () => Promise<T>, pending: Promise<void>[]): Promise<T | null> {
+  await drain(pending);
+  const markers = await read().catch(() => null);
+  await drain(pending);
+  return markers;
 }
 
 async function drain(pending: Promise<void>[]): Promise<void> {
