@@ -55,6 +55,8 @@ Se recalculan en cada corte (00:00, 08:00 y 16:00 Madrid, tras leer a la creador
 
 Al sincronizar, el fan sin apodo (y que nadie ha editado) recibe su nombre de OnlyFans como apodo (`of_fan_profile.nickname`). Se edita en la ficha del fan.
 El apodo es solo del CRM: no se escribe nunca en OnlyFans. `{nombre}` es la primera palabra del apodo (o del nombre si no hay apodo).
+
+Apodo de OnlyFans (sin probar contra OnlyFans): en el código y en las capturas del repo no hay ningún campo de apodo/nota de la creadora en api2 ni una ruta para escribirlo, así que NO se lee ni se escribe: la ficha del CRM es la única fuente y `{name}` (masivos y automáticos) usa apodo de la ficha → primera palabra de `name` de OnlyFans → «baby» (vacío o `u`+dígitos). Falta verificar en el servidor: (1) si las filas de listas o `GET /users/{id}` traen un campo de apodo (con `FANLINK_LISTS_DEBUG=true` salen los nombres de clave en `[fanlink:listas-of:debug] … elemento=` y en `users-id forma elemento=`); (2) cuál es la petición del navegador al poner el apodo en la web de OnlyFans (ruta y cuerpo, en capturas reales). Hasta verlo, ficha y OnlyFans pueden diferir.
 Si no hay ninguno, el texto conserva `{nombre}` y la vista previa dice «Sin datos».
 
 ## Masivos (Mensajes inteligentes → Mensajes masivos)

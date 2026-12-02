@@ -226,3 +226,30 @@ test("el gasto de la UI no recorre las páginas de suscriptores: solo el dato pe
   assert.equal(read.byFan.get("4"), 150);
   assert.equal(urls.filter((url) => url.includes("/users/")).length, 1);
 });
+
+test("con FANLINK_LISTS_DEBUG el primer users/{id} de la cuenta deja solo la forma (claves), nunca valores", async () => {
+  clearFanSpendCache();
+  const before = process.env.FANLINK_LISTS_DEBUG;
+  process.env.FANLINK_LISTS_DEBUG = "true";
+  try {
+    const lines: string[] = [];
+    await collectFanSpend({
+      accountId: "acc-shape",
+      creatorId: "3zk7kbr",
+      threads: [],
+      visibleIds: ["1", "2"],
+      refreshList: false,
+      request: async (path) => page(200, { id: Number(path.split("/").pop()), username: "usuario_secreto", name: "Nombre Secreto", subscribedOnData: { totalSumm: 5 } }),
+      now: NOW,
+      log: (line) => lines.push(line),
+    });
+    const shape = lines.filter((line) => line.includes("users-id forma"));
+    assert.equal(shape.length, 1, "una sola vez por cuenta");
+    assert.match(shape[0]!, /elemento=id\|username\|name\|subscribedOnData anidados=subscribedOnData\(totalSumm\)/);
+    assert.equal(/usuario_secreto|Nombre Secreto/.test(shape[0]!), false);
+  } finally {
+    if (before === undefined) delete process.env.FANLINK_LISTS_DEBUG;
+    else process.env.FANLINK_LISTS_DEBUG = before;
+    clearFanSpendCache();
+  }
+});
