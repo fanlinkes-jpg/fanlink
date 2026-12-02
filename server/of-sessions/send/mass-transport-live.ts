@@ -69,7 +69,8 @@ export async function heartbeatDuringWait(
 
 /**
  * Turno de un POST: cupo por minuto + hueco mínimo, lector de la cuenta, 1,5 s respecto a otras peticiones,
- * heartbeat durante esas esperas, y las comprobaciones de última hora justo antes de `job`.
+ * heartbeat durante esas esperas y mientras el turno espera en la cola de la cuenta, y las comprobaciones
+ * de última hora justo antes de `job`.
  */
 export async function massPostSlot<T>(input: {
   accountId: string;
@@ -95,7 +96,7 @@ export async function massPostSlot<T>(input: {
           if (await input.beforeSend()) return { sent: false, why: "parado" };
           return { sent: true, value: await input.job() };
         }, "background"),
-      { perMinute: input.perMinute, minGapMs: massSendGapMs(input.perMinute), now: input.now, sleep },
+      { perMinute: input.perMinute, minGapMs: massSendGapMs(input.perMinute), now: input.now, sleep, queueTickMs: LOCK_HEARTBEAT_MS },
     );
   } catch (error) {
     if (error instanceof LockLostDuringWait) return { sent: false, why: "parado" };

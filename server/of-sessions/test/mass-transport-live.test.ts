@@ -111,3 +111,63 @@ test("si el candado se pierde a mitad de la espera, el POST no sale (medido)", a
   assert.equal(posts, 0);
   assert.ok(c.now() - startWait < massSendGapMs(4), `no paró hasta el final de la espera (${c.now() - startWait} ms)`);
 });
+
+test("el latido del candado corre mientras el turno espera en la cola de la cuenta (medido con reloj de prueba)", async () => {
+  const c = clock();
+  const account = `cuenta-cola-${Date.now()}`;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let firstStarted = false;
+  const first = massPostSlot({
+    accountId: account, perMinute: 4, now: c.now, sleep: c.sleep,
+    beforeSend: async () => false,
+    job: async () => {
+      firstStarted = true;
+      await held;
+    },
+  });
+  for (let i = 0; i < 50 && !firstStarted; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(firstStarted, true);
+
+  const beats: number[] = [];
+  const startQueue = c.now();
+  let releasedAt = 0;
+  let queueSleeps = 0;
+  let postedAt = 0;
+  const second = massPostSlot({
+    accountId: account,
+    perMinute: 4,
+    now: c.now,
+    sleep: async (ms) => {
+      await c.sleep(ms);
+      queueSleeps += 1;
+      if (queueSleeps === 5 && releasedAt === 0) {
+        releasedAt = c.now();
+        release();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    },
+    beforeSend: async () => false,
+    heartbeat: async () => {
+      beats.push(c.now());
+      return true;
+    },
+    job: async () => {
+      postedAt = c.now();
+    },
+  });
+  try {
+    assert.equal((await second).sent, true);
+    await first;
+    assert.ok(releasedAt > startQueue, "el primer turno no se soltó a mitad de la cola");
+    const midQueue = beats.filter((t) => t > startQueue && t <= releasedAt);
+    assert.ok(midQueue.length >= 2, `latidos en la cola de la cuenta: ${midQueue.length} (${beats.join(",")}); suelta=${releasedAt} inicio=${startQueue}`);
+    assert.ok(midQueue.some((t) => releasedAt - t >= LOCK_HEARTBEAT_MS), `latidos de cola solo al soltar: ${midQueue.join(",")}`);
+    assert.ok(postedAt > releasedAt, `el POST salió a ${postedAt}, la cola se soltó a ${releasedAt}`);
+  } finally {
+    release();
+    await first.catch(() => undefined);
+  }
+});

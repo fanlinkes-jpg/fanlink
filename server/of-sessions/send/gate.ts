@@ -105,10 +105,18 @@ export function createSendLimiter() {
     run<T>(
       accountId: string,
       job: () => Promise<T>,
-      pace: { perMinute: number; now: () => number; sleep: (ms: number) => Promise<void>; minGapMs?: number },
+      pace: {
+        perMinute: number;
+        now: () => number;
+        sleep: (ms: number) => Promise<void>;
+        minGapMs?: number;
+        /** Si está, mientras espera al turno anterior de la cuenta duerme en trozos (para el latido del candado). */
+        queueTickMs?: number;
+      },
     ): Promise<T> {
       const previous = tails.get(accountId) ?? Promise.resolve();
-      const next = previous.then(async () => {
+      const next = (async () => {
+        await waitForPrevious(previous, pace);
         const now = pace.now();
         const decision = sendPace(recent.get(accountId) ?? [], now, pace.perMinute);
         const last = decision.recent.at(-1);
@@ -118,11 +126,39 @@ export function createSendLimiter() {
         const at = pace.now();
         recent.set(accountId, [...decision.recent, at].filter((stamp) => at - stamp < 60_000));
         return job();
-      });
+      })();
       tails.set(accountId, next.then(() => undefined, () => undefined));
       return next;
     },
   };
+}
+
+/**
+ * Espera a que acabe el turno anterior de esta cuenta.
+ * Con queueTickMs, va durmiendo en trozos para que el masivo pueda latir el candado durante esa cola.
+ */
+async function waitForPrevious(
+  previous: Promise<unknown>,
+  pace: { sleep: (ms: number) => Promise<void>; queueTickMs?: number },
+): Promise<void> {
+  const tick = pace.queueTickMs;
+  if (tick == null || tick <= 0) {
+    await previous;
+    return;
+  }
+  let settled = false;
+  const done = Promise.resolve(previous).then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  await Promise.resolve();
+  while (!settled) {
+    await Promise.race([done, pace.sleep(tick)]);
+  }
 }
 
 /** El chat suelto y el lote de fans en línea gastan el mismo cupo por minuto. */
