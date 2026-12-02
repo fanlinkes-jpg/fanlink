@@ -15,7 +15,7 @@ import {
 } from "@/lib/trial-links-api";
 import {
   TRIAL_CLAIM_LIMITS, TRIAL_SUBSCRIBE_DAYS, filterLinks, formatDayMadrid, formatMoneyCents, linksToCsv,
-  madridOffsetLabel, spendPerClaim, uniqueSources, uniqueTags,
+  madridOffsetLabel, spendPerClaim, trackingSubscribersDisplay, uniqueSources, uniqueTags,
 } from "@/lib/trial-links";
 import { friendlyError } from "@/lib/user-error";
 import { GROWTH_VIEWS, type GrowthColumnId } from "@/lib/growth-link-views";
@@ -475,7 +475,7 @@ function DashboardPanel({ view, kind }: { view: GrowthLinksView | null; kind: Gr
         ) : (
           <>
             <StatCard label="Clics (seguimiento)" value={total(campaigns, "clicks")} hint="OnlyFans, rango elegido. Sin probar contra OnlyFans" />
-            <StatCard label="Suscriptores (seguimiento)" value={total(campaigns, "claims")} hint="OnlyFans, rango elegido. Sin probar contra OnlyFans" />
+            <StatCard label="Suscriptores (seguimiento)" value={trackingSubscribersDisplay(campaigns)} hint="OnlyFans, rango elegido. Sin probar contra OnlyFans" />
           </>
         )}
       </div>

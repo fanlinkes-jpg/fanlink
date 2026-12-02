@@ -288,6 +288,12 @@ export function parseChart(body: unknown): GrowthChartSeries[] {
   return series;
 }
 
+/** Total de suscriptores del gráfico de seguimiento. No usa la serie «claims» (reclamos de prueba gratuita). Sin serie de suscriptores: «Sin datos». */
+export function trackingSubscribersDisplay(series: readonly GrowthChartSeries[]): string {
+  const item = series.find((row) => row.key === "subscribers" || row.key === "subscribes");
+  return item?.total != null ? String(item.total) : "Sin datos";
+}
+
 export function parseClaimer(raw: unknown): GrowthClaimer | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const row = raw as Record<string, unknown>;

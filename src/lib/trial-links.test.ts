@@ -12,6 +12,7 @@ import {
   ofMoneyCents,
   parseCampaign,
   parseChart,
+  trackingSubscribersDisplay,
   parseClaimer,
   parseTrial,
   spendPerClaim,
@@ -176,4 +177,12 @@ test("no construye URL si falta el usuario o el código", () => {
   assert.equal(trialUrl(null, "abc", null), null);
   assert.equal(trackingUrl("ok", null), null);
   assert.equal(trialUrl("ok user", "abc", null), null);
+});
+
+test("Suscriptores de seguimiento no usan la serie claims; sin serie correcta dicen Sin datos", () => {
+  assert.equal(trackingSubscribersDisplay([{ key: "claims", label: "Reclamos", total: 9, points: [] }]), "Sin datos");
+  assert.equal(trackingSubscribersDisplay([{ key: "clicks", label: "Clics", total: 4, points: [] }]), "Sin datos");
+  assert.equal(trackingSubscribersDisplay([]), "Sin datos");
+  assert.equal(trackingSubscribersDisplay([{ key: "subscribers", label: "Suscriptores", total: 3, points: [] }]), "3");
+  assert.equal(trackingSubscribersDisplay([{ key: "subscribes", label: "Suscriptores", total: 0, points: [] }]), "0");
 });
