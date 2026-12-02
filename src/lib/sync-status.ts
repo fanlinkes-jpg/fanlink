@@ -110,14 +110,14 @@ function ageText(iso: string, now: number): string {
 
 const SOURCE_NAMES = { chats: "Chats", earnings: "Ingresos", fans: "Fans" } as const;
 
-/** Avisos de una línea para el dashboard. Solo errores; si todo va bien, no hay avisos. El detalle vive en Creadoras. */
+/** Avisos de una línea para el dashboard, sin jerga (los ve también el chatter). Solo errores; si todo va bien, no hay avisos. El motivo técnico vive en Creadoras. */
 export function dashboardSyncErrors(rows: ReadonlyArray<{ name: string } & CreatorSyncStatus>): string[] {
   const lines: string[] = [];
   for (const row of rows) {
     for (const key of ["chats", "earnings", "fans"] as const) {
       const state = row[key].state;
       if (state !== "error" && state !== "blocked") continue;
-      lines.push(`${SOURCE_NAMES[key]} de ${row.name}: error al sincronizar`);
+      lines.push(`${SOURCE_NAMES[key]} de ${row.name}: ${state === "blocked" ? "sin lectura autorizada" : "no se han podido actualizar"}`);
     }
   }
   return lines;

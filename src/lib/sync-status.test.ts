@@ -94,14 +94,14 @@ test("el dashboard solo avisa cuando hay un error real, no por un respaldo ni po
     }),
   };
   assert.deepEqual(dashboardSyncErrors([ok, lucia]), [
-    "Ingresos de Lucía: error al sincronizar",
-    "Fans de Lucía: error al sincronizar",
+    "Ingresos de Lucía: no se han podido actualizar",
+    "Fans de Lucía: no se han podido actualizar",
   ]);
 
   const blocked = { name: "Jose", ...syncStatusOf({ ...base, readAllowed: false }) };
   assert.deepEqual(dashboardSyncErrors([blocked]), [
-    "Ingresos de Jose: error al sincronizar",
-    "Fans de Jose: error al sincronizar",
+    "Ingresos de Jose: sin lectura autorizada",
+    "Fans de Jose: sin lectura autorizada",
   ]);
 });
 
