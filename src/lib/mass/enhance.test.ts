@@ -1,0 +1,191 @@
+/**
+ * Pruebas de «Mejorar con IA» (parte pura). No usan ninguna API real: las respuestas de Grok son SIMULADAS.
+ * Sin probar contra la API real de Grok ni contra OnlyFans.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  buildEnhancePrompt,
+  buildXaiBody,
+  createRateLimiter,
+  ENHANCE_CATEGORIES,
+  mentionablePriceUsd,
+  normalizeEnhanceRequest,
+  parseXaiVariants,
+  reasoningEffortFor,
+  scrubText,
+  type EnhanceRequest,
+} from "./enhance.ts";
+
+const base = {
+  creatorId: "creadora-interna-1",
+  category: "sexting",
+  draft: "Hola {name}, ¿qué haces?",
+  variants: 3,
+  language: "es",
+  context: {
+    flow: "prioritario",
+    trigger: null,
+    daysBefore: null,
+    pieceIndex: 1,
+    pieceCount: 3,
+    include: ["Fans", "Renew On"],
+    exclude: ["Tagged"],
+    spendUsd: { min: 50, max: null },
+    tipsUsd: null,
+    online: "solo-online",
+    onlyActive: true,
+    tierPrices: [{ label: "Whale", usd: 25 }],
+    ppv: true,
+    mediaCount: 2,
+  },
+};
+
+function req(patch: Record<string, unknown> = {}): EnhanceRequest {
+  const result = normalizeEnhanceRequest({ ...base, ...patch });
+  assert.equal(result.ok, true);
+  return (result as { ok: true; req: EnhanceRequest }).req;
+}
+
+test("[simulada] hay exactamente las 8 categorías del dueño", () => {
+  assert.deepEqual(ENHANCE_CATEGORIES.map((item) => item.id), ["sexting", "dickrate", "personalizado", "videollamada", "bundle", "estreno", "pelicula", "oferta_flash"]);
+});
+
+test("[simulada] la petición exige creadora y categoría y rechaza un borrador largo", () => {
+  assert.equal(normalizeEnhanceRequest({ ...base, creatorId: "" }).ok, false);
+  assert.equal(normalizeEnhanceRequest({ ...base, category: "otra" }).ok, false);
+  assert.equal(normalizeEnhanceRequest({ ...base, category: undefined }).ok, false);
+  const long = normalizeEnhanceRequest({ ...base, draft: "a".repeat(2001) });
+  assert.equal(long.ok, false);
+  assert.match((long as { message: string }).message, /2000/);
+});
+
+test("[simulada] las variantes se acotan a 1-3 y el idioma por defecto es español", () => {
+  assert.equal(req({ variants: 9 }).variants, 3);
+  assert.equal(req({ variants: 0 }).variants, 1);
+  assert.equal(req({ variants: "2" }).variants, 3);
+  assert.equal(req({ language: "fr" }).language, "es");
+  assert.equal(req({ language: "en" }).language, "en");
+});
+
+test("[simulada] se quitan enlaces, correos, teléfonos y @usuarios del borrador y de las listas", () => {
+  const dirty = scrubText("Escríbeme a ana@correo.com o al +34 600 123 456, mira https://ejemplo.com/x y @fan_uno {name}");
+  assert.equal(dirty.scrubbed, true);
+  assert.doesNotMatch(dirty.text, /ana@|600 123|ejemplo\.com|@fan_uno/);
+  assert.match(dirty.text, /\{name\}/);
+  const clean = scrubText("Pack de 3 vídeos por 25 $ hoy");
+  assert.equal(clean.scrubbed, false);
+  assert.equal(clean.text, "Pack de 3 vídeos por 25 $ hoy");
+  const result = normalizeEnhanceRequest({ ...base, draft: "Hola @fan_uno", context: { ...base.context, include: ["Lista de ana@correo.com"] } });
+  assert.equal(result.ok, true);
+  const ok = result as { ok: true; req: EnhanceRequest; scrubbed: boolean };
+  assert.equal(ok.scrubbed, true);
+  assert.doesNotMatch(JSON.stringify(ok.req), /fan_uno|ana@/);
+});
+
+test("[simulada] los campos que no son del contexto permitido no pasan (nombre de fan, cookies, ids)", () => {
+  const result = normalizeEnhanceRequest({
+    ...base,
+    fanName: "Pepe",
+    cookie: "sess=abc",
+    context: { ...base.context, fanId: "123", fanHandle: "pepe", spentCents: 99999, token: "xyz" },
+  });
+  assert.equal(result.ok, true);
+  const text = JSON.stringify((result as { req: EnhanceRequest }).req);
+  assert.doesNotMatch(text, /Pepe|sess=abc|fanId|fanHandle|spentCents|xyz|99999/);
+});
+
+test("[simulada] el prompt se adapta a cada categoría", () => {
+  const prompts = ENHANCE_CATEGORIES.map((item) => buildEnhancePrompt(req({ category: item.id })).user);
+  ENHANCE_CATEGORIES.forEach((item, index) => {
+    assert.match(prompts[index], new RegExp(`Categoría: ${item.label}\\.`));
+    assert.ok(prompts[index].includes(item.guide));
+  });
+  assert.equal(new Set(prompts).size, 8);
+});
+
+test("[simulada] el prompt lleva el contexto del segmento, pero no la creadora ni nada de un fan", () => {
+  const { system, user } = buildEnhancePrompt(req());
+  assert.match(user, /masivo prioritario/);
+  assert.match(user, /mensaje 2 de 3/);
+  assert.match(user, /Listas que reciben: Fans, Renew On/);
+  assert.match(user, /Listas excluidas: Tagged/);
+  assert.match(user, /desde 50 \$/);
+  assert.match(user, /Solo fans conectados ahora/);
+  assert.match(user, /Whale 25 \$/);
+  assert.match(user, /PPV de pago; medios adjuntos: 2/);
+  assert.match(user, /Hola \{name\}, ¿qué haces\?/);
+  assert.match(system, /\{name\}/);
+  assert.match(system, /exactamente 3 variantes/);
+  assert.doesNotMatch(`${system}\n${user}`, /creadora-interna-1/);
+});
+
+test("[simulada] borrador vacío: pide escribir desde cero; automático: lleva el disparador", () => {
+  const empty = buildEnhancePrompt(req({ draft: "", context: { ...base.context, flow: "automatico", trigger: "Caduca pronto", daysBefore: 3, pieceCount: 1, pieceIndex: 0 } }));
+  assert.match(empty.user, /Borrador: vacío/);
+  assert.match(empty.user, /mensaje automático/);
+  assert.match(empty.user, /Disparador del automático: Caduca pronto \(3 días antes de caducar\)/);
+  assert.doesNotMatch(empty.user, /mensaje 1 de 1/);
+});
+
+test("[simulada] el precio solo se puede nombrar si todos los tipos de fan pagan lo mismo", () => {
+  assert.equal(mentionablePriceUsd(req().context), 25);
+  const mixed = req({ context: { ...base.context, tierPrices: [{ label: "Whale", usd: 25 }, { label: "Spender", usd: 10 }] } });
+  assert.equal(mentionablePriceUsd(mixed.context), null);
+  assert.match(buildEnhancePrompt(mixed).system, /No escribas ninguna cifra de precio/);
+  assert.match(buildEnhancePrompt(req()).system, /El precio es 25 \$/);
+  const none = req({ context: { ...base.context, tierPrices: [], ppv: false } });
+  assert.equal(mentionablePriceUsd(none.context), null);
+  assert.match(buildEnhancePrompt(none).user, /Contenido: gratis/);
+});
+
+test("[simulada] el cuerpo de xAI: modelo, sin guardar, esquema de 1-3 textos y sin la creadora", () => {
+  const body = buildXaiBody(req({ variants: 2 }), "grok-4.3") as Record<string, any>;
+  assert.equal(body.model, "grok-4.3");
+  assert.equal(body.store, false);
+  assert.equal(body.input[0].role, "system");
+  assert.equal(body.input[1].role, "user");
+  assert.equal(body.text.format.type, "json_schema");
+  assert.equal(body.text.format.schema.properties.variants.maxItems, 2);
+  assert.deepEqual(body.reasoning, { effort: "none" });
+  assert.doesNotMatch(JSON.stringify(body), /creadora-interna-1|creatorId/);
+});
+
+test("[simulada] el esfuerzo de razonamiento respeta lo que dice docs.x.ai", () => {
+  assert.equal(reasoningEffortFor("grok-4.3"), "none");
+  assert.equal(reasoningEffortFor("grok-4.3-latest"), "none");
+  assert.equal(reasoningEffortFor("grok-4.7"), "low");
+  assert.equal(reasoningEffortFor("grok-4.6"), "low");
+  assert.equal(reasoningEffortFor("grok-4.20-0309-non-reasoning"), null);
+  assert.equal("reasoning" in buildXaiBody(req(), "grok-4.20-0309-non-reasoning"), false);
+});
+
+test("[simulada] se leen las variantes de output_text y de output[]", () => {
+  assert.deepEqual(parseXaiVariants({ status: "completed", output_text: JSON.stringify({ variants: ["Uno {name}", "Dos"] }) }, 3), ["Uno {name}", "Dos"]);
+  const nested = { output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: JSON.stringify({ variants: ["A", "B", "C", "D"] }) }] }] };
+  assert.deepEqual(parseXaiVariants(nested, 3), ["A", "B", "C"]);
+});
+
+test("[simulada] respuestas que no valen: incompleta, sin JSON, sin lista, vacía o repetida", () => {
+  assert.equal(parseXaiVariants({ status: "incomplete", output_text: "{}" }, 3), null);
+  assert.equal(parseXaiVariants({ output_text: "no es json" }, 3), null);
+  assert.equal(parseXaiVariants({ output_text: JSON.stringify({ variants: "x" }) }, 3), null);
+  assert.equal(parseXaiVariants({ output_text: JSON.stringify({ variants: ["", "  ", 4] }) }, 3), null);
+  assert.equal(parseXaiVariants(null, 3), null);
+  assert.deepEqual(parseXaiVariants({ output_text: JSON.stringify({ variants: ["A", "A", " A "] }) }, 3), ["A"]);
+  assert.equal(parseXaiVariants({ output_text: JSON.stringify({ variants: ["x".repeat(2001)] }) }, 3), null);
+});
+
+test("[simulada] límite: 10 por usuario y minuto, cada usuario aparte, y se libera pasada la ventana", () => {
+  let now = 1_000_000;
+  const limiter = createRateLimiter({ limit: 10, windowMs: 60_000, now: () => now });
+  for (let i = 0; i < 10; i += 1) assert.equal(limiter.take("u1").ok, true);
+  const blocked = limiter.take("u1");
+  assert.equal(blocked.ok, false);
+  assert.equal((blocked as { retryAfterMs: number }).retryAfterMs, 60_000);
+  assert.equal(limiter.take("u2").ok, true);
+  now += 30_000;
+  assert.equal(limiter.take("u1").ok, false);
+  now += 30_001;
+  assert.equal(limiter.take("u1").ok, true);
+});

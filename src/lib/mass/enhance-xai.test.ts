@@ -1,0 +1,140 @@
+/**
+ * Pruebas de la llamada a xAI con una API SIMULADA (`fetch` falso). No se llama a api.x.ai ni se usa ninguna clave real.
+ * Sin probar contra la API real de Grok ni contra OnlyFans.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createRateLimiter, ENHANCE_PER_MINUTE } from "./enhance.ts";
+import { runEnhance, xaiModel, XAI_RESPONSES_URL, type EnhanceDeps, type XaiFetch } from "./enhance-xai.ts";
+
+const SIMULATED_KEY = "xai-CLAVE-FALSA-DE-PRUEBA";
+const request = {
+  creatorId: "creadora-interna-1",
+  category: "oferta_flash",
+  draft: "Oferta para {name}, escríbeme a ana@correo.com",
+  variants: 3,
+  language: "es",
+  context: { flow: "general", include: ["Fans"], tierPrices: [{ label: "Spender", usd: 15 }], ppv: true, mediaCount: 1, pieceIndex: 0, pieceCount: 1 },
+};
+
+type Call = { url: string; headers: Record<string, string>; body: any };
+
+function sim(responder: (call: Call, signal: AbortSignal) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>) {
+  const calls: Call[] = [];
+  const fetchImpl: XaiFetch = (url, init) => {
+    const call = { url, headers: init.headers, body: JSON.parse(init.body) };
+    calls.push(call);
+    return responder(call, init.signal);
+  };
+  return { calls, fetchImpl };
+}
+
+const good = (variants: string[]) => async () => ({ ok: true, status: 200, json: async () => ({ status: "completed", output_text: JSON.stringify({ variants }), usage: { input_tokens: 300, output_tokens: 120 } }) });
+
+function deps(patch: Partial<EnhanceDeps> & { fetchImpl: XaiFetch }): EnhanceDeps & { logs: Array<Record<string, unknown>> } {
+  const logs: Array<Record<string, unknown>> = [];
+  return { apiKey: SIMULATED_KEY, userKey: "usuario-1", limiter: createRateLimiter({ limit: ENHANCE_PER_MINUTE, windowMs: 60_000 }), log: (entry) => logs.push(entry), logs, ...patch };
+}
+
+test("[simulada] sin XAI_API_KEY no se llama a xAI y se devuelve «sin-clave»", async () => {
+  const { calls, fetchImpl } = sim(good(["x"]));
+  for (const apiKey of [undefined, "", "   "]) {
+    const result = await runEnhance(request, deps({ fetchImpl, apiKey }));
+    assert.equal(result.ok, false);
+    assert.equal((result as { code: string }).code, "sin-clave");
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("[simulada] camino bueno: endpoint de Responses, clave solo en la cabecera, modelo por defecto grok-4.3", async () => {
+  const { calls, fetchImpl } = sim(good(["Oferta {name} 🔥", "Solo hoy {name}", "Mira {name}"]));
+  const d = deps({ fetchImpl });
+  const result = await runEnhance(request, d);
+  assert.equal(result.ok, true);
+  assert.deepEqual((result as { variants: string[] }).variants, ["Oferta {name} 🔥", "Solo hoy {name}", "Mira {name}"]);
+  assert.equal((result as { scrubbed: boolean }).scrubbed, true);
+  assert.equal((result as { model: string }).model, "grok-4.3");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, XAI_RESPONSES_URL);
+  assert.equal(XAI_RESPONSES_URL, "https://api.x.ai/v1/responses");
+  assert.equal(calls[0].headers.Authorization, `Bearer ${SIMULATED_KEY}`);
+  assert.equal(calls[0].body.model, "grok-4.3");
+  assert.equal(calls[0].body.store, false);
+  const sent = JSON.stringify(calls[0].body);
+  assert.doesNotMatch(sent, new RegExp(SIMULATED_KEY));
+  assert.doesNotMatch(sent, /creadora-interna-1|ana@correo|usuario-1/);
+  assert.match(sent, /Categoría: Oferta flash/);
+});
+
+test("[simulada] FANLINK_XAI_MODEL cambia el modelo; un valor raro vuelve al de por defecto", async () => {
+  assert.equal(xaiModel(undefined), "grok-4.3");
+  assert.equal(xaiModel("  grok-4.7 "), "grok-4.7");
+  assert.equal(xaiModel("grok 4; drop"), "grok-4.3");
+  const { calls, fetchImpl } = sim(good(["A"]));
+  await runEnhance(request, deps({ fetchImpl, model: "grok-4.7" }));
+  assert.equal(calls[0].body.model, "grok-4.7");
+  assert.deepEqual(calls[0].body.reasoning, { effort: "low" });
+});
+
+test("[simulada] el log lleva código, modelo, tiempos y tokens, pero nunca la clave ni los textos", async () => {
+  const { fetchImpl } = sim(good(["Texto secreto de la variante"]));
+  const d = deps({ fetchImpl });
+  await runEnhance(request, d);
+  assert.equal(d.logs.length, 1);
+  const line = JSON.stringify(d.logs[0]);
+  assert.match(line, /"ok":true/);
+  assert.match(line, /"inputTokens":300/);
+  assert.doesNotMatch(line, new RegExp(SIMULATED_KEY));
+  assert.doesNotMatch(line, /secreto|Oferta para|creadora-interna/);
+});
+
+test("[simulada] 401 y 403: clave no válida; 429: IA saturada; 500: error genérico; sin filtrar la clave", async () => {
+  const codes: Array<[number, string]> = [[401, "clave-invalida"], [403, "clave-invalida"], [429, "xai-limite"], [500, "red"], [503, "red"]];
+  for (const [status, code] of codes) {
+    const { fetchImpl } = sim(async () => ({ ok: false, status, json: async () => ({ error: `fallo con ${SIMULATED_KEY}` }) }));
+    const result = await runEnhance(request, deps({ fetchImpl }));
+    assert.equal(result.ok, false);
+    assert.equal((result as { code: string }).code, code);
+    assert.doesNotMatch((result as { message: string }).message, new RegExp(SIMULATED_KEY));
+  }
+});
+
+test("[simulada] red caída, JSON roto y respuesta sin variantes dan un aviso claro", async () => {
+  const down = sim(async () => { throw new Error(`ECONNRESET ${SIMULATED_KEY}`); });
+  const a = await runEnhance(request, deps({ fetchImpl: down.fetchImpl }));
+  assert.equal((a as { code: string }).code, "red");
+  assert.doesNotMatch((a as { message: string }).message, new RegExp(SIMULATED_KEY));
+  const broken = sim(async () => ({ ok: true, status: 200, json: async () => { throw new Error("json roto"); } }));
+  assert.equal(((await runEnhance(request, deps({ fetchImpl: broken.fetchImpl }))) as { code: string }).code, "red");
+  const empty = sim(async () => ({ ok: true, status: 200, json: async () => ({ status: "completed", output_text: "{\"variants\":[]}" }) }));
+  assert.equal(((await runEnhance(request, deps({ fetchImpl: empty.fetchImpl }))) as { code: string }).code, "respuesta");
+});
+
+test("[simulada] el tiempo agotado corta la petición", async () => {
+  const slow = sim((_call, signal) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("abortado")))));
+  const result = await runEnhance(request, deps({ fetchImpl: slow.fetchImpl, timeoutMs: 20 }));
+  assert.equal(result.ok, false);
+  assert.equal((result as { code: string }).code, "red");
+});
+
+test("[simulada] petición no válida: no se llama a xAI ni se gasta el cupo", async () => {
+  const { calls, fetchImpl } = sim(good(["x"]));
+  const d = deps({ fetchImpl });
+  const result = await runEnhance({ ...request, category: "nada" }, d);
+  assert.equal((result as { code: string }).code, "no-valido");
+  assert.equal(calls.length, 0);
+  for (let i = 0; i < ENHANCE_PER_MINUTE; i += 1) assert.equal((await runEnhance(request, d)).ok, true);
+});
+
+test("[simulada] 10 usos por usuario y minuto: el 11.º se rechaza sin llamar a xAI; otro usuario sigue", async () => {
+  const { calls, fetchImpl } = sim(good(["x"]));
+  const limiter = createRateLimiter({ limit: ENHANCE_PER_MINUTE, windowMs: 60_000 });
+  for (let i = 0; i < 10; i += 1) assert.equal((await runEnhance(request, deps({ fetchImpl, limiter }))).ok, true);
+  const eleventh = await runEnhance(request, deps({ fetchImpl, limiter }));
+  assert.equal(eleventh.ok, false);
+  assert.equal((eleventh as { code: string }).code, "limite");
+  assert.ok(((eleventh as { retryAfterSec?: number }).retryAfterSec ?? 0) >= 1);
+  assert.equal(calls.length, 10);
+  assert.equal((await runEnhance(request, deps({ fetchImpl, limiter, userKey: "usuario-2" }))).ok, true);
+  assert.equal(calls.length, 11);
+});
