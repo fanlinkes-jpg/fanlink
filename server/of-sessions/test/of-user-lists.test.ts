@@ -314,3 +314,20 @@ test("la fecha del follow sale de subscribedByData y se guarda en Seguidos; sin 
     await db.close();
   }
 });
+
+test("si OnlyFans duplica usuarios entre páginas, se registra total-menor y la lista no queda en Sin datos", async () => {
+  const page1 = range(1, 10);
+  const page2 = range(8, 12);
+  let calls = 0;
+  const get: OfGet = async () => {
+    calls += 1;
+    if (calls === 1) return { ok: true, status: 200, body: { list: page1, hasMore: true }, reason: null, stop: false };
+    return { ok: true, status: 200, body: { list: page2, hasMore: false }, reason: null, stop: false };
+  };
+  const warnings: string[] = [];
+  const read = await readOfList(get, "active", now, { expectedTotal: 15, warn: (line) => warnings.push(line) });
+  assert.equal(read.complete, true);
+  assert.equal(read.reason, null);
+  assert.equal(read.fans.length, 12);
+  assert.equal(warnings.some((line) => line.includes("total-menor") && line.includes("declarado=15") && line.includes("leidos=12")), true, warnings.join("\n"));
+});

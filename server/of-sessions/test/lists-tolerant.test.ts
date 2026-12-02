@@ -114,13 +114,13 @@ test("systemListsOf: reconoce el tipo por type, por listType o porque el id sea 
   assert.equal(byId.totals.rebill_on, 8);
 });
 
-test("si OnlyFans declara más usuarios de los que se leyeron la lista queda «Sin datos» (incompleta), no una cifra a medias", async () => {
+test("si OnlyFans declara más usuarios de los que se leyeron se registra total-menor y la lista no queda en Sin datos", async () => {
   const rows = [{ id: 1, username: "a" }, { id: 2, username: "b" }, { id: 3, username: "c" }];
   const warns: string[] = [];
   const short = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now, { expectedTotal: 5, warn: (line) => warns.push(line) });
-  assert.equal(short.complete, false);
-  assert.match(short.reason ?? "", /declara 5 y se leyeron 3/);
-  assert.equal(short.fans.length, 3, "las filas leídas se conservan para el diagnóstico");
+  assert.equal(short.complete, true);
+  assert.equal(short.reason, null);
+  assert.equal(short.fans.length, 3, "las filas leídas se conservan");
   assert.match(warns.join("\n"), /total-menor declarado=5 leidos=3/);
   const exact = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now, { expectedTotal: 3 });
   assert.equal(exact.complete, true);
