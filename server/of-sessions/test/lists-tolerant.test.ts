@@ -19,8 +19,13 @@ test("en las listas de suscriptores un fan que también es creadora cuenta; en S
   assert.deepEqual(active.fans.map((fan) => fan.fanKey).sort(), ["1", "2"], "isAuth sigue fuera");
   assert.equal(active.fans[0]!.spentCents, 500);
   const following = await readOfList(() => ok({ list: rows, hasMore: false }), "following", now);
-  assert.equal(following.complete, false, "todas son creadoras o la propia cuenta: ninguna fila, no 0");
+  assert.equal(following.complete, true, "todas son creadoras o la propia cuenta: la forma es válida, lista de fans vacía (0 de verdad)");
   assert.equal(following.fans.length, 0);
+  const warnsFollowing: string[] = [];
+  await readOfList(() => ok({ list: rows, hasMore: false }), "following", now, { warn: (line) => warnsFollowing.push(line), expectedTotal: 3 });
+  assert.equal(warnsFollowing.length, 0, "sin forma-no-reconocida");
+  const mixed = await readOfList(() => ok({ list: [...rows, { sinNada: 1 }], hasMore: false }), "following", now);
+  assert.equal(mixed.complete, false, "un elemento que no se explica sigue siendo forma no reconocida");
   // parseFansJson sigue descartando isPerformer por defecto (otros lectores no cambian).
   assert.equal(parseFansJson([rows[0]], now).length, 0);
   assert.equal(parseFansJson([rows[0]], now, { keepPerformers: true }).length, 1);
@@ -31,14 +36,16 @@ test("filas envueltas: la persona va en un hijo y la suscripción fuera", async 
     { user: { id: 10, username: "w10", name: "W 10" }, subscribedOnData: { totalSumm: 12, subscribesSumm: 12 } },
     { fan: { id: 11, username: "w11" }, subscribedOnData: { totalSumm: 3 } },
     { id: 12, username: "plano", subscribedOnData: { totalSumm: 4 } },
+    { user: { id: 13, username: "w13", subscribedOnData: null, subscribedByData: undefined }, subscribedOnData: { totalSumm: 9 } },
   ];
   const lines: string[] = [];
   const read = await readOfList(() => ok({ list: wrapped, hasMore: false }), "expired", now, { debug: (line) => lines.push(line) });
   assert.equal(read.complete, true);
-  assert.deepEqual(read.fans.map((fan) => fan.fanKey).sort(), ["10", "11", "12"]);
+  assert.deepEqual(read.fans.map((fan) => fan.fanKey).sort(), ["10", "11", "12", "13"]);
+  assert.equal(read.fans.find((fan) => fan.fanKey === "13")?.spentCents, 900, "subscribedOnData:null de dentro no pisa el de fuera");
   assert.equal(read.fans.find((fan) => fan.fanKey === "10")?.spentCents, 1200, "los datos de suscripción de fuera se conservan");
   assert.equal(read.fans.find((fan) => fan.fanKey === "10")?.status, "expired");
-  assert.match(lines[0]!, /envueltas=2 envuelta-en=user/);
+  assert.match(lines[0]!, /envueltas=3 envuelta-en=user/);
   assert.equal(lines.join("\n").includes("w10"), false);
 });
 

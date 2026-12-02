@@ -217,6 +217,8 @@ export async function readOfList(
   let seen = 0;
   let performers = 0;
   let wrapped = 0;
+  /** Filas descartadas por un motivo conocido y válido: la propia cuenta (isAuth) u otra creadora en Seguidos (isPerformer). */
+  let knownDrops = 0;
   let firstShape: string | null = null;
   const unrecognized = (status: number | null): OfListRead => {
     opts.warn?.(
@@ -259,8 +261,12 @@ export async function readOfList(
       const item = fanSideOf(key, flat);
       const row = parseFansJson([item], now, { keepPerformers: key !== "following" })[0];
       if (!firstShape && !row) firstShape = itemShape([raw]);
-      if (opts.debug) verdicts.push(verdictOf(item, Boolean(row)));
-      if (!row) continue;
+      const verdict = verdictOf(item, Boolean(row));
+      if (opts.debug) verdicts.push(verdict);
+      if (!row) {
+        if (verdict === "isAuth" || verdict === "isPerformer") knownDrops += 1;
+        continue;
+      }
       const followedAt = key === "following" ? followedAtOf(flat) : null;
       byKey.set(row.fanKey, { ...row, status: forced ?? row.status, ...breakdownOf(item), followedAt });
     }
@@ -272,7 +278,9 @@ export async function readOfList(
     }
     opts.onPage?.(key, byKey.size, pages);
     if (items.length === 0 || !hasMoreOf(read.body, items.length)) {
-      if (byKey.size === 0 && (seen > 0 || (opts.expectedTotal ?? 0) > 0)) return unrecognized(read.status);
+      // Todo lo recibido eran creadoras (Seguidos) o la propia cuenta: la forma es válida y la lista de fans está de verdad vacía.
+      const unexplained = seen - knownDrops;
+      if (byKey.size === 0 && (unexplained > 0 || (seen === 0 && (opts.expectedTotal ?? 0) > 0))) return unrecognized(read.status);
       return { key, complete: true, pages, reason: null, fans: [...byKey.values()] };
     }
   }
