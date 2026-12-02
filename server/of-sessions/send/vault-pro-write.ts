@@ -10,7 +10,7 @@
  * (vault/lists, vault/lists/{id}/media, vault/media/hidden).
  */
 import { chatSendGate, type SendAccount } from "./gate.ts";
-import { awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../sync/api-list-pace.ts";
+import { awaitAccountGap, REQUEST_GAP_MS, withAccountApiUi } from "../sync/api-list-pace.ts";
 import { pauseAccountFor } from "../sync/backoff.ts";
 import { signedHeaders } from "../sync/of-chat-api.ts";
 import type { SignRules } from "../sync/of-sign.ts";
@@ -110,7 +110,7 @@ export async function runVaultWrite(deps: VaultWriteDeps, action: VaultWriteActi
   if (!gate.allowed) return untested({ ok: false, reason: gate.reason, status: null, listId: null });
   const signing = await deps.signing();
   if ("reason" in signing) return untested({ ok: false, reason: signing.reason, status: null, listId: null });
-  return withAccountApi(deps.accountId, async () => {
+  return withAccountApiUi(deps.accountId, async () => {
     await awaitAccountGap(deps.accountId, deps.now, deps.sleep, REQUEST_GAP_MS);
     const headers: Record<string, string> = signedHeaders(signing.rules, request.path, signing.auth, deps.now());
     if (request.body) headers["content-type"] = "application/json";
