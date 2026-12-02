@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { clearAccountChatPace, withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import { accountPause, clearAccountPauses, noteAccountBlock } from "../../server/of-sessions/sync/backoff.ts";
-import { shouldKickCreatorRead } from "./first-sync.ts";
+import { claimFirstSync, clearFirstSync, releaseFirstSync, shouldKickCreatorRead } from "./first-sync.ts";
 
 test("la primera lectura no sale en pausa ni si la anterior es reciente", () => {
   const now = 1_700_000_000_000;
@@ -45,4 +45,17 @@ test("dos lecturas de la misma cuenta esperan el turno", async () => {
   });
   await Promise.all([run(), run()]);
   assert.equal(max, 1);
+});
+
+test("dos kickFirstSync casi a la vez: solo uno reclama la lectura", () => {
+  clearFirstSync();
+  try {
+    assert.equal(claimFirstSync("acc-a"), true);
+    assert.equal(claimFirstSync("acc-a"), false, "el segundo no duplica la lectura");
+    assert.equal(claimFirstSync("acc-b"), true, "otra cuenta sí puede empezar");
+    releaseFirstSync("acc-a");
+    assert.equal(claimFirstSync("acc-a"), true, "al terminar se puede volver a reclamar");
+  } finally {
+    clearFirstSync();
+  }
 });

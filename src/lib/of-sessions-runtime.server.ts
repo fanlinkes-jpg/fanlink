@@ -84,7 +84,7 @@ import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
 import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts";
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
 import { idleListGet, idleRefreshEnv, refreshIdleSpend, refreshIdleVault } from "../../server/of-sessions/sync/idle-refresh-run.ts";
-import { shouldKickCreatorRead } from "./first-sync.ts";
+import { claimFirstSync, releaseFirstSync, shouldKickCreatorRead } from "./first-sync.ts";
 import { bindSignedViews, listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
 
 export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView };
@@ -244,6 +244,8 @@ function attachFanlinkShutdown(sessions: SessionManager, supervisor: BrowserSupe
 
 async function kickFirstSync(sessions: SessionManager, accountId: string): Promise<void> {
   if (process.env.FANLINK_SYNC_ENABLED === "false") return;
+  if (!claimFirstSync(accountId)) return;
+  try {
   const account = (await sessions.listAccounts()).find((item) => item.id === accountId);
   const creatorId = account?.creatorId ?? "-";
   if (!account?.creatorId) {
@@ -301,6 +303,9 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       logCreatorRead(creator, { reason: text, fans: [], earnings: [], transactions: [] });
       console.info(`[fanlink:sync] creator=${creator} estado=error motivo=${text}`);
     }
+  }
+  } finally {
+    releaseFirstSync(accountId);
   }
 }
 
@@ -649,7 +654,11 @@ async function idleRefreshSpend(sessions: SessionManager, accountId: string, cre
     now: Date.now(),
     cap: Math.min(10, dailyLimit),
     request: async (path) => {
-      const page = await withAccountApi(accountId, () => get(path), "background");
+      const page = await withAccountApi(accountId, () => {
+        // Si la pausa llega mientras esta petición espera la cola, no sale el GET.
+        if (accountPause(accountId) != null) return Promise.resolve({ ok: false, status: 0, body: null, reason: "pausa", stop: true });
+        return get(path);
+      }, "background");
       return {
         ok: page.ok,
         status: page.status ?? 0,
@@ -2758,7 +2767,9 @@ export async function deleteCreatorAccountView(
   }
   rememberAccountPause(account?.id ?? creatorId, creatorId, true);
   if (account) {
-    await withAccountApiUi(account.id, () => waitUntilAccountIdle(() => sessions.readsBusy(account.id)));
+    // Esperar FUERA de la cola: si se encola waitUntilAccountIdle, ocupa el turno
+    // que las lecturas en curso necesitan y el borrado bloquea hasta 180 s y falla.
+    await waitUntilAccountIdle(() => sessions.readsBusy(account.id) || accountApiBusy(account.id));
     const supervisor = getBrowserSupervisor();
     if (supervisor) await supervisor.yield(account.id);
   }
