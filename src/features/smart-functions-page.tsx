@@ -2,7 +2,8 @@ import { useNavigate } from "@tanstack/react-router";
 import { AutoFollowPage } from "@/features/auto-follow-page";
 import { ProfilePromotionsPage } from "@/features/profile-promotions-page";
 import { TrialLinksPage } from "@/features/trial-links-page";
-import { CampaignsPage, ListsPage, ScriptsPage } from "@/features/growth-pages";
+import { ListsPage, ScriptsPage } from "@/features/growth-pages";
+import { MassMessagesPage } from "@/features/mass-messages-page";
 import { VaultProPage } from "@/features/vault-pro/vault-pro-page";
 import { useCrm } from "@/lib/crm";
 import { FUNCTION_TABS, navRoleFromAccess, visibleFunctionTabs, type FunctionTabId } from "@/lib/nav-config";
@@ -50,7 +51,7 @@ export function SmartFunctionsPage({ tab }: { tab: FunctionTabId }) {
 function FunctionBody({ tab }: { tab: FunctionTabId }) {
   switch (tab) {
     case "masivos":
-      return <CampaignsPage />;
+      return <MassMessagesPage />;
     case "listas":
       return <ListsPage />;
     case "auto-seguir":

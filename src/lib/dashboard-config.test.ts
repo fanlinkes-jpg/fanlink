@@ -12,6 +12,7 @@ import {
   moveWidget,
   normalizeDashboardConfig,
   parseScreen,
+  parseScreenFocus,
   sameDashboardConfig,
   scopedCreators,
   screensFor,
@@ -28,11 +29,12 @@ const NOW = new Date("2026-11-05T18:00:00.000Z");
 const owner: TeamAccess = { userId: "owner", role: "owner", perms: [], creatorIds: [] };
 const chatter: TeamAccess = { userId: "chatter", role: "member", perms: ["mensajes"], creatorIds: ["c-alba"] };
 
-test("Informes: seis apartados en orden para la dueña; el chatter solo ve lo suyo y sin Creadoras", () => {
-  assert.deepEqual(screensFor({ role: "owner", perms: [] }), ["resumen", "creadoras", "chatters", "fans", "campanas", "mensajes"]);
+test("Informes: siete apartados en orden para la dueña; el chatter solo ve lo suyo y sin Creadoras", () => {
+  assert.deepEqual(screensFor({ role: "owner", perms: [] }), ["resumen", "creadoras", "chatters", "fans", "campanas", "masivos", "mensajes"]);
   assert.deepEqual(screensFor({ role: "member", perms: ["mensajes"] }), ["resumen", "chatters", "fans"]);
   assert.deepEqual(screensFor({ role: "member", perms: ["mensajes", "analitica"] }), ["resumen", "chatters", "fans", "mensajes"]);
   assert.equal(screensFor({ role: "member", perms: ["campanas"] }).includes("campanas"), true);
+  assert.equal(screensFor({ role: "member", perms: ["campanas"] }).includes("masivos"), true);
   // Los enlaces viejos siguen funcionando.
   assert.equal(parseScreen("#fans"), "fans");
   assert.equal(parseScreen("#rendimiento"), "creadoras");
@@ -41,6 +43,10 @@ test("Informes: seis apartados en orden para la dueña; el chatter solo ve lo su
   assert.equal(parseScreen("#informes-equipo"), "chatters");
   assert.equal(parseScreen("#informes-mensajes"), "mensajes");
   assert.equal(parseScreen("#desconocida"), "resumen");
+  assert.equal(parseScreen("#masivos"), "masivos");
+  assert.equal(parseScreen("#masivos:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"), "masivos");
+  assert.equal(parseScreenFocus("#masivos:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"), "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+  assert.equal(parseScreenFocus("#masivos"), null);
 });
 
 test("Admin y Supervisor (permiso estadisticas) ven las pantallas de agencia; el chatter no", () => {

@@ -115,7 +115,7 @@ test("Dashboard: Admin ve todo con el dinero de la agencia; el Chatter solo lo s
           shots.push(await shoot(page, "sidebar-ampliado-activo-y-hover.png"));
           await page.evaluate(() => { window.location.hash = "mensajes"; });
           const menu = await page.getByTestId("app-sidebar").innerText();
-          for (const label of ["Resumen", "Creadoras", "Chatters", "Fans", "Campañas", "Message dashboard"]) assert.ok(menu.includes(label), label);
+          for (const label of ["Resumen", "Creadoras", "Chatters", "Fans", "Campañas", "Masivos", "Message dashboard"]) assert.ok(menu.includes(label), label);
           assert.equal(menu.includes("Rendimiento"), false);
           await page.evaluate(() => { window.location.hash = "creadoras"; });
           await page.getByTestId("creator-stats").waitFor({ timeout: 30_000 });

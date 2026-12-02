@@ -341,7 +341,7 @@ test("NO VENDER bloquea el envío individual y el masivo en la API", async () =>
       ('9ikis52', 'padre', 'NO-VENDER', null),
       ('9ikis52', 'hijo', 'playa', 'padre')`);
     await db.exec(`insert into of_vault_item (creator_id, item_key, title, folder, list_key, list_name) values ('9ikis52', 'v1', 'clip', 'playa', 'hijo', 'playa')`);
-    const env = { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_SEND_ALLOW_ACCOUNTS: "9ikis52,@bigpoppa1111" };
+    const env = { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_SEND_ALLOW_ACCOUNTS: "9ikis52,@bigpoppa1111", FANLINK_MASS_TEST_ACCOUNTS: "11111111-2222-4333-8444-555555555555" };
     let chatOpened = false;
     const chat = await handleVaultSend(jsonRequest({
       mode: "chat",
@@ -369,13 +369,14 @@ test("NO VENDER bloquea el envío individual y el masivo en la API", async () =>
       mode: "mass",
       creatorId: "9ikis52",
       itemIds: ["v1"],
-      accountId: "9ikis52",
+      accountId: "11111111-2222-4333-8444-555555555555",
     }), {
       session: async () => chatter("chatter-a"),
       sql: asSql(db),
       env,
       openMass: async () => {
         massOpened = true;
+        return { delivered: true, reason: null };
       },
     });
     assert.equal(mass.status, 403);
@@ -495,6 +496,7 @@ test("el envío individual y el masivo siguen apagados si los flags no están", 
       env: {},
       openMass: async () => {
         opened = true;
+        return { delivered: true, reason: null };
       },
     });
     const massBody = await mass.json() as { sent: boolean; opened: boolean; reason: string };

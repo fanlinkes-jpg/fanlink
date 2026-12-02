@@ -17,6 +17,7 @@ import {
   SIN_DATOS,
 } from "@/lib/dashboard-config";
 import { MessageDashboard } from "@/features/message-dashboard";
+import { MassReportScreen } from "@/features/mass-report";
 import { rememberOpenThread } from "@/lib/open-thread";
 import {
   ChattersScreen,
@@ -59,7 +60,7 @@ export function DashboardPage() {
   return (
     <div className="min-h-full min-w-0">
       <div className="relative">
-        {current === "mensajes" ? null : (
+        {current === "mensajes" || current === "masivos" ? null : (
           <InsightsHeader name={teamAccess.displayName} filters={filters} onChange={setFilters} view={view} loading={insights.loading} agency={agency} />
         )}
         {selected !== "all" ? (
@@ -87,6 +88,8 @@ export function DashboardPage() {
             <ScreenTitle title={screenLabel(current)} blurb={screenBlurb(current)} />
             <MessageDashboard />
           </>
+        ) : current === "masivos" ? (
+          <MassReportScreen focusId={zone.focus} />
         ) : current === "campanas" ? (
           <Upcoming screen={current} config={config} audience={audience} />
         ) : (
@@ -155,6 +158,7 @@ function ExistingLink({ screen }: { screen: ScreenId }) {
     case "chatters":
     case "fans":
     case "mensajes":
+    case "masivos":
       return null;
     default: {
       const exhaustive: never = screen;
