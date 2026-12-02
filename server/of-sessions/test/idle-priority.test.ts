@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { clearAccountChatPace, withAccountApi, withAccountApiUi } from "../sync/api-list-pace.ts";
+import { clearFanSpendCache } from "../sync/fan-spend.ts";
 import { clearIdleRefresh, lastChatterActivity, runIdleRefreshTick } from "../sync/idle-refresh.ts";
 import { idleListGet, refreshIdleSpend } from "../sync/idle-refresh-run.ts";
 import { timedServerFn } from "../sync/server-fn-log.ts";
@@ -115,4 +116,56 @@ test("el recorrido de listas en reposo avisa del 401 y del 429", async () => {
   await mk(401, "acc-p6b")("/x");
   await mk(404, "acc-p6c")("/x");
   assert.deepEqual(events, ["pausa:429", "401"]);
+});
+
+test("el gasto en reposo mira la pausa antes de CADA petición: si llega a mitad de lote, el lote se corta", async () => {
+  clearFanSpendCache();
+  const sql = { query: async (text: string) => (text.startsWith("select") ? ["101", "102", "103", "104"].map((fan_key) => ({ fan_key })) : []) } as unknown as ReadSql;
+  let paused = false;
+  const paths: string[] = [];
+  await refreshIdleSpend({
+    accountId: "acc-p7",
+    creatorId: "c7",
+    sql,
+    now: 1_700_000_000_000,
+    cap: 10,
+    paused: () => paused,
+    request: async (path) => {
+      paths.push(path);
+      paused = true;
+      return { ok: true, status: 200, body: { id: 1 }, retryAfterMs: 0, sessionRejected: false };
+    },
+  });
+  assert.equal(paths.length, 1);
+});
+
+test("el recorrido de listas en reposo no pide nada con la cuenta en pausa, aunque la pausa llegue entre dos páginas", async () => {
+  let paused = false;
+  let calls = 0;
+  const get = idleListGet({
+    accountId: "acc-p8",
+    get: async () => {
+      calls += 1;
+      paused = true;
+      return { ok: true, status: 200, body: [], reason: null, stop: false };
+    },
+    urgentWaiting: () => false,
+    cap: 10,
+    pages: { count: 0 },
+    paused: () => paused,
+  });
+  assert.equal((await get("/api2/v2/lists")).ok, true);
+  const second = await get("/api2/v2/lists?offset=10");
+  assert.equal(second.ok, false);
+  assert.equal(second.reason, "pausa");
+  assert.equal(calls, 1);
+});
+
+test("un 400 de una lista o de un fan es el fallo de esa lectura: no pausa la cuenta como «firma rechazada»", async () => {
+  const events: string[] = [];
+  const handlers = { onRateLimit: ((reason: string) => { events.push(`pausa:${reason}`); }) as never, onSessionRejected: async () => { events.push("401"); } };
+  await idleListGet({ ...handlers, accountId: "acc-p9a", get: async () => ({ ok: false, status: 400, body: null, reason: "x", stop: true }), urgentWaiting: () => false, cap: 5, pages: { count: 0 } })("/x");
+  const sql = { query: async (text: string) => (text.startsWith("select") ? [{ fan_key: "101" }] : []) } as unknown as ReadSql;
+  await refreshIdleSpend({ ...handlers, accountId: "acc-p9b", creatorId: "c9", sql, now: 1_700_000_000_000, cap: 5, request: async () => ({ ok: false, status: 400, body: null, retryAfterMs: 0, sessionRejected: false }) });
+  assert.deepEqual(events, []);
 });

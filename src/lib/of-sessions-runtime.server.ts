@@ -629,9 +629,10 @@ function bootIdleRefreshLoop(sessions: SessionManager): void {
 }
 
 /** Lo que hace el reposo cuando OnlyFans corta: la misma pausa y el mismo 401 que el resto de lecturas. */
-function idleBlockHandlers(sessions: SessionManager, accountId: string): { onRateLimit: (reason: "429" | "400") => void; onSessionRejected: () => Promise<void> } {
+function idleBlockHandlers(sessions: SessionManager, accountId: string): { onRateLimit: (reason: "429" | "400") => void; onSessionRejected: () => Promise<void>; paused: () => boolean } {
   const epoch = sessions.sessionGeneration(accountId);
   return {
+    paused: () => accountPause(accountId) != null,
     onRateLimit: (reason) => { noteAccountBlock(accountId, reason); },
     onSessionRejected: () => sessions.noteApiSessionRejected(accountId, epoch),
   };
