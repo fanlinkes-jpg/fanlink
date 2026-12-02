@@ -55,6 +55,12 @@ test("el registro seguro del error quita URLs, tokens y secretos y conserva el n
   assert.match(text, /<url>/);
 });
 
+test("logSafeError del cliente también oculta sessionid, apiKey, user-id, x-bc y auth_id", () => {
+  const text = logSafeError(new Error("fallo sessionid=s1 apiKey: k1 user-id: 4242 x-bc=abc99 auth_id: 777"));
+  assert.match(text, /^Error: fallo /);
+  assert.doesNotMatch(text, /s1|k1|4242|abc99|\b777\b/);
+});
+
 test("el tope de reintentos sobrevive a un reset() que desmonta el componente; se pone a 0 al cargar bien", () => {
   clearErrorRetries();
   assert.equal(errorRetryCount(), 0);

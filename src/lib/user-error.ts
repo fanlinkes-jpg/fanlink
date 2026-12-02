@@ -3,6 +3,8 @@
  * Con el servidor reiniciando, el proxy contesta 502/503 sin Content-Type y el cliente de
  * TanStack Start (serverFnFetcher.getResponse) lanza `Error("Invariant failed")` sin más texto.
  */
+import { logSafeText } from "./log-safe-text.ts";
+
 export const SERVER_RESTART_MESSAGE = "El servidor se está reiniciando. Se reconecta solo en unos segundos.";
 
 export const MAX_ERROR_RETRIES = 5;
@@ -48,10 +50,6 @@ const TRANSIENT = [
 
 const TECHNICAL = [/undefined|is not a function|cannot read|cannot access|not defined|\bnull\b/i, /^(type|range|reference|syntax)error/i, /\bat\s+\S+\s+\(/];
 
-const URL_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
-const SECRET_PAIR = /\b(token|ticket|cookie|sess|session|authorization|bearer|password|secret|signature|policy|key)\b\s*[=:]\s*\S+/gi;
-const LONG_TOKEN = /[A-Za-z0-9_\-+/=.~]{24,}/g;
-
 export function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
@@ -76,8 +74,7 @@ export function friendlyError(error: unknown, fallback: string): string {
 export function logSafeError(error: unknown): string {
   const name = error instanceof Error ? error.name : "Error";
   const text = errorText(error) || "sin mensaje";
-  const safe = text.replace(URL_TEXT, "<url>").replace(SECRET_PAIR, "$1=[omitido]").replace(LONG_TOKEN, "<id>");
-  return `${name}: ${safe}`.slice(0, 300);
+  return `${name}: ${logSafeText(text)}`.slice(0, 300);
 }
 
 const ERROR_RETRY_STORAGE_KEY = "fanlink:error-retries";
