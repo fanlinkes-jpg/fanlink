@@ -70,6 +70,23 @@ export function useSidebarExpanded(): [boolean, () => void] {
   return [expanded, toggle];
 }
 
+/** Apartado del submenú: solo el activo va en azul con su marca en la línea vertical; el hover es un gris tenue y distinto. */
+function subItemClass(on: boolean): string {
+  return cn(
+    "relative my-px rounded-lg px-3 py-1.5 text-left text-[14px] leading-5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+    on
+      ? "bg-primary/10 font-semibold text-primary-d before:absolute before:-left-[9px] before:bottom-1.5 before:top-1.5 before:w-[2px] before:rounded-full before:bg-primary"
+      : "font-normal text-muted hover:bg-raised/60 hover:text-fg",
+  );
+}
+
+function miniItemClass(on: boolean): string {
+  return cn(
+    "grid h-7 w-10 place-items-center rounded-lg text-[11px] font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+    on ? "bg-primary/10 text-primary-d" : "text-muted hover:bg-raised/60 hover:text-fg",
+  );
+}
+
 function OnlyFansMark({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" className={className} aria-hidden>
@@ -306,8 +323,7 @@ export function AppSidebar({
                           {...tipHandlers(screenLabel(id))}
                           onClick={() => void navigate({ to: "/", hash: id })}
                           className={cn(
-                            "grid h-7 w-10 place-items-center rounded-lg text-[11px] font-semibold",
-                            on ? "bg-raised text-fg" : "text-muted hover:bg-raised/70 hover:text-fg",
+                            miniItemClass(on),
                           )}
                         >
                           {screenLabel(id).slice(0, 2)}
@@ -317,17 +333,17 @@ export function AppSidebar({
                   </div>
                 ) : null}
                 {expanded && hasDashKids && kidsOpen ? (
-                  <div className="mb-1 ml-4 flex flex-col border-l border-line pl-2">
+                  <div className="mb-1 ml-5 flex flex-col gap-px border-l border-line pl-2">
                     {dashScreens.map((id) => {
                       const on = path === "/" && currentScreen === id;
                       return (
                         <button
                           key={id}
                           type="button"
+                          aria-current={on ? "page" : undefined}
                           onClick={() => void navigate({ to: "/", hash: id })}
                           className={cn(
-                            "rounded-xl px-3 py-1.5 text-left text-[14px]",
-                            on ? "bg-raised font-medium text-fg" : "text-muted hover:bg-raised/70 hover:text-fg",
+                            subItemClass(on),
                           )}
                         >
                           {screenLabel(id)}
@@ -337,7 +353,7 @@ export function AppSidebar({
                   </div>
                 ) : null}
                 {expanded && hasFnKids && kidsOpen ? (
-                  <div className="mb-1 ml-4 flex flex-col border-l border-line pl-2">
+                  <div className="mb-1 ml-5 flex flex-col gap-px border-l border-line pl-2">
                     {FUNCTION_TABS.filter((item) => fnTabs.includes(item.id)).map((item) => {
                       const on = path.startsWith("/funciones") && currentFnTab === item.id;
                       return (
@@ -346,8 +362,7 @@ export function AppSidebar({
                           type="button"
                           onClick={() => void navigate({ to: "/funciones", search: { tab: item.id } })}
                           className={cn(
-                            "rounded-xl px-3 py-1.5 text-left text-[14px]",
-                            on ? "bg-raised font-medium text-fg" : "text-muted hover:bg-raised/70 hover:text-fg",
+                            subItemClass(on),
                           )}
                         >
                           {item.label}
