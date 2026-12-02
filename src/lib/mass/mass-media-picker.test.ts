@@ -1,0 +1,196 @@
+/**
+ * Prueba del selector de medios del masivo con el modal de la bóveda de verdad (VaultBrowser + VaultModalFrame +
+ * diálogo de precio del chat), empaquetado con rolldown y montado en happy-dom. Solo se sustituyen las llamadas al servidor.
+ * Datos inventados. Sin probar contra OnlyFans.
+ */
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { Window } from "happy-dom";
+import { rolldown } from "rolldown";
+import { emptyPiece, emptyWizard, validateStep, type MassPiece } from "./wizard.ts";
+
+const root = path.resolve(import.meta.dirname, "../../..");
+const src = path.join(root, "src");
+
+const SERVER_STUBS: Record<string, string> = {
+  "@/lib/of-sessions": `
+    const card = (id, title) => ({ id, title, kind: "foto", seconds: null, folder: null, listId: null, listIds: [], tags: [], salesCount: null, sentCount: null, sent: null, priceLabel: null, posted: null, hoverClip: false, ventasLabel: "", bestSellerLabel: null, suggestedLabel: "", offerLabel: null, buyLabel: null, dateLabel: null, sentToFan: null, boughtByFan: null, blocked: false, history: [] });
+    export const calls = { mirror: 0, live: [] };
+    export async function queryVaultMirror() { calls.mirror += 1; return { items: [card("m1", "Foto uno"), card("m2", "Foto dos"), card("m3", "Foto tres")], lists: [], notice: null }; }
+    export async function readChatVault(args) { calls.live.push(args.data); return { items: [{ id: "m1", title: "Foto uno", kind: "foto" }, { id: "m2", title: "Foto dos", kind: "foto" }, { id: "m3", title: "Foto tres", kind: "foto" }], reason: null, hasMore: false, nextOffset: 0, cached: false }; }
+    export async function readFanPurchases() { return { maxCents: null, avgCents: null, points: [] }; }
+  `,
+  "@/lib/smart-lists-api": "export async function loadFanPpv() { return { suggestion: null, origin: null, segment: null }; }",
+};
+
+const HARNESS = `
+  import { useState } from "react";
+  import { createRoot } from "react-dom/client";
+  import { MassMediaPicker } from "@/features/mass-media-picker";
+  import { calls } from "@/lib/of-sessions";
+  let current = null;
+  const clusters = [{ tier: "whale", label: "Whale", count: 2 }, { tier: "top", label: "Top", count: 1 }];
+  function Harness({ initial }) {
+    const [piece, setPiece] = useState(initial);
+    current = piece;
+    return <MassMediaPicker creatorId="c1" piece={piece} clusters={clusters} onChange={setPiece} />;
+  }
+  export const getPiece = () => current;
+  export { calls };
+  export function mount(container, initial) { const root = createRoot(container); root.render(<Harness initial={initial} />); return root; }
+`;
+
+function installDom(): { document: Document; window: Window; restore: () => void } {
+  const window = new Window({ url: "http://localhost/" });
+  const keys = ["window", "document", "navigator", "HTMLElement", "HTMLInputElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame", "localStorage", "matchMedia"] as const;
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of keys) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    const value = key === "window" ? window : (window as unknown as Record<string, unknown>)[key];
+    Object.defineProperty(globalThis, key, { value: typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind?.(window) ?? value : value, configurable: true, writable: true });
+  }
+  for (const key of ["HTMLElement", "HTMLInputElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver"] as const) {
+    Object.defineProperty(globalThis, key, { value: (window as unknown as Record<string, unknown>)[key], configurable: true, writable: true });
+  }
+  return {
+    document: window.document as unknown as Document,
+    window,
+    restore() {
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete (globalThis as Record<string, unknown>)[key];
+      }
+    },
+  };
+}
+
+async function bundleHarness(): Promise<{ file: string; dir: string }> {
+  const cache = path.join(root, "node_modules/.cache");
+  mkdirSync(cache, { recursive: true });
+  const dir = mkdtempSync(path.join(cache, "mass-media-picker-"));
+  const bundle = await rolldown({
+    input: "virtual:harness",
+    platform: "browser",
+    logLevel: "silent",
+    transform: { jsx: { runtime: "automatic" }, define: { "process.env.NODE_ENV": JSON.stringify("development") } },
+    resolve: { alias: { "@": src } },
+    plugins: [{
+      name: "harness",
+      resolveId(id) {
+        if (id === "virtual:harness" || id in SERVER_STUBS) return `\0${id}`;
+        return null;
+      },
+      load(id) {
+        if (id === "\0virtual:harness") return { code: HARNESS, moduleType: "tsx" };
+        const stub = SERVER_STUBS[id.slice(1)];
+        return stub ? { code: stub, moduleType: "js" } : null;
+      },
+    }],
+  });
+  const file = path.join(dir, "harness.mjs");
+  await bundle.write({ file, format: "esm", codeSplitting: false });
+  await bundle.close();
+  return { file, dir };
+}
+
+/** Sin act de React (en el empaquetado abre canales que no se cierran): se actúa y se deja correr el bucle. */
+async function act(fn: () => void): Promise<void> {
+  fn();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+}
+
+async function until<T>(read: () => T | null | undefined | false, label: string, ms = 4000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = read();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`No apareció: ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+test("Abrir bóveda abre el modal del chat; se eligen 2 medios, uno gratis y otro de pago con precio; no se rellena solo", async () => {
+  const { restore, document, window } = installDom();
+  const built = await bundleHarness();
+  let root: { unmount(): void } | null = null;
+  try {
+    const mod = await import(pathToFileURL(built.file).href) as {
+      mount: (container: Element, initial: MassPiece) => { unmount(): void };
+      getPiece: () => MassPiece;
+      calls: { mirror: number; live: Array<Record<string, unknown>> };
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = mod.mount(container, { ...emptyPiece(), body: "Hola {name}" });
+
+    // 1. Sin pulsar nada no se lee la bóveda ni hay medios: nada se rellena con lo último.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(mod.calls.mirror, 0);
+    assert.equal(mod.calls.live.length, 0);
+    assert.equal(document.querySelector("[data-vault-modal]"), null);
+    assert.equal(document.querySelector("input[aria-label='Buscar en la bóveda']"), null);
+    assert.deepEqual(mod.getPiece().vaultIds, []);
+    const openButton = [...document.querySelectorAll("button")].find((b) => b.textContent === "Abrir bóveda");
+    assert.ok(openButton, "falta el botón Abrir bóveda");
+
+    // 2. El botón abre el mismo modal que el chat y lee la bóveda de esa creadora.
+    await act(() => { (openButton as HTMLButtonElement).click(); });
+    await until(() => document.querySelector("[data-vault-modal]"), "modal de la bóveda");
+    assert.ok(document.querySelector("[role='region'][aria-label='Panel Add from media vault']"));
+    const cards = await until(() => {
+      const found = [...document.querySelectorAll("[data-vault-card]")];
+      return found.length >= 3 ? found : null;
+    }, "tarjetas de la bóveda");
+    assert.equal(cards.length, 3);
+    assert.equal(mod.calls.live.length, 1);
+    assert.equal(mod.calls.live[0]!.creatorId, "c1");
+
+    // 3. Elegir 2 y añadir: entran los dos, gratis (el mensaje aún no tiene precio).
+    const pick = (index: number) => (cards[index]!.closest("button[aria-pressed]") as HTMLButtonElement);
+    await act(() => { pick(0).click(); pick(1).click(); });
+    const add = [...document.querySelectorAll("button")].find((b) => /^Añadir 2$/.test(b.textContent ?? ""));
+    assert.ok(add, "falta «Añadir 2»");
+    await act(() => { (add as HTMLButtonElement).click(); });
+    assert.equal(document.querySelector("[data-vault-modal]"), null, "el modal se cierra al añadir");
+    assert.deepEqual(mod.getPiece().vaultIds, ["m1", "m2"]);
+    assert.deepEqual(mod.getPiece().ppvVaultIds, []);
+    assert.equal(document.querySelectorAll("[data-testid='mass-media-free'] figure").length, 2);
+    assert.equal(document.querySelectorAll("[data-testid='mass-media-free'] img").length, 2);
+
+    // 4. El segundo pasa a de pago: pide el precio como el chat y lo guarda para los tipos de fan.
+    const toPaid = document.querySelectorAll("[data-testid='mass-media-free'] figure button[aria-pressed]")[1] as HTMLButtonElement;
+    assert.match(toPaid.getAttribute("aria-label") ?? "", /Gratis\. Pulsar para dejarlo de pago/);
+    await act(() => { toPaid.click(); });
+    const dialog = await until(() => document.querySelector("[role='dialog'][aria-labelledby='precio-del-mensaje']"), "diálogo de precio");
+    const input = dialog.querySelector("input[aria-label='Precio']") as HTMLInputElement;
+    await act(() => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "10");
+      input.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+    });
+    const save = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Guardar") as HTMLButtonElement;
+    await act(() => { save.click(); });
+    const piece = mod.getPiece();
+    assert.deepEqual(piece.vaultIds, ["m1", "m2"]);
+    assert.deepEqual(piece.ppvVaultIds, ["m2"]);
+    assert.deepEqual(piece.prices, { whale: 1_000, top: 1_000 });
+    assert.equal(document.querySelectorAll("[data-testid='mass-media-free'] figure").length, 1);
+    assert.equal(document.querySelectorAll("[data-testid='mass-media-paid'] figure").length, 1);
+    const wizard = { ...emptyWizard(), name: "Prueba", messages: [piece] };
+    assert.deepEqual(validateStep(2, wizard, { now: new Date("2026-12-02T10:00:00Z"), audience: { count: 3, clusters: [{ tier: "whale", label: "Whale", count: 2 }, { tier: "top", label: "Top", count: 1 }], drops: {} as never, missing: [] } }), []);
+
+    // 5. Quitar el de pago deja el gratis y sin precio huérfano.
+    const remove = document.querySelector("[data-testid='mass-media-paid'] button[aria-label^='Quitar']") as HTMLButtonElement;
+    await act(() => { remove.click(); });
+    assert.deepEqual(mod.getPiece().vaultIds, ["m1"]);
+    assert.deepEqual(mod.getPiece().prices, {});
+  } finally {
+    root?.unmount();
+    await window.happyDOM.close();
+    restore();
+    rmSync(built.dir, { recursive: true, force: true });
+  }
+});

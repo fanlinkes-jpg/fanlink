@@ -65,6 +65,30 @@ test("guarda el masivo con una fila pendiente por fan, lo lista y no marca nada 
   }
 });
 
+test("guarda y devuelve la mezcla de un medio gratis y otro de pago con su precio, en el mismo orden", async () => {
+  const { pg, sql } = await db();
+  try {
+    const mixed: MassWizard = {
+      ...emptyWizard("general"),
+      name: "Mezcla",
+      messages: [{ body: "Hola {name}", vaultIds: ["m1", "m2"], ppvVaultIds: ["m2"], prices: { whale: 1_000, top: 1_000 }, delayMinutes: 0 }],
+      audience: { ...emptyWizard().audience, include: ["whale", "top"] },
+    };
+    await saveWizardDraft(sql, {
+      id: "mix", creatorId: "cuenta-prueba", wizard: mixed,
+      recipients: [{ fanKey: "f1", priceCents: 1_000 }],
+      createdBy: { id: "u1", name: null }, scheduledAt: null,
+    });
+    const loaded = await loadWizardDraft(sql, "mix");
+    assert.deepEqual(loaded?.wizard.messages[0]?.vaultIds, ["m1", "m2"]);
+    assert.deepEqual(loaded?.wizard.messages[0]?.ppvVaultIds, ["m2"]);
+    assert.deepEqual(loaded?.wizard.messages[0]?.prices, { whale: 1_000, top: 1_000 });
+    assert.equal((await listMassRows(sql, null))[0]!.attachments, 2);
+  } finally {
+    await pg.close();
+  }
+});
+
 test("pausar, registrar un envío y leer el historial para el límite por fan", async () => {
   const { pg, sql } = await db();
   try {

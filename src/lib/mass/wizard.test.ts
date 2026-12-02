@@ -310,3 +310,11 @@ test("seguimiento: enviados y pendientes; pausar y reanudar", () => {
   assert.equal(nextRunState("pausado", "reanudar", 0).ok, false);
   assert.equal(nextRunState("listo", "reanudar", 2).ok, false);
 });
+
+test("normalizeWizard conserva un medio gratis y otro de pago con su precio", () => {
+  const raw = { ...emptyWizard(), name: "Mezcla", messages: [{ body: "Hola", vaultIds: ["m1", "m2"], ppvVaultIds: ["m2"], prices: { whale: 1_000 }, delayMinutes: 0 }] };
+  const back = normalizeWizard(JSON.parse(JSON.stringify(raw)));
+  assert.deepEqual(back.messages[0]?.vaultIds, ["m1", "m2"]);
+  assert.deepEqual(back.messages[0]?.ppvVaultIds, ["m2"]);
+  assert.deepEqual(back.messages[0]?.prices, { whale: 1_000 });
+});

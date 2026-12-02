@@ -97,3 +97,17 @@ test("el tope es por cuenta y suma todos los masivos", () => {
   assert.match(massTestLaunchBlock({ ...SHAPE, recipients: 2, alreadyUsed: 2 }) ?? "", /ya van 2/);
   assert.match(massTestLaunchBlock({ ...SHAPE, recipients: 1, alreadyUsed: 3 }) ?? "", /ya van 3/);
 });
+
+test("un medio gratis y otro de pago: el gratis sale como vista previa y el precio es el del fan", () => {
+  const priced = buildMassMessagePost({ fanKey: "12345", text: "Hola", mediaIds: ["111", "222"], ppvVaultIds: ["222"], priceCents: 1_000 });
+  assert.equal(priced.ok, true);
+  if (!priced.ok) return;
+  assert.equal(priced.body.price, 10);
+  assert.deepEqual(priced.body.mediaFiles, [111, 222]);
+  assert.deepEqual(priced.body.previews, [111]);
+  // Un fan de un tipo sin precio recibe todo gratis: ningún medio queda de pago.
+  const unpriced = buildMassMessagePost({ fanKey: "12345", text: "Hola", mediaIds: ["111", "222"], ppvVaultIds: ["222"], priceCents: null });
+  assert.equal(unpriced.ok, true);
+  if (!unpriced.ok) return;
+  assert.equal(unpriced.body.price, 0);
+});
