@@ -60,9 +60,9 @@ export async function runVisibleFanSpend(input: {
     refreshList: false,
     now: input.now(),
     log: input.log,
-    request: async (path, opts) => {
-      // Los GET /users/{id} van en paralelo (tope 3): el hueco de 1,5 s los volvería a serializar.
-      if (!opts?.concurrent) await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
+    request: async (path) => {
+      // Todos los GET (también los /users/{id}) respetan el hueco por cuenta: lastRequestAt reserva el turno.
+      await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
       const response = await input.fetch(`https://onlyfans.com${path}`, {
         method: "GET",
         headers: signedHeaders(input.rules, path, input.auth, input.now()),
