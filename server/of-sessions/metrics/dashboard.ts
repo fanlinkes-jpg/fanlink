@@ -59,7 +59,7 @@ export function dashboardViewFor(input: {
           earningsSyncedAt: row.earningsSyncedAt,
           lastStatus: row.lastStatus,
           archived: archived.has(row.creatorId),
-          paused: Boolean(account && (pausedAccountIds.has(account.id) || account.paused === true || account.status === "pausa")),
+          paused: Boolean(account && (pausedAccountIds.has(account.id) || account.paused === true)),
           unavailable: account?.connection === "login_required" || account?.status === "expired",
         };
       })
