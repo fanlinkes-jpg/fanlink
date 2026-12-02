@@ -18,6 +18,7 @@ import {
 import { loadAutofollowBoard, setAutofollowFlag } from "@/lib/auto-follow-api";
 import { useCrm } from "@/lib/crm";
 import { useCreatorSessions } from "@/lib/use-creator-sessions";
+import { friendlyError } from "@/lib/user-error";
 
 const FILTER_OPTIONS: Array<{ id: AutofollowFilter; label: string }> = [
   { id: "all", label: "Todas" },
@@ -67,7 +68,7 @@ export function AutoFollowPage() {
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : "No se han podido leer las cifras de Auto-seguir.");
+        setError(friendlyError(err, "No se han podido leer las cifras de Auto-seguir."));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -135,7 +136,7 @@ export function AutoFollowPage() {
       toast.success(enabled ? "Auto-seguir marcado. Todavía no sigue a nadie: falta tu OK para ejecutarlo." : "Auto-seguir apagado.");
     } catch (err) {
       setBoardRows((rows) => rows.map((row) => (row.creatorId === creatorId ? { ...row, enabled: current?.enabled === true } : row)));
-      toast.error(err instanceof Error ? err.message : "No se ha podido guardar el interruptor.");
+      toast.error(friendlyError(err, "No se ha podido guardar el interruptor."));
     } finally {
       setBusyId(null);
     }
