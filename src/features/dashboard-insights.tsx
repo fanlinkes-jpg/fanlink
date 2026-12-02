@@ -14,6 +14,7 @@ import { rememberOpenThread } from "@/lib/open-thread";
 import { cn } from "@/lib/cn";
 import { DateRangePicker } from "@/components/date-range-picker";
 import { CreatorReportPanel } from "./creator-report";
+import { friendlyError } from "@/lib/user-error";
 
 export type InsightFilters = { from: string; to: string; creatorId: string; tag: string; basis: Basis; granularity: Granularity };
 
@@ -49,7 +50,7 @@ export function useDashboardInsights(filters: InsightFilters, enabled = true) {
       setView(next);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "No se pudo cargar el dashboard.");
+      setError(friendlyError(err, "No se pudo cargar el dashboard."));
     } finally {
       setLoading(false);
     }
