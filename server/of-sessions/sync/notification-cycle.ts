@@ -57,6 +57,6 @@ export async function passNotificationAccounts<T extends ApiListAccount>(input: 
       if (read.signatureRejected) input.onBlock(account.id, "400");
       else if (read.retryAfterMs > 0) input.onBlock(account.id, "429");
       await input.finish(account, read);
-    });
+    }, "background");
   }
 }
