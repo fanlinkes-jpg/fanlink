@@ -293,6 +293,29 @@ export function AppSidebar({
                   ) : null
                 }
               >
+                {!expanded && hasDashKids && path === "/" ? (
+                  <div className="mt-0.5 flex flex-col items-center gap-0.5" data-testid="sidebar-dash-mini">
+                    {dashScreens.map((id) => {
+                      const on = currentScreen === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-label={screenLabel(id)}
+                          aria-current={on ? "page" : undefined}
+                          {...tipHandlers(screenLabel(id))}
+                          onClick={() => void navigate({ to: "/", hash: id })}
+                          className={cn(
+                            "grid h-7 w-10 place-items-center rounded-lg text-[11px] font-semibold",
+                            on ? "bg-raised text-fg" : "text-muted hover:bg-raised/70 hover:text-fg",
+                          )}
+                        >
+                          {screenLabel(id).slice(0, 2)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
                 {expanded && hasDashKids && kidsOpen ? (
                   <div className="mb-1 ml-4 flex flex-col border-l border-line pl-2">
                     {dashScreens.map((id) => {
