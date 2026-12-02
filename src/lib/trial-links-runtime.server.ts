@@ -2,7 +2,7 @@ import { getSql } from "@/lib/db";
 import { WorkspaceAccessError, canOperateCreator, canSeeAgencyEarnings, type TeamAccess } from "@/lib/access-policy";
 import { accessFor } from "@/lib/smart-runtime.server";
 import { getOfSessionManager } from "@/lib/of-sessions-runtime.server";
-import { withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
+import { withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import type { SendAccount } from "../../server/of-sessions/send/gate.ts";
 import {
   applyTrialStats,
@@ -170,7 +170,7 @@ export async function growthLinksView(
   const session = await sessionOf(input.creatorId);
   if (!session.ok) return { ...empty, reason: session.reason };
   const meta = await loadMeta(input.creatorId);
-  const packed = await withAccountApi(session.account.id, async () => {
+  const packed = await withAccountApiUi(session.account.id, async () => {
     const trials = await fetchTrialLinks(session.state, session.deps, session.handle, metaGetter(meta, "trial"));
     const campaigns = await fetchTrackingLinks(session.state, session.deps, session.handle, metaGetter(meta, "campaign"));
     const stats = trials.ok ? await fetchTrialStats(session.state, session.deps, range.start, range.end) : { ok: false, items: [], reason: trials.reason };
@@ -229,7 +229,7 @@ export async function growthLinkDetailsView(
   const session = await sessionOf(input.creatorId);
   if (!session.ok) return { link: null, claimers: [], reason: session.reason };
   const meta = (await loadMeta(input.creatorId)).get(`${input.kind}:${input.id}`) ?? null;
-  const packed = await withAccountApi(session.account.id, async () => {
+  const packed = await withAccountApiUi(session.account.id, async () => {
     const links = input.kind === "trial"
       ? await fetchTrialLinks(session.state, session.deps, session.handle)
       : await fetchTrackingLinks(session.state, session.deps, session.handle);
@@ -296,7 +296,7 @@ export async function createGrowthLinkView(
 async function createTrial(userId: string, creatorId: string, trial: CreateTrialInput) {
   const session = await writeSession(userId, creatorId);
   if (!session.ok) return { ok: false, reason: session.reason, wrote: false, link: null };
-  const result = await withAccountApi(session.account.id, () => createTrialLinkOnOf({
+  const result = await withAccountApiUi(session.account.id, () => createTrialLinkOnOf({
     flag: process.env.FANLINK_ENABLE_SEND,
     account: asSendAccount(session.account),
     state: session.state,
@@ -312,7 +312,7 @@ async function createTrial(userId: string, creatorId: string, trial: CreateTrial
 async function createCampaign(userId: string, creatorId: string, campaign: CreateCampaignInput) {
   const session = await writeSession(userId, creatorId);
   if (!session.ok) return { ok: false, reason: session.reason, wrote: false, link: null };
-  const result = await withAccountApi(session.account.id, () => createTrackingLinkOnOf({
+  const result = await withAccountApiUi(session.account.id, () => createTrackingLinkOnOf({
     flag: process.env.FANLINK_ENABLE_SEND,
     account: asSendAccount(session.account),
     state: session.state,
@@ -332,7 +332,7 @@ export async function deactivateGrowthLinkView(
   await assertLinksAccess(userId, input.creatorId);
   const session = await writeSession(userId, input.creatorId);
   if (!session.ok) return { ok: false, reason: session.reason, wrote: false };
-  return withAccountApi(session.account.id, () => deactivateGrowthLinkOnOf({
+  return withAccountApiUi(session.account.id, () => deactivateGrowthLinkOnOf({
     flag: process.env.FANLINK_ENABLE_SEND,
     account: asSendAccount(session.account),
     state: session.state,
@@ -349,7 +349,7 @@ export async function shareGrowthLinkView(
   await assertLinksAccess(userId, input.creatorId);
   const session = await writeSession(userId, input.creatorId);
   if (!session.ok) return { ok: false, reason: session.reason, wrote: false };
-  return withAccountApi(session.account.id, () => shareGrowthLinkOnOf({
+  return withAccountApiUi(session.account.id, () => shareGrowthLinkOnOf({
     flag: process.env.FANLINK_ENABLE_SEND,
     account: asSendAccount(session.account),
     state: session.state,

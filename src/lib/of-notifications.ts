@@ -197,7 +197,7 @@ export const readPurchaseMessage = createServerFn({ method: "GET" })
     const { getOfSessionManager } = await import("@/lib/of-sessions-runtime.server");
     const { sessionForApi, signedHeaders } = await import("../../server/of-sessions/sync/of-chat-api.ts");
     const { loadSignRules } = await import("../../server/of-sessions/sync/of-sign.ts");
-    const { awaitAccountGap, withAccountApi } = await import("../../server/of-sessions/sync/api-list-pace.ts");
+    const { awaitAccountGap, withAccountApiUi } = await import("../../server/of-sessions/sync/api-list-pace.ts");
     const sessions = await getOfSessionManager();
     const account = (await sessions.listAccounts()).find((item) => item.creatorId === data.creatorId);
     if (!account) return null;
@@ -215,7 +215,7 @@ export const readPurchaseMessage = createServerFn({ method: "GET" })
       messageId: ref.messageId,
       threadKey: ref.threadId ?? fanId,
       accountUserId: account.identityUserId,
-      request: (path) => withAccountApi(account.id, async () => {
+      request: (path) => withAccountApiUi(account.id, async () => {
         await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
         const response = await sessions.netFetch(account.id, "avisos")(`https://onlyfans.com${path}`, {
           headers: signedHeaders(rules, path, auth, Date.now()),
