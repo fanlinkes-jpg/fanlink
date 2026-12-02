@@ -447,7 +447,8 @@ async function observe(
       rememberSection(notes, kind, safe, earningsOutcomeFor(safe, rows.length + txs.length, parsed), parsed);
       return;
     }
-    const fans = parseFansJson(parsed, now);
+    // Los suscriptores que son creadoras (isPerformer) siguen siendo fans: Jose solo tiene así. Igual que en las listas (of-user-lists.ts).
+    const fans = fansFromSubscribersJson(parsed, now);
     notes.fans = mergeFans([...notes.fans, ...fans]);
     rememberSection(notes, kind, safe, outcomeFromParsed(fans.length, parsed), parsed);
   } catch {
@@ -456,6 +457,11 @@ async function observe(
     if (kind === "other") return;
     rememberSection(notes, kind, jsonUrlWithoutSecrets(url), "changed", null);
   }
+}
+
+/** Fans de una respuesta de suscriptores de la página. Una suscriptora que es creadora (isPerformer) cuenta como fan; isAuth no. */
+export function fansFromSubscribersJson(parsed: unknown, now: Date): FanRow[] {
+  return parseFansJson(parsed, now, { keepPerformers: true });
 }
 
 /** El parámetro `by` de la petición del gráfico (total, subscribes, tips…). Es el tipo del gráfico, no un dato sensible. */

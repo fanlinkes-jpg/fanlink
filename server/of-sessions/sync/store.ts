@@ -470,3 +470,35 @@ function iso(value: Date | string | null): string | null {
   return parsed.toISOString();
 }
 
+
+/** Quita de una razón («sin datos todavía (ingresos). sin datos todavía (fans)») solo la parte que habla de fans. */
+export function reasonWithoutFans(reason: string | null): string | null {
+  if (!reason) return null;
+  const parts = reason.split(/\.\s+/).map((part) => part.trim().replace(/\.$/, "")).filter(Boolean);
+  const rest = parts.filter((part) => !part.toLowerCase().includes("(fans)"));
+  return rest.length > 0 ? rest.join(". ") : null;
+}
+
+/**
+ * La lista Activos leída entera por la API firmada (of-user-lists.ts) es una lectura válida de los fans, aunque la lectura
+ * pasiva de la página de suscriptores no viera ningún JSON («sin datos todavía (fans)»). En ese caso se marca `fans_synced_at`
+ * y se quita de la razón solo la parte de fans; si no queda otra razón, el estado vuelve a ok y los fallos a 0.
+ * Con la lista incompleta o sin leer no se toca nada. Una lista vacía y completa también vale (0 fans no es un error).
+ * No escribe fans ni ingresos: solo el estado de la lectura. Sin probar contra OnlyFans.
+ */
+export async function confirmFansFromLists(sql: ReadSql, creatorId: string, activeComplete: boolean, now = new Date()): Promise<boolean> {
+  if (!activeComplete) return false;
+  const rows = await sql.query<{ last_reason: string | null }>("select last_reason from of_sync_state where creator_id = $1", [creatorId]);
+  if (rows.length === 0) return false;
+  const next = reasonWithoutFans(rows[0]?.last_reason ?? null);
+  await sql.query(
+    `update of_sync_state set
+       fans_synced_at = $2,
+       last_reason = $3,
+       last_status = case when $3::text is null then 'ok' else last_status end,
+       consecutive_failures = case when $3::text is null then 0 else consecutive_failures end
+     where creator_id = $1`,
+    [creatorId, now.toISOString(), next],
+  );
+  return true;
+}

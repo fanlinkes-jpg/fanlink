@@ -4,7 +4,7 @@ import { sessionForApi, signedHeaders, type SignedChatDeps } from "./of-chat-api
 import { loadSignRules } from "./of-sign.ts";
 import { failureDebugLine, indexDebugLine, itemShape, listsDebugEnabled, pageDebugLine, verdictOf, type ItemVerdict } from "./lists-debug.ts";
 import { fanWrapperKey, parseFansJson, unwrapFanRecord, type FanRow } from "./parse.ts";
-import { withSqlTransaction, type ReadSql } from "./store.ts";
+import { confirmFansFromLists, withSqlTransaction, type ReadSql } from "./store.ts";
 
 /**
  * Lectura completa de las listas de OnlyFans. Solo GET.
@@ -428,6 +428,11 @@ export async function syncOfUserLists(
         break;
       }
     }
+    // Activos entera (aunque esté vacía) = lectura válida de fans: quita «sin datos todavía (fans)» del estado de la lectura.
+    const active = summary.find((item) => item.key === "active");
+    await confirmFansFromLists(sql, creatorId, active?.complete === true, now).catch((error: unknown) => {
+      log(`[fanlink:listas-of] creator=${creatorId} estado-fans=no-actualizado motivo=${error instanceof Error ? error.message.slice(0, 80) : "error"}`);
+    });
     return summary;
   } catch (error) {
     progress.error = error instanceof Error ? error.message.slice(0, 120) : "error";
