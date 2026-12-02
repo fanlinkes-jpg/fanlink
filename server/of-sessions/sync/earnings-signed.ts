@@ -200,11 +200,43 @@ function zeroTotalRows(range: { start: string; end: string }): EarningRow[] {
 export type SaveSignedResult = { written: boolean; why: "ok" | "sin-escritura" | "creadora-borrada" };
 
 /**
+ * Un gráfico vacío solo es un 0 real si no hay ventas en la ventana. Si hay movimientos (`of_transaction`) o filas de
+ * `of_earning` con importe > 0 en esos días, un 200 vacío (p. ej. si OnlyFans ignora startDate/endDate) se trata como
+ * `changed` y no se escribe: no se pisan datos reales con ceros. Sin probar contra OnlyFans.
+ */
+export async function resolveSignedEarnings(sql: ReadSql, creatorId: string, read: SignedEarningsRead): Promise<SignedEarningsRead> {
+  if (read.outcome !== "empty") return read;
+  if (await hasKnownSalesInWindow(sql, creatorId, read.range)) {
+    return { ...read, outcome: "changed", reason: "página cambiada (ingresos)" };
+  }
+  return read;
+}
+
+/** Movimientos en la ventana (días de Madrid) o filas guardadas con importe > 0 en esos días. */
+export async function hasKnownSalesInWindow(sql: ReadSql, creatorId: string, range: { start: string; end: string }): Promise<boolean> {
+  const txs = await sql.query(
+    `select 1 as ok from of_transaction
+     where creator_id = $1
+       and (occurred_at at time zone 'Europe/Madrid')::date between $2::date and $3::date
+     limit 1`,
+    [creatorId, range.start, range.end],
+  );
+  if (txs.length > 0) return true;
+  const rows = await sql.query(
+    `select 1 as ok from of_earning
+     where creator_id = $1 and day between $2::date and $3::date and amount_cents > 0
+     limit 1`,
+    [creatorId, range.start, range.end],
+  );
+  return rows.length > 0;
+}
+
+/**
  * Escribe una lectura firmada buena. Una sola transacción:
  * - si la creadora está borrada (of_deleted_creator) no escribe nada: no vuelve a la vida;
  * - borra solo los días de la ventana y reinserta (idempotente, sin duplicados; los días fuera de la ventana no se tocan);
  * - marca `earnings_synced_at` y quita «(ingresos)» de la razón. Una razón más nueva que no habla de ingresos (login…) no se pisa.
- * Con `pending`/`changed` no se llama: no toca nada.
+ * Con `pending`/`changed` no se llama: no toca nada. Un `empty` con ventas en la ventana tampoco escribe (ver resolveSignedEarnings).
  */
 export async function saveSignedEarnings(sql: ReadSql, creatorId: string, read: SignedEarningsRead, now = new Date()): Promise<SaveSignedResult> {
   if (read.outcome !== "ok" && read.outcome !== "empty") return { written: false, why: "sin-escritura" };
@@ -212,6 +244,9 @@ export async function saveSignedEarnings(sql: ReadSql, creatorId: string, read: 
   return withSqlTransaction(sql, async (tx) => {
     const deleted = await tx.query("select 1 as gone from of_deleted_creator where creator_id = $1", [creatorId]).catch(() => []);
     if (deleted.length > 0) return { written: false, why: "creadora-borrada" } as const;
+    if (read.outcome === "empty" && await hasKnownSalesInWindow(tx, creatorId, read.range)) {
+      return { written: false, why: "sin-escritura" } as const;
+    }
     const state = await tx.query<{ last_reason: string | null }>("select last_reason from of_sync_state where creator_id = $1 for update", [creatorId]);
     await tx.query("delete from of_earning where creator_id = $1 and day between $2::date and $3::date", [creatorId, read.range.start, read.range.end]);
     // Gráfico reconocido y vacío = cero real: un total de 0 por día de la ventana. Así «0 $» (se vio el gráfico) se distingue de

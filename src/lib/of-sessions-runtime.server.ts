@@ -1,4 +1,4 @@
-import { EARNINGS_GET_TIMEOUT_MS, earningsDaysFromEnv, readSignedEarnings, saveSignedEarnings, shouldReadSignedEarnings, signedEarningsLogLine, signedEarningsWarning } from "../../server/of-sessions/sync/earnings-signed.ts";
+import { EARNINGS_GET_TIMEOUT_MS, earningsDaysFromEnv, readSignedEarnings, resolveSignedEarnings, saveSignedEarnings, shouldReadSignedEarnings, signedEarningsLogLine, signedEarningsWarning } from "../../server/of-sessions/sync/earnings-signed.ts";
 import { creatorReadLogLine } from "../../server/of-sessions/sync/read-log.ts";
 import { noteOfListsFailure, ofListsRunning, signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
 import { bootNativeIdentity } from "../../server/of-sessions/sessions/native-identity-boot.ts";
@@ -427,12 +427,13 @@ async function syncEarningsSignedQuietly(
       accountId,
     };
     const inner = signedGet(state, deps);
-    const result = await readSignedEarnings({
+    const raw = await readSignedEarnings({
       get: (path) => withAccountApi(accountId, () => inner(path), "background"),
       now: new Date(),
       days: earningsDaysFromEnv(process.env.FANLINK_EARNINGS_DAYS),
     });
-    // La cuenta pudo borrarse mientras esperaba: saveSignedEarnings lo vuelve a comprobar dentro de su transacción.
+    // Vacío con ventas en la ventana → changed, no se escribe. La cuenta pudo borrarse mientras esperaba: saveSignedEarnings lo vuelve a comprobar.
+    const result = await resolveSignedEarnings(sql, creatorId, raw);
     const saved = result.outcome === "ok" || result.outcome === "empty" ? await saveSignedEarnings(sql, creatorId, result) : null;
     console.info(signedEarningsLogLine(creatorId, result, saved));
     const warning = signedEarningsWarning(creatorId, result);
