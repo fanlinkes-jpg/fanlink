@@ -383,6 +383,13 @@ export function pieceErrors(piece: MassPiece, label: string, tiers: ReadonlySet<
   }
   if (priced && piece.ppvVaultIds.length === 0) errors.push(`${p}un PPV necesita al menos un medio de la bóveda marcado como PPV.`);
   if (!priced && piece.ppvVaultIds.length > 0) errors.push(`${p}hay medios marcados como PPV sin precio.`);
+  else if (piece.ppvVaultIds.length > 0 && tiers && tiers.size > 0) {
+    const missing = [...tiers].filter((tier) => {
+      const cents = piece.prices[tier];
+      return cents == null || cents <= 0;
+    });
+    if (missing.length) errors.push(`${p}Falta el precio para ${joinEs(missing.map(tierLabel))}. Con medios de pago, todos los tipos de fan necesitan un precio (no se envía a 0 $).`);
+  }
   return errors;
 }
 

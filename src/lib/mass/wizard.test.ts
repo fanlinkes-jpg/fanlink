@@ -183,8 +183,21 @@ test("paso 2: nombre, texto, PPV de 3 a 200 $ en dólares enteros, PPV exige med
   assert.match(validateStep(2, withPiece({ vaultIds: ["v1"], ppvVaultIds: ["v1"] }), { now, audience: a }).join(" "), /PPV sin precio/);
   assert.match(validateStep(2, withPiece({ vaultIds: ["v1"], ppvVaultIds: ["v9"], prices: { whale: 1_000 } }), { now, audience: a }).join(" "), /tiene que estar en el mensaje/);
   assert.match(validateStep(2, withPiece({ prices: { low: 1_000 }, vaultIds: ["v1"], ppvVaultIds: ["v1"] }), { now, audience: a }).join(" "), /no está en la audiencia/);
-  // Precio por tipo de fan: uno gratis y otro con PPV.
-  assert.deepEqual(validateStep(2, withPiece({ prices: { whale: 2_500, top: null }, vaultIds: ["v1", "v2"], ppvVaultIds: ["v1"] }), { now, audience: a }), []);
+  // Con medios de pago, un tipo de fan sin precio ya no es válido (se enviaría a 0 $).
+  assert.match(validateStep(2, withPiece({ prices: { whale: 2_500, top: null }, vaultIds: ["v1", "v2"], ppvVaultIds: ["v1"] }), { now, audience: a }).join(" "), /Falta el precio para Top spender/);
+  assert.deepEqual(validateStep(2, withPiece({ prices: { whale: 2_500, top: 2_500 }, vaultIds: ["v1", "v2"], ppvVaultIds: ["v1"] }), { now, audience: a }), []);
+});
+
+test("con medios de pago, todos los tipos de fan de la audiencia necesitan precio (no se envía a 0 $)", () => {
+  const w = ready();
+  const a = summary(w);
+  const withPiece = (patch: Partial<MassPiece>) => ({ ...w, messages: [piece(patch)] });
+  const missing = validateStep(2, withPiece({ prices: { whale: 1_000 }, vaultIds: ["v1", "v2"], ppvVaultIds: ["v2"] }), { now, audience: a }).join(" ");
+  assert.match(missing, /Falta el precio para Top spender/);
+  assert.match(missing, /no se envía a 0/);
+  assert.deepEqual(validateStep(2, withPiece({ prices: { whale: 1_000, top: 1_000 }, vaultIds: ["v1", "v2"], ppvVaultIds: ["v2"] }), { now, audience: a }), []);
+  // Sin medios de pago, un tipo puede quedar sin precio (todo el mensaje es gratis).
+  assert.deepEqual(validateStep(2, withPiece({ prices: {}, vaultIds: ["v1"] }), { now, audience: a }), []);
 });
 
 test("paso 2: el general lleva un mensaje; el prioritario una colección con espera", () => {
