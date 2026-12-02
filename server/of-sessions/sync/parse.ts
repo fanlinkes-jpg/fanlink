@@ -234,9 +234,16 @@ export function parseEarningsJson(value: unknown, now = new Date(), hint: Earnin
   return dedupeEarnings(rows.filter((row) => dayOk(row.day, now)));
 }
 
-export function parseFansJson(value: unknown, now = new Date()): FanRow[] {
+/**
+ * `keepPerformers`: en las listas de suscriptores un fan que también es creadora sigue siendo un suscriptor y cuenta
+ * (OnlyFans la incluye en su total). En Seguidos las filas `isPerformer` son otras creadoras y se siguen descartando.
+ * `isAuth` (la propia cuenta) siempre queda fuera.
+ */
+export type FanParseOptions = { keepPerformers?: boolean };
+
+export function parseFansJson(value: unknown, now = new Date(), opts: FanParseOptions = {}): FanRow[] {
   const rows: FanRow[] = [];
-  walkFans(value, rows, 0, now);
+  walkFans(value, rows, 0, now, opts);
   return dedupeFans(rows).slice(0, 5000);
 }
 
@@ -445,12 +452,12 @@ function pushEarningPoint(record: Record<string, unknown>, currency: string, row
   }
 }
 
-function walkFans(value: unknown, rows: FanRow[], depth: number, now: Date): void {
+function walkFans(value: unknown, rows: FanRow[], depth: number, now: Date, opts: FanParseOptions): void {
   if (!value || typeof value !== "object" || depth > 4 || rows.length > 5000) return;
   if (Array.isArray(value)) {
     for (const item of value.slice(0, 5000)) {
       if (item && typeof item === "object" && !Array.isArray(item)) {
-        const row = fanFrom(item as Record<string, unknown>, now);
+        const row = fanFrom(item as Record<string, unknown>, now, opts);
         if (row) rows.push(row);
       }
     }
@@ -459,17 +466,47 @@ function walkFans(value: unknown, rows: FanRow[], depth: number, now: Date): voi
   const record = value as Record<string, unknown>;
   for (const [key, child] of Object.entries(record)) {
     if (SECRET.test(key)) continue;
-    if (LIST_KEYS.includes(key) || key === "list") walkFans(child, rows, depth + 1, now);
+    if (LIST_KEYS.includes(key) || key === "list") walkFans(child, rows, depth + 1, now, opts);
   }
 }
 
-function fanFrom(record: Record<string, unknown>, now: Date): FanRow | null {
+const FAN_DATA_KEYS = new Set(["subscribedOnData", "subscribedByData"]);
+
+function hasFanIdentity(record: Record<string, unknown>): boolean {
+  return Boolean(clean(record.username, 80) ?? clean(record.handle, 80) ?? clean(record.name, 80) ?? clean(record.displayName, 80) ?? numericId(record.id) ?? numericId(record.userId));
+}
+
+/**
+ * Una fila envuelta: la persona va dentro de un objeto hijo y fuera quedan solo los datos de la suscripción.
+ * Se desenvuelve solo si la fila de fuera no tiene username ni nombre y UN hijo (no subscribedOn/ByData) sí trae identidad.
+ * No se adivinan nombres de clave: sirve la que sea. Los datos de suscripción de fuera se conservan.
+ */
+export function unwrapFanRecord(record: Record<string, unknown>): Record<string, unknown> {
+  if (clean(record.username, 80) ?? clean(record.handle, 80) ?? clean(record.name, 80) ?? clean(record.displayName, 80)) return record;
+  const children = Object.entries(record).filter(([key, child]) => !FAN_DATA_KEYS.has(key) && !SECRET.test(key) && nestedRecord(child) != null && hasFanIdentity(nestedRecord(child)!));
+  if (children.length !== 1) return record;
+  const [wrapperKey, inner] = children[0]!;
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key !== wrapperKey && (FAN_DATA_KEYS.has(key) || /^(subscribed|expire|isAuth)/i.test(key))) rest[key] = value;
+  }
+  return { ...rest, ...(nestedRecord(inner) as Record<string, unknown>) };
+}
+
+/** Nombre de la clave que envuelve a la persona, si la hay. Solo para el log (la clave, nunca un valor). */
+export function fanWrapperKey(record: Record<string, unknown>): string | null {
+  if (unwrapFanRecord(record) === record) return null;
+  return Object.entries(record).find(([key, child]) => !FAN_DATA_KEYS.has(key) && !SECRET.test(key) && nestedRecord(child) != null && hasFanIdentity(nestedRecord(child)!))?.[0] ?? null;
+}
+
+function fanFrom(rawRecord: Record<string, unknown>, now: Date, opts: FanParseOptions = {}): FanRow | null {
+  const record = unwrapFanRecord(rawRecord);
   const nested = nestedRecord(record.subscribedOnData) ?? nestedRecord(record.subscribedByData);
   const handle = clean(record.username, 80) ?? clean(record.handle, 80) ?? clean(nested?.username, 80);
   const displayName = clean(record.name, 80) ?? clean(record.displayName, 80);
   const ofUserId = numericId(record.id) ?? numericId(record.userId);
   if (!handle && !displayName && !ofUserId) return null;
-  if (record.isAuth === true || record.isPerformer === true) return null;
+  if (record.isAuth === true || (record.isPerformer === true && !opts.keepPerformers)) return null;
   const subscribedAt =
     iso(record.subscribedAt) ??
     iso(record.subscribeAt) ??

@@ -25,12 +25,12 @@ test("el log de diagnóstico dice la forma y por qué hay 0 filas, sin ningún v
   ];
   const lines: string[] = [];
   const get: OfGet = (path) => (path.includes("offset=0") ? page({ list: items, hasMore: true, extra: [1, 2, 3] }) : page({ list: [], hasMore: false }));
-  const read = await readOfList(get, "active", now, { debug: (line) => lines.push(line) });
+  const read = await readOfList(get, "following", now, { debug: (line) => lines.push(line) });
   assert.equal(read.fans.length, 0);
   assert.equal(read.pages, 2);
   assert.equal(lines.length, 2);
   const first = lines[0]!;
-  assert.match(first, /lista=active pagina=1 ruta=\/api2\/v2\/subscriptions\/subscribers status=200 raiz=objeto claves=list\|hasMore\|extra arrays=list:4,extra:3 hasMore=true/);
+  assert.match(first, /lista=following pagina=1 ruta=\/api2\/v2\/subscriptions\/subscribes status=200 raiz=objeto claves=list\|hasMore\|extra arrays=list:4,extra:3 hasMore=true/);
   assert.match(first, /elementos=4 filas=0 veredicto=ok:0,no-objeto:1,isAuth:0,isPerformer:2,sin-identidad:1/);
   assert.match(first, /elemento=id\|username\|name\|isPerformer\|subscribedOnData anidados=subscribedOnData\(totalSumm\|nota\)/);
   assert.equal(first.includes("?"), false, "sin query");
@@ -65,7 +65,7 @@ test("sin FANLINK_LISTS_DEBUG no sale ninguna línea de diagnóstico; con él, t
   const on: string[] = [];
   await syncOfUserLists(sql, "c1", get, now, (line) => on.push(line), { FANLINK_LISTS_DEBUG: "true" });
   const debug = on.filter((line) => line.includes(":debug]"));
-  assert.ok(debug.length >= 6, "índice + una página por lista");
+  assert.ok(debug.length >= 5, "índice + una página por lista leída (Renew Off no se pide sin id)");
   assert.match(debug[0]!, /\[fanlink:listas-of:debug\] creator=c1 indice ruta=\/api2\/v2\/lists status=200 .* tipos=rebill_on:1,otro:1 id_rebill_on=si id_rebill_off=no/);
   for (const line of debug) for (const secret of [...SECRETS, "mi_lista_secreta"]) assert.equal(line.includes(secret), false);
 });
