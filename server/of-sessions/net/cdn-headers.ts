@@ -9,11 +9,28 @@
  * Lo que sí se fija, porque no es huella sino comportamiento de la petición:
  * - `sec-fetch-dest/mode/site` de recurso (`no-cors`; el `fetch` debe llevar además `mode: "no-cors"`, porque undici
  *   si no lo pisa con `cors`), sin `Origin` (un GET de <img>/<video> no lo manda).
- * - Imagen: `accept-encoding: gzip, deflate, br, zstd` (undici decodifica los cuatro).
+ * - Imagen: `accept-encoding: gzip, deflate, br` y `zstd` solo si este Node lo decodifica (ver imageAcceptEncoding).
  * - Vídeo: `accept` genérico, `accept-encoding: identity` y el Range que ya pone el lector (acotado a 2 MiB: no `bytes=0-`).
  * Sin probar contra OnlyFans.
  */
+import { createRequire } from "node:module";
 import type { BrowserContext } from "playwright";
+
+const nodeZlib = createRequire(import.meta.url)("node:zlib") as { createZstdDecompress?: unknown };
+
+/**
+ * `zstd` solo se anuncia si este Node sabe decodificarlo (zlib.createZstdDecompress: Node >= 22.15 / 23.8). El CI y `engines` parten de
+ * Node 22.13, donde no existe: ahí se anuncia solo `gzip, deflate, br`, porque un cuerpo zstd sin decodificar llegaría como bytes basura.
+ */
+export function imageAcceptEncoding(zstd: boolean = typeof nodeZlib.createZstdDecompress === "function"): string {
+  return zstd ? "gzip, deflate, br, zstd" : "gzip, deflate, br";
+}
+
+/** Pone una cabecera quitando cualquier otra con el mismo nombre en otra capitalización (si no, undici las junta: «identity, identity»). */
+function setHeader(out: Record<string, string>, name: string, value: string): void {
+  for (const key of Object.keys(out)) if (key.toLowerCase() === name) delete out[key];
+  out[name] = value;
+}
 
 /** Lo único que se copia del Chrome real. */
 export const COPIED_HEADER_NAMES = ["accept-language", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"] as const;
@@ -74,19 +91,19 @@ export function cdnResourceHeaders(
   extra: Record<string, string> = copiedChromeHeaders(),
 ): Record<string, string> {
   const out: Record<string, string> = { ...headers };
-  delete out.origin;
-  out["sec-fetch-dest"] = kind;
-  out["sec-fetch-mode"] = "no-cors";
-  out["sec-fetch-site"] = "same-site";
+  for (const key of Object.keys(out)) if (key.toLowerCase() === "origin") delete out[key];
+  setHeader(out, "sec-fetch-dest", kind);
+  setHeader(out, "sec-fetch-mode", "no-cors");
+  setHeader(out, "sec-fetch-site", "same-site");
   if (kind === "video") {
-    out.accept = "*/*";
-    out["accept-encoding"] = "identity";
+    setHeader(out, "accept", "*/*");
+    setHeader(out, "accept-encoding", "identity");
   } else {
-    out["accept-encoding"] = "gzip, deflate, br, zstd";
+    setHeader(out, "accept-encoding", imageAcceptEncoding());
   }
   for (const name of COPIED_HEADER_NAMES) {
     const value = extra[name];
-    if (value) out[name] = value;
+    if (value) setHeader(out, name, value);
   }
   return out;
 }
