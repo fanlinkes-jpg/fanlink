@@ -11,7 +11,7 @@ import { formatCents, pct } from "./format.ts";
 
 export const SIN_DATOS = "Sin datos";
 
-export const SCREEN_IDS = ["resumen", "creadoras", "chatters", "fans", "campanas", "mensajes"] as const;
+export const SCREEN_IDS = ["resumen", "creadoras", "chatters", "fans", "campanas", "masivos", "mensajes"] as const;
 export type ScreenId = (typeof SCREEN_IDS)[number];
 
 export const DASHBOARD_ROLES = ["owner", "chatter"] as const;
@@ -135,6 +135,7 @@ const LEGACY_SCREENS: Record<string, ScreenId> = {
   "informes-fans": "fans",
   "informes-conversaciones": "mensajes",
   "informes-mensajes": "mensajes",
+  "informes-masivos": "masivos",
 };
 
 export function isScreenId(value: string): value is ScreenId {
@@ -143,7 +144,16 @@ export function isScreenId(value: string): value is ScreenId {
 
 export function parseScreen(value: string): ScreenId {
   const id = value.replace(/^#/, "").trim();
-  return isScreenId(id) ? id : LEGACY_SCREENS[id] ?? "resumen";
+  const base = id.split(/[:/]/)[0] ?? id;
+  return isScreenId(base) ? base : LEGACY_SCREENS[id] ?? LEGACY_SCREENS[base] ?? "resumen";
+}
+
+/** Id de un masivo en #masivos:<id> o #masivos/<id>, para abrir el informe ya desplegado. */
+export function parseScreenFocus(value: string): string | null {
+  const id = value.replace(/^#/, "").trim();
+  const parts = id.split(/[:/]/);
+  if (parts[0] === "masivos" && parts[1] && /^[0-9a-f-]{8,}$/i.test(parts[1])) return parts[1].toLowerCase();
+  return null;
 }
 
 export function screenLabel(screen: ScreenId): string {
@@ -160,6 +170,8 @@ export function screenLabel(screen: ScreenId): string {
       return "Campañas";
     case "mensajes":
       return "Message dashboard";
+    case "masivos":
+      return "Masivos";
     default: {
       const exhaustive: never = screen;
       return exhaustive;
@@ -181,6 +193,8 @@ export function screenBlurb(screen: ScreenId): string {
       return "Estado de las campañas guardadas. Esta fase aún no pinta el resultado.";
     case "mensajes":
       return "Todas las conversaciones: quién envía cada mensaje, a quién y cuánto tarda en responder.";
+    case "masivos":
+      return "Informe de masivos: generales, prioritarios y automáticos. Vistos, comprados e ingresos salen «Sin datos» si OnlyFans no los ata al masivo.";
     default: {
       const exhaustive: never = screen;
       return exhaustive;
@@ -209,7 +223,7 @@ export function screensFor(access: { role: "owner" | "member"; perms: string[] }
   if (access.role === "owner" || audienceOf(access) === "owner") return [...SCREEN_IDS];
   // Chatter: sus números, fans de sus creadoras y, con el permiso de analítica, sus propios mensajes. Sin dinero ajeno.
   const screens: ScreenId[] = ["resumen", "chatters", "fans"];
-  if (access.perms.includes("campanas")) screens.push("campanas");
+  if (access.perms.includes("campanas")) screens.push("campanas", "masivos");
   if (access.perms.includes("analitica")) screens.push("mensajes");
   return screens;
 }
