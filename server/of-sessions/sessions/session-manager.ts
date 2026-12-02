@@ -61,7 +61,7 @@ import { hasLiveCookies } from "./site.ts";
 import { collectCreatorRead, type CollectedRead } from "../sync/collect.ts";
 import type { TxCursor } from "../sync/parse.ts";
 import { accountPause, noteAccountBlock, pauseWaitReason } from "../sync/backoff.ts";
-import { chatPaceOf, planChatPull, rememberChatPace, withAccountApi } from "../sync/api-list-pace.ts";
+import { chatPaceOf, planChatPull, rememberChatPace, withAccountApiUi } from "../sync/api-list-pace.ts";
 import { fetchSignedChats, fetchSignedUsersMe, type SignedChatOptions } from "../sync/of-chat-api.ts";
 import { applySignedRead, identityPatchFromRead, sessionRejectionConfirmed, signedReadsBlocked, successfulLoginPatch, SESSION_EXPIRED_LABEL, type SessionConfirmProbe } from "../sync/session-link.ts";
 import { collectChats, type CollectedChats } from "../sync/collect-chats.ts";
@@ -578,7 +578,7 @@ export class SessionManager {
       label: account.label,
     });
     if (!gate.allowed) return quiet;
-    return withAccountApi(accountId, async () => {
+    return withAccountApiUi(accountId, async () => {
       const state = await this.readStorageState(accountId);
       return dispatchNotificationMark({
         flag: process.env.FANLINK_NOTIF_MARK_READ,
@@ -647,7 +647,7 @@ export class SessionManager {
     }
     if (this.options.site.id === "onlyfans" && !options?.read) {
       try {
-        const signed = await withAccountApi(accountId, async () => fetchSignedOnlineFans(await this.readStorageState(accountId), {
+        const signed = await withAccountApiUi(accountId, async () => fetchSignedOnlineFans(await this.readStorageState(accountId), {
           fetch: options?.fetch ?? this.netFetch(accountId, "api2-lectura"),
           now: () => this.now().getTime(),
         }));
@@ -894,7 +894,7 @@ export class SessionManager {
 
   private readThroughPace(accountId: string, part: "all" | "list", openThreadKeys: string[], openBrowser: boolean): Promise<CollectedChats> {
     const empty: CollectedChats = { threads: [], messages: [], reason: null, jsonPaths: [] };
-    return withAccountApi(accountId, async () => {
+    return withAccountApiUi(accountId, async () => {
       const account = await this.options.store.get(accountId);
       if (account.identityState === "mismatch") {
         return { ...empty, reason: "Lecturas bloqueadas: la sesión guardada es de otra cuenta." };

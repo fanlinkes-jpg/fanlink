@@ -456,3 +456,19 @@ La UI pinta primero lo ya sincronizado y refresca detrás. `readChatVault` devue
 ### Refresco de reposo (datos persistentes)
 
 Con la cuenta en reposo (sin actividad del chatter durante `FANLINK_IDLE_REFRESH_IDLE_MIN` minutos, 5 por defecto, y sin peticiones urgentes en cola) un planificador por cuenta refresca de una en una, de forma incremental, el gasto, las listas, la bóveda y los mensajes antiguos. Cede en cuanto llega una petición de la UI. Ritmo suave: una lectura firmada a la vez, pausa `FANLINK_IDLE_REFRESH_GAP_MS` (2,5 s) más jitter (1,5 s) y tope diario `FANLINK_IDLE_REFRESH_DAILY_PAGES` (80). Se apaga con `FANLINK_IDLE_REFRESH=false` o con `FANLINK_SYNC_ENABLED=false`. Solo usa las rutas api2 que ya recorre el código. Log: `[fanlink:reposo] tipo=spend paginas=3 cupo=77 cuenta=<marca>`. Sin probar contra OnlyFans ni en el servidor.
+
+#### Prioridad de las peticiones a OnlyFans y reposo seguro
+
+- `withAccountApi` es de **fondo** por defecto. Solo `withAccountApiUi` (donde una persona espera: abrir hilo, bóveda, marcar leído, envío, avisos al pulsar) cuenta como actividad del chatter y pasa delante de las de fondo. El ciclo de notificaciones pasa `"background"` de forma explícita y `timedServerFn` solo mide: ya no marca actividad.
+- El refresco de reposo (gasto, listas, bóveda, histórico) no pide nada con la cuenta en pausa (`accountPause`), llama a `noteAccountBlock` ante un 429 o 400 y a `noteApiSessionRejected` ante un 401, y el histórico respeta `FANLINK_HISTORY_ENABLED=false`.
+- Panel: un error real sale en ámbar; si faltan cuentas o datos (sin leer, sin permiso de lectura o cifra de respaldo) se muestra «Parcial» en gris y con palabras sencillas, sin «blocked».
+
+#### Cabeceras de las descargas al CDN (miniaturas, imágenes, vídeo)
+
+- Los fetch al CDN usan `mode: "no-cors"` (si no, undici fuerza `sec-fetch-mode: cors`), `Accept` de imagen o `*/*` en vídeo, `Range: bytes=0-…` acotado a 2 MiB e `identity` en vídeo, y `accept-encoding` con lo que undici decodifica.
+- `sec-ch-ua*`, `sec-ch-ua-mobile`, `sec-ch-ua-platform` y `accept-language` **no se inventan ni se fijan**: se COPIAN de lo que el Chrome real ya manda en sus propias peticiones (observación pasiva en `net/cdn-headers.ts`). Sin ellas todavía, no se añaden. El log `[fanlink:cdn] cabeceras copiadas del Chrome real: nuevas=N presentes=…` dice cuáles se han copiado (solo nombres, nunca valores). No se cambia el UA ni la huella.
+- Límite de undici: siempre añade `accept-language: *` si no se le da uno, y no se puede quitar; solo se sustituye por el copiado del Chrome real. Sin probar contra OnlyFans que el CDN acepte estas cabeceras: verificarlo en el servidor con `[fanlink:cdn]` y el porcentaje de miniaturas 403.
+
+#### Limpieza de logs
+
+Todo texto de error que llega al log pasa por `logSafeText`/`errorLogText`: quita cabeceras sensibles (Cookie, Authorization, `x-bc`, `sign`…), Bearer (cualquier longitud), pares `auth_id=`/`fp=`/`token=` incluso cortos dentro de Cookie, emails, usernames en rutas (`/user/nombre` → `/user/:x`) y tokens largos. `live-socket` ya no registra `error.message` sin limpiar.
