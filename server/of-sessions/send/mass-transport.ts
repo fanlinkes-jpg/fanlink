@@ -1,10 +1,12 @@
 /**
- * Transporte del masivo: POST /api2/v2/chats/{fan}/messages, la misma ruta y el
- * mismo cuerpo que el envío 1:1 y el broadcast en línea (onlineMessageBody / buildPpvPost).
- * No inventa una cola de masivos de OnlyFans.
+ * Transporte del masivo: POST /api2/v2/chats/{fan}/messages, la misma ruta y el mismo cuerpo que el
+ * broadcast de fans en línea (onlineMessageBody / buildPpvPost). No inventa una cola de masivos de OnlyFans.
+ * Ojo: NO es el envío 1:1 del chat (ese va por Chromium y `of_chat_outbound`). El masivo va firmado desde Node
+ * y su reserva por fan vive en `of_mass_recipient` (estado «enviando» antes del POST, migración 0084).
  *
- * `delivered` solo es true con HTTP 200 y un id de mensaje. 401 y 429 no cuentan
- * como enviado y piden parar el lote. Sin probar como masivo contra OnlyFans.
+ * `delivered` solo es true con HTTP 200 y un id de mensaje. Un 200 sin id, un corte de red o el corte de 20 s
+ * quedan en «comprobar»: pudo salir y no se reenvía solo. 401 y 429 no cuentan como enviado y paran el lote.
+ * Sin probar como masivo contra OnlyFans.
  */
 import { PPV_NEEDS_MEDIA } from "../../../src/lib/composer-tools.ts";
 import { onlineChatId, onlineMessageBody, onlineMessagePath } from "./online-broadcast.ts";
@@ -19,6 +21,10 @@ export type MassPostResult = {
   reason: string | null;
   /** Parar el lote: no seguir con el siguiente fan. */
   stop: "401" | "429" | "red" | null;
+  /** Pudo salir (200 sin id o la red se cortó tras mandar): «comprobar», nunca se reenvía solo. */
+  check: boolean;
+  /** Espera que pide OnlyFans (Retry-After) en un 429. 0 si no la pide. */
+  retryAfterMs: number;
   dryRun: boolean;
 };
 
@@ -59,27 +65,22 @@ export async function postMassMessage(input: {
   dryRun: boolean;
   request: (path: string, body: PpvApiBody) => Promise<{ status: number; json: unknown; retryAfterMs: number }>;
 }): Promise<MassPostResult> {
-  if (input.dryRun) return { delivered: false, messageId: null, reason: DRY_RUN_REASON, stop: null, dryRun: true };
+  const base = { delivered: false, messageId: null, stop: null, check: false, retryAfterMs: 0, dryRun: false } as const;
+  if (input.dryRun) return { ...base, reason: DRY_RUN_REASON, dryRun: true };
   let response: { status: number; json: unknown; retryAfterMs: number };
   try {
     response = await input.request(input.path, input.body);
   } catch {
-    return { delivered: false, messageId: null, reason: "Hay que comprobar si salió", stop: "red", dryRun: false };
+    return { ...base, reason: "Hay que comprobar si salió", stop: "red", check: true };
   }
-  if (response.status === 401) {
-    return { delivered: false, messageId: null, reason: SESSION_EXPIRED_LABEL, stop: "401", dryRun: false };
+  if (response.status === 401) return { ...base, reason: SESSION_EXPIRED_LABEL, stop: "401" };
+  if (response.status === 429) {
+    return { ...base, reason: "OnlyFans respondió 429", stop: "429", retryAfterMs: Math.max(0, response.retryAfterMs) };
   }
-  if (response.status === 429 || response.retryAfterMs > 0) {
-    return { delivered: false, messageId: null, reason: "OnlyFans respondió 429", stop: "429", dryRun: false };
-  }
-  if (response.status !== 200) {
-    return { delivered: false, messageId: null, reason: "No se envió", stop: null, dryRun: false };
-  }
+  if (response.status !== 200) return { ...base, reason: "No se envió" };
   const messageId = messageIdOf(response.json);
-  if (!messageId) {
-    return { delivered: false, messageId: null, reason: "Pendiente de confirmar", stop: null, dryRun: false };
-  }
-  return { delivered: true, messageId, reason: null, stop: null, dryRun: false };
+  if (!messageId) return { ...base, reason: "Pendiente de confirmar", check: true };
+  return { ...base, delivered: true, messageId, reason: null };
 }
 
 function messageIdOf(value: unknown): string | null {
@@ -91,8 +92,9 @@ function messageIdOf(value: unknown): string | null {
 }
 
 /**
- * Tope de la prueba real. Por defecto 3 fans; no admite «Todos los fans».
- * `0` u `off` lo quita (solo cuando el dueño lo ponga en el servidor, después de la primera prueba).
+ * Tope de la prueba real: fans en total por cuenta (sumando todos los masivos), por defecto 3.
+ * `0` u `off` quita SOLO este tope numérico, después de la primera prueba. Los demás bloqueos de la prueba
+ * (Todos los fans, PPV, medios, varios mensajes, desenvío, parar si responde, etiquetas) no dependen de él.
  */
 export function massTestMaxFans(raw: string | undefined): number | null {
   const value = (raw ?? "").trim().toLowerCase();
@@ -103,19 +105,38 @@ export function massTestMaxFans(raw: string | undefined): number | null {
   return n;
 }
 
-export function massTestLaunchBlock(input: {
+export type MassLaunchShape = {
   audienceAll: boolean;
+  /** Fans que quedan por enviar en este masivo. */
   recipients: number;
   priced: boolean;
   hasPpv: boolean;
+  hasMedia: boolean;
+  messages: number;
+  unsend: boolean;
+  /** «Parar si responde» del prioritario. */
+  stopOnReply: boolean;
+  tagged: number;
   maxFans: number | null;
-}): string | null {
-  if (input.maxFans == null) return null;
-  if (input.audienceAll) return "La prueba real no admite «Todos los fans». Elige 1 a 3 fans (o la propia cuenta) y vuelve a lanzar.";
-  if (input.recipients < 1) return "No hay destinatarios.";
-  if (input.recipients > input.maxFans) {
-    return `La prueba real admite como máximo ${input.maxFans} fans. Ahora son ${input.recipients}.`;
+  /** Fans de esta cuenta ya enviados, en curso o por comprobar, de cualquier masivo. */
+  alreadyUsed: number;
+};
+
+/** Bloqueos de la prueba real, en español llano. Cada uno es independiente del tope de fans. */
+export function massTestLaunchBlock(input: MassLaunchShape): string | null {
+  if (input.audienceAll) return "La prueba no admite «Todos los fans». Elige 1 a 3 fans y vuelve a intentarlo.";
+  if (input.priced || input.hasPpv) return "La prueba va gratis y sin PPV. Quita el precio.";
+  if (input.hasMedia) return "La prueba es solo texto. Quita las fotos o vídeos.";
+  if (input.messages > 1) return "La prueba manda un solo mensaje. Deja solo el primero.";
+  if (input.unsend) return "La prueba no admite el desenvío automático. Desactívalo.";
+  if (input.stopOnReply) return "La prueba no admite «Parar si responde». Usa un masivo general.";
+  if (input.tagged > 0) return "La prueba no admite etiquetar creadoras. Quita las etiquetas.";
+  if (input.recipients < 1) return "No queda nadie por enviar.";
+  if (input.maxFans != null) {
+    if (input.recipients > input.maxFans) return `La prueba admite como máximo ${input.maxFans} fans. Ahora son ${input.recipients}.`;
+    if (input.alreadyUsed + input.recipients > input.maxFans) {
+      return `La prueba admite ${input.maxFans} fans en total en esta cuenta y ya van ${input.alreadyUsed}.`;
+    }
   }
-  if (input.priced || input.hasPpv) return "La primera prueba va gratis y sin PPV.";
   return null;
 }

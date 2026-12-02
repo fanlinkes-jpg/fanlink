@@ -21,7 +21,7 @@ test("solo un HTTP 200 con id cuenta como enviado; 401 y 429 paran el lote", asy
     dryRun: false,
     request: async () => ({ status: 200, json: { id: 99 }, retryAfterMs: 0 }),
   });
-  assert.deepEqual(ok, { delivered: true, messageId: "99", reason: null, stop: null, dryRun: false });
+  assert.deepEqual(ok, { delivered: true, messageId: "99", reason: null, stop: null, check: false, retryAfterMs: 0, dryRun: false });
 
   const noId = await postMassMessage({
     path: "/x",
@@ -31,6 +31,7 @@ test("solo un HTTP 200 con id cuenta como enviado; 401 y 429 paran el lote", asy
   });
   assert.equal(noId.delivered, false);
   assert.equal(noId.reason, "Pendiente de confirmar");
+  assert.equal(noId.check, true);
 
   const unauthorized = await postMassMessage({
     path: "/x",
@@ -49,6 +50,7 @@ test("solo un HTTP 200 con id cuenta como enviado; 401 y 429 paran el lote", asy
   });
   assert.equal(limited.delivered, false);
   assert.equal(limited.stop, "429");
+  assert.equal(limited.retryAfterMs, 1500);
 
   const down = await postMassMessage({
     path: "/x",
@@ -58,15 +60,40 @@ test("solo un HTTP 200 con id cuenta como enviado; 401 y 429 paran el lote", asy
   });
   assert.equal(down.delivered, false);
   assert.equal(down.stop, "red");
+  assert.equal(down.check, true);
 });
 
-test("la prueba real capa a 3 fans, rechaza Todos los fans y el PPV; 0 quita el tope", () => {
+const SHAPE = {
+  audienceAll: false, recipients: 2, priced: false, hasPpv: false, hasMedia: false, messages: 1,
+  unsend: false, stopOnReply: false, tagged: 0, maxFans: 3 as number | null, alreadyUsed: 0,
+};
+
+test("la prueba real capa a 3 fans y rechaza Todos los fans y el PPV", () => {
   assert.equal(massTestMaxFans(undefined), 3);
   assert.equal(massTestMaxFans(""), 3);
   assert.equal(massTestMaxFans("0"), null);
-  assert.equal(massTestLaunchBlock({ audienceAll: true, recipients: 2, priced: false, hasPpv: false, maxFans: 3 })?.includes("Todos los fans"), true);
-  assert.equal(massTestLaunchBlock({ audienceAll: false, recipients: 4, priced: false, hasPpv: false, maxFans: 3 })?.includes("4"), true);
-  assert.equal(massTestLaunchBlock({ audienceAll: false, recipients: 2, priced: true, hasPpv: false, maxFans: 3 })?.includes("gratis"), true);
-  assert.equal(massTestLaunchBlock({ audienceAll: false, recipients: 2, priced: false, hasPpv: false, maxFans: 3 }), null);
-  assert.equal(massTestLaunchBlock({ audienceAll: true, recipients: 80, priced: true, hasPpv: true, maxFans: null }), null);
+  assert.equal(massTestMaxFans("off"), null);
+  assert.equal(massTestLaunchBlock({ ...SHAPE, audienceAll: true })?.includes("Todos los fans"), true);
+  assert.equal(massTestLaunchBlock({ ...SHAPE, recipients: 4 })?.includes("4"), true);
+  assert.equal(massTestLaunchBlock({ ...SHAPE, priced: true })?.includes("gratis"), true);
+  assert.equal(massTestLaunchBlock(SHAPE), null);
+});
+
+test("MAX_FANS=0/off solo quita el tope numérico: Todos, PPV y lo demás siguen bloqueados", () => {
+  const off = { ...SHAPE, maxFans: null };
+  assert.equal(massTestLaunchBlock({ ...off, recipients: 80 }), null);
+  assert.match(massTestLaunchBlock({ ...off, audienceAll: true }) ?? "", /Todos los fans/);
+  assert.match(massTestLaunchBlock({ ...off, priced: true }) ?? "", /gratis/);
+  assert.match(massTestLaunchBlock({ ...off, hasPpv: true }) ?? "", /PPV/);
+  assert.match(massTestLaunchBlock({ ...off, hasMedia: true }) ?? "", /solo texto/);
+  assert.match(massTestLaunchBlock({ ...off, messages: 2 }) ?? "", /un solo mensaje/);
+  assert.match(massTestLaunchBlock({ ...off, unsend: true }) ?? "", /desenvío/);
+  assert.match(massTestLaunchBlock({ ...off, stopOnReply: true }) ?? "", /Parar si responde/);
+  assert.match(massTestLaunchBlock({ ...off, tagged: 1 }) ?? "", /etiquetar/);
+});
+
+test("el tope es por cuenta y suma todos los masivos", () => {
+  assert.equal(massTestLaunchBlock({ ...SHAPE, recipients: 1, alreadyUsed: 2 }), null);
+  assert.match(massTestLaunchBlock({ ...SHAPE, recipients: 2, alreadyUsed: 2 }) ?? "", /ya van 2/);
+  assert.match(massTestLaunchBlock({ ...SHAPE, recipients: 1, alreadyUsed: 3 }) ?? "", /ya van 3/);
 });
