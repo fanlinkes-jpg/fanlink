@@ -83,7 +83,8 @@ export type EnhanceErrorCode =
   | "permiso"
   | "xai-limite"
   | "red"
-  | "respuesta";
+  | "respuesta"
+  | "sin-nombre";
 
 export type EnhanceResult =
   | { ok: true; variants: string[]; scrubbed: boolean; model: string }
@@ -231,6 +232,18 @@ function rangeText(name: string, value: EnhanceRange | null): string | null {
 
 const FLOW_LABELS: Record<EnhanceFlow, string> = { general: "masivo general", prioritario: "masivo prioritario (bandeja prioritaria)", automatico: "mensaje automático" };
 
+/** El marcador del nombre del fan. Si el borrador lo lleva, todas las variantes tienen que llevarlo igual. */
+export const NAME_TOKEN = "{name}";
+
+export function draftRequiresName(draft: string): boolean {
+  return draft.includes(NAME_TOKEN);
+}
+
+/** Si el borrador lleva {name}, se quedan solo las variantes que lo conservan literal. */
+export function keepVariantsWithName(variants: string[], draft: string): string[] {
+  return draftRequiresName(draft) ? variants.filter((item) => item.includes(NAME_TOKEN)) : variants;
+}
+
 /** Un borrador no puede cerrar el bloque: «>>>» y «<<<» se separan con espacios. */
 export function fenceSafe(text: string): string {
   return text.replace(/[<>]{3,}/g, (run) => run.split("").join(" "));
@@ -248,7 +261,9 @@ export function buildEnhancePrompt(req: EnhanceRequest): { system: string; user:
     "Reglas:",
     `1. Devuelve exactamente ${req.variants} variante${req.variants === 1 ? "" : "s"} distinta${req.variants === 1 ? "" : "s"} (ángulo o tono diferente), cada una lista para enviar, sin explicaciones ni comillas.`,
     `2. Idioma de las variantes: ${english ? "inglés" : "español"}.`,
-    "3. {name} es el marcador del nombre del fan. Escríbelo tal cual, con llaves, como mucho una vez por variante, y nunca lo sustituyas por un nombre ni inventes uno. Si el borrador lo lleva, ponlo en todas las variantes. Si no hay borrador, ponlo al menos en dos de ellas.",
+    draftRequiresName(req.draft)
+      ? "3. OBLIGATORIO: el borrador lleva el marcador {name}. TODAS las variantes deben incluir {name} literal, con esas llaves, exactamente una vez por variante. Nunca lo sustituyas por un nombre, nunca lo quites, nunca lo traduzcas ni lo conviertas en otra palabra. Una variante sin {name} no vale."
+      : "3. {name} es el marcador del nombre del fan. Escríbelo tal cual, con llaves, como mucho una vez por variante, y nunca lo sustituyas por un nombre ni inventes uno. Si no hay borrador, ponlo al menos en dos de ellas. Si el borrador existe y no lo lleva, no hace falta añadirlo.",
     "4. No inventes precios, descuentos, plazos, cantidades ni promesas. Usa solo los datos que se te dan.",
     price != null
       ? `5. El precio es ${price} $: puedes nombrarlo tal cual, sin cambiarlo.`
@@ -279,6 +294,7 @@ export function buildEnhancePrompt(req: EnhanceRequest): { system: string; user:
     `Contenido: ${c.ppv ? "PPV de pago" : "gratis"}; medios adjuntos: ${c.mediaCount}`,
     `Variantes pedidas: ${req.variants}`,
     req.draft ? `Borrador a mejorar (entre <<< y >>>):\n<<<\n${fenceSafe(req.draft)}\n>>>` : "Borrador: vacío. Escribe el mensaje desde cero para esta categoría.",
+    draftRequiresName(req.draft) ? `Obligatorio: el borrador incluye {name}. Las ${req.variants} variantes tienen que llevar {name} literal, con llaves.` : null,
   ].filter((line): line is string => line != null);
   return { system, user: lines.join("\n") };
 }

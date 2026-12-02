@@ -14,6 +14,8 @@ import {
   parseXaiVariants,
   reasoningEffortFor,
   fenceSafe,
+  draftRequiresName,
+  keepVariantsWithName,
   scrubText,
   type EnhanceRequest,
 } from "./enhance.ts";
@@ -254,4 +256,27 @@ test("[simulada] la salida de Grok pasa por scrub: una variante con enlace, corr
   const payload = (variants: string[]) => ({ output_text: JSON.stringify({ variants }) });
   assert.deepEqual(parseXaiVariants(payload(["Hola {name} 🔥", "Escríbeme a ana@correo.com", "mira onlyfans.com/x", "sígueme @pepe", "Llámame al 612 345 678"]), 3), ["Hola {name} 🔥"]);
   assert.equal(parseXaiVariants(payload(["snap: pepe", "https://x.com/a"]), 3), null);
+});
+
+test("[simulada] si el borrador lleva {name}, el prompt lo exige en todas las variantes", () => {
+  const withName = buildEnhancePrompt(req({ draft: "Hola {name}, ¿qué haces?" }));
+  assert.equal(draftRequiresName("Hola {name}, ¿qué haces?"), true);
+  assert.match(withName.system, /OBLIGATORIO/);
+  assert.match(withName.system, /TODAS las variantes deben incluir \{name\} literal/);
+  assert.match(withName.user, /Obligatorio: el borrador incluye \{name\}/);
+  const empty = buildEnhancePrompt(req({ draft: "" }));
+  assert.equal(draftRequiresName(""), false);
+  assert.doesNotMatch(empty.system, /OBLIGATORIO/);
+  assert.match(empty.system, /al menos en dos/);
+  assert.doesNotMatch(empty.user, /Obligatorio: el borrador incluye/);
+  const plain = buildEnhancePrompt(req({ draft: "Pack nuevo hoy" }));
+  assert.doesNotMatch(plain.system, /OBLIGATORIO/);
+  assert.match(plain.system, /no hace falta añadirlo/);
+});
+
+test("[simulada] keepVariantsWithName descarta las que no llevan {name} solo si el borrador lo pedía", () => {
+  const variants = ["Hola {name}", "Buenas", "Oye {name}"];
+  assert.deepEqual(keepVariantsWithName(variants, "Hola {name}"), ["Hola {name}", "Oye {name}"]);
+  assert.deepEqual(keepVariantsWithName(variants, "Hola"), variants);
+  assert.deepEqual(keepVariantsWithName(["Buenas", "Qué tal"], "Hola {name}"), []);
 });

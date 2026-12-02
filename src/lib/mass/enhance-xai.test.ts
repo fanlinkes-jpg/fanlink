@@ -37,7 +37,7 @@ function deps(patch: Partial<EnhanceDeps> & { fetchImpl: XaiFetch }): EnhanceDep
 }
 
 test("[simulada] sin XAI_API_KEY no se llama a xAI y se devuelve «sin-clave»", async () => {
-  const { calls, fetchImpl } = sim(good(["x"]));
+  const { calls, fetchImpl } = sim(good(["x {name}"]));
   for (const apiKey of [undefined, "", "   "]) {
     const result = await runEnhance(request, deps({ fetchImpl, apiKey }));
     assert.equal(result.ok, false);
@@ -70,14 +70,14 @@ test("[simulada] FANLINK_XAI_MODEL cambia el modelo; un valor raro vuelve al de 
   assert.equal(xaiModel(undefined), "grok-4.3");
   assert.equal(xaiModel("  grok-4.7 "), "grok-4.7");
   assert.equal(xaiModel("grok 4; drop"), "grok-4.3");
-  const { calls, fetchImpl } = sim(good(["A"]));
+  const { calls, fetchImpl } = sim(good(["A {name}"]));
   await runEnhance(request, deps({ fetchImpl, model: "grok-4.7" }));
   assert.equal(calls[0].body.model, "grok-4.7");
   assert.deepEqual(calls[0].body.reasoning, { effort: "low" });
 });
 
 test("[simulada] el log lleva código, modelo, tiempos y tokens, pero nunca la clave ni los textos", async () => {
-  const { fetchImpl } = sim(good(["Texto secreto de la variante"]));
+  const { fetchImpl } = sim(good(["Texto secreto de la variante {name}"]));
   const d = deps({ fetchImpl });
   await runEnhance(request, d);
   assert.equal(d.logs.length, 1);
@@ -118,7 +118,7 @@ test("[simulada] el tiempo agotado corta la petición", async () => {
 });
 
 test("[simulada] petición no válida: no se llama a xAI ni se gasta el cupo", async () => {
-  const { calls, fetchImpl } = sim(good(["x"]));
+  const { calls, fetchImpl } = sim(good(["x {name}"]));
   const d = deps({ fetchImpl });
   const result = await runEnhance({ ...request, category: "nada" }, d);
   assert.equal((result as { code: string }).code, "no-valido");
@@ -127,7 +127,7 @@ test("[simulada] petición no válida: no se llama a xAI ni se gasta el cupo", a
 });
 
 test("[simulada] 10 usos por usuario y minuto: el 11.º se rechaza sin llamar a xAI; otro usuario sigue", async () => {
-  const { calls, fetchImpl } = sim(good(["x"]));
+  const { calls, fetchImpl } = sim(good(["x {name}"]));
   const limiter = createRateLimiter({ limit: ENHANCE_PER_MINUTE, windowMs: 60_000 });
   for (let i = 0; i < 10; i += 1) assert.equal((await runEnhance(request, deps({ fetchImpl, limiter }))).ok, true);
   const eleventh = await runEnhance(request, deps({ fetchImpl, limiter }));
@@ -154,4 +154,46 @@ test("[simulada] las variantes con enlaces o contactos que devuelva Grok no lleg
   assert.deepEqual((result as { variants: string[] }).variants, ["Hola {name} 😘"]);
   const all = sim(good(["snap: pepe"]));
   assert.equal(((await runEnhance(request, deps({ fetchImpl: all.fetchImpl }))) as { code: string }).code, "respuesta");
+});
+
+test("[simulada] si el borrador lleva {name}, se descartan las variantes que no lo conservan; con al menos una no se reintenta", async () => {
+  const { calls, fetchImpl } = sim(good(["Hola {name}", "Buenas noches", "Oye {name} 🔥"]));
+  const result = await runEnhance(request, deps({ fetchImpl }));
+  assert.equal(result.ok, true);
+  assert.deepEqual((result as { variants: string[] }).variants, ["Hola {name}", "Oye {name} 🔥"]);
+  assert.equal(calls.length, 1);
+});
+
+test("[simulada] si ninguna variante conserva {name}, se reintenta una vez (sin gastar otro cupo) y se usan las del segundo intento", async () => {
+  let n = 0;
+  const { calls, fetchImpl } = sim(async () => {
+    n += 1;
+    const variants = n === 1 ? ["Hola guapo", "Qué tal"] : ["Hola {name}", "Qué tal {name}", "Ven {name}"];
+    return { ok: true, status: 200, json: async () => ({ status: "completed", output_text: JSON.stringify({ variants }), usage: { input_tokens: 10, output_tokens: 10 } }) };
+  });
+  const limiter = createRateLimiter({ limit: 2, windowMs: 60_000 });
+  const result = await runEnhance(request, deps({ fetchImpl, limiter }));
+  assert.equal(result.ok, true);
+  assert.deepEqual((result as { variants: string[] }).variants, ["Hola {name}", "Qué tal {name}", "Ven {name}"]);
+  assert.equal(calls.length, 2);
+  // El reintento es del mismo clic: queda 1 uso del cupo de 2.
+  assert.equal((await runEnhance(request, deps({ fetchImpl, limiter }))).ok, true);
+});
+
+test("[simulada] si tras el reintento sigue sin {name}, el chatter ve un error claro y sencillo", async () => {
+  const { calls, fetchImpl } = sim(good(["Hola", "Qué tal", "Ven"]));
+  const result = (await runEnhance(request, deps({ fetchImpl }))) as { ok: false; code: string; message: string };
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "sin-nombre");
+  assert.match(result.message, /nombre del fan/);
+  assert.doesNotMatch(result.message, /token|API|xAI|modelo|variante|JSON|schema|retry|reintent/i);
+  assert.equal(calls.length, 2);
+});
+
+test("[simulada] si el borrador no lleva {name}, las variantes sin él se aceptan y no se reintenta", async () => {
+  const { calls, fetchImpl } = sim(good(["Pack nuevo hoy", "Te lo guardo", "¿Lo quieres?"]));
+  const result = await runEnhance({ ...request, draft: "Pack nuevo hoy" }, deps({ fetchImpl }));
+  assert.equal(result.ok, true);
+  assert.deepEqual((result as { variants: string[] }).variants, ["Pack nuevo hoy", "Te lo guardo", "¿Lo quieres?"]);
+  assert.equal(calls.length, 1);
 });

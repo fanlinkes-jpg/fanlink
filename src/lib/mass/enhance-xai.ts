@@ -5,7 +5,9 @@
  */
 import {
   buildXaiBody,
+  draftRequiresName,
   ENHANCE_PER_MINUTE,
+  keepVariantsWithName,
   normalizeEnhanceRequest,
   parseXaiVariants,
   type EnhanceResult,
@@ -57,29 +59,54 @@ export async function runEnhance(rawRequest: unknown, deps: EnhanceDeps): Promis
     return done(fail("limite", `Has llegado al límite de ${ENHANCE_PER_MINUTE} usos por minuto. Espera ${seconds} s.`, seconds));
   }
   const doFetch: XaiFetch = deps.fetchImpl ?? ((url, init) => fetch(url, init));
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? XAI_TIMEOUT_MS);
-  try {
-    const response = await doFetch(XAI_RESPONSES_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify(buildXaiBody(normalized.req, model)),
-      signal: controller.signal,
-    });
-    if (response.status === 401) return done(fail("clave-invalida", "La IA no está bien configurada. Avisa a quien administra el servidor."), { status: 401 });
-    // 403 no siempre es una clave mala: puede ser un permiso, un modelo no habilitado o una cuenta sin crédito.
-    if (response.status === 403) return done(fail("permiso", "La IA no está disponible con esta cuenta ahora mismo. Avisa a quien administra el servidor."), { status: 403 });
-    if (response.status === 429) return done(fail("xai-limite", "La IA está saturada. Prueba de nuevo en un momento.", 30), { status: 429 });
-    if (!response.ok) return done(fail("red", "No se ha podido generar. Inténtalo de nuevo en un momento."), { status: response.status });
-    const payload = await response.json();
-    const variants = parseXaiVariants(payload, normalized.req.variants);
-    const usage = (payload as { usage?: { input_tokens?: unknown; output_tokens?: unknown } } | null)?.usage;
-    const tokens = { inputTokens: typeof usage?.input_tokens === "number" ? usage.input_tokens : null, outputTokens: typeof usage?.output_tokens === "number" ? usage.output_tokens : null };
-    if (!variants) return done(fail("respuesta", "La IA no ha devuelto un texto válido. Inténtalo otra vez."), { status: 200, ...tokens });
-    return done({ ok: true, variants, scrubbed: normalized.scrubbed, model }, { status: 200, variants: variants.length, ...tokens });
-  } catch {
-    return done(fail("red", "No se ha podido generar. Inténtalo de nuevo en un momento."), { status: 0 });
-  } finally {
-    clearTimeout(timer);
+  const body = JSON.stringify(buildXaiBody(normalized.req, model));
+  const callOnce = async (): Promise<{ kind: "fail"; result: EnhanceResult; extra: Record<string, unknown> } | { kind: "ok"; payload: unknown; tokens: { inputTokens: number | null; outputTokens: number | null } }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? XAI_TIMEOUT_MS);
+    try {
+      const response = await doFetch(XAI_RESPONSES_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+        body,
+        signal: controller.signal,
+      });
+      if (response.status === 401) return { kind: "fail", result: fail("clave-invalida", "La IA no está bien configurada. Avisa a quien administra el servidor."), extra: { status: 401 } };
+      // 403 no siempre es una clave mala: puede ser un permiso, un modelo no habilitado o una cuenta sin crédito.
+      if (response.status === 403) return { kind: "fail", result: fail("permiso", "La IA no está disponible con esta cuenta ahora mismo. Avisa a quien administra el servidor."), extra: { status: 403 } };
+      if (response.status === 429) return { kind: "fail", result: fail("xai-limite", "La IA está saturada. Prueba de nuevo en un momento.", 30), extra: { status: 429 } };
+      if (!response.ok) return { kind: "fail", result: fail("red", "No se ha podido generar. Inténtalo de nuevo en un momento."), extra: { status: response.status } };
+      const payload = await response.json();
+      const usage = (payload as { usage?: { input_tokens?: unknown; output_tokens?: unknown } } | null)?.usage;
+      const tokens = { inputTokens: typeof usage?.input_tokens === "number" ? usage.input_tokens : null, outputTokens: typeof usage?.output_tokens === "number" ? usage.output_tokens : null };
+      return { kind: "ok", payload, tokens };
+    } catch {
+      return { kind: "fail", result: fail("red", "No se ha podido generar. Inténtalo de nuevo en un momento."), extra: { status: 0 } };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const first = await callOnce();
+  if (first.kind === "fail") return done(first.result, first.extra);
+
+  const needsName = draftRequiresName(normalized.req.draft);
+  const read = (payload: unknown) => {
+    const parsed = parseXaiVariants(payload, normalized.req.variants);
+    return parsed ? keepVariantsWithName(parsed, normalized.req.draft) : null;
+  };
+  let variants = read(first.payload);
+  let tokens = first.tokens;
+  let attempts = 1;
+  // Si el borrador lleva {name} y no queda ninguna variante que lo conserve, se reintenta una vez (mismo clic: no gasta otro cupo).
+  if (needsName && !variants?.length && parseXaiVariants(first.payload, normalized.req.variants)) {
+    const second = await callOnce();
+    attempts = 2;
+    if (second.kind === "fail") return done(second.result, { ...second.extra, attempts });
+    variants = read(second.payload);
+    tokens = second.tokens;
+    if (!variants?.length) return done(fail("sin-nombre", "No he podido dejar el nombre del fan en las ideas. Inténtalo otra vez."), { status: 200, attempts, ...tokens });
+    return done({ ok: true, variants, scrubbed: normalized.scrubbed, model }, { status: 200, variants: variants.length, attempts, ...tokens });
   }
+  if (!variants?.length) return done(fail("respuesta", "La IA no ha devuelto un texto válido. Inténtalo otra vez."), { status: 200, attempts, ...tokens });
+  return done({ ok: true, variants, scrubbed: normalized.scrubbed, model }, { status: 200, variants: variants.length, attempts, ...tokens });
 }
