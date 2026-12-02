@@ -26,6 +26,7 @@ import {
 } from "../../server/of-sessions/campaigns/mass-wizard-store.ts";
 import { deleteAutoMessage, listAutoMessages, readAutoCreator, saveAutoMessage, type AutoRow } from "../../server/of-sessions/campaigns/auto-message-store.ts";
 import { normalizeAuto, validateAuto } from "@/lib/mass/auto";
+import { missingVaultMediaError } from "./mass/media-pick.ts";
 import { loadSaleContext } from "../../server/of-sessions/sync/vault-store.ts";
 import { itemSaleBlocked } from "../../server/of-sessions/sync/vault-block.ts";
 import { fillFanTokens, fillMassName } from "@/lib/fan-name";
@@ -131,7 +132,7 @@ export async function saveWizardView(userId: string, input: WizardRequest): Prom
   const media = [...new Set(wizard.messages.flatMap((piece) => piece.vaultIds))];
   if (media.length) {
     const sale = await loadSaleContext(sql, input.creatorId, media);
-    if (sale.missing.length) throw new WorkspaceAccessError("Un medio no está en la bóveda de esta creadora.");
+    if (sale.missing.length) throw new WorkspaceAccessError(missingVaultMediaError(sale.missing));
     if (sale.sales.some((item) => itemSaleBlocked(item))) throw new WorkspaceAccessError("Un medio está en NO VENDER.");
   }
   const staff = await sql.query<{ display_name: string | null }>("select display_name from staff_profile where user_id = $1", [access.userId]);
@@ -377,7 +378,7 @@ export async function saveAutoView(userId: string, input: unknown): Promise<{ id
   const media = [...new Set(auto.messages.flatMap((piece) => piece.vaultIds))];
   if (media.length) {
     const sale = await loadSaleContext(sql, auto.creatorId, media);
-    if (sale.missing.length) throw new WorkspaceAccessError("Un medio no está en la bóveda de esta creadora.");
+    if (sale.missing.length) throw new WorkspaceAccessError(missingVaultMediaError(sale.missing));
     if (sale.sales.some((item) => itemSaleBlocked(item))) throw new WorkspaceAccessError("Un medio está en NO VENDER.");
   }
   const staff = await sql.query<{ display_name: string | null }>("select display_name from staff_profile where user_id = $1", [access.userId]);
