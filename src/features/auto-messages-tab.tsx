@@ -202,6 +202,19 @@ function AutoEditor({ initial, creatorName, onClose }: { initial: AutoMessage; c
               vaultState={vaultState}
               piece={piece}
               clusters={null}
+              enhance={{
+                flow: "automatico",
+                trigger: templateOf(auto.trigger).label,
+                daysBefore: auto.trigger === "caduca_pronto" && auto.daysBefore != null && Number.isFinite(auto.daysBefore) ? auto.daysBefore : null,
+                pieceIndex: index,
+                pieceCount: auto.messages.length,
+                include: [],
+                exclude: [],
+                spendUsd: null,
+                tipsUsd: null,
+                online: null,
+                onlyActive: false,
+              }}
               showDelay={index > 0}
               onChange={(next) => setAuto({ ...auto, messages: auto.messages.map((item, i) => (i === index ? next : item)) })}
               onRemove={index > 0 ? () => setAuto({ ...auto, messages: auto.messages.filter((_, i) => i !== index) }) : undefined}
