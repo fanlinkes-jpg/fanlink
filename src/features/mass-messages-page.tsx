@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Badge, Button, Field, Select } from "@/components/ui";
 import { AutoMessagesTab } from "@/features/auto-messages-tab";
 import { MassEditor, Modal, Section, TZ } from "@/features/mass-editor";
+import { useSmartCreator } from "@/features/smart-lists-panel";
 import { confirmMassLaunch, listMassMessages, massTracking, prepareMassLaunch, resolveMassCheck, setMassRunState, type LaunchPrompt, type TrackingView } from "@/lib/mass-wizard-api";
 import { canManageOfSessions } from "@/lib/access-policy";
 import { useCrm } from "@/lib/crm";
@@ -196,6 +197,8 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
 
 /** Resultados de un masivo (mejora 4): enviados, vistos, comprados e ingresos, más el seguimiento por destinatario. */
 function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; onChange: () => void }) {
+  const { creators } = useSmartCreator();
+  const creatorLabel = row ? (creators.find((creator) => creator.id === row.creatorId)?.name ?? row.creatorId) : "";
   const [view, setView] = useState<TrackingView | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -344,6 +347,7 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
       {prompt ? (
         <Modal title="¿Enviar este masivo?" onClose={() => setPrompt(null)}>
           <div className="space-y-3 text-sm">
+            {row ? <p data-testid="mass-confirm-creator">Creadora: <span className="font-semibold">{creatorLabel || "—"}</span></p> : null}
             <p>Va a <strong>{prompt.fans === 1 ? "1 fan" : `${prompt.fans} fans`}</strong>.</p>
             {prompt.text ? <p className="rounded-[10px] bg-raised px-3 py-2 text-[13px]">{prompt.text}</p> : null}
             <p className="text-xs text-muted">{prompt.nameHint}</p>
