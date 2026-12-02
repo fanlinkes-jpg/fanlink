@@ -18,6 +18,9 @@ export function isRepeatScreencastFrame(data: string, previousHash: string | nul
 
 export const SCREENCAST_ECHO_GRACE_MS = 300;
 
+/** Tope de calibraciones fallidas (≥2 ecos desconocidos) antes de aceptar la pantalla. */
+export const MAX_FAILED_CALIBRATIONS = 3;
+
 type Frame = { hash: string; data: string };
 
 /**
@@ -50,6 +53,7 @@ export class ScreencastEcho {
   private calibrating = true;
   private capturing = false;
   private confirming = false;
+  private failedCalibrations = 0;
   private epoch = 0;
   private startedEpoch = 0;
   private until = 0;
@@ -73,6 +77,7 @@ export class ScreencastEcho {
     this.lastPainted = hash;
     this.echoes = new Set();
     this.calibrating = true;
+    this.failedCalibrations = 0;
   }
 
   private known(hash: string): boolean {
@@ -146,8 +151,20 @@ export class ScreencastEcho {
         const wasCalibrating = this.calibrating;
         this.calibrating = false;
         this.confirming = false;
+        this.failedCalibrations = 0;
         if (wasCalibrating) this.onCalibrated?.();
         return;
+      }
+      // Calibración sucia (≥2 desconocidos). Tras 3 fallos se acepta la pantalla
+      // y se pinta en adelante con normalidad, sin seguir pidiendo recapturas.
+      if (this.calibrating && unknown.size >= 2) {
+        this.failedCalibrations += 1;
+        if (this.failedCalibrations >= MAX_FAILED_CALIBRATIONS) {
+          this.calibrating = false;
+          this.confirming = false;
+          this.failedCalibrations = 0;
+          return;
+        }
       }
       this.confirming = false;
       this.onChanged(last.data, last.hash);

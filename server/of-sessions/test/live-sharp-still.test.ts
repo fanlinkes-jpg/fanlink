@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { startLiveCast, type LiveCast, type LiveFrame } from "../live/session.ts";
-import { isRepeatScreencastFrame, ScreencastEcho, screencastFrameHash } from "../live/screencast-dedupe.ts";
+import { isRepeatScreencastFrame, MAX_FAILED_CALIBRATIONS, ScreencastEcho, screencastFrameHash } from "../live/screencast-dedupe.ts";
 
 test("un fotograma 1x idéntico se reconoce por sha1 de event.data", () => {
   const data = Buffer.from("jpeg-bytes").toString("base64");
@@ -114,6 +114,42 @@ test("calibración: un X que se revierte en la PRIMERA captura no se aprende com
   assert.equal(echo.frame("X"), "nuevo", "X no quedó aprendido como eco");
   echo.stop();
 });
+
+test("tras 3 calibraciones fallidas con ≥2 ecos desconocidos se acepta la pantalla y no se pide otra", async () => {
+  let clock = 0;
+  const changed: string[] = [];
+  const calibrated: number[] = [];
+  const echo = new ScreencastEcho((data) => changed.push(data), 300, () => clock, () => calibrated.push(1));
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 320));
+  const dirty = async () => {
+    echo.captureStart();
+    echo.frame("A");
+    echo.captureEnd();
+    echo.frame("X");
+    echo.frame("B");
+    await settle();
+    clock += 1000;
+  };
+  echo.painted(screencastFrameHash("B"));
+  assert.equal(MAX_FAILED_CALIBRATIONS, 3);
+  await dirty();
+  await dirty();
+  assert.deepEqual(changed, ["B", "B"], "las dos primeras sucias piden recaptura");
+  await dirty();
+  assert.deepEqual(changed, ["B", "B"], "al llegar al tope se acepta y no se pinta otra vez");
+  assert.deepEqual(calibrated, [], "una calibración sucia no dispara confirmación");
+  assert.equal(echo.frame("X"), "nuevo", "X no quedó aprendido como eco");
+  // Ya aceptada (calibrada a la fuerza): un 777 que se revierte sigue siendo cambio real.
+  echo.captureStart();
+  echo.frame("A");
+  echo.captureEnd();
+  echo.frame("X");
+  echo.frame("B");
+  await settle();
+  assert.deepEqual(changed, ["B", "B", "B"], "después del tope, un desconocido que se revierte se pinta con normalidad");
+  echo.stop();
+});
+
 
 
 /** Chromium real + session.ts real: solo el sitio es un HTML local servido como onlyfans.com. */
@@ -356,6 +392,7 @@ test("session.ts real: un 777 en la primera captura tras una pantalla nueva no s
     await live.close();
   }
 });
+
 
 /** El cursor de un textarea dentro de un iframe también apaga la captura nítida. */
 test("session.ts real: con un textarea enfocado dentro de un iframe el cursor no reabre el bucle", { timeout: 40_000 }, async () => {
