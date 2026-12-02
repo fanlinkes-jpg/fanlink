@@ -69,9 +69,8 @@ export const loadFanPpv = createServerFn({ method: "POST" })
     return fanPpvView(context.userId, data);
   });
 
-export type { CopyTemplate, MassInput, MassPreviewView, Service } from "./smart-runtime.server";
-import type { CampaignDraftView } from "./campaign-runtime.server";
-import type { CopyTemplate, MassInput, MassPreviewView } from "./smart-runtime.server";
+export type { CopyTemplate, Service } from "./smart-runtime.server";
+import type { CopyTemplate } from "./smart-runtime.server";
 
 export const loadCopyTemplates = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -94,24 +93,6 @@ export const removeTemplate = createServerFn({ method: "POST" })
   .handler(async ({ context, data }): Promise<{ ok: true }> => {
     const { deleteCopyTemplate } = await import("./smart-runtime.server");
     return deleteCopyTemplate(context.userId, data);
-  });
-
-export const previewMass = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator((input: MassInput) => input)
-  .handler(async ({ context, data }): Promise<MassPreviewView> => {
-    const { previewMassView } = await import("./smart-runtime.server");
-    return previewMassView(context.userId, data);
-  });
-
-export const saveMass = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(
-    (input: MassInput & { name: string; vaultIds: string[]; prices: Record<string, unknown>; scheduledAt: string | null; templateId?: string | null; service?: string | null }) => input,
-  )
-  .handler(async ({ context, data }): Promise<CampaignDraftView> => {
-    const { saveMassView } = await import("./smart-runtime.server");
-    return saveMassView(context.userId, data);
   });
 
 import type { AlertFeed } from "./live-alerts";

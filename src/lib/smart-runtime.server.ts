@@ -1,16 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
 import { canAccessCreator, canOperateCreator, canSeeAgencyEarnings, hasPerm, seesAllCreators, WorkspaceAccessError, type TeamAccess } from "@/lib/access-policy";
-import type { CampaignDraftView } from "@/lib/campaign-runtime.server";
-import { checkTierPrices, planMass, type MassMode, type MassPlan, type OnlineFanInput, type TierPlan } from "@/lib/mass-plan";
 import { ensureStaff } from "@/lib/workspace-store";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { loadAlertFeed } from "../../server/of-sessions/notify/live-feed.ts";
 import type { AlertFeed } from "@/lib/live-alerts";
-import { criteriaById } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
-import { loadFanSpend, loadPaidPpv, loadPaymentsSince, loadSmartFans, loadSyncedLists } from "../../server/of-sessions/campaigns/smart-data.ts";
-import { isListGroup, isSmartGroupId, INACTIVE_DEFAULT_DAYS, RECOVER_DEFAULT_DAYS, RENEWAL_DEFAULT_DAYS, type MassGroupId, type SmartOptions } from "@/lib/smart-lists";
-import { shownSpendCents } from "@/lib/row-spend";
+import { loadFanSpend, loadPaidPpv } from "../../server/of-sessions/campaigns/smart-data.ts";
+import { INACTIVE_DEFAULT_DAYS, RECOVER_DEFAULT_DAYS, RENEWAL_DEFAULT_DAYS, type SmartOptions } from "@/lib/smart-lists";
 import { SPEND_SEGMENTS, spendSegmentOf } from "@/lib/fan-segments";
 import { suggestWithFallback, type PpvOrigin, type PpvSuggestion } from "@/lib/ppv-suggest";
 
@@ -128,92 +124,6 @@ export async function deleteCopyTemplate(userId: string, input: { id: string }):
   await assertAgency(userId);
   await (await getSql()).query("delete from mass_copy_template where id = $1", [input.id]);
   return { ok: true };
-}
-
-// ───────── Masivo por grupos (general u online) ─────────
-
-export type MassInput = {
-  creatorId: string;
-  mode: MassMode;
-  groups: string[];
-  all?: boolean;
-  recoverDays?: number;
-  inactiveDays?: number;
-  onlyActive?: boolean;
-  body: string;
-  /** Solo en modo online: los fans conectados que acaba de leer la pantalla. */
-  online?: OnlineFanInput[];
-};
-
-export type MassPreviewView = {
-  recipients: number;
-  tiers: TierPlan[];
-  samples: MassPlan["samples"];
-  onlineUnknown: number;
-};
-
-async function planFor(userId: string, input: MassInput) {
-  await assertCampaignCreator(userId, input.creatorId);
-  if (input.mode !== "general" && input.mode !== "online") throw new WorkspaceAccessError("Modo no válido.");
-  const now = new Date();
-  const options = optionsOf(input, now);
-  const sql = await getSql();
-  // Las listas se leen siempre de esta creadora: un id de otra creadora no existe aquí y se descarta.
-  const lists = await criteriaById(sql, input.creatorId);
-  const groups: MassGroupId[] = input.groups.filter((id): id is MassGroupId => isSmartGroupId(id) || (isListGroup(id) && lists.has(id.slice(5))));
-  options.lists = lists;
-  options.paymentsSinceMs = await loadPaymentsSince(sql, input.creatorId);
-  options.syncedLists = await loadSyncedLists(sql, input.creatorId);
-  const [fans, paid] = await Promise.all([loadSmartFans(sql, input.creatorId), loadPaidPpv(sql, input.creatorId)]);
-  // Los conectados traen el gasto neto de OnlyFans: se pasa al bruto que enseña el CRM.
-  const online = (input.online ?? [])
-    .slice(0, 500)
-    .filter((item) => typeof item.fanKey === "string" && item.fanKey)
-    .map((item) => ({ ...item, spentCents: item.spentCents == null ? null : shownSpendCents(item.spentCents) }));
-  const plan = planMass({ mode: input.mode, fans, paid, groups, all: input.all === true, options, online, body: input.body.slice(0, 2000) });
-  return { plan, groups, fans, options };
-}
-
-export async function previewMassView(userId: string, input: MassInput): Promise<MassPreviewView> {
-  const { plan } = await planFor(userId, input);
-  return { recipients: plan.recipients.length, tiers: plan.tiers, samples: plan.samples, onlineUnknown: plan.onlineUnknown };
-}
-
-export async function saveMassView(
-  userId: string,
-  input: MassInput & { name: string; vaultIds: string[]; prices: Record<string, unknown>; scheduledAt: string | null; templateId?: string | null; service?: string | null },
-): Promise<CampaignDraftView> {
-  const { plan, groups, options } = await planFor(userId, input);
-  const name = input.name.trim().slice(0, 80);
-  const body = input.body.trim().slice(0, 2000);
-  if (!name || !body) throw new WorkspaceAccessError("El masivo necesita nombre y texto.");
-  if (!input.all && groups.length === 0 && input.mode === "general") throw new WorkspaceAccessError("Elige al menos un grupo de fans.");
-  if (plan.recipients.length === 0) throw new WorkspaceAccessError("Nadie cumple esa audiencia ahora.");
-  const checked = checkTierPrices(input.prices ?? {});
-  if (!checked.ok) throw new WorkspaceAccessError(checked.reason);
-  // El masivo online es solo borrador: se evalúa al enviar con los fans conectados en ese momento.
-  const scheduledAt = input.mode === "online" ? null : input.scheduledAt;
-  if (scheduledAt && !(Date.parse(scheduledAt) > Date.now())) throw new WorkspaceAccessError("La hora programada ya pasó.");
-  const service = input.service && (SERVICES as readonly string[]).includes(input.service) ? input.service : null;
-  const id = randomUUID();
-  const status = scheduledAt ? "scheduled" : "draft";
-  const vaultIds = input.vaultIds.slice(0, 12);
-  await (await getSql()).query(
-    `insert into of_campaign_draft (
-       id, creator_id, name, segment, body, price_cents, vault_ids, scheduled_at, recipient_count, status,
-       audience_mode, groups, recover_days, only_active, prices_json, template_id, service
-     ) values ($1, $2, $3, 'grupos', $4, null, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-    [
-      id, input.creatorId, name, body, vaultIds.join(","), scheduledAt, plan.recipients.length, status,
-      input.mode, input.all ? "todos" : groups.join(","), options.recoverDays, options.onlyActive === true,
-      JSON.stringify(checked.prices), input.templateId ?? null, service,
-    ],
-  );
-  return {
-    id, creatorId: input.creatorId, name, segment: "active", body, priceCents: null, vaultIds, scheduledAt,
-    recipientCount: plan.recipients.length, purchases: null, revenueCents: null, status,
-    audienceMode: input.mode, groups: input.all ? ["todos"] : groups, prices: checked.prices as Record<string, number | null>, service,
-  };
 }
 
 // ───────── Avisos en la campana ─────────
