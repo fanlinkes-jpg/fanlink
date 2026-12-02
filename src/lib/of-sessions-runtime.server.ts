@@ -1,3 +1,4 @@
+import { earningsDaysFromEnv, readSignedEarnings, saveSignedEarnings, shouldReadSignedEarnings, signedEarningsLogLine } from "../../server/of-sessions/sync/earnings-signed.ts";
 import { noteOfListsFailure, ofListsRunning, signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
 import { bootNativeIdentity } from "../../server/of-sessions/sessions/native-identity-boot.ts";
 import { refreshFanLists } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
@@ -337,6 +338,7 @@ function bootSyncLoop(sessions: SessionManager): void {
       await saveCreatorRead(sql, account.creatorId, read);
       await saveReadSnapshots(sql, account.creatorId, read);
       await syncAssignments(sql, account.creatorId);
+      if (!blocked && !read.loginRequired) await syncEarningsSignedQuietly(sessions, sql, accountId, account.creatorId, read);
     },
   });
 }
@@ -376,6 +378,51 @@ async function syncOfListsQuietly(sessions: SessionManager, sql: Awaited<ReturnT
     console.info(`[fanlink:listas-of] creator=${creatorId} estado=error motivo=${text}`);
     // Antes fallaba en silencio: ahora el motivo queda guardado y lo ve la dueña en Funciones → Listas.
     await noteOfListsFailure(sql, creatorId, `No se pudo leer: ${text}`).catch(() => undefined);
+  }
+}
+
+/**
+ * Ingresos por la API firmada cuando la lectura pasiva no los capturó (un GET, por la cola de la cuenta, sin reintentos).
+ * Solo escribe con un 200 reconocible; con 401/403/429/5xx, tiempo agotado o forma desconocida no toca lo guardado.
+ * Se apaga con FANLINK_EARNINGS_SIGNED=false. No depende de FANLINK_OF_STATS_PAGES. Si falla, no tumba la lectura.
+ * Ruta y query: sin probar contra OnlyFans (ver earnings-signed.ts).
+ */
+async function syncEarningsSignedQuietly(
+  sessions: SessionManager,
+  sql: Awaited<ReturnType<typeof getSql>>,
+  accountId: string,
+  creatorId: string,
+  read: { earningsCaptured: boolean; loginRequired?: boolean; alreadyRunning?: boolean },
+): Promise<void> {
+  if (!shouldReadSignedEarnings(read)) return;
+  try {
+    if (accountPause(accountId)) return;
+    const deleted = await listDeletedCreators((text: string, params?: unknown[]) => sql.query(text, params));
+    if (deleted.some((row) => row.creatorId === creatorId)) return;
+    const account = (await sessions.listAccounts()).find((item) => item.id === accountId);
+    if (!account || account.creatorId !== creatorId) return;
+    const state = await sessions.readStorageState(accountId);
+    const rawFetch = sessions.netFetch(accountId, "api2-lectura");
+    const deps = {
+      fetch: ((input: Parameters<typeof rawFetch>[0], init?: Parameters<typeof rawFetch>[1]) =>
+        rawFetch(input, { ...init, signal: AbortSignal.timeout(20_000) })) as typeof rawFetch,
+      now: () => Date.now(),
+      sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      minGapMs: REQUEST_GAP_MS,
+      accountId,
+    };
+    const inner = signedGet(state, deps);
+    const result = await readSignedEarnings({
+      get: (path) => withAccountApi(accountId, () => inner(path), "background"),
+      now: new Date(),
+      days: earningsDaysFromEnv(process.env.FANLINK_EARNINGS_DAYS),
+    });
+    // La cuenta pudo borrarse mientras esperaba: saveSignedEarnings lo vuelve a comprobar dentro de su transacción.
+    const saved = result.outcome === "ok" || result.outcome === "empty" ? await saveSignedEarnings(sql, creatorId, result) : null;
+    console.info(signedEarningsLogLine(creatorId, result, saved));
+    if (result.rateLimited) noteAccountBlock(accountId, "429");
+  } catch (error) {
+    console.info(`[fanlink:ingresos-firmados] creator=${creatorId} estado=error motivo=${errorLogText(error)}`);
   }
 }
 
@@ -464,6 +511,7 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
         await saveCreatorRead(sql, row.creatorId, read);
         await saveReadSnapshots(sql, row.creatorId, read);
         await syncAssignments(sql, row.creatorId);
+        if (!blocked && !read.loginRequired) await syncEarningsSignedQuietly(sessions, sql, row.accountId, row.creatorId, read);
         if (!blocked && !read.loginRequired) await syncOfListsQuietly(sessions, sql, row.accountId, row.creatorId);
         await refreshListsQuietly(sql, row.creatorId);
         if (blocked || read.loginRequired) return;
@@ -1394,6 +1442,7 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
     await saveCreatorRead(sql, id, read);
     await saveReadSnapshots(sql, id, read);
     await syncAssignments(sql, id);
+    if (!read.loginRequired) await syncEarningsSignedQuietly(sessions, sql, account.id, id, read);
     await refreshListsQuietly(sql, id);
     // La lectura completa de listas puede tardar minutos (1,5 s por página): va en segundo plano y el panel enseña el progreso.
     if (!read.loginRequired) {
