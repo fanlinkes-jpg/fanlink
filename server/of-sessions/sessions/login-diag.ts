@@ -139,13 +139,19 @@ export function armLoginDiagnostics(
   context: BrowserContext,
   accountId: string,
   log: (line: string) => void = console.info,
+  loginPage?: Page | (() => Page | null | undefined),
 ): void {
   const guard = accountLoginSubmitGuard(accountId);
   // Un login nuevo empieza sin bloqueo heredado de un intento anterior.
   guard.reset();
   const isLoginPost = (request: Request) => loginDiagKind(request.url()) === "login" && request.method() === "POST";
+  const currentLoginPage = () => (typeof loginPage === "function" ? loginPage() : loginPage) ?? null;
   const onRequest = (request: Request) => {
     const kind = loginDiagKind(request.url());
+    if (kind === "captcha") {
+      guard.noteCaptchaRequest(request);
+      return;
+    }
     if (kind !== "login") return;
     const names = bodyFieldNames(request.postData());
     log(`[fanlink:login] cuenta=${accountId} envio=users/login metodo=${request.method()} campos=${names.join(",") || "-"}`);
@@ -155,13 +161,14 @@ export function armLoginDiagnostics(
     const kind = loginDiagKind(response.url());
     if (!kind) return;
     const status = response.status();
+    const request = response.request();
     if (kind === "captcha") {
       // Del captcha nunca se lee el cuerpo: puede llevar el token.
+      guard.noteCaptchaSettled(request);
       log(`[fanlink:login] cuenta=${accountId} captcha=${safeRoute(response.url())} status=${status}`);
       return;
     }
     // Solo la respuesta del POST suelta el bloqueo; un GET u OPTIONS a la misma ruta no.
-    const request = response.request();
     if (request.method() === "POST") guard.noteResponse(request, status);
     void response
       .text()
@@ -170,18 +177,26 @@ export function armLoginDiagnostics(
   };
   // Fallo de red, proxy caído o petición terminada sin respuesta: el bloqueo no se queda puesto.
   const onSettled = (request: Request) => {
+    const kind = loginDiagKind(request.url());
+    if (kind === "captcha") guard.noteCaptchaSettled(request);
     if (isLoginPost(request)) guard.noteSettled(request);
   };
-  const onClose = () => guard.reset();
+  const onContextClose = () => guard.reset();
+  const onPageClose = (closed: Page) => {
+    const current = currentLoginPage();
+    const remaining = (context.pages?.() ?? []).filter((open) => open !== closed && !open.isClosed?.());
+    // Solo la pestaña de login (o que no quede ninguna) suelta el bloqueo. Cerrar otra no.
+    if ((current && closed === current) || remaining.length === 0) guard.reset();
+  };
   try {
     context.on("request", onRequest);
     context.on("response", onResponse);
     context.on("requestfailed", onSettled);
     context.on("requestfinished", onSettled);
-    context.on("close", onClose);
-    // Cerrar la pestaña con un POST en vuelo no deja el bloqueo puesto.
-    for (const open of context.pages?.() ?? []) open.on("close", onClose);
-    context.on("page", (opened) => opened.on("close", onClose));
+    context.on("close", onContextClose);
+    // Cerrar la pestaña de login con un POST en vuelo no deja el bloqueo puesto.
+    for (const open of context.pages?.() ?? []) open.on("close", () => onPageClose(open));
+    context.on("page", (opened) => opened.on("close", () => onPageClose(opened)));
   } catch {
     // Contexto de prueba.
   }

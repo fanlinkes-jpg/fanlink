@@ -111,7 +111,8 @@ export async function canSubmitAt(page: Page, x: number, y: number): Promise<boo
         const hit = document.elementFromPoint(px as number, py as number);
         if (!hit) return false;
         if (hit.tagName === "IFRAME") return false;
-        return Boolean(hit.closest("button, [role=button], input[type=submit], input[type=button], a, label, form [onclick]"));
+        // Solo botones y submit: un clic en un enlace o una etiqueta no arma el bloqueo.
+        return Boolean(hit.closest("button, [role=button], input[type=submit], input[type=button]"));
       },
       [x, y],
     );
