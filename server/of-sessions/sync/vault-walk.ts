@@ -571,8 +571,9 @@ async function runVaultTail(ticket: number, input: WalkInput & { listId: string;
   }
 }
 
-function vaultDeps(input: WalkInput): { fetch: typeof fetch; now: () => number; accountId?: string; sleep?: (ms: number) => Promise<void> } {
-  return { fetch: input.fetch, now: input.now, accountId: input.accountId, sleep: input.sleep };
+function vaultDeps(input: WalkInput): { fetch: typeof fetch; now: () => number; accountId?: string; sleep?: (ms: number) => Promise<void>; priority: "ui" | "background" } {
+  // El recorrido de reposo pasa background:true y va de fondo; el resto lo pide una persona que mira la bóveda.
+  return { fetch: input.fetch, now: input.now, accountId: input.accountId, sleep: input.sleep, priority: input.background ? "background" : "ui" };
 }
 
 async function readVaultPage(input: WalkInput, listId: string, offset: number, includeLists: boolean, listName: string | null, expectMedia = false, forceWebList = false): Promise<SignedVaultRead> {
