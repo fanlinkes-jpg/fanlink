@@ -60,6 +60,8 @@ export function idleRefreshEnv(env: NodeJS.ProcessEnv = process.env): {
 export type IdleBlockHandlers = {
   onRateLimit?: (reason: "429" | "400") => void;
   onSessionRejected?: () => Promise<void> | void;
+  /** La cuenta está en pausa (accountPause). Se mira ANTES de cada petición, no solo al empezar el tick. */
+  paused?: () => boolean;
 };
 
 async function applyBlock(handlers: IdleBlockHandlers | undefined, block: { status?: number | null; retryAfterMs?: number; sessionRejected?: boolean; signatureRejected?: boolean }): Promise<boolean> {
@@ -67,7 +69,9 @@ async function applyBlock(handlers: IdleBlockHandlers | undefined, block: { stat
     await handlers?.onSessionRejected?.();
     return true;
   }
-  if (block.signatureRejected || block.status === 400) {
+  // Un 400 suelto de una lista o de un fan es un fallo de ESA lectura; no pausa la cuenta entera como «firma rechazada».
+  // Solo la lectura que dice explícitamente signatureRejected (reglas de firma caducadas) la pausa.
+  if (block.signatureRejected) {
     handlers?.onRateLimit?.("400");
     return true;
   }
@@ -107,7 +111,11 @@ export async function refreshIdleSpend(input: IdleBlockHandlers & {
     threads: ids.map((id) => ({ fanKey: id, spentCents: null })),
     visibleIds: ids,
     refreshList: false,
-    request: input.request,
+    request: async (path) => {
+      // Cada GET /users/{id} mira la pausa: una pausa que llega a mitad de lote corta el lote.
+      if (input.paused?.()) return { ok: false, status: 0, body: null, retryAfterMs: 0, sessionRejected: false };
+      return input.request(path);
+    },
     now: input.now,
   });
   await saveFanSpendCents(input.sql, input.creatorId, read.byFan);
@@ -123,10 +131,12 @@ export function idleListGet(input: IdleBlockHandlers & {
   pages: { count: number };
 }): OfGet {
   return async (path) => {
+    if (input.paused?.()) return { ok: false, status: 0, body: null, reason: "pausa", stop: true };
     if (input.urgentWaiting() || input.pages.count >= input.cap) {
       return { ok: false, status: 0, body: null, reason: input.urgentWaiting() ? "urgente" : "cupo", stop: true };
     }
-    const page = await withAccountApi(input.accountId, () => input.get(path), "background");
+    const page = await withAccountApi(input.accountId, () => (input.paused?.() ? Promise.resolve<OfPage>({ ok: false, status: 0, body: null, reason: "pausa", stop: true }) : input.get(path)), "background");
+    if (page.reason === "pausa" && page.status === 0) return page;
     input.pages.count += 1;
     if (!page.ok) await applyBlock(input, { status: page.status });
     return page;
@@ -143,6 +153,7 @@ export async function refreshIdleVault(input: IdleBlockHandlers & {
   sleep: (ms: number) => Promise<void>;
   cap: number;
 }): Promise<number> {
+  if (input.paused?.()) return 0;
   const offset = vaultCursor.get(input.accountId) ?? 0;
   const walk = await walkVault({
     creatorId: input.creatorId,
