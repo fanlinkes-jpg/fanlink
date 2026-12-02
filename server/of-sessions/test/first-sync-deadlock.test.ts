@@ -161,3 +161,13 @@ function cookie(name: string, value: string): StorageStateFile["cookies"][number
     sameSite: "Lax",
   };
 }
+
+test("el 401 de pullOlder (histórico) pasa la generación de la sesión leída antes de la petición", async () => {
+  const source = await readFile(path.join(import.meta.dirname, "../../../src/lib/of-sessions-runtime.server.ts"), "utf8");
+  const start = source.indexOf("async function pullOlder(");
+  const end = source.indexOf("async function finishApiRead(");
+  const body = source.slice(start, end);
+  assert.ok(body.indexOf("sessions.sessionGeneration(accountId)") > 0);
+  assert.ok(body.indexOf("sessions.sessionGeneration(accountId)") < body.indexOf("readStorageState"));
+  assert.ok(body.includes("noteApiSessionRejected(accountId, epoch)"));
+});
