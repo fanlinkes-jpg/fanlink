@@ -47,8 +47,9 @@ export class FrameStats {
 
   /**
    * Un gesto que puede cambiar la pantalla (clic, rueda, tecla). El siguiente
-   * fotograma 1x cierra la medida. Un 2x (pantalla quieta) no cuenta, ni un
-   * gesto anterior sin 1x: se anota como gesto sin cambio.
+   * fotograma 1x cierra la medida. Ese 1x puede ser un cambio ajeno (no
+   * causado por este gesto). Un 2x (pantalla quieta) no cuenta. Si al cerrar
+   * el intervalo de reporte sigue un gesto sin 1x, se anota en `intervalos`.
    */
   input(now: number = Date.now()): void {
     if (this.inputAt == null) this.inputAt = now;
@@ -59,7 +60,7 @@ export class FrameStats {
     else this.sent1x += 1;
     this.bytes += bytes;
     if (bytes > this.maxBytes) this.maxBytes = bytes;
-    // Solo un 1x (cambio de pantalla del screencast) cierra el gesto. La 2x es la pantalla quieta.
+    // Solo un 1x cierra el gesto; puede ser un cambio ajeno. La 2x es la pantalla quieta.
     if (kind === "1x" && this.inputAt != null) {
       if (this.latencies.length < 500) this.latencies.push(Math.max(0, now - this.inputAt));
       this.inputAt = null;
@@ -92,7 +93,7 @@ export class FrameStats {
       this.inputAt = null;
     }
     const line = active
-      ? `[fanlink:live] fotogramas cuenta=${accountId} enviados-1x=${this.sent1x} enviados-2x=${this.sent2x} capturas-nitida=${this.captures} kb-medio=${sent ? Math.round(this.bytes / sent / 1024) : 0} descartados=${this.replaced} nitida-omitida=${this.sharpSkipped} kb-max=${Math.round(this.maxBytes / 1024)} input-a-cambio-ms=${this.latencyText()} gestos-sin-cambio=${this.inputsNoChange} calidad=${quality} segundos=${seconds} hora=${hora}`
+      ? `[fanlink:live] fotogramas cuenta=${accountId} enviados-1x=${this.sent1x} enviados-2x=${this.sent2x} capturas-nitida=${this.captures} kb-medio=${sent ? Math.round(this.bytes / sent / 1024) : 0} descartados=${this.replaced} nitida-omitida=${this.sharpSkipped} kb-max=${Math.round(this.maxBytes / 1024)} input-a-cambio-ms=${this.latencyText()} intervalos=${this.inputsNoChange} calidad=${quality} segundos=${seconds} hora=${hora}`
       : null;
     this.sent1x = 0;
     this.sent2x = 0;
