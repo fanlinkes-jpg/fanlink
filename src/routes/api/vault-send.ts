@@ -21,6 +21,7 @@ export const Route = createFileRoute("/api/vault-send")({
               FANLINK_ENABLE_SEND: process.env.FANLINK_ENABLE_SEND,
               FANLINK_ENABLE_MASS_SEND: process.env.FANLINK_ENABLE_MASS_SEND,
               FANLINK_SEND_ALLOW_ACCOUNTS: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+              FANLINK_MASS_TEST_ACCOUNTS: process.env.FANLINK_MASS_TEST_ACCOUNTS,
             },
           });
         } catch (error) {
