@@ -72,6 +72,16 @@ Orden del dueño (`massNameOf` en `src/lib/fan-name.ts`):
 
 Nunca se deja el hueco. Sin probar contra OnlyFans.
 
+## Mejorar con IA (Grok)
+
+Dentro del editor de cada mensaje (masivo general, prioritario y automáticos): pastillas de categoría, botón «Mejorar con IA», hasta 3 ideas con «Usar», edición libre y «Deshacer». Código: `src/features/enhance-panel.tsx` (interfaz), `src/lib/mass/enhance.ts` (categorías, contexto permitido, prompt), `src/lib/mass/enhance-xai.ts` (llamada y límite), `src/lib/mass-enhance.server.ts` (clave, permiso `campanas`) y `src/lib/mass-enhance-api.ts` (server fn).
+
+- La categoría cambia el prompt: Sexting, Dickrate, Personalizado, Videollamada, Bundle, Estreno, Película y Oferta flash.
+- Contexto que sí viaja: borrador limpio de enlaces, correos, teléfonos y @usuarios; categoría; idioma; tipo de masivo o disparador; nombres de listas; rangos de gasto y propinas; precio por tipo de fan; PPV o gratis; número de medios. Nunca datos de un fan concreto, ids de cuenta ni secretos.
+- `{name}` se conserva sin resolver. El precio solo se nombra si todos los tipos de fan pagan lo mismo.
+- Configuración en `DEPLOY.md` (`XAI_API_KEY`, `FANLINK_XAI_MODEL`). Sin clave, el botón no se enseña.
+- Pruebas con API simulada. **Sin probar contra la API real de Grok ni contra OnlyFans.** No envía nada.
+
 ## Mensajes automáticos (fase 1)
 
 Lista de 7 plantillas (online, bienvenida, compra PPV, caduca pronto, caducado, resuscripción y cumpleaños) y «empezar desde cero». El editor guarda en `of_auto_message`: disparador, frecuencia (una vez por fan / siempre), inicio y fin, días antes (caduca pronto), colección de mensajes con `{name}`, desenvío y «parar si responde».
