@@ -167,14 +167,29 @@ export async function readSessionMediaBytes(
 }
 
 /**
- * La URL firmada del CDN suele responder 403 si va la cookie de OnlyFans.
- * Primero se pide sin cookie. Si sigue en 403 o 410, se reintenta con la sesión.
+ * Cabeceras de una petición de recurso del navegador (<img> o <video> de onlyfans.com al CDN):
+ * metadatos Sec-Fetch y sin `Origin` (un GET de imagen sin CORS no lo manda). No toca el User-Agent ni la huella.
+ * Sin probar contra OnlyFans: si el CDN solo rechazaba las cabeceras que no eran de navegador, este es el arreglo.
  */
-export function mediaHeaderAttempts(headers: Record<string, string>): Array<Record<string, string>> {
-  if (!headers.cookie) return [headers];
-  const bare = { ...headers };
+export function browserResourceHeaders(headers: Record<string, string>, kind: "image" | "video" = "image"): Record<string, string> {
+  const out: Record<string, string> = { ...headers };
+  delete out.origin;
+  out["sec-fetch-dest"] = kind;
+  out["sec-fetch-mode"] = "no-cors";
+  out["sec-fetch-site"] = "same-site";
+  return out;
+}
+
+/**
+ * La URL firmada del CDN suele responder 403 si va la cookie de OnlyFans.
+ * Primero se pide sin cookie y con cabeceras de recurso de navegador. Si sigue en 403 o 410, se reintenta con la sesión.
+ */
+export function mediaHeaderAttempts(headers: Record<string, string>, kind: "image" | "video" = "image"): Array<Record<string, string>> {
+  const browser = browserResourceHeaders(headers, kind);
+  if (!browser.cookie) return [browser];
+  const bare = { ...browser };
   delete bare.cookie;
-  return [bare, headers];
+  return [bare, browser];
 }
 
 /** Igual que `readSessionMediaBytes`, pero conserva el status cuando el CDN rechaza la URL. */
@@ -212,7 +227,7 @@ export async function readSessionMediaResult(
     let lastStatus = 0;
     // CDN por el proxy de la cuenta, como su Chrome. Sin proxy configurado sale directa.
     const viaAccount = sessions.netFetch(account.id, "cdn");
-    const attempts = mediaHeaderAttempts(headers);
+    const attempts = mediaHeaderAttempts(headers, options?.expectVideo === true ? "video" : "image");
     for (let index = 0; index < attempts.length; index += 1) {
       const attempt = attempts[index] ?? headers;
       const loaded = await loadMedia(target, attempt, options?.expectVideo === true, options?.signal, viaAccount);
