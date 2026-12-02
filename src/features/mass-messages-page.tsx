@@ -263,7 +263,7 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
   async function resolve(fanKey: string, action: "salio" | "no-salio") {
     setBusy(true);
     try {
-      setView(await resolveMassCheck({ data: { id, fanKey, action } }));
+      setView(await resolveMassCheck({ data: { id, fanKey, action, confirmed: action === "no-salio" ? true : undefined } }));
       onChange();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "No se ha podido guardar");

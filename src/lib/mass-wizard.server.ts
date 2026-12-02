@@ -219,7 +219,9 @@ function launchEnv(): LaunchEnv {
 }
 
 const LAUNCH_DENIED = "Solo la dueña o un admin pueden enviar un masivo.";
+export const PREPARE_CONFIRM_DENIED = "Solo la dueña o un admin pueden preparar o confirmar el envío de un masivo.";
 export const RESOLVE_DENIED = "Solo la dueña o un admin pueden marcar si le llegó o no.";
+export const NO_SALIO_NEEDS_CONFIRM = "Confirma que no le llegó: si no le llegó, se le podrá volver a escribir en otro masivo. Si le llegó, marca Salió.";
 
 /** Lanzar un masivo (o marcar Salió/No salió): solo la dueña o un admin, y con acceso a esa creadora. */
 async function launcherFor(userId: string, id: string, denied = LAUNCH_DENIED) {
@@ -255,7 +257,7 @@ export type LaunchPrompt = {
  * La pantalla enseña el resumen y pide confirmar. Sin el paso 2 no sale nada.
  */
 export async function prepareMassLaunchView(userId: string, input: { id: string }): Promise<LaunchPrompt> {
-  const { sql, access } = await launcherFor(userId, input.id);
+  const { sql, access } = await launcherFor(userId, input.id, PREPARE_CONFIRM_DENIED);
   const env = launchEnv();
   const pre = await massPreflight(sql, input.id, env);
   if (!pre) throw new WorkspaceAccessError("Ese masivo no existe.");
@@ -286,7 +288,7 @@ export type LaunchReply = { outcome: LaunchOutcome; note: string; who: string[];
  * «real» pasa por la compuerta, los bloqueos de la prueba y el candado del borrador.
  */
 export async function confirmMassLaunchView(userId: string, input: { id: string; token: string; mode: "prueba" | "real" }): Promise<LaunchReply> {
-  const { sql, access } = await launcherFor(userId, input.id);
+  const { sql, access } = await launcherFor(userId, input.id, PREPARE_CONFIRM_DENIED);
   if (input.mode !== "prueba" && input.mode !== "real") throw new WorkspaceAccessError("Acción no válida.");
   if (typeof input.token !== "string") throw new WorkspaceAccessError("La confirmación ha caducado. Pulsa «Enviar ahora» otra vez.");
   const hash = hashToken(input.token);
@@ -319,9 +321,10 @@ export async function confirmMassLaunchView(userId: string, input: { id: string;
   };
 }
 
-/** «Salió» / «No salió» en un fan por comprobar. Solo la dueña o un admin. «No salió» libera el tope. */
-export async function resolveCheckView(userId: string, input: { id: string; fanKey: string; action: "salio" | "no-salio" }): Promise<TrackingView> {
+/** «Salió» / «No salió» en un fan por comprobar. Solo la dueña o un admin. «No salió» libera el tope y exige confirmed: true. */
+export async function resolveCheckView(userId: string, input: { id: string; fanKey: string; action: "salio" | "no-salio"; confirmed?: boolean }): Promise<TrackingView> {
   const { sql } = await launcherFor(userId, input.id, RESOLVE_DENIED);
+  if (input.action === "no-salio" && input.confirmed !== true) throw new WorkspaceAccessError(NO_SALIO_NEEDS_CONFIRM);
   const result = await resolveCheckRecipient(sql, { draftId: input.id, fanKey: input.fanKey, action: input.action });
   if (!result.ok) throw new WorkspaceAccessError(result.reason);
   return trackingView(userId, { id: input.id });

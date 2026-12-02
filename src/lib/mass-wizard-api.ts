@@ -69,7 +69,7 @@ export const confirmMassLaunch = createServerFn({ method: "POST" })
 /** «Salió» / «No salió» en un destinatario por comprobar. Solo dueña o admin. */
 export const resolveMassCheck = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { id: string; fanKey: string; action: "salio" | "no-salio" }) => input)
+  .validator((input: { id: string; fanKey: string; action: "salio" | "no-salio"; confirmed?: boolean }) => input)
   .handler(async ({ context, data }): Promise<TrackingView> => {
     const { resolveCheckView } = await import("./mass-wizard.server");
     return resolveCheckView(context.userId, data);
