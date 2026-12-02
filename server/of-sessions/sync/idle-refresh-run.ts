@@ -60,7 +60,7 @@ export async function refreshIdleSpend(input: {
   accountId: string;
   creatorId: string;
   sql: ReadSql;
-  request: (path: string, opts?: { concurrent?: boolean }) => Promise<{
+  request: (path: string) => Promise<{
     ok: boolean;
     status: number;
     body: unknown;

@@ -1,10 +1,12 @@
 import { spendLogLine } from "../../../src/lib/row-spend.ts";
-import { ACCOUNT_API_CONCURRENCY, mapLimited } from "./api-list-pace.ts";
+import { mapLimited } from "./api-list-pace.ts";
 
 /** La lista de suscriptores activos se refresca cada 10 minutos. */
 export const SUBSCRIBER_TTL_MS = 10 * 60_000;
 /** Un id sin totalSumm no se vuelve a pedir antes de 10 minutos. */
 export const SPEND_NULL_TTL_MS = 10 * 60_000;
+/** Los GET /users/{id} van de uno en uno: cada uno espera su hueco por cuenta y un 429/401 corta antes del siguiente. */
+export const USER_SPEND_CONCURRENCY = 1;
 /** Como mucho estos GET /users/{id} por pasada. */
 export const USER_SPEND_CAP = 10;
 const SUBSCRIBER_PAGE = 10;
@@ -93,7 +95,7 @@ export async function collectFanSpend(input: {
   threads: ReadonlyArray<{ fanKey: string | null; spentCents: number | null }>;
   visibleIds: readonly string[];
   cardIds?: ReadonlySet<string>;
-  request: (path: string, opts?: { concurrent?: boolean }) => Promise<SpendPage>;
+  request: (path: string) => Promise<SpendPage>;
   now: number;
   log?: (line: string) => void;
   /** false: no recorre las páginas de suscriptores; solo dato persistido y GET /users/{id} de los que faltan. */
@@ -141,7 +143,7 @@ export async function collectFanSpend(input: {
     });
     await mapLimited(missing, async ({ id, path }) => {
       if (halt) return;
-      const page = await input.request(path, { concurrent: true });
+      const page = await input.request(path);
       if (halt) return;
       if (!page.ok) {
         halt = { status: page.status, retryAfterMs: page.retryAfterMs, sessionRejected: page.sessionRejected };
@@ -157,7 +159,7 @@ export async function collectFanSpend(input: {
       nullUntil.delete(key);
       byFan.set(id, cents);
       userCount += 1;
-    }, ACCOUNT_API_CONCURRENCY);
+    }, USER_SPEND_CONCURRENCY);
     if (halt) return logged(input, byFan, threadCount, subscriberCount, userCount, halt);
   }
   return logged(input, byFan, threadCount, subscriberCount, userCount, stopped);
@@ -211,7 +213,7 @@ function logged(
 async function refreshSubscribers(input: {
   accountId: string;
   creatorId: string;
-  request: (path: string, opts?: { concurrent?: boolean }) => Promise<SpendPage>;
+  request: (path: string) => Promise<SpendPage>;
   now: number;
   log?: (line: string) => void;
 }): Promise<SpendStop | null> {

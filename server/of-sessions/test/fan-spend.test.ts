@@ -178,7 +178,7 @@ function page(status: number, body: unknown, retryAfterMs = 0): SpendPage {
   };
 }
 
-test("los GET /users/{id} que faltan salen en paralelo, como mucho 3 a la vez", async () => {
+test("los GET /users/{id} que faltan salen de uno en uno (el hueco por cuenta no se salta)", async () => {
   clearFanSpendCache();
   let current = 0;
   let max = 0;
@@ -198,7 +198,7 @@ test("los GET /users/{id} que faltan salen en paralelo, como mucho 3 a la vez", 
     },
     now: NOW,
   });
-  assert.equal(max, 3);
+  assert.equal(max, 1);
   assert.equal(read.byFan.get("1"), 100);
   assert.equal(read.byFan.get("4"), 400);
   assert.equal(read.stopped, null);
