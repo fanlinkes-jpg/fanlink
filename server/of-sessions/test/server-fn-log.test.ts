@@ -17,5 +17,6 @@ test("el log de un serverFn lleva marca corta de la cuenta, la duración y nada 
 
   const out = await timedServerFn("listOnlineFans", "creator-1", async () => 7);
   assert.equal(out, 7);
-  assert.ok((lastChatterActivity("creator-1") ?? 0) > 0);
+  // Solo mide: marcar actividad aquí frenaría el reposo con lecturas de fondo.
+  assert.equal(lastChatterActivity("creator-1"), null);
 });
