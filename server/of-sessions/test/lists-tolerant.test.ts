@@ -113,3 +113,23 @@ test("systemListsOf: reconoce el tipo por type, por listType o porque el id sea 
   assert.deepEqual(byId.ids, { rebill_on: "rebill_on" }, "si el id de la lista es ese texto, es su id real");
   assert.equal(byId.totals.rebill_on, 8);
 });
+
+test("si OnlyFans declara más usuarios de los que se leyeron la lista queda «Sin datos» (incompleta), no una cifra a medias", async () => {
+  const rows = [{ id: 1, username: "a" }, { id: 2, username: "b" }, { id: 3, username: "c" }];
+  const warns: string[] = [];
+  const short = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now, { expectedTotal: 5, warn: (line) => warns.push(line) });
+  assert.equal(short.complete, false);
+  assert.match(short.reason ?? "", /declara 5 y se leyeron 3/);
+  assert.equal(short.fans.length, 3, "las filas leídas se conservan para el diagnóstico");
+  assert.match(warns.join("\n"), /total-menor declarado=5 leidos=3/);
+  const exact = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now, { expectedTotal: 3 });
+  assert.equal(exact.complete, true);
+  const more = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now, { expectedTotal: 2 });
+  assert.equal(more.complete, true, "leer más de lo declarado no es «Sin datos»");
+  const none = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now);
+  assert.equal(none.complete, true, "sin total declarado no hay con qué comparar");
+  // En Seguidos las creadoras y la propia cuenta descartadas sí explican la diferencia.
+  const withPerformers = [{ id: 1, username: "a" }, { id: 2, isPerformer: true }, { id: 3, isAuth: true }];
+  const following = await readOfList(() => ok({ list: withPerformers, hasMore: false }), "following", now, { expectedTotal: 3 });
+  assert.equal(following.complete, true);
+});
