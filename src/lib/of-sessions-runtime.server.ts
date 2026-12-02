@@ -81,7 +81,7 @@ import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifica
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
 import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
-import { logMark } from "../../server/of-sessions/live/log-safe.ts";
+import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts";
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
 import { idleListGet, idleRefreshEnv, refreshIdleSpend, refreshIdleVault } from "../../server/of-sessions/sync/idle-refresh-run.ts";
 import { shouldKickCreatorRead } from "./first-sync.ts";
@@ -281,7 +281,7 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       if (blocked) noteAccountBlock(accountId, blocked);
       console.info(`[fanlink:sync] creator=${creator} estado=${read.reason ? "error" : "ok"}`);
     } catch (error) {
-      const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+      const text = errorLogText(error);
       console.info(`[fanlink:sync] creator=${creator} estado=error motivo=${text}`);
     }
     try {
@@ -295,7 +295,7 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       await syncAssignments(await getSql(), creator);
       await refreshListsQuietly(await getSql(), creator);
     } catch (error) {
-      const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+      const text = errorLogText(error);
       logCreatorRead(creator, { reason: text, fans: [], earnings: [], transactions: [] });
       console.info(`[fanlink:sync] creator=${creator} estado=error motivo=${text}`);
     }
@@ -365,7 +365,7 @@ async function syncOfListsQuietly(sessions: SessionManager, sql: Awaited<ReturnT
     const inner = signedGet(state, deps);
     await syncOfUserLists(sql, creatorId, (path) => withAccountApi(accountId, () => inner(path), "background"), new Date(), (line) => console.info(line));
   } catch (error) {
-    const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+    const text = errorLogText(error);
     console.info(`[fanlink:listas-of] creator=${creatorId} estado=error motivo=${text}`);
     // Antes fallaba en silencio: ahora el motivo queda guardado y lo ve la dueña en Funciones → Listas.
     await noteOfListsFailure(sql, creatorId, `No se pudo leer: ${text}`).catch(() => undefined);
@@ -407,7 +407,7 @@ async function refreshListsQuietly(sql: Awaited<ReturnType<typeof getSql>>, crea
   try {
     await refreshFanLists(sql, creatorId);
   } catch (error) {
-    const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+    const text = errorLogText(error);
     console.info(`[fanlink:listas] creator=${creatorId} estado=error motivo=${text}`);
   }
 }
@@ -462,7 +462,7 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
         if (blocked || read.loginRequired) return;
         await readOnline(row.accountId, row.creatorId).catch(() => undefined);
       } catch (error) {
-        const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+        const text = errorLogText(error);
         logCreatorRead(row.creatorId, { reason: text, fans: [], earnings: [], transactions: [] });
         throw error;
       }
@@ -617,7 +617,7 @@ function bootIdleRefreshLoop(sessions: SessionManager): void {
           });
         }
       } catch (error) {
-        const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+        const text = errorLogText(error);
         console.info(`[fanlink:reposo] estado=error motivo=${text}`);
       }
       await sleep(IDLE_REFRESH_TICK_MS_DEFAULT);
@@ -723,7 +723,7 @@ function bootHistoryLoop(sessions: SessionManager): void {
         }
         if (!stepped) await sleep(30_000);
       } catch (error) {
-        console.info(`[fanlink:chat] historico ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+        console.info(`[fanlink:chat] historico ${errorLogText(error, 120)}`);
         await sleep(15_000);
       }
     }
@@ -811,7 +811,7 @@ function bootApiListLoop(sessions: SessionManager): void {
           await finishApiRead(account, read);
         });
       } catch (error) {
-        const text = error instanceof Error ? error.message.slice(0, 120) : "error";
+        const text = errorLogText(error, 120);
         console.info(`[fanlink:chat] api lista creator=- account=-: ${text}`);
       }
       await sleep(15_000);
@@ -1615,7 +1615,7 @@ export async function getDashboardInsightsView(userId: string, request: InsightR
   const until = new Map(archived.map((row) => [row.creatorId, row.deletedAt]));
   if (Date.now() - attributionRefreshedAt > 10 * 60_000) {
     attributionRefreshedAt = Date.now();
-    await refreshAttributions(sql).catch((error: unknown) => console.info(`[fanlink:dashboard] atribución sin actualizar: ${error instanceof Error ? error.message.slice(0, 80) : "error"}`));
+    await refreshAttributions(sql).catch((error: unknown) => console.info(`[fanlink:dashboard] atribución sin actualizar: ${errorLogText(error)}`));
   }
   const stateRows = await sql.query<{ state: unknown }>("select state from workspace_state where id = 1");
   const raw = stateRows[0]?.state;
@@ -2584,7 +2584,7 @@ async function saveReadSnapshots(
   read: { ofRanking?: number | null; reason: string | null; stats?: Array<{ url: string; json: unknown }> },
 ): Promise<void> {
   await saveStatValues(sql, creatorId, read.stats).catch((error: unknown) => {
-    console.info(`[fanlink:estadisticas] cuenta=${creatorId} error=${error instanceof Error ? error.message.slice(0, 80) : "desconocido"}`);
+    console.info(`[fanlink:estadisticas] cuenta=${creatorId} error=${errorLogText(error, 80, "desconocido")}`);
   });
   if (read.ofRanking == null) return;
   await saveSnapshot(sql, { creatorId, metric: "of_ranking", takenAt: new Date(), value: Math.round(read.ofRanking * 100) }).catch(() => undefined);
