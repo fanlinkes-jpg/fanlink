@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -102,6 +102,7 @@ test("al abrir un chat largo con medios, la conversación queda en el último me
   } finally {
     await browser.close().catch(() => undefined);
     server.kill("SIGTERM");
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -134,6 +135,7 @@ test("al fijar un chat sube arriba al instante con su pin, y al quitarlo vuelve 
   } finally {
     await browser.close().catch(() => undefined);
     server.kill("SIGTERM");
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -160,6 +160,7 @@ test("traductor: automática, icono por mensaje, descarga con clic y compositor 
   } finally {
     await browser.close().catch(() => undefined);
     server.kill("SIGTERM");
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -191,6 +192,7 @@ test("traductor: sin la API del navegador el aviso es claro y no dice Sin datos"
   } finally {
     await browser.close().catch(() => undefined);
     server.kill("SIGTERM");
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

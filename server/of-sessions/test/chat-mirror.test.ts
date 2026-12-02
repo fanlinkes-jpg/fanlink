@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -29,6 +29,7 @@ test("el hilo marca el medio y el precio pagado", async () => {
   } finally {
     await browser.close().catch(() => undefined);
     server.kill("SIGTERM");
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
