@@ -87,19 +87,33 @@ test("Dashboard: Admin ve todo con el dinero de la agencia; el Chatter solo lo s
           await page.getByTestId("message-dashboard").waitFor({ timeout: 30_000 });
           assert.match(await page.getByTestId("message-dashboard-notice").innerText(), /mensajes directos/i);
           await page.getByTestId("message-filters").waitFor();
-          // Con el menú plegado (el estado por defecto) los apartados siguen al alcance: iniciales bajo el icono de Dashboard.
+          // Los apartados viven SOLO en el menú lateral (plegado o ampliado): cada uno navega de verdad con clic real,
+          // cambia la pantalla y queda marcado como activo. No hay columna «Informes» en medio.
           const sidebar = page.getByTestId("app-sidebar");
-          if ((await sidebar.getAttribute("data-expanded")) === "0") {
-            for (const label of ["Resumen", "Creadoras", "Chatters"]) assert.equal(await sidebar.getByRole("button", { name: label }).count(), 1, `plegado: ${label}`);
-            await sidebar.getByRole("button", { name: "Chatters" }).click();
-            await page.waitForFunction(() => window.location.hash === "#chatters");
-            await sidebar.getByRole("button", { name: "Resumen" }).click();
-            await page.waitForFunction(() => window.location.hash === "#resumen");
-            await page.evaluate(() => { window.location.hash = "mensajes"; });
-          }
+          const clickThrough = async (mode: "plegado" | "ampliado") => {
+            const labels = ["Resumen", "Creadoras", "Chatters", "Fans", "Campañas", "Message dashboard"];
+            if ((await sidebar.getByRole("button", { name: "Masivos", exact: true }).count()) > 0) labels.push("Masivos");
+            for (const label of [...labels, "Resumen"]) {
+              const button = sidebar.getByRole("button", { name: label, exact: true }).first();
+              assert.ok(await button.count(), `${mode}: falta ${label}`);
+              await button.click();
+              const heading = label === "Masivos" ? "Informe de masivos" : label;
+              await page.locator("h1").filter({ hasText: heading }).first().waitFor({ timeout: 30_000 });
+              await page.waitForFunction((name) => document.querySelector('[data-testid="app-sidebar"]')?.querySelector(`button[aria-current="page"][aria-label="${name}"], button[aria-current="page"]`) != null, label);
+              assert.equal(await sidebar.locator('button[aria-current="page"]').filter({ hasText: mode === "plegado" ? label.slice(0, 2) : label }).count() > 0, true, `${mode}: ${label} sin estado activo`);
+            }
+          };
+          if ((await sidebar.getAttribute("data-expanded")) === "0") await clickThrough("plegado");
           // Los apartados viven en el submenú Dashboard del menú lateral (ya no hay columna «Informes»).
           const openMenu = page.getByRole("button", { name: "Ampliar menú" });
           if (await openMenu.count()) await openMenu.click({ force: true });
+          await clickThrough("ampliado");
+          // Solo la sección activa va resaltada; el hover de otra es distinto y sutil.
+          await sidebar.getByRole("button", { name: "Chatters", exact: true }).first().click();
+          await sidebar.getByRole("button", { name: "Fans", exact: true }).first().hover();
+          assert.equal(await sidebar.locator('button[aria-current="page"]').filter({ hasText: /^(Resumen|Creadoras|Chatters|Fans|Campañas|Message dashboard|Masivos)$/ }).count(), 1, "una sola sección activa");
+          shots.push(await shoot(page, "sidebar-ampliado-activo-y-hover.png"));
+          await page.evaluate(() => { window.location.hash = "mensajes"; });
           const menu = await page.getByTestId("app-sidebar").innerText();
           for (const label of ["Resumen", "Creadoras", "Chatters", "Fans", "Campañas", "Message dashboard"]) assert.ok(menu.includes(label), label);
           assert.equal(menu.includes("Rendimiento"), false);
