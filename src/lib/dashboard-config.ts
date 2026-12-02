@@ -1,8 +1,8 @@
 import {
-  agencyEarningsReady,
+  agencyReport,
+  agencySyncedKindGross,
   changeRatio,
-  creatorReport,
-  syncedKindGross,
+  type AgencyEarningsRead,
   type MetricEarning,
   type MetricFan,
   type MetricPeriod,
@@ -107,6 +107,10 @@ export type SummaryRead = {
   earnings: MetricEarning[] | null;
   transactions: MetricTx[] | null;
   fans: MetricFan[];
+  archived?: boolean;
+  paused?: boolean;
+  lastStatus?: string | null;
+  unavailable?: boolean;
 };
 
 export type SummaryAlert = { kind: string; text: string };
@@ -397,30 +401,33 @@ export function buildSummary(input: {
   alertLabels: string[];
 }): SummaryFigures {
   const owner = input.role === "owner";
-  const transactions = owner ? input.reads.flatMap((read) => read.transactions ?? []) : [];
-  const earnings = owner ? input.reads.flatMap((read) => read.earnings ?? []) : [];
-  // Si alguna cuenta no tiene gráfico ni movimientos en el periodo, no se publica un 0 $ de la agencia.
-  const earningsSynced = owner && agencyEarningsReady(input.now, input.period, input.reads);
   const syncedFans = input.reads.filter((read) => read.fansSyncedAt);
   const fansSynced = syncedFans.length > 0;
-  const report = creatorReport({
+  const agencyReads: AgencyEarningsRead[] = owner
+    ? input.reads.map((read) => ({
+        transactions: read.transactions,
+        earnings: read.earnings,
+        earningsSyncedAt: read.earningsSyncedAt,
+        archived: read.archived,
+        paused: read.paused,
+        lastStatus: read.lastStatus,
+        unavailable: read.unavailable,
+      }))
+    : [];
+  const report = agencyReport({
     now: input.now,
     period: input.period,
-    transactions,
-    earnings,
+    reads: agencyReads,
     fans: syncedFans.flatMap((read) => read.fans),
-    earningsSynced,
     fansSynced,
   });
   const kind = (name: string) =>
     owner
-      ? syncedKindGross({
+      ? agencySyncedKindGross({
           now: input.now,
           period: input.period,
           kind: name,
-          transactions,
-          earnings,
-          earningsSynced,
+          reads: agencyReads,
         })
       : null;
   const ratio = owner ? changeRatio(report.grossCents, report.previousGrossCents) : null;

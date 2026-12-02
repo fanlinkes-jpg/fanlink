@@ -1,5 +1,5 @@
 import { canManageOfSessions, canSeeAgencyEarnings } from "../../../src/lib/access-policy.ts";
-import { agencyEarningsReady, changeRatio, creatorReport, type MetricEarning, type MetricFan, type MetricTx } from "../../../src/lib/creator-metrics.ts";
+import { agencyReport, changeRatio, creatorReport, type AgencyEarningsRead, type MetricEarning, type MetricFan, type MetricTx } from "../../../src/lib/creator-metrics.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
 
 import { isLiveChromeFailedError, isProxyRequiredError, isSupervisorStoppedError, LIVE_CHROME_FAILED_LABEL, PROXY_REQUIRED_LABEL, SUPERVISOR_STOPPED_LABEL } from "../sessions/browser-supervisor.ts";
@@ -45,16 +45,27 @@ export function dashboardViewFor(input: {
   const reads = input.reads.filter((row) => ids.includes(row.creatorId));
   const byCreator = new Map(reads.map((row) => [row.creatorId, row]));
   const owner = canSeeAgencyEarnings(input.access);
-  const bundle = {
-    now: input.now,
-    fansSynced: reads.some((row) => row.fansSyncedAt),
-    transactions: owner ? reads.flatMap((row) => row.transactions) : [],
-    earnings: owner ? reads.flatMap((row) => row.earnings) : [],
-    fans: reads.flatMap((row) => row.fans),
-  };
-  // Si alguna cuenta no tiene gráfico ni movimientos en el periodo, el total no es un 0 $ (los ceros de otra no tapan «Sin datos»).
-  const day = creatorReport({ ...bundle, period: "day", earningsSynced: owner && agencyEarningsReady(input.now, "day", reads) });
-  const month = creatorReport({ ...bundle, period: "month", earningsSynced: owner && agencyEarningsReady(input.now, "month", reads) });
+  const pausedAccountIds = new Set(input.pauses.map((row) => row.accountId));
+  const archived = new Set(input.archivedCreatorIds ?? []);
+  const agencyReads: AgencyEarningsRead[] = owner
+    ? reads.map((row) => {
+        const account = input.accounts.find((item) => item.creatorId === row.creatorId);
+        return {
+          transactions: row.transactions,
+          earnings: row.earnings,
+          earningsSyncedAt: row.earningsSyncedAt,
+          lastStatus: row.lastStatus,
+          archived: archived.has(row.creatorId),
+          paused: Boolean(account && (pausedAccountIds.has(account.id) || account.status === "pausa")),
+          unavailable: account?.connection === "login_required" || account?.status === "expired",
+        };
+      })
+    : [];
+  const fans = reads.flatMap((row) => row.fans);
+  const fansSynced = reads.some((row) => row.fansSyncedAt);
+  // Por creadora se prefiere el gráfico que cubre el periodo; archivadas, pausadas o que siempre fallan no bloquean «Sin datos».
+  const day = agencyReport({ now: input.now, period: "day", reads: agencyReads, fans, fansSynced });
+  const month = agencyReport({ now: input.now, period: "month", reads: agencyReads, fans, fansSynced });
   const whales = reads.flatMap((row) =>
     row.fans
       .filter((fan) => fan.renewAuto === false && fan.spentCents != null && fan.spentCents >= 10_000)
@@ -68,6 +79,7 @@ export function dashboardViewFor(input: {
           now: input.now,
           period: "month",
           earningsSynced: Boolean(read.earningsSyncedAt),
+          earningsSyncedAt: read.earningsSyncedAt,
           fansSynced: Boolean(read.fansSyncedAt),
           transactions: read.transactions,
           earnings: read.earnings,

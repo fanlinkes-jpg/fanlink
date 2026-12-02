@@ -11,7 +11,7 @@ import { canSeeAgencyEarnings, hasPerm } from "@/lib/access-policy";
 import { useCreatorSessions } from "@/lib/use-creator-sessions";
 import { useOfReads } from "@/lib/use-of-reads";
 import type { CreatorEarningView, CreatorReadView } from "@/lib/of-sessions";
-import { changeRatio, creatorReport, type MetricPeriod } from "@/lib/creator-metrics";
+import { agencyReport, changeRatio, creatorReport, type MetricPeriod } from "@/lib/creator-metrics";
 import { fanProfiles, rankFans } from "@/lib/fan-metrics";
 import { listCreatorChats, listTeamMetrics, setCreatorProxy, type TeamMetricView } from "@/lib/of-sessions";
 import { PLATFORMS } from "@/features/growth-pages";
@@ -302,14 +302,16 @@ const KIND_LABEL: Record<string, string> = {
 
 function scopedReport(ids: string[], reads: Map<string, CreatorReadView>, period: MetricPeriod) {
   const rows = ids.map((id) => reads.get(id)).filter((row): row is CreatorReadView => Boolean(row));
-  return creatorReport({
+  return agencyReport({
     now: new Date(),
     period,
-    earningsSynced: rows.some((row) => row.earningsSyncedAt),
-    fansSynced: rows.some((row) => row.fansSyncedAt),
-    transactions: rows.flatMap((row) => row.transactions ?? []),
-    earnings: rows.flatMap((row) => row.earnings ?? []),
+    reads: rows.map((row) => ({
+      transactions: row.transactions ?? [],
+      earnings: row.earnings ?? [],
+      earningsSyncedAt: row.earningsSyncedAt,
+    })),
     fans: rows.flatMap((row) => row.fans),
+    fansSynced: rows.some((row) => row.fansSyncedAt),
   });
 }
 

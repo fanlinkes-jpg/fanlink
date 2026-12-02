@@ -31,6 +31,40 @@ export type CreatorMetricReport = {
 
 const PART_KINDS = new Set(["subscription", "tip", "message", "post", "renewal", "stream", "referral"]);
 
+export type AgencyEarningsRead = {
+  transactions?: MetricTx[] | null;
+  earnings?: MetricEarning[] | null;
+  earningsSyncedAt?: string | null;
+  /** Creadora borrada o archivada: no puede dejar la agencia en «Sin datos». */
+  archived?: boolean;
+  /** Cuenta en pausa: no puede dejar la agencia en «Sin datos». */
+  paused?: boolean;
+  /** last_status de la última lectura (p. ej. "error"). */
+  lastStatus?: string | null;
+  /** Sesión caducada o no disponible (login_required, expired). */
+  unavailable?: boolean;
+};
+
+/**
+ * El gráfico cubre el periodo si hay filas con día dentro, o si hay un gráfico
+ * guardado y earnings_synced_at cae en el periodo. Un gráfico viejo no cuenta;
+ * una lectura sin filas de gráfico (solo movimientos) tampoco.
+ */
+export function chartCoversPeriod(input: {
+  now: Date;
+  period: MetricPeriod;
+  earnings: MetricEarning[];
+  earningsSyncedAt?: string | null;
+  range?: { start: Date; end: Date };
+}): boolean {
+  if (input.earnings.length === 0) return false;
+  const { start, end } = input.range ?? bounds(input.now, input.period);
+  const first = madridDay(start.toISOString());
+  const last = madridDay(new Date(end.getTime() - 1).toISOString());
+  if (input.earnings.some((row) => row.day >= first && row.day <= last)) return true;
+  return Boolean(input.earningsSyncedAt && inRange(input.earningsSyncedAt, start, end));
+}
+
 export function creatorReport(input: {
   now: Date;
   period: MetricPeriod;
@@ -39,23 +73,36 @@ export function creatorReport(input: {
   fans: MetricFan[];
   earningsSynced: boolean;
   fansSynced: boolean;
+  earningsSyncedAt?: string | null;
 }): CreatorMetricReport {
   const { start, end, previousStart } = bounds(input.now, input.period);
   const txs = input.transactions.filter((row) => inRange(row.occurredAt, start, end));
   const previousTxs = input.transactions.filter((row) => inRange(row.occurredAt, previousStart, start));
-  // «0 $» solo si alguna vez se vio un gráfico (hay filas de gráfico guardadas). `earningsSynced` también lo pone una lectura con solo
-  // movimientos: sin filas de gráfico ni movimientos del periodo eso es «Sin datos», no 0 $.
-  const chartSeen = input.earningsSynced && input.earnings.length > 0;
-  const grossCents = txs.length > 0 ? sum(txs, (row) => row.grossCents) : chartSeen ? chartGross(input.earnings, start, end) : null;
-  const previousGrossCents = previousTxs.length > 0
-    ? sum(previousTxs, (row) => row.grossCents)
-    : chartSeen
-      ? chartGross(input.earnings, previousStart, start)
+  // Preferir el gráfico cuando cubre el periodo; los movimientos solo si no hay gráfico.
+  const chartNow = chartCoversPeriod({
+    now: input.now,
+    period: input.period,
+    earnings: input.earnings,
+    earningsSyncedAt: input.earningsSyncedAt,
+    range: { start, end },
+  });
+  const chartPrev = chartCoversPeriod({
+    now: input.now,
+    period: input.period,
+    earnings: input.earnings,
+    earningsSyncedAt: input.earningsSyncedAt,
+    range: { start: previousStart, end: start },
+  });
+  const grossCents = chartNow ? chartGross(input.earnings, start, end) : txs.length > 0 ? sum(txs, (row) => row.grossCents) : null;
+  const previousGrossCents = chartPrev
+    ? chartGross(input.earnings, previousStart, start)
+    : previousTxs.length > 0
+      ? sum(previousTxs, (row) => row.grossCents)
       : null;
-  const netCents = periodNet(txs);
-  const previousNetCents = periodNet(previousTxs);
-  const byKind = txs.length > 0 ? kindBreakdown(txs) : chartSeen ? chartKindBreakdown(input.earnings, start, end) : [];
-  const series = txs.length > 0 ? seriesFrom(txs, start, end) : chartSeen ? seriesFromEarnings(input.earnings, start, end) : [];
+  const netCents = chartNow ? null : periodNet(txs);
+  const previousNetCents = chartPrev ? null : periodNet(previousTxs);
+  const byKind = chartNow ? chartKindBreakdown(input.earnings, start, end) : txs.length > 0 ? kindBreakdown(txs) : [];
+  const series = chartNow ? seriesFromEarnings(input.earnings, start, end) : txs.length > 0 ? seriesFrom(txs, start, end) : [];
   const activeFans = input.fansSynced ? input.fans.filter((fan) => fan.status === "active").length : null;
   const expiredFans = input.fansSynced ? input.fans.filter((fan) => fan.status === "expired").length : null;
   const newFans = input.fansSynced
@@ -82,29 +129,112 @@ export function creatorReport(input: {
 }
 
 /**
- * Una cuenta tiene datos de ingresos en el periodo si se vio un gráfico (aunque sea de ceros) o hay movimientos en ese
- * periodo. En el total de la agencia, si alguna cuenta no los tiene, no se publica un 0 $ (es «Sin datos»).
+ * Una cuenta tiene datos de ingresos en el periodo si el gráfico cubre ese
+ * periodo (aunque sea de ceros) o hay movimientos en él. En el total de la
+ * agencia, si alguna cuenta exigida no los tiene, no se publica un 0 $ (es «Sin datos»).
  */
 export function accountHasEarningsData(input: {
   now: Date;
   period: MetricPeriod;
   transactions: MetricTx[];
   earnings: MetricEarning[];
+  earningsSyncedAt?: string | null;
 }): boolean {
-  if (input.earnings.length > 0) return true;
+  if (chartCoversPeriod({
+    now: input.now,
+    period: input.period,
+    earnings: input.earnings,
+    earningsSyncedAt: input.earningsSyncedAt,
+  })) return true;
   const { start, end } = bounds(input.now, input.period);
   return input.transactions.some((row) => inRange(row.occurredAt, start, end));
 }
 
-/** Todas las cuentas del agregado tienen datos de ingresos en el periodo. Sin lecturas, no. */
+/**
+ * No se exige gráfico ni movimientos a cuentas borradas/archivadas, en pausa,
+ * o que no se pueden leer (error persistente, sesión caducada). Sí pueden
+ * sumar si traen datos del periodo, pero no dejan la agencia en «Sin datos».
+ */
+export function skipAgencyEarningsReady(row: AgencyEarningsRead): boolean {
+  if (row.archived || row.paused || row.unavailable) return true;
+  const status = (row.lastStatus ?? "").toLowerCase();
+  return status === "error";
+}
+
+/** Las cuentas exigidas del agregado tienen datos de ingresos en el periodo. Sin lecturas, no. */
 export function agencyEarningsReady(
   now: Date,
   period: MetricPeriod,
-  reads: Array<{ transactions?: MetricTx[] | null; earnings?: MetricEarning[] | null }>,
+  reads: AgencyEarningsRead[],
 ): boolean {
-  return reads.length > 0 && reads.every((row) =>
-    accountHasEarningsData({ now, period, transactions: row.transactions ?? [], earnings: row.earnings ?? [] }),
+  const required = reads.filter((row) => !skipAgencyEarningsReady(row));
+  const hasData = (row: AgencyEarningsRead) =>
+    accountHasEarningsData({
+      now,
+      period,
+      transactions: row.transactions ?? [],
+      earnings: row.earnings ?? [],
+      earningsSyncedAt: row.earningsSyncedAt,
+    });
+  if (required.length === 0) return reads.some(hasData);
+  return required.every(hasData);
+}
+
+/** Total de la agencia: por creadora se prefiere el gráfico que cubre el periodo y luego se suma. */
+export function agencyReport(input: {
+  now: Date;
+  period: MetricPeriod;
+  reads: AgencyEarningsRead[];
+  fans?: MetricFan[];
+  fansSynced?: boolean;
+}): CreatorMetricReport {
+  const ready = agencyEarningsReady(input.now, input.period, input.reads);
+  const reports = input.reads.map((row) =>
+    creatorReport({
+      now: input.now,
+      period: input.period,
+      transactions: row.transactions ?? [],
+      earnings: row.earnings ?? [],
+      earningsSynced: Boolean(row.earningsSyncedAt) || (row.earnings ?? []).length > 0,
+      earningsSyncedAt: row.earningsSyncedAt,
+      fans: [],
+      fansSynced: false,
+    }),
   );
+  const grossCents = ready ? reports.reduce((total, row) => total + (row.grossCents ?? 0), 0) : null;
+  const previousGrossCents = ready ? reports.reduce((total, row) => total + (row.previousGrossCents ?? 0), 0) : null;
+  const netCents =
+    ready && reports.every((row) => row.grossCents == null || row.netCents != null)
+      ? reports.reduce((total, row) => total + (row.netCents ?? 0), 0)
+      : null;
+  const previousNetCents =
+    ready && reports.every((row) => row.previousGrossCents == null || row.previousNetCents != null)
+      ? reports.reduce((total, row) => total + (row.previousNetCents ?? 0), 0)
+      : null;
+  const byKind = ready ? mergeKindBreakdowns(reports.map((row) => row.byKind)) : [];
+  const series = ready ? mergeSeries(reports.map((row) => row.series)) : [];
+  const fans = creatorReport({
+    now: input.now,
+    period: input.period,
+    transactions: [],
+    earnings: [],
+    fans: input.fans ?? [],
+    earningsSynced: false,
+    fansSynced: input.fansSynced ?? false,
+  });
+  return {
+    grossCents,
+    netCents,
+    previousGrossCents,
+    previousNetCents,
+    byKind,
+    series,
+    activeFans: fans.activeFans,
+    newFans: fans.newFans,
+    expiredFans: fans.expiredFans,
+    renewalRatio: fans.renewalRatio,
+    arpuCents: grossCents != null && fans.activeFans != null && fans.activeFans > 0 ? Math.round(grossCents / fans.activeFans) : null,
+  };
 }
 
 export function changeRatio(current: number | null, previous: number | null): number | null {
@@ -113,9 +243,8 @@ export function changeRatio(current: number | null, previous: number | null): nu
 }
 
 /**
- * Bruto de un tipo ya sincronizado. Con transacciones en el rango manda ese
- * desglose. Si no hay transacciones, suma la fila diaria de ese tipo. Sin fila
- * devuelve null: un cero no se inventa.
+ * Bruto de un tipo ya sincronizado. Si el gráfico cubre el periodo, manda ese
+ * desglose. Si no, se usan los movimientos. Sin fila del tipo, null: un cero no se inventa.
  */
 export function syncedKindGross(input: {
   now: Date;
@@ -124,18 +253,83 @@ export function syncedKindGross(input: {
   transactions: MetricTx[];
   earnings: MetricEarning[];
   earningsSynced: boolean;
+  earningsSyncedAt?: string | null;
 }): number | null {
   const { start, end } = bounds(input.now, input.period);
-  const txs = input.transactions.filter((row) => inRange(row.occurredAt, start, end));
-  if (txs.length > 0) {
-    const rows = txs.filter((row) => row.kind === input.kind);
-    return rows.length > 0 ? sum(rows, (row) => row.grossCents) : null;
-  }
-  if (!input.earningsSynced) return null;
   const first = madridDay(start.toISOString());
   const last = madridDay(new Date(end.getTime() - 1).toISOString());
-  const rows = input.earnings.filter((row) => row.kind === input.kind && row.day >= first && row.day <= last);
-  return rows.length > 0 ? sum(rows, (row) => row.amountCents) : null;
+  if (chartCoversPeriod({
+    now: input.now,
+    period: input.period,
+    earnings: input.earnings,
+    earningsSyncedAt: input.earningsSyncedAt,
+  })) {
+    const rows = input.earnings.filter((row) => row.kind === input.kind && row.day >= first && row.day <= last);
+    return rows.length > 0 ? sum(rows, (row) => row.amountCents) : null;
+  }
+  const txs = input.transactions.filter((row) => inRange(row.occurredAt, start, end) && row.kind === input.kind);
+  return txs.length > 0 ? sum(txs, (row) => row.grossCents) : null;
+}
+
+export function agencySyncedKindGross(input: {
+  now: Date;
+  period: MetricPeriod;
+  kind: string;
+  reads: AgencyEarningsRead[];
+}): number | null {
+  if (!agencyEarningsReady(input.now, input.period, input.reads)) return null;
+  let total = 0;
+  let any = false;
+  for (const row of input.reads) {
+    const value = syncedKindGross({
+      now: input.now,
+      period: input.period,
+      kind: input.kind,
+      transactions: row.transactions ?? [],
+      earnings: row.earnings ?? [],
+      earningsSynced: Boolean(row.earningsSyncedAt) || (row.earnings ?? []).length > 0,
+      earningsSyncedAt: row.earningsSyncedAt,
+    });
+    if (value != null) {
+      total += value;
+      any = true;
+    }
+  }
+  return any ? total : null;
+}
+
+function mergeKindBreakdowns(
+  lists: Array<Array<{ kind: string; grossCents: number }>>,
+): Array<{ kind: string; grossCents: number }> {
+  const map = new Map<string, number>();
+  for (const list of lists) {
+    for (const row of list) {
+      map.set(row.kind, (map.get(row.kind) ?? 0) + row.grossCents);
+    }
+  }
+  return [...map.entries()].map(([kind, grossCents]) => ({ kind, grossCents })).sort((a, b) => b.grossCents - a.grossCents);
+}
+
+function mergeSeries(
+  lists: Array<Array<{ label: string; grossCents: number; netCents: number | null }>>,
+): Array<{ label: string; grossCents: number; netCents: number | null }> {
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    for (const point of list) {
+      if (seen.has(point.label)) continue;
+      seen.add(point.label);
+      labels.push(point.label);
+    }
+  }
+  return labels.map((label) => {
+    const points = lists.flatMap((list) => list.filter((point) => point.label === label));
+    const grossCents = points.reduce((total, point) => total + point.grossCents, 0);
+    const netCents = points.length > 0 && points.every((point) => point.netCents != null)
+      ? points.reduce((total, point) => total + (point.netCents ?? 0), 0)
+      : null;
+    return { label, grossCents, netCents };
+  });
 }
 
 const MADRID = "Europe/Madrid";
