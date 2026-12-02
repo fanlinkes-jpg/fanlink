@@ -139,14 +139,52 @@ test("tras 3 calibraciones fallidas con ≥2 ecos desconocidos se acepta la pant
   assert.deepEqual(changed, ["B", "B"], "al llegar al tope se acepta y no se pinta otra vez");
   assert.deepEqual(calibrated, [], "una calibración sucia no dispara confirmación");
   assert.equal(echo.frame("X"), "nuevo", "X no quedó aprendido como eco");
-  // Ya aceptada (calibrada a la fuerza): un 777 que se revierte sigue siendo cambio real.
+  echo.stop();
+});
+
+test("tras aceptar una calibración sucia, los ecos naturales de un gesto no reabren el bucle", async () => {
+  let clock = 0;
+  const changed: string[] = [];
+  const calibrated: number[] = [];
+  const echo = new ScreencastEcho((data) => changed.push(data), 300, () => clock, () => calibrated.push(1));
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 320));
+  const dirty = async () => {
+    echo.captureStart();
+    echo.frame("A");
+    echo.captureEnd();
+    echo.frame("X");
+    echo.frame("B");
+    await settle();
+    clock += 1000;
+  };
+  const natural = async () => {
+    echo.captureStart();
+    echo.frame("A");
+    echo.captureEnd();
+    echo.frame("B");
+    await settle();
+    clock += 1000;
+  };
+  echo.painted(screencastFrameHash("B"));
+  await dirty();
+  await dirty();
+  await dirty();
+  assert.deepEqual(changed, ["B", "B"], "al tope se acepta y no se pide otra");
+  // Reproduce el bucle de f97944d: un gesto lanza una captura cuyos ecos
+  // naturales (A,B) contaban como cambio y se pedía otra, una y otra vez.
+  for (let i = 0; i < 5; i++) await natural();
+  assert.deepEqual(changed, ["B", "B"], "cinco capturas con ecos naturales no piden recaptura");
+  assert.equal(calibrated.length, 1, "la primera ventana limpia calibra y aprende los ecos");
+  assert.equal(echo.frame("A"), "ignorar", "A quedó aprendido tras la ventana limpia");
+  assert.equal(echo.frame("X"), "nuevo", "X no se aprendió en las ventanas sucias");
+  // Ya calibrada de verdad: un 777 que se revierte es cambio real.
   echo.captureStart();
   echo.frame("A");
   echo.captureEnd();
   echo.frame("X");
   echo.frame("B");
   await settle();
-  assert.deepEqual(changed, ["B", "B", "B"], "después del tope, un desconocido que se revierte se pinta con normalidad");
+  assert.deepEqual(changed, ["B", "B", "B"], "un desconocido que se revierte, ya calibrado, se pinta");
   echo.stop();
 });
 
