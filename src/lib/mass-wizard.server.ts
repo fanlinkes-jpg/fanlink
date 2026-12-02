@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
-import { seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
+import { canManageOfSessions, hasPerm, seesAllCreators, WorkspaceAccessError, type TeamAccess } from "@/lib/access-policy";
 import { accessFor, assertCampaignCreator, optionsOf } from "@/lib/smart-runtime.server";
 import { criteriaById } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
 import { loadPaidPpv, loadPaymentsSince, loadSmartFans, loadSyncedLists } from "../../server/of-sessions/campaigns/smart-data.ts";
@@ -14,9 +14,10 @@ import {
   cancelMassDraft,
   listMassReportRows,
   loadWizardDraft,
+  openLaunchConfirm,
   readDraftMeta,
-  recordRecipient,
   saveWizardDraft,
+  takeLaunchConfirm,
   setRunState,
   type MassResults,
 } from "../../server/of-sessions/campaigns/mass-wizard-store.ts";
@@ -44,9 +45,9 @@ import {
   type MassWizard,
   type RunState,
 } from "@/lib/mass/wizard";
-import { runMassBatch, unverifiedTransport, type RunnerResult } from "@/lib/mass/runner";
+import { launchNote, plainReason } from "@/lib/mass/runner";
 import { massSendGate } from "@/lib/mass/gates";
-import { massTestLaunchBlock, massTestMaxFans } from "../../server/of-sessions/send/mass-transport.ts";
+import { massDryRunForced, massPreflight, runMassLaunch, type LaunchEnv, type LaunchOutcome } from "../../server/of-sessions/campaigns/mass-launch.ts";
 import { copyNameOf, type MassReportRow } from "@/lib/mass/report";
 
 export type WizardRequest = { creatorId: string; wizard: MassWizard; online?: string[] | null };
@@ -143,8 +144,14 @@ export async function saveWizardView(userId: string, input: WizardRequest): Prom
   return { id, recipients: audience.recipients.length };
 }
 
+/** Lista e informe de masivos: solo la dueña o quien tenga el permiso «campanas» (comprobado en el servidor). */
+function assertCampaignsPerm(access: TeamAccess): void {
+  if (access.role !== "owner" && !hasPerm(access, "campanas")) throw new WorkspaceAccessError("No tienes acceso a los masivos.");
+}
+
 export async function listMassView(userId: string): Promise<{ rows: MassRow[] }> {
   const access = await accessFor(userId);
+  assertCampaignsPerm(access);
   const sql = await getSql();
   const rows = await listMassRows(sql, seesAllCreators(access) || access.role === "owner" ? null : access.creatorIds);
   return { rows };
@@ -181,60 +188,100 @@ export async function setRunStateView(userId: string, input: { id: string; actio
   return trackingView(userId, input);
 }
 
-/**
- * Lanzar pasa por la compuerta de masivos. Con FANLINK_ENABLE_MASS_SEND apagado no se llama a nada ni se abre sesión.
- * Si la compuerta abre, se enlaza el transporte de mensaje 1:1. Un fan no pasa a enviado sin entrega confirmada.
- */
-export async function launchMassView(userId: string, input: { id: string }): Promise<RunnerResult> {
-  const { sql, meta } = await draftFor(userId, input.id);
-  const rows = await loadRecipients(sql, input.id);
-  const env = {
+function launchEnv(): LaunchEnv {
+  return {
     FANLINK_ENABLE_SEND: process.env.FANLINK_ENABLE_SEND,
     FANLINK_ENABLE_MASS_SEND: process.env.FANLINK_ENABLE_MASS_SEND,
     FANLINK_MASS_TEST_ACCOUNTS: process.env.FANLINK_MASS_TEST_ACCOUNTS,
+    FANLINK_MASS_TEST_MAX_FANS: process.env.FANLINK_MASS_TEST_MAX_FANS,
+    FANLINK_MASS_DRY_RUN: process.env.FANLINK_MASS_DRY_RUN,
   };
-  const batch = {
-    accountId: meta.creatorId,
-    env,
-    runState: meta.runState,
-    recipients: rows.map((row) => ({ fanKey: row.fanKey, state: row.state, priceCents: row.priceCents })),
-    isPaused: async () => {
-      const current = await readDraftMeta(sql, input.id);
-      return current?.runState === "pausado" || current?.runState === "cancelado";
-    },
-    record: (fanKey: string, state: "pendiente" | "enviado" | "fallido" | "omitido", error: string | null) => recordRecipient(sql, input.id, fanKey, state, error),
+}
+
+/** Lanzar un masivo: solo la dueña o un admin, y con acceso a esa creadora. Un chatter no lanza. */
+async function launcherFor(userId: string, id: string) {
+  const { sql, meta } = await draftFor(userId, id);
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden enviar un masivo.");
+  return { sql, meta, access };
+}
+
+const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
+
+export type LaunchPrompt = {
+  /** Código de un solo uso para el paso 2. Null si ahora no se puede enviar de verdad (la prueba sin enviar sigue disponible). */
+  token: string | null;
+  expiresAt: string | null;
+  fans: number;
+  /** Texto del primer mensaje (plantilla, sin rellenar el nombre). */
+  text: string;
+  /** Por qué no saldría ahora, en español llano. Null si saldría. */
+  blocked: string | null;
+  /** El servidor solo deja la prueba sin enviar (FANLINK_MASS_DRY_RUN=true). */
+  dryRunOnly: boolean;
+};
+
+/**
+ * Paso 1 de «Enviar ahora»: comprueba todo sin enviar y guarda un código de 2 minutos (solo su hash).
+ * La pantalla enseña el resumen y pide confirmar. Sin el paso 2 no sale nada.
+ */
+export async function prepareMassLaunchView(userId: string, input: { id: string }): Promise<LaunchPrompt> {
+  const { sql, access } = await launcherFor(userId, input.id);
+  const env = launchEnv();
+  const pre = await massPreflight(sql, input.id, env);
+  if (!pre) throw new WorkspaceAccessError("Ese masivo no existe.");
+  const token = randomUUID();
+  const expiresAt = await openLaunchConfirm(sql, input.id, access.userId, hashToken(token));
+  const reason = pre.gateReason ?? pre.block;
+  return {
+    token,
+    expiresAt,
+    fans: pre.pending.length,
+    text: (pre.wizard.messages[0]?.body ?? "").slice(0, 500),
+    blocked: reason ? plainReason(reason) : null,
+    dryRunOnly: massDryRunForced(env),
   };
-  if (!massSendGate(meta.creatorId, env).open) {
-    return runMassBatch({ ...batch, deliver: unverifiedTransport });
+}
+
+export type LaunchReply = { outcome: LaunchOutcome; note: string; who: string[]; sample: string | null };
+
+/**
+ * Paso 2: el código vale una vez, para la misma persona y 2 minutos. «prueba» no envía nada y dice a quién iría.
+ * «real» pasa por la compuerta, los bloqueos de la prueba y el candado del borrador.
+ */
+export async function confirmMassLaunchView(userId: string, input: { id: string; token: string; mode: "prueba" | "real" }): Promise<LaunchReply> {
+  const { sql, access } = await launcherFor(userId, input.id);
+  if (input.mode !== "prueba" && input.mode !== "real") throw new WorkspaceAccessError("Acción no válida.");
+  if (typeof input.token !== "string" || !(await takeLaunchConfirm(sql, input.id, access.userId, hashToken(input.token)))) {
+    throw new WorkspaceAccessError("La confirmación ha caducado. Pulsa «Enviar ahora» otra vez.");
   }
-  const loaded = await loadWizardDraft(sql, input.id);
-  if (!loaded) return { status: "bloqueado", reason: "Ese masivo no existe.", attempted: 0 };
-  const first = loaded.wizard.messages[0];
-  const priced = Boolean(first && (Object.values(first.prices).some((value) => typeof value === "number" && value > 0) || rows.some((row) => row.priceCents && row.priceCents > 0)));
-  const cap = massTestLaunchBlock({
-    audienceAll: loaded.wizard.audience.all,
-    recipients: rows.length,
-    priced,
-    hasPpv: Boolean(first && first.ppvVaultIds.length > 0),
-    maxFans: massTestMaxFans(process.env.FANLINK_MASS_TEST_MAX_FANS),
+  const env = launchEnv();
+  const outcome = await runMassLaunch(sql, {
+    draftId: input.id,
+    actorId: access.userId,
+    env,
+    mode: input.mode,
+    names: async (creatorId) => new Map((await loadSmartFans(sql, creatorId)).map((fan) => [fan.fanKey, { name: fan.name ?? null, nickname: fan.nickname ?? null }])),
+    bind: async ({ creatorId, wizard, names }) => {
+      // Solo con la compuerta abierta se carga el transporte firmado (y con él la red).
+      if (!massSendGate(creatorId, env).open) return { ok: false, reason: "FANLINK_ENABLE_MASS_SEND está apagado." };
+      const { bindLiveMassDeliver } = await import("../../server/of-sessions/send/mass-transport-live.ts");
+      const { getOfSessionManager } = await import("@/lib/of-sessions-runtime.server");
+      return bindLiveMassDeliver({ creatorId, wizard, sessions: await getOfSessionManager(), env: process.env, names });
+    },
+    log: (line) => console.info(line),
   });
-  if (cap) return { status: "bloqueado", reason: cap, attempted: 0 };
-  const { bindLiveMassDeliver } = await import("../../server/of-sessions/send/mass-transport-live.ts");
-  const { getOfSessionManager } = await import("@/lib/of-sessions-runtime.server");
-  const names = new Map((await loadSmartFans(sql, meta.creatorId)).map((fan) => [fan.fanKey, { name: fan.name ?? null, nickname: fan.nickname ?? null }]));
-  const bound = await bindLiveMassDeliver({
-    creatorId: meta.creatorId,
-    wizard: loaded.wizard,
-    sessions: await getOfSessionManager(),
-    env: process.env,
-    names,
-  });
-  if (!bound.ok) return { status: "bloqueado", reason: bound.reason, attempted: 0 };
-  return runMassBatch({ ...batch, deliver: bound.deliver });
+  return {
+    outcome,
+    note: launchNote(outcome),
+    who: outcome.status === "simulado" ? outcome.who : [],
+    sample: outcome.status === "simulado" ? outcome.text || null : null,
+  };
 }
 
 export async function listMassReportView(userId: string): Promise<{ rows: MassReportRow[] }> {
   const access = await accessFor(userId);
+  assertCampaignsPerm(access);
   const sql = await getSql();
   const rows = await listMassReportRows(sql, seesAllCreators(access) || access.role === "owner" ? null : access.creatorIds);
   return { rows };

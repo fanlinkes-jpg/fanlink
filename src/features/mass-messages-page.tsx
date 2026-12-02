@@ -3,8 +3,10 @@ import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Badge, Button, Field, Select } from "@/components/ui";
 import { AutoMessagesTab } from "@/features/auto-messages-tab";
-import { MassEditor, Section, TZ } from "@/features/mass-editor";
-import { launchMass, listMassMessages, massTracking, setMassRunState, type TrackingView } from "@/lib/mass-wizard-api";
+import { MassEditor, Modal, Section, TZ } from "@/features/mass-editor";
+import { confirmMassLaunch, listMassMessages, massTracking, prepareMassLaunch, setMassRunState, type LaunchPrompt, type TrackingView } from "@/lib/mass-wizard-api";
+import { canManageOfSessions } from "@/lib/access-policy";
+import { useCrm } from "@/lib/crm";
 import {
   EMPTY_FILTER,
   filterMassRows,
@@ -219,14 +221,39 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
     }
   }
 
-  async function launch() {
+  const teamAccess = useCrm((state) => state.teamAccess);
+  const canLaunch = canManageOfSessions(teamAccess);
+  const [prompt, setPrompt] = useState<LaunchPrompt | null>(null);
+  const [who, setWho] = useState<string[]>([]);
+
+  /** Paso 1: el servidor comprueba todo y da un código de 2 minutos. No envía nada. */
+  async function askLaunch() {
+    setBusy(true);
+    setNote(null);
+    setWho([]);
+    try {
+      setPrompt(await prepareMassLaunch({ data: { id } }));
+    } catch (err: unknown) {
+      setNote(err instanceof Error ? err.message : "No se ha podido preparar el envío.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Paso 2: «prueba» no envía nada; «real» envía. El código vale una vez. */
+  async function confirmLaunch(mode: "prueba" | "real") {
+    if (!prompt?.token) return;
     setBusy(true);
     try {
-      const result = await launchMass({ data: { id } });
-      setNote(result.status === "bloqueado" ? "Aún no se puede enviar. El masivo queda guardado." : `Enviados: ${result.sent}. No enviados: ${result.failed}.`);
+      const reply = await confirmMassLaunch({ data: { id, token: prompt.token, mode } });
+      setPrompt(null);
+      setNote(reply.note);
+      setWho(reply.who);
       setView(await massTracking({ data: { id } }));
+      onChange();
     } catch (err: unknown) {
-      setNote(err instanceof Error ? err.message : "No se ha podido lanzar");
+      setPrompt(null);
+      setNote(err instanceof Error ? err.message : "No se ha podido enviar.");
     } finally {
       setBusy(false);
     }
@@ -248,6 +275,7 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
             <span>Pendientes: <strong className="text-fg">{view.pendientes}</strong></span>
             <span>Fallidos: <strong className="text-fg">{view.fallidos}</strong></span>
             <span>Omitidos: <strong className="text-fg">{view.omitidos}</strong></span>
+            {view.comprobar ? <span title="Puede que haya salido. Míralo en OnlyFans; no se reenvía solo.">Por comprobar: <strong className="text-fg">{view.comprobar}</strong></span> : null}
             <Badge tone={view.runState === "pausado" ? "danger" : "muted"}>{view.runState === "pausado" ? "En pausa" : "Activo"}</Badge>
           </div>
           <div className="h-2 w-full overflow-hidden rounded-full bg-raised" aria-label="Progreso">
@@ -257,12 +285,29 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
             {view.runState === "pausado"
               ? <Button variant="soft" disabled={busy} onClick={() => void act("reanudar")}>Reanudar</Button>
               : <Button variant="soft" disabled={busy} onClick={() => void act("pausar")}>Pausar</Button>}
-            <Button variant="soft" disabled={busy} onClick={() => void launch()}>Enviar ahora</Button>
+            {canLaunch ? <Button variant="soft" disabled={busy || prompt != null} onClick={() => void askLaunch()}>Enviar ahora</Button> : null}
           </div>
           {view.errors.length ? <ul className="text-xs text-danger">{view.errors.map((item) => <li key={item.fanKey}>{item.error || "No se pudo enviar a un destinatario."}</li>)}</ul> : null}
         </div>
       ) : <p className="text-sm text-muted">{note ?? "Cargando…"}</p>}
       {view && note ? <p className="mt-2 text-sm text-muted">{note}</p> : null}
+      {who.length ? <p className="mt-1 text-xs text-muted">Iría a: {who.join(", ")}</p> : null}
+      {prompt ? (
+        <Modal title="¿Enviar este masivo?" onClose={() => setPrompt(null)}>
+          <div className="space-y-3 text-sm">
+            <p>Va a <strong>{prompt.fans === 1 ? "1 fan" : `${prompt.fans} fans`}</strong>.</p>
+            {prompt.text ? <p className="rounded-[10px] bg-raised px-3 py-2 text-[13px]">{prompt.text}</p> : null}
+            {prompt.blocked ? <p className="rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">Ahora no saldría: {prompt.blocked}</p> : null}
+            {prompt.dryRunOnly ? <p className="text-xs text-muted">Por ahora solo se puede probar sin enviar.</p> : null}
+            <p className="text-xs text-muted">«Probar sin enviar» no manda nada: te dice a quién iría. Esta confirmación vale 2 minutos.</p>
+          </div>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" disabled={busy} onClick={() => setPrompt(null)}>Volver</Button>
+            <Button variant="soft" disabled={busy} onClick={() => void confirmLaunch("prueba")}>Probar sin enviar</Button>
+            {!prompt.blocked && !prompt.dryRunOnly ? <Button disabled={busy} onClick={() => void confirmLaunch("real")}>Sí, enviar</Button> : null}
+          </div>
+        </Modal>
+      ) : null}
     </Section>
   );
 }

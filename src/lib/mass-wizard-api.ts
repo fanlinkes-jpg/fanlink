@@ -1,14 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import type { MassRow } from "@/lib/mass/wizard";
-import type { RunnerResult } from "@/lib/mass/runner";
-import type { TrackingView, WizardPreview, WizardRequest } from "./mass-wizard.server";
+import type { LaunchPrompt, LaunchReply, TrackingView, WizardPreview, WizardRequest } from "./mass-wizard.server";
 import type { AutoRow } from "../../server/of-sessions/campaigns/auto-message-store.ts";
 import type { AutoMessage } from "@/lib/mass/auto";
 import type { MassReportRow } from "@/lib/mass/report";
 import type { MassWizard } from "@/lib/mass/wizard";
 
-export type { AutoRow, TrackingView, WizardPreview, WizardRequest, MassReportRow };
+export type { AutoRow, LaunchPrompt, LaunchReply, TrackingView, WizardPreview, WizardRequest, MassReportRow };
 
 export const previewWizard = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
@@ -49,13 +48,22 @@ export const setMassRunState = createServerFn({ method: "POST" })
     return setRunStateView(context.userId, data);
   });
 
-/** Pasa por la compuerta de masivos. Hoy siempre vuelve «bloqueado». */
-export const launchMass = createServerFn({ method: "POST" })
+/** Paso 1 de «Enviar ahora» (solo dueña o admin): resumen y código de 2 minutos. No envía nada. */
+export const prepareMassLaunch = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { id: string }) => input)
-  .handler(async ({ context, data }): Promise<RunnerResult> => {
-    const { launchMassView } = await import("./mass-wizard.server");
-    return launchMassView(context.userId, data);
+  .handler(async ({ context, data }): Promise<LaunchPrompt> => {
+    const { prepareMassLaunchView } = await import("./mass-wizard.server");
+    return prepareMassLaunchView(context.userId, data);
+  });
+
+/** Paso 2: «prueba» no envía nada y dice a quién iría; «real» pasa por la compuerta de masivos (apagada por defecto). */
+export const confirmMassLaunch = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { id: string; token: string; mode: "prueba" | "real" }) => input)
+  .handler(async ({ context, data }): Promise<LaunchReply> => {
+    const { confirmMassLaunchView } = await import("./mass-wizard.server");
+    return confirmMassLaunchView(context.userId, data);
   });
 
 export const listAutoMessages = createServerFn({ method: "GET" })
