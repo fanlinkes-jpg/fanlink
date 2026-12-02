@@ -1,3 +1,4 @@
+import { cdnResourceHeaders } from "../net/cdn-headers.ts";
 import { awaitNativeUserAgent, effectiveUserAgent } from "../sessions/native-identity.ts";
 import { errorCode, hostOf, vaultAccountProblem, vaultDiag } from "./vault-diag.ts";
 import { browserVideoType, videoContainer } from "./vault-model.ts";
@@ -167,30 +168,24 @@ export async function readSessionMediaBytes(
 }
 
 /**
- * Cabeceras de una petición de recurso del navegador (<img> o <video> de onlyfans.com al CDN):
- * metadatos Sec-Fetch y sin `Origin` (un GET de imagen sin CORS no lo manda). No toca el User-Agent ni la huella.
- * Sin probar contra OnlyFans: si el CDN solo rechazaba las cabeceras que no eran de navegador, este es el arreglo.
- */
-export function browserResourceHeaders(headers: Record<string, string>, kind: "image" | "video" = "image"): Record<string, string> {
-  const out: Record<string, string> = { ...headers };
-  delete out.origin;
-  out["sec-fetch-dest"] = kind;
-  out["sec-fetch-mode"] = "no-cors";
-  out["sec-fetch-site"] = "same-site";
-  return out;
-}
-
-/**
  * La URL firmada del CDN suele responder 403 si va la cookie de OnlyFans.
- * Primero se pide sin cookie y con cabeceras de recurso de navegador. Si sigue en 403 o 410, se reintenta con la sesión.
+ * Primero se pide sin cookie y con cabeceras de recurso de navegador (ver net/cdn-headers.ts). Si sigue en 403 o 410,
+ * se reintenta con la sesión. El fetch debe llevar `CDN_FETCH_MODE` o undici pisa `sec-fetch-mode`.
  */
-export function mediaHeaderAttempts(headers: Record<string, string>, kind: "image" | "video" = "image"): Array<Record<string, string>> {
-  const browser = browserResourceHeaders(headers, kind);
+export function mediaHeaderAttempts(
+  headers: Record<string, string>,
+  kind: "image" | "video" = "image",
+  extra?: Record<string, string>,
+): Array<Record<string, string>> {
+  const browser = cdnResourceHeaders(headers, kind, extra);
   if (!browser.cookie) return [browser];
   const bare = { ...browser };
   delete bare.cookie;
   return [bare, browser];
 }
+
+/** Sin esto, undici manda `sec-fetch-mode: cors` aunque la cabecera diga `no-cors`. */
+export const CDN_FETCH_MODE = "no-cors" as const;
 
 /** Igual que `readSessionMediaBytes`, pero conserva el status cuando el CDN rechaza la URL. */
 export async function readSessionMediaResult(
@@ -296,7 +291,7 @@ async function loadMedia(target: string, headers: Record<string, string>, expect
   const signal = expectVideo || client ? controller.signal : undefined;
   let response: Response;
   try {
-    response = await fetchImpl(target, { headers: outbound, redirect: "manual", signal });
+    response = await fetchImpl(target, { headers: outbound, redirect: "manual", mode: CDN_FETCH_MODE, signal });
   } catch (error) {
     stopTimeout();
     // El vídeo ya deja su línea (timeout); aquí solo la miniatura.
@@ -310,7 +305,7 @@ async function loadMedia(target: string, headers: Record<string, string>, expect
     await response.body?.cancel().catch(() => undefined);
     if (!next) return { status: response.status };
     try {
-      response = await fetchImpl(next, { headers: outbound, redirect: "manual", signal });
+      response = await fetchImpl(next, { headers: outbound, redirect: "manual", mode: CDN_FETCH_MODE, signal });
     } catch (error) {
       if (expectVideo && headerTimeout?.aborted && !client?.aborted) console.info("[fanlink:vault] reproductor error motivo=timeout");
       return { status: 0 };

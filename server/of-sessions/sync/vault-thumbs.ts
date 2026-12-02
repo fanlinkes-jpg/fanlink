@@ -1,6 +1,6 @@
 import { awaitNativeUserAgent, effectiveUserAgent } from "../sessions/native-identity.ts";
 import { mediaHostAllowed, nextMediaUrl } from "./history.ts";
-import { getVaultThumb, mediaHeaderAttempts, noteVaultThumb, noteVaultThumbRecovered, putVaultThumb, type MediaBytes } from "./media-bytes.ts";
+import { getVaultThumb, CDN_FETCH_MODE, mediaHeaderAttempts, noteVaultThumb, noteVaultThumbRecovered, putVaultThumb, type MediaBytes } from "./media-bytes.ts";
 import { sessionForApi } from "./of-chat-api.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 
@@ -350,7 +350,7 @@ async function fetchThumbOnce(
 ): Promise<{ status: number; body: Uint8Array | null; contentType: string }> {
   let response: Response;
   try {
-    response = await fetchImpl(target, { headers, redirect: "manual", signal: AbortSignal.timeout(8_000) });
+    response = await fetchImpl(target, { headers, redirect: "manual", mode: CDN_FETCH_MODE, signal: AbortSignal.timeout(8_000) });
   } catch {
     return { status: 0, body: null, contentType: "" };
   }
@@ -359,7 +359,7 @@ async function fetchThumbOnce(
     await response.body?.cancel().catch(() => undefined);
     if (!next) return { status: response.status, body: null, contentType: "" };
     try {
-      response = await fetchImpl(next, { headers, redirect: "manual", signal: AbortSignal.timeout(8_000) });
+      response = await fetchImpl(next, { headers, redirect: "manual", mode: CDN_FETCH_MODE, signal: AbortSignal.timeout(8_000) });
     } catch {
       return { status: 0, body: null, contentType: "" };
     }
