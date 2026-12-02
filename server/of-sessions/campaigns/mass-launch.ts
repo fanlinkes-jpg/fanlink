@@ -4,7 +4,8 @@
  *
  * Modo «prueba» (dry-run): 0 envíos. Pasa por las mismas comprobaciones y dice a quién iría.
  * En ambos modos, antes de salir, un «enviando» con reserva vieja pasa a «comprobar» aunque no se envíe nada
- * (barrera cerrada, masivo bloqueado o solo prueba): así aparecen Salió/No salió y deja de gastar el tope en falso.
+ * (barrera cerrada, masivo bloqueado o solo prueba), pero solo si el candado está en la mano o caducado/libre:
+ * un lanzamiento vivo en la cola no se marca «Por comprobar» sin id. Así salen Salió/No salió y deja de gastar el tope en falso.
  * Modo «real»: candado del borrador → transporte → motor (reserva cada fan antes del POST) → suelta el candado.
  * Una línea de log por lanzamiento.
  */
@@ -132,8 +133,8 @@ export async function runMassLaunch(
     log(outcome, 0, "");
     return outcome;
   }
-  // Siempre, aunque luego no se envíe: un fan atascado en «enviando» (caída en el último, barrera cerrada al relanzar)
-  // pasa a «comprobar» para que salgan Salió/No salió y deje de contar en el tope. Solo reservas ya viejas.
+  // Aunque luego no se envíe: un fan atascado en «enviando» (caída en el último, barrera cerrada al relanzar)
+  // pasa a «comprobar» si el candado está libre o caducado. Si un lanzamiento vivo lo sigue teniendo, no se toca.
   const stuck = await recoverStuckRecipients(sql, input.draftId);
   if (mode === "prueba") {
     const names = await input.names(pre.creatorId);
@@ -163,7 +164,7 @@ export async function runMassLaunch(
   const lockId = input.lockId ?? randomUUID();
   if (!(await acquireLaunchLock(sql, input.draftId, lockId))) return blocked(LAUNCH_BUSY);
   try {
-    const stuckAfterLock = stuck + (await recoverStuckRecipients(sql, input.draftId));
+    const stuckAfterLock = stuck + (await recoverStuckRecipients(sql, input.draftId, lockId));
     const names = await input.names(pre.creatorId);
     const bound = await input.bind({ creatorId: pre.creatorId, wizard: pre.wizard, names });
     if (!bound.ok) return blocked(bound.reason);

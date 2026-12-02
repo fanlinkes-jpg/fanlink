@@ -22,10 +22,12 @@ import {
   countMassTestUse,
   loadRecipients,
   openLaunchConfirm,
+  recordRecipient,
   recoverStuckRecipients,
   resolveCheckRecipient,
   saveWizardDraft,
   takeLaunchConfirm,
+  touchLaunchLock,
 } from "./mass-wizard-store.ts";
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
@@ -222,6 +224,51 @@ test("un enviando atascado pasa a comprobar aunque la barrera esté cerrada, el 
     assert.equal(dry.status, "simulado");
     assert.equal((await loadRecipients(sql, "s3"))[0]?.state, "comprobar");
     assert.deepEqual(posts, []);
+  } finally {
+    await lite.close();
+  }
+});
+
+test("lanzamiento vivo en cola: «Probar sin enviar» no pasa el fan a comprobar; el POST posterior guarda el id (medido)", async () => {
+  const { pg: lite, sql } = await db();
+  try {
+    await seed(sql, "vivo", ["f1"]);
+    assert.equal(await acquireLaunchLock(sql, "vivo", "hijo"), true);
+    assert.equal(await claimRecipient(sql, { draftId: "vivo", creatorId: CUENTA, fanKey: "f1", lockId: "hijo", maxFans: null }), "ok");
+    // El hijo lleva más de 2 min en la cola: claimed_at está viejo, pero el candado sigue vivo.
+    await sql.query("update of_mass_recipient set claimed_at = now() - interval '3 minutes' where draft_id = 'vivo' and fan_key = 'f1'");
+    await sql.query("update of_campaign_draft set launch_lock_at = now() where id = 'vivo'");
+
+    const posts: string[] = [];
+    const { bind, calls } = fakeBind(posts);
+    const dry = await runMassLaunch(sql, { draftId: "vivo", actorId: "dueña", env: OPEN, mode: "prueba", bind, names });
+    assert.equal(dry.status, "simulado");
+    assert.equal(calls(), 0);
+    assert.deepEqual(posts, []);
+    const during = (await loadRecipients(sql, "vivo"))[0];
+    assert.equal(during?.state, "enviando");
+    const mid = await sql.query<{ message_id: string | null; claimed_at: Date | string | null }>(
+      "select message_id, claimed_at from of_mass_recipient where draft_id = 'vivo' and fan_key = 'f1'",
+    );
+    assert.equal(mid[0]?.message_id, null);
+
+    // El latido renueva claimed_at: ya no está viejo (medido).
+    const before = mid[0]?.claimed_at;
+    assert.equal(await touchLaunchLock(sql, "vivo", "hijo"), true);
+    const afterTouch = await sql.query<{ claimed_at: Date | string }>(
+      "select claimed_at from of_mass_recipient where draft_id = 'vivo' and fan_key = 'f1'",
+    );
+    const beforeMs = Date.parse(String(before));
+    const afterMs = Date.parse(String(afterTouch[0]?.claimed_at));
+    assert.ok(afterMs > beforeMs, `claimed_at no se renovó: antes=${before} después=${afterTouch[0]?.claimed_at}`);
+
+    // El hijo termina el POST y cierra la reserva con id. Si se hubiera pasado a comprobar, esto no escribiría.
+    assert.equal(await recordRecipient(sql, "vivo", "f1", "enviado", null, "of-99"), true);
+    const done = await sql.query<{ state: string; message_id: string | null }>(
+      "select state, message_id from of_mass_recipient where draft_id = 'vivo' and fan_key = 'f1'",
+    );
+    assert.equal(done[0]?.state, "enviado");
+    assert.equal(done[0]?.message_id, "of-99");
   } finally {
     await lite.close();
   }

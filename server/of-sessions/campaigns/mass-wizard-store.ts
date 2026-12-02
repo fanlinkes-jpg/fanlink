@@ -240,33 +240,47 @@ export async function releaseLaunchLock(sql: ReadSql, id: string, lockId: string
   await sql.query("update of_campaign_draft set launch_lock = null, launch_lock_at = null where id = $1 and launch_lock = $2", [id, lockId]);
 }
 
-/** Minutos sin latido del candado tras los que un envío en curso se da por caído. */
+/** Minutos sin latido de claimed_at tras los que un envío en curso se da por caído, si el candado no sigue vivo. */
 export const CLAIM_STALE_MINUTES = 2;
 
 /**
  * Un fan en «enviando» cuya reserva ya no late (claimed_at de hace más de CLAIM_STALE_MINUTES, o sin hora)
- * viene de un lanzamiento caído a medias. Pasa a «comprobar» y no se reenvía solo. Se llama también cuando
- * no se va a enviar (barrera cerrada, masivo bloqueado o prueba en seco), para que salgan Salió/No salió
+ * pasa a «comprobar» y no se reenvía solo. Solo si este lanzamiento tiene el candado (lockId) o el candado
+ * está libre o caducado: si otro lanzamiento lo sigue teniendo, no se toca (un «Probar sin enviar» no puede
+ * dejar «Por comprobar» sin id mientras el hijo espera en la cola y luego hace el POST). También se llama
+ * cuando no se va a enviar (barrera cerrada, masivo bloqueado o prueba en seco), para que salgan Salió/No salió
  * y deje de gastar el tope. Un fan reservado hace un momento no se toca.
  */
-export async function recoverStuckRecipients(sql: ReadSql, id: string): Promise<number> {
+export async function recoverStuckRecipients(sql: ReadSql, id: string, lockId?: string | null): Promise<number> {
   const rows = await sql.query<{ fan_key: string }>(
-    `update of_mass_recipient set state = 'comprobar', last_error = 'Hay que comprobar si salió'
-     where draft_id = $1 and state = 'enviando'
-       and (claimed_at is null or claimed_at < now() - ($2::int * interval '1 minute'))
-     returning fan_key`,
-    [id, CLAIM_STALE_MINUTES],
+    `update of_mass_recipient r
+     set state = 'comprobar', last_error = 'Hay que comprobar si salió'
+     from of_campaign_draft d
+     where r.draft_id = d.id and d.id = $1 and r.state = 'enviando'
+       and (r.claimed_at is null or r.claimed_at < now() - ($2::int * interval '1 minute'))
+       and (
+         d.launch_lock is null
+         or d.launch_lock_at is null
+         or d.launch_lock_at < now() - ($3::int * interval '1 minute')
+         or ($4::text is not null and d.launch_lock = $4)
+       )
+     returning r.fan_key`,
+    [id, CLAIM_STALE_MINUTES, LAUNCH_LOCK_STALE_MINUTES, lockId ?? null],
   );
   return rows.length;
 }
 
-/** Renueva el candado del borrador mientras el lote sigue vivo (también en las esperas del ritmo). */
+/** Renueva el candado del borrador y el claimed_at de los «enviando» de este lote (también en las esperas). */
 export async function touchLaunchLock(sql: ReadSql, id: string, lockId: string): Promise<boolean> {
-  const rows = await sql.query<{ id: string }>(
-    "update of_campaign_draft set launch_lock_at = now() where id = $1 and launch_lock = $2 returning id",
-    [id, lockId],
-  );
-  return rows.length > 0;
+  return withSqlTransaction(sql, async (tx) => {
+    const rows = await tx.query<{ id: string }>(
+      "update of_campaign_draft set launch_lock_at = now() where id = $1 and launch_lock = $2 returning id",
+      [id, lockId],
+    );
+    if (!rows.length) return false;
+    await tx.query("update of_mass_recipient set claimed_at = now() where draft_id = $1 and state = 'enviando'", [id]);
+    return true;
+  });
 }
 
 /** Si el candado sigue vivo, hasta cuándo (launch_lock_at + 10 min). Para el aviso de la pantalla. */
