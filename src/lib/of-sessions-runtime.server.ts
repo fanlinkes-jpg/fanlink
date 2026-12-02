@@ -267,7 +267,9 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
     return;
   }
   console.info(`[fanlink:sync] creator=${creator} estado=primera-lectura`);
-  await withAccountApi(accountId, async () => {
+  // Sin withAccountApi alrededor: readCreatorChats ya encola su lectura firmada en la cuenta (readThroughPace, de fondo).
+  // Si la encolara quien la llama, la de dentro esperaría a la de fuera para siempre.
+  {
     const onWait = (ms: number) => console.info(`[fanlink:sync] creator=${creator} estado=espera-turno ms=${ms}`);
     try {
       const epoch = sessions.sessionGeneration(accountId);
@@ -299,7 +301,7 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       logCreatorRead(creator, { reason: text, fans: [], earnings: [], transactions: [] });
       console.info(`[fanlink:sync] creator=${creator} estado=error motivo=${text}`);
     }
-  });
+  }
 }
 
 function bootSyncLoop(sessions: SessionManager): void {
