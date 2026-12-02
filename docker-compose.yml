@@ -60,6 +60,8 @@ services:
       # Enlace «Abrir el escritorio del servidor» en Conectar (noVNC por túnel). Vacío = sin enlace.
       # Vista en vivo y login embebido en el CRM (WebSocket /api/live-view y /api/login-view).
       FANLINK_LIVE_VIEW_ENABLED: ${FANLINK_LIVE_VIEW_ENABLED:-true}
+      # Captura nítida 2x con la pantalla quieta. false (también 0, off, no) la apaga.
+      FANLINK_LIVE_SHARP: ${FANLINK_LIVE_SHARP:-true}
       # Solo con sesiones hechas en este servidor: la pestaña del supervisor abre onlyfans.com (DEPLOY.md 2c-quater).
       FANLINK_SUPERVISOR_OPEN_HOME: ${FANLINK_SUPERVISOR_OPEN_HOME:-false}
       # Si falta, está vacía o no es exactamente "true", no se envía.

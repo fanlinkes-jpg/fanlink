@@ -55,8 +55,8 @@ test("Dashboard: Admin ve todo con el dinero de la agencia; el Chatter solo lo s
           // Lucía tiene error de ingresos y de fans: un aviso compacto por error. Alba va bien, no aparece. El recuadro largo de estado ya no está.
           await page.getByTestId("sources-status").waitFor({ timeout: 60_000 });
           const status = await page.getByTestId("sources-status").innerText();
-          assert.match(status, /Ingresos de Lucía: error al sincronizar/);
-          assert.match(status, /Fans de Lucía: error al sincronizar/);
+          assert.match(status, /Ingresos de Lucía: no se han podido actualizar/);
+          assert.match(status, /Fans de Lucía: no se han podido actualizar/);
           assert.doesNotMatch(status, /Chats sincronizados/);
           assert.doesNotMatch(status, /Alba/);
           assert.equal(await page.getByTestId("no-cut-notice").count(), 0);
@@ -87,6 +87,16 @@ test("Dashboard: Admin ve todo con el dinero de la agencia; el Chatter solo lo s
           await page.getByTestId("message-dashboard").waitFor({ timeout: 30_000 });
           assert.match(await page.getByTestId("message-dashboard-notice").innerText(), /mensajes directos/i);
           await page.getByTestId("message-filters").waitFor();
+          // Con el menú plegado (el estado por defecto) los apartados siguen al alcance: iniciales bajo el icono de Dashboard.
+          const sidebar = page.getByTestId("app-sidebar");
+          if ((await sidebar.getAttribute("data-expanded")) === "0") {
+            for (const label of ["Resumen", "Creadoras", "Chatters"]) assert.equal(await sidebar.getByRole("button", { name: label }).count(), 1, `plegado: ${label}`);
+            await sidebar.getByRole("button", { name: "Chatters" }).click();
+            await page.waitForFunction(() => window.location.hash === "#chatters");
+            await sidebar.getByRole("button", { name: "Resumen" }).click();
+            await page.waitForFunction(() => window.location.hash === "#resumen");
+            await page.evaluate(() => { window.location.hash = "mensajes"; });
+          }
           // Los apartados viven en el submenú Dashboard del menú lateral (ya no hay columna «Informes»).
           const openMenu = page.getByRole("button", { name: "Ampliar menú" });
           if (await openMenu.count()) await openMenu.click({ force: true });
