@@ -6,7 +6,7 @@
  * Modo «real»: compuerta → bloqueos de la prueba → candado del borrador → «enviando» atascados a «comprobar» →
  * transporte → motor (reserva cada fan antes del POST) → suelta el candado. Una línea de log por lanzamiento.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ReadSql } from "../sync/store.ts";
 import { massSendGate, type MassEnv } from "../../../src/lib/mass/gates.ts";
 import { runMassBatch, type DeliverContext, type DeliverResult, type RunnerRecipient, type RunnerResult } from "../../../src/lib/mass/runner.ts";
@@ -23,6 +23,7 @@ import {
   recordRecipient,
   recoverStuckRecipients,
   releaseLaunchLock,
+  touchLaunchLock,
   type TrackingRow,
 } from "./mass-wizard-store.ts";
 
@@ -38,7 +39,12 @@ export type DryRunResult = { status: "simulado"; fans: number; who: string[]; te
 
 export type LaunchOutcome = RunnerResult | DryRunResult;
 
-export const LAUNCH_BUSY = "Este masivo ya se está enviando (otra pestaña o persona). Espera a que termine.";
+export const LAUNCH_BUSY = "Este masivo ya se está enviando (otra pestaña o persona). Si el envío se cortó, espera hasta 10 minutos y vuelve a intentarlo.";
+
+/** Quién lanza, en el log: 8 hex del sha256, no el userId en claro. */
+export function shortWho(userId: string): string {
+  return createHash("sha256").update(userId).digest("hex").slice(0, 8);
+}
 
 /**
  * En seco salvo FANLINK_MASS_DRY_RUN=false (exactamente).
@@ -116,7 +122,7 @@ export async function runMassLaunch(
       : `enviados=${outcome.sent} comprobar=${outcome.check} fallidos=${outcome.failed}`;
     const why = outcome.status === "bloqueado" ? outcome.reason : outcome.status === "simulado" ? outcome.blocked : "reason" in outcome ? outcome.reason : null;
     input.log?.(
-      `[fanlink:masivo] lanzamiento borrador=${input.draftId} cuenta=${shortAccount(creatorId)} fans=${fans} modo=${mode} resultado=${outcome.status} ${counts} quien=${input.actorId}${why ? ` motivo="${why.replace(/"/g, "'").slice(0, 120)}"` : ""}`,
+      `[fanlink:masivo] lanzamiento borrador=${input.draftId} cuenta=${shortAccount(creatorId)} fans=${fans} modo=${mode} resultado=${outcome.status} ${counts} quien=${shortWho(input.actorId)}${why ? ` motivo="${why.replace(/"/g, "'").slice(0, 120)}"` : ""}`,
     );
   };
   if (!pre) {
@@ -163,7 +169,10 @@ export async function runMassLaunch(
       env: input.env,
       runState: meta?.runState ?? "cancelado",
       recipients: rows.map((row) => ({ fanKey: row.fanKey, state: row.state, priceCents: row.priceCents })),
-      currentState: async () => (await readDraftMeta(sql, input.draftId))?.runState ?? "cancelado",
+      currentState: async () => {
+        await touchLaunchLock(sql, input.draftId, lockId);
+        return (await readDraftMeta(sql, input.draftId))?.runState ?? "cancelado";
+      },
       claim: (fanKey) => claimRecipient(sql, { draftId: input.draftId, creatorId: pre.creatorId, fanKey, lockId, maxFans: pre.maxFans }),
       deliver: bound.deliver,
       record: async (fanKey, state, error, messageId) => {

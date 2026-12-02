@@ -240,17 +240,80 @@ export async function releaseLaunchLock(sql: ReadSql, id: string, lockId: string
   await sql.query("update of_campaign_draft set launch_lock = null, launch_lock_at = null where id = $1 and launch_lock = $2", [id, lockId]);
 }
 
+/** Minutos sin latido del candado tras los que un envío en curso se da por caído. */
+export const CLAIM_STALE_MINUTES = 2;
+
 /**
- * Con el candado en la mano, un fan que sigue en «enviando» viene de un lanzamiento que se cayó a medias
- * (por ejemplo, 200 de OnlyFans y reinicio antes de guardarlo). Pasa a «comprobar» y no se reenvía solo.
+ * Con el candado en la mano, un fan en «enviando» cuya reserva ya no late (claimed_at de hace más de
+ * CLAIM_STALE_MINUTES, o sin hora) viene de un lanzamiento caído a medias. Pasa a «comprobar» y no se reenvía solo.
+ * Un fan reservado hace un momento (cola larga que ha renovado el candado, o el proceso sigue vivo) no se toca:
+ * no debe quedar «comprobar» sin haber habido un envío dudoso.
  */
 export async function recoverStuckRecipients(sql: ReadSql, id: string): Promise<number> {
   const rows = await sql.query<{ fan_key: string }>(
     `update of_mass_recipient set state = 'comprobar', last_error = 'Hay que comprobar si salió'
-     where draft_id = $1 and state = 'enviando' returning fan_key`,
-    [id],
+     where draft_id = $1 and state = 'enviando'
+       and (claimed_at is null or claimed_at < now() - ($2::int * interval '1 minute'))
+     returning fan_key`,
+    [id, CLAIM_STALE_MINUTES],
   );
   return rows.length;
+}
+
+/** Renueva el candado del borrador mientras el lote sigue vivo (también en las esperas del ritmo). */
+export async function touchLaunchLock(sql: ReadSql, id: string, lockId: string): Promise<boolean> {
+  const rows = await sql.query<{ id: string }>(
+    "update of_campaign_draft set launch_lock_at = now() where id = $1 and launch_lock = $2 returning id",
+    [id, lockId],
+  );
+  return rows.length > 0;
+}
+
+/** Si el candado sigue vivo, hasta cuándo (launch_lock_at + 10 min). Para el aviso de la pantalla. */
+export async function readLaunchLock(sql: ReadSql, id: string): Promise<{ locked: boolean; until: string | null }> {
+  const rows = await sql.query<{ launch_lock: string | null; launch_lock_at: Date | string | null }>(
+    "select launch_lock, launch_lock_at from of_campaign_draft where id = $1",
+    [id],
+  );
+  const row = rows[0];
+  if (!row?.launch_lock || !row.launch_lock_at) return { locked: false, until: null };
+  const at = row.launch_lock_at instanceof Date ? row.launch_lock_at : new Date(row.launch_lock_at);
+  if (!Number.isFinite(at.getTime())) return { locked: false, until: null };
+  const until = new Date(at.getTime() + LAUNCH_LOCK_STALE_MINUTES * 60_000);
+  if (until.getTime() <= Date.now()) return { locked: false, until: null };
+  return { locked: true, until: until.toISOString() };
+}
+
+/**
+ * «Salió» / «No salió» en un fan «comprobar». Solo cierra esa reserva a mano.
+ * «No salió» pasa a fallido y deja de contar en el tope de la prueba.
+ */
+export async function resolveCheckRecipient(
+  sql: ReadSql,
+  input: { draftId: string; fanKey: string; action: "salio" | "no-salio" },
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (input.action !== "salio" && input.action !== "no-salio") return { ok: false, reason: "Acción no válida." };
+  const state = input.action === "salio" ? "enviado" : "fallido";
+  const error = input.action === "salio" ? null : "No salió (comprobado a mano)";
+  const rows = await sql.query<{ fan_key: string }>(
+    `update of_mass_recipient
+     set state = $3, sent_at = case when $3 = 'enviado' then coalesce(sent_at, now()) else sent_at end, last_error = $4
+     where draft_id = $1 and fan_key = $2 and state = 'comprobar'
+     returning fan_key`,
+    [input.draftId, input.fanKey, state, error],
+  );
+  if (!rows.length) return { ok: false, reason: "Ese destinatario no está por comprobar." };
+  return { ok: true };
+}
+
+/** El código sigue vivo (misma persona, no caducado) pero no se gasta. Para «Probar sin enviar». */
+export async function checkLaunchConfirm(sql: ReadSql, id: string, userId: string, tokenHash: string): Promise<boolean> {
+  const rows = await sql.query<{ id: string }>(
+    `select id from of_campaign_draft
+     where id = $1 and launch_confirm_hash = $3 and launch_confirm_user = $2 and launch_confirm_until > now()`,
+    [id, userId, tokenHash],
+  );
+  return rows.length > 0;
 }
 
 /**

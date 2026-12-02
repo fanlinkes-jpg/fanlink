@@ -13,13 +13,17 @@ import pg from "pg";
 import type { ReadSql } from "../sync/store.ts";
 import { emptyWizard, type MassWizard } from "../../../src/lib/mass/wizard.ts";
 import type { DeliverContext, DeliverResult, RunnerRecipient } from "../../../src/lib/mass/runner.ts";
-import { LAUNCH_BUSY, massDryRunForced, runMassLaunch, type BindDeliver, type LaunchEnv } from "./mass-launch.ts";
+import { LAUNCH_BUSY, massDryRunForced, runMassLaunch, shortWho, type BindDeliver, type LaunchEnv } from "./mass-launch.ts";
 import {
   acquireLaunchLock,
   cancelMassDraft,
+  checkLaunchConfirm,
   claimRecipient,
+  countMassTestUse,
   loadRecipients,
   openLaunchConfirm,
+  recoverStuckRecipients,
+  resolveCheckRecipient,
   saveWizardDraft,
   takeLaunchConfirm,
 } from "./mass-wizard-store.ts";
@@ -130,8 +134,9 @@ test("reinicio a mitad: el fan que quedó en «enviando» pasa a «comprobar» y
     const { bind } = fakeBind(posts);
     const busy = await runMassLaunch(sql, { draftId: "d2", actorId: "dueña", env: OPEN, mode: "real", bind, names });
     assert.equal(busy.status === "bloqueado" && busy.reason, LAUNCH_BUSY);
-    // El candado caduca (sin latido 10 min) y se relanza.
+    // El candado caduca (sin latido 10 min) y la reserva de f1 también está vieja.
     await sql.query("update of_campaign_draft set launch_lock_at = now() - interval '11 minutes' where id = 'd2'");
+    await sql.query("update of_mass_recipient set claimed_at = now() - interval '3 minutes' where draft_id = 'd2' and fan_key = 'f1'");
     const relaunch = await runMassLaunch(sql, { draftId: "d2", actorId: "dueña", env: OPEN, mode: "real", bind, names });
     assert.deepEqual(posts, ["f2"]);
     assert.equal(relaunch.status, "terminado");
@@ -162,7 +167,8 @@ test("lanzamiento con la barrera abierta: envía, guarda el id y deja una línea
     const ids = await sql.query<{ message_id: string | null }>("select message_id from of_mass_recipient where draft_id = 'd3' order by fan_key");
     assert.deepEqual(ids.map((row) => row.message_id), ["1", "2"]);
     assert.equal(lines.length, 1);
-    assert.match(lines[0]!, /^\[fanlink:masivo\] lanzamiento borrador=d3 cuenta=11111111 fans=2 modo=real resultado=terminado enviados=2 comprobar=0 fallidos=0 quien=dueña-1$/);
+    assert.match(lines[0]!, new RegExp(`^\\[fanlink:masivo\\] lanzamiento borrador=d3 cuenta=11111111 fans=2 modo=real resultado=terminado enviados=2 comprobar=0 fallidos=0 quien=${shortWho("dueña-1")}$`));
+    assert.equal(lines[0]!.includes("dueña-1"), false);
     assert.equal(lines[0]!.includes("Hola"), false);
   } finally {
     await lite.close();
@@ -271,6 +277,47 @@ test("confirmación en dos pasos: un solo uso, la misma persona y 2 minutos", as
     await openLaunchConfirm(sql, "d7", "dueña", "hash-2");
     await sql.query("update of_campaign_draft set launch_confirm_until = now() - interval '1 second' where id = 'd7'");
     assert.equal(await takeLaunchConfirm(sql, "d7", "dueña", "hash-2"), false);
+  } finally {
+    await lite.close();
+  }
+});
+
+test("«Probar sin enviar» no gasta el código; un envío reciente no pasa a «comprobar» al caducar el candado", async () => {
+  const { pg: lite, sql } = await db();
+  try {
+    await seed(sql, "d8", ["f1", "f2"]);
+    await openLaunchConfirm(sql, "d8", "dueña", "hash-p");
+    assert.equal(await checkLaunchConfirm(sql, "d8", "dueña", "hash-p"), true);
+    assert.equal(await checkLaunchConfirm(sql, "d8", "dueña", "hash-p"), true); // no se gasta
+    assert.equal(await takeLaunchConfirm(sql, "d8", "dueña", "hash-p"), true);
+
+    assert.equal(await acquireLaunchLock(sql, "d8", "vivo"), true);
+    assert.equal(await claimRecipient(sql, { draftId: "d8", creatorId: CUENTA, fanKey: "f1", lockId: "vivo", maxFans: 3 }), "ok");
+    await sql.query("update of_campaign_draft set launch_lock_at = now() - interval '11 minutes' where id = 'd8'");
+    // claimed_at es de ahora: no se marca «comprobar» (el proceso puede seguir vivo en una cola larga).
+    assert.equal(await recoverStuckRecipients(sql, "d8"), 0);
+    assert.equal((await loadRecipients(sql, "d8")).find((row) => row.fanKey === "f1")?.state, "enviando");
+    await sql.query("update of_mass_recipient set claimed_at = now() - interval '3 minutes' where draft_id = 'd8' and fan_key = 'f1'");
+    assert.equal(await recoverStuckRecipients(sql, "d8"), 1);
+    assert.equal((await loadRecipients(sql, "d8")).find((row) => row.fanKey === "f1")?.state, "comprobar");
+  } finally {
+    await lite.close();
+  }
+});
+
+test("Salió y No salió cierran «comprobar»; No salió libera el tope", async () => {
+  const { pg: lite, sql } = await db();
+  try {
+    await seed(sql, "d9", ["f1", "f2"]);
+    await sql.query("update of_mass_recipient set state = 'comprobar', claimed_at = now() where draft_id = 'd9'");
+    assert.equal(await countMassTestUse(sql, CUENTA), 2);
+    assert.equal((await resolveCheckRecipient(sql, { draftId: "d9", fanKey: "f1", action: "salio" })).ok, true);
+    assert.equal((await resolveCheckRecipient(sql, { draftId: "d9", fanKey: "f2", action: "no-salio" })).ok, true);
+    const rows = await loadRecipients(sql, "d9");
+    assert.equal(rows.find((row) => row.fanKey === "f1")?.state, "enviado");
+    assert.equal(rows.find((row) => row.fanKey === "f2")?.state, "fallido");
+    assert.equal(await countMassTestUse(sql, CUENTA), 1);
+    assert.equal((await resolveCheckRecipient(sql, { draftId: "d9", fanKey: "f2", action: "no-salio" })).ok, false);
   } finally {
     await lite.close();
   }
