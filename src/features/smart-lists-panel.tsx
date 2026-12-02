@@ -16,6 +16,7 @@ import {
   addableKinds, criteriaFromRows, filterDef, KIND_TITLES, newRow, rowsFromCriteria, type FilterKind, type FilterRow,
 } from "@/lib/fan-list-editor";
 import { CUSTOM_SECTION, SECTIONS, styleOf, type SectionDef } from "./fan-list-style";
+import { friendlyError } from "@/lib/user-error";
 
 const money = (cents: number | null) => (cents == null ? "Sin datos" : `$${(cents / 100).toFixed(2)}`);
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("es-ES") : "Sin datos");
@@ -83,7 +84,7 @@ export function SmartListsPanel() {
         setView(next);
         if (refresh) toast.success(next.ofRead?.running ? "Listas recalculadas · leyendo las listas de OnlyFans en segundo plano" : "Listas actualizadas");
       } catch (err) {
-        setError(err instanceof Error ? err.message : "No se han podido cargar las listas");
+        setError(friendlyError(err, "No se han podido cargar las listas"));
       } finally {
         setBusy(false);
       }
@@ -125,7 +126,7 @@ export function SmartListsPanel() {
       setFansOf(null);
       toast.success(ok);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "No se ha podido guardar";
+      const message = friendlyError(err, "No se ha podido guardar");
       setError(message);
       toast.error(message);
     } finally {
@@ -139,7 +140,7 @@ export function SmartListsPanel() {
     try {
       setFansOf(await loadFanListFans({ data: { creatorId, listId: list.id } }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "No se han podido cargar los fans");
+      setError(friendlyError(err, "No se han podido cargar los fans"));
     } finally {
       setBusy(false);
     }
@@ -492,7 +493,7 @@ function EditorDrawer({
         .catch((err: unknown) => {
           if (ticket.current !== mine) return;
           setPreview(null);
-          setPreviewError(err instanceof Error ? err.message : "No se ha podido calcular la vista previa");
+          setPreviewError(friendlyError(err, "No se ha podido calcular la vista previa"));
         })
         .finally(() => {
           if (ticket.current === mine) setLoading(false);
