@@ -17,6 +17,7 @@ import {
   TRIAL_CLAIM_LIMITS, TRIAL_SUBSCRIBE_DAYS, filterLinks, formatDayMadrid, formatMoneyCents, linksToCsv,
   madridOffsetLabel, spendPerClaim, uniqueSources, uniqueTags,
 } from "@/lib/trial-links";
+import { friendlyError } from "@/lib/user-error";
 
 type TabId = "lista" | "dashboard" | "compartir";
 
@@ -87,7 +88,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
       setView(next);
       if (next.reason) setError(next.reason);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "No se han podido cargar los enlaces");
+      setError(friendlyError(err, "No se han podido cargar los enlaces"));
       setView(null);
     } finally {
       setBusy(false);
@@ -146,7 +147,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
         await load();
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "No se ha podido desactivar");
+      toast.error(friendlyError(err, "No se ha podido desactivar"));
     } finally {
       setBusy(false);
     }
@@ -158,7 +159,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
     try {
       setDetails(await loadGrowthLinkDetails({ data: { creatorId, kind: link.kind, id: link.id } }));
     } catch (err) {
-      setDetails({ link, claimers: [], reason: err instanceof Error ? err.message : "No se han podido cargar los detalles" });
+      setDetails({ link, claimers: [], reason: friendlyError(err, "No se han podido cargar los detalles") });
     } finally {
       setDetailsBusy(false);
     }
@@ -593,7 +594,7 @@ function CreateLinkModal({
         onCreated();
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "No se ha podido crear");
+      toast.error(friendlyError(err, "No se ha podido crear"));
     } finally {
       setBusy(false);
     }

@@ -10,6 +10,7 @@ import {
   type CreatorSessionView,
 } from "@/lib/of-sessions";
 import { sessionsPollMs } from "@/lib/session-poll";
+import { friendlyError } from "@/lib/user-error";
 
 export function useCreatorSessions() {
   const [sessions, setSessions] = useState<CreatorSessionView[]>([]);
@@ -98,8 +99,7 @@ export function sessionErrorText(error: unknown): string {
   if (message === "Unauthorized" || message.includes("Unauthorized")) {
     return "Inicia sesión en Fanlink para ver las sesiones de OnlyFans. Esa entrada es del equipo, no la contraseña de la cuenta.";
   }
-  if (message.trim()) return message;
-  return "No se ha podido leer el estado de la sesión";
+  return friendlyError(message, "No se ha podido leer el estado de la sesión");
 }
 
 function readMessage(error: unknown): string {
