@@ -1,4 +1,5 @@
 import { publicSyncReason } from "../messages.ts";
+import { errorLogText } from "../live/log-safe.ts";
 import type { EarningRow, FanRow, TransactionRow } from "./parse.ts";
 import { fillDefaultNicknames } from "./fan-profile.ts";
 
@@ -232,7 +233,7 @@ export async function saveCreatorRead(
   // Apodo por defecto: fuera de la transacción y sin romper la lectura si falla. Solo escribe en el CRM.
   if (read.fansCaptured) {
     await fillDefaultNicknames(sql, creatorId, read.fans).catch((error: unknown) => {
-      console.warn(`[fanlink:lectura] apodos por defecto no guardados: ${error instanceof Error ? error.message : "error"}`);
+      console.warn(`[fanlink:lectura] apodos por defecto no guardados: ${errorLogText(error, 120)}`);
     });
   }
 }
