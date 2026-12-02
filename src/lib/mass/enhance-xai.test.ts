@@ -169,15 +169,30 @@ test("[simulada] si ninguna variante conserva {name}, se reintenta una vez (sin 
   const { calls, fetchImpl } = sim(async () => {
     n += 1;
     const variants = n === 1 ? ["Hola guapo", "Qué tal"] : ["Hola {name}", "Qué tal {name}", "Ven {name}"];
-    return { ok: true, status: 200, json: async () => ({ status: "completed", output_text: JSON.stringify({ variants }), usage: { input_tokens: 10, output_tokens: 10 } }) };
+    const usage = n === 1 ? { input_tokens: 100, output_tokens: 20 } : { input_tokens: 80, output_tokens: 15 };
+    return { ok: true, status: 200, json: async () => ({ status: "completed", output_text: JSON.stringify({ variants }), usage }) };
   });
   const limiter = createRateLimiter({ limit: 2, windowMs: 60_000 });
-  const result = await runEnhance(request, deps({ fetchImpl, limiter }));
+  const d = deps({ fetchImpl, limiter });
+  const result = await runEnhance(request, d);
   assert.equal(result.ok, true);
   assert.deepEqual((result as { variants: string[] }).variants, ["Hola {name}", "Qué tal {name}", "Ven {name}"]);
   assert.equal(calls.length, 2);
+  assert.equal(d.logs[0].attempts, 2);
+  assert.equal(d.logs[0].inputTokens, 180);
+  assert.equal(d.logs[0].outputTokens, 35);
   // El reintento es del mismo clic: queda 1 uso del cupo de 2.
   assert.equal((await runEnhance(request, deps({ fetchImpl, limiter }))).ok, true);
+});
+
+test("[simulada] si tras el reintento sigue sin {name}, el log suma los tokens de los dos intentos", async () => {
+  const { fetchImpl } = sim(async () => ({ ok: true, status: 200, json: async () => ({ status: "completed", output_text: JSON.stringify({ variants: ["Hola", "{{name}}", "Hola{name}tal"] }), usage: { input_tokens: 50, output_tokens: 7 } }) }));
+  const d = deps({ fetchImpl });
+  const result = (await runEnhance(request, d)) as { ok: false; code: string };
+  assert.equal(result.code, "sin-nombre");
+  assert.equal(d.logs[0].attempts, 2);
+  assert.equal(d.logs[0].inputTokens, 100);
+  assert.equal(d.logs[0].outputTokens, 14);
 });
 
 test("[simulada] si tras el reintento sigue sin {name}, el chatter ve un error claro y sencillo", async () => {

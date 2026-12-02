@@ -84,7 +84,8 @@ export type EnhanceErrorCode =
   | "xai-limite"
   | "red"
   | "respuesta"
-  | "sin-nombre";
+  | "sin-nombre"
+  | "sin-acceso";
 
 export type EnhanceResult =
   | { ok: true; variants: string[]; scrubbed: boolean; model: string }
@@ -109,8 +110,8 @@ export function scrubText(input: string): { text: string; scrubbed: boolean } {
   swap(/\b(?:https?|ftp):\/\/\S+|\bwww\.\S+/giu);
   // Correo: «josé@correo.com», «ana arroba correo punto com», «ana (at) correo (dot) com».
   swap(/[\p{L}\p{N}._+-]+\s*(?:@|\(at\)|\[at\]|\barroba\b)\s*[\p{L}\p{N}-]+(?:\s*(?:\.|\(dot\)|\[dot\]|\bpunto\b|\bdot\b)\s*[\p{L}\p{N}-]+)+/giu);
-  // Dominio suelto: onlyfans.com/x, t.me/x, bit.ly/x, instagram.com/x.
-  swap(new RegExp(`(?<![\\p{L}\\p{N}_@.-])[\\p{L}\\p{N}][\\p{L}\\p{N}-]*(?:\\.[\\p{L}\\p{N}-]+)*\\.(?:${TLDS})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "giu"));
+  // Dominio suelto: onlyfans.com/x, t.me/x. El TLD va en minúsculas o en MAYÚSCULAS, nunca «Me»/«Es»/«De» (evita «Hola amor.Me encantas»).
+  swap(new RegExp(`(?<![\\p{L}\\p{N}_@.-])[\\p{L}\\p{N}][\\p{L}\\p{N}-]*(?:\\.[\\p{L}\\p{N}-]+)*\\.(?:${TLDS}|${TLDS.toUpperCase()})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
   swap(/\b(?:punto|dot)\s*(?:com|net|org|es|me|io|ly|gg|tv|co)\b/giu);
   swap(/(?<![\p{L}\p{N}_])[@＠][\p{L}\p{N}_.]{2,}/gu);
   swap(/(?<![\p{L}\p{N}_])arroba\s+[\p{L}\p{N}_.]{2,}/giu);
@@ -239,9 +240,64 @@ export function draftRequiresName(draft: string): boolean {
   return draft.includes(NAME_TOKEN);
 }
 
-/** Si el borrador lleva {name}, se quedan solo las variantes que lo conservan literal. */
+/**
+ * Los únicos {…} permitidos son {name}, y no puede ir pegado a letras o números
+ * («{{name}}» al enviar quedaría «{Juan}»; «Hola{name}tal» quedaría «HolaJuantal»).
+ */
+export function nameTokensOk(text: string): boolean {
+  const rest = text.split(NAME_TOKEN).join("");
+  if (rest.includes("{") || rest.includes("}")) return false;
+  const pattern = /\{name\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text))) {
+    const before = match.index > 0 ? text[match.index - 1]! : "";
+    const afterIndex = match.index + NAME_TOKEN.length;
+    const after = afterIndex < text.length ? text[afterIndex]! : "";
+    if (before && /[\p{L}\p{N}_]/u.test(before)) return false;
+    if (after && /[\p{L}\p{N}_]/u.test(after)) return false;
+  }
+  return true;
+}
+
+/** Si el borrador lleva {name}, se quedan solo las que lo conservan literal y bien escrito. */
 export function keepVariantsWithName(variants: string[], draft: string): string[] {
-  return draftRequiresName(draft) ? variants.filter((item) => item.includes(NAME_TOKEN)) : variants;
+  const safe = variants.filter(nameTokensOk);
+  return draftRequiresName(draft) ? safe.filter((item) => item.includes(NAME_TOKEN)) : safe;
+}
+
+export const ENHANCE_CLIENT_TIMEOUT_MS = 50_000;
+export const ENHANCE_ACCESS_MESSAGE = "No tienes acceso a esa creadora.";
+export const ENHANCE_SLOW_MESSAGE = "La IA está tardando demasiado. Inténtalo otra vez.";
+
+export class EnhanceTimeoutError extends Error {
+  constructor() {
+    super(ENHANCE_SLOW_MESSAGE);
+    this.name = "EnhanceTimeoutError";
+  }
+}
+
+/** Aviso para el chatter si la petición del panel falla (permiso, tope de ~50 s u otro error). */
+export function enhanceClientError(error: unknown): string {
+  if (error instanceof EnhanceTimeoutError || (error instanceof Error && error.name === "EnhanceTimeoutError")) return ENHANCE_SLOW_MESSAGE;
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if ((error instanceof Error && error.name === "WorkspaceAccessError") || /acceso/i.test(text)) return ENHANCE_ACCESS_MESSAGE;
+  return "No se ha podido generar. Inténtalo de nuevo en un momento.";
+}
+
+export function withEnhanceTimeout<T>(promise: Promise<T>, ms: number = ENHANCE_CLIENT_TIMEOUT_MS): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new EnhanceTimeoutError()), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 /** Un borrador no puede cerrar el bloque: «>>>» y «<<<» se separan con espacios. */

@@ -41,6 +41,14 @@ export function xaiModel(raw: string | undefined): string {
 
 const fail = (code: Extract<EnhanceResult, { ok: false }>["code"], message: string, retryAfterSec?: number): EnhanceResult => ({ ok: false, code, message, ...(retryAfterSec ? { retryAfterSec } : {}) });
 
+type UsageTokens = { inputTokens: number | null; outputTokens: number | null };
+
+/** Suma los tokens de los dos intentos (un reintento no debe borrar los del primero). */
+export function addUsageTokens(a: UsageTokens, b?: UsageTokens | null): UsageTokens {
+  const add = (x: number | null, y: number | null | undefined) => (x == null && y == null ? null : (x ?? 0) + (y ?? 0));
+  return { inputTokens: add(a.inputTokens, b?.inputTokens), outputTokens: add(a.outputTokens, b?.outputTokens) };
+}
+
 /** Valida, aplica el límite de 10 por usuario y minuto, llama a xAI y devuelve 1-3 variantes o un error en español. */
 export async function runEnhance(rawRequest: unknown, deps: EnhanceDeps): Promise<EnhanceResult> {
   const started = Date.now();
@@ -101,9 +109,9 @@ export async function runEnhance(rawRequest: unknown, deps: EnhanceDeps): Promis
   if (needsName && !variants?.length && parseXaiVariants(first.payload, normalized.req.variants)) {
     const second = await callOnce();
     attempts = 2;
-    if (second.kind === "fail") return done(second.result, { ...second.extra, attempts });
+    if (second.kind === "fail") return done(second.result, { ...second.extra, attempts, ...addUsageTokens(tokens) });
     variants = read(second.payload);
-    tokens = second.tokens;
+    tokens = addUsageTokens(tokens, second.tokens);
     if (!variants?.length) return done(fail("sin-nombre", "No he podido dejar el nombre del fan en las ideas. Inténtalo otra vez."), { status: 200, attempts, ...tokens });
     return done({ ok: true, variants, scrubbed: normalized.scrubbed, model }, { status: 200, variants: variants.length, attempts, ...tokens });
   }

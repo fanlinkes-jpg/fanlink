@@ -16,6 +16,11 @@ import {
   fenceSafe,
   draftRequiresName,
   keepVariantsWithName,
+  nameTokensOk,
+  enhanceClientError,
+  EnhanceTimeoutError,
+  ENHANCE_ACCESS_MESSAGE,
+  ENHANCE_SLOW_MESSAGE,
   scrubText,
   type EnhanceRequest,
 } from "./enhance.ts";
@@ -217,7 +222,7 @@ test("[simulada] scrub: teléfonos con paréntesis, ancho completo y espacios de
 });
 
 test("[simulada] scrub: no toca texto normal ni conserva la normalización si no hay nada que quitar", () => {
-  for (const text of ["Hola {name}, ¿qué haces?", "Pack de 3 vídeos por 25 $ hoy", "Solo $35.00 esta noche 🔥", "Son las 10.30, ven", "Te espero... ¿vienes?", "Mi x es una letra y el ig no me va"]) {
+  for (const text of ["Hola {name}, ¿qué haces?", "Pack de 3 vídeos por 25 $ hoy", "Solo $35.00 esta noche 🔥", "Son las 10.30, ven", "Te espero... ¿vienes?", "Mi x es una letra y el ig no me va", "Hola amor.Me encantas", "Ven.Es tarde", "fin.De semana"]) {
     const out = scrubText(text);
     assert.equal(out.scrubbed, false, text);
     assert.equal(out.text, text);
@@ -279,4 +284,42 @@ test("[simulada] keepVariantsWithName descarta las que no llevan {name} solo si 
   assert.deepEqual(keepVariantsWithName(variants, "Hola {name}"), ["Hola {name}", "Oye {name}"]);
   assert.deepEqual(keepVariantsWithName(variants, "Hola"), variants);
   assert.deepEqual(keepVariantsWithName(["Buenas", "Qué tal"], "Hola {name}"), []);
+});
+
+test("[simulada] scrub: un punto y mayúscula no se toma por dominio (amor.Me, Ven.Es, fin.De)", () => {
+  for (const text of ["Hola amor.Me encantas", "Ven.Es tarde", "fin.De semana", "Hola amor.Me encantas y Ven.Es tarde"]) {
+    const out = scrubText(text);
+    assert.equal(out.scrubbed, false, text);
+    assert.equal(out.text, text, text);
+  }
+  // El TLD en minúsculas o en MAYÚSCULAS sí se quita.
+  assert.equal(scrubText("mira onlyfans.com/pepe").text, "mira [omitido]");
+  assert.equal(scrubText("mira ONLYFANS.COM/pepe").text, "mira [omitido]");
+  assert.equal(scrubText("mira OnlyFans.com/pepe").text, "mira [omitido]");
+});
+
+test("[simulada] se descartan variantes con {{name}}, otros {…} o {name} pegado a letras", () => {
+  assert.equal(nameTokensOk("Hola {name}, ¿qué haces?"), true);
+  assert.equal(nameTokensOk("{name}"), true);
+  assert.equal(nameTokensOk("Hey {name}!"), true);
+  assert.equal(nameTokensOk("{{name}}"), false);
+  assert.equal(nameTokensOk("{nombre}"), false);
+  assert.equal(nameTokensOk("{Name}"), false);
+  assert.equal(nameTokensOk("Hola{name}tal"), false);
+  assert.equal(nameTokensOk("amigo{name}"), false);
+  assert.equal(nameTokensOk("{name}tal"), false);
+  assert.deepEqual(keepVariantsWithName(["Hola {name}", "{{name}}", "Hola{name}tal", "Oye {nombre}"], "Hola {name}"), ["Hola {name}"]);
+  assert.deepEqual(keepVariantsWithName(["Pack {{name}} hoy", "Sin llaves"], "Pack nuevo"), ["Sin llaves"]);
+  const payload = (variants: string[]) => ({ output_text: JSON.stringify({ variants }) });
+  assert.deepEqual(parseXaiVariants(payload(["Hola {name}", "{{name}}", "Hola{name}tal"]), 3), ["Hola {name}", "{{name}}", "Hola{name}tal"]);
+});
+
+test("[simulada] el aviso del panel: permiso claro y tope de unos 50 s, sin tecnicismos", () => {
+  assert.equal(enhanceClientError(new EnhanceTimeoutError()), ENHANCE_SLOW_MESSAGE);
+  const access = new Error("No tienes acceso a las listas de esa creadora.");
+  access.name = "WorkspaceAccessError";
+  assert.equal(enhanceClientError(access), ENHANCE_ACCESS_MESSAGE);
+  assert.equal(enhanceClientError(new Error("No tienes acceso a esa conversación.")), ENHANCE_ACCESS_MESSAGE);
+  assert.equal(enhanceClientError(new Error("boom")), "No se ha podido generar. Inténtalo de nuevo en un momento.");
+  assert.doesNotMatch(ENHANCE_SLOW_MESSAGE, /50|timeout|token|API|xAI/i);
 });
