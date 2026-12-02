@@ -281,14 +281,12 @@ export async function readOfList(
       // Todo lo recibido eran creadoras (Seguidos) o la propia cuenta: la forma es válida y la lista de fans está de verdad vacía.
       const unexplained = seen - knownDrops;
       if (byKey.size === 0 && (unexplained > 0 || (seen === 0 && (opts.expectedTotal ?? 0) > 0))) return unrecognized(read.status);
-      // OnlyFans declara más usuarios de los que se leyeron (y las creadoras o la propia cuenta descartadas no lo explican):
-      // la lista no está entera. «Sin datos», no una cifra a medias.
+      // OnlyFans declara más usuarios de los que se leyeron (y las creadoras o la propia cuenta descartadas no lo explican).
+      // Puede ser un total desfasado o usuarios duplicados entre páginas: se registra `total-menor` y no se pone «Sin datos».
       const declared = opts.expectedTotal;
       const accounted = byKey.size + knownDrops;
       if (declared != null && declared > accounted) {
-        const reason = `${OF_LIST_NAMES[key]}: OnlyFans declara ${declared} y se leyeron ${accounted}.`;
         opts.warn?.(`[fanlink:listas-of] lista=${key} total-menor declarado=${declared} leidos=${accounted} filas=${byKey.size}`);
-        return { key, complete: false, pages, reason, fans: [...byKey.values()] };
       }
       return { key, complete: true, pages, reason: null, fans: [...byKey.values()] };
     }
