@@ -476,7 +476,7 @@ export const searchCreatorChats = createServerFn({ method: "POST" })
 
 export const readChatVault = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { creatorId: string; threadKey: string; listId?: string; offset?: number; refresh?: boolean }) => input)
+  .validator((input: { creatorId: string; threadKey: string; listId?: string; offset?: number; refresh?: boolean; purpose?: "chat" | "masivo" }) => input)
   .handler(async ({ context, data }) => {
     const { readChatVaultView, timedServerFn } = await import("./of-sessions-runtime.server");
     return timedServerFn("readChatVault", data.creatorId, () => readChatVaultView(context.userId, data));

@@ -72,7 +72,7 @@ import { historyAdvance, historyCandidates, historyLoopEnabled, historyPerMinute
 import { captureChatListPage } from "../../server/of-sessions/sync/history-scroll.ts";
 import { openWorkPage } from "../../server/of-sessions/sessions/work-page.ts";
 import { type VaultFile } from "../../server/of-sessions/sync/vault-listen.ts";
-import { readChatVaultView as readVaultPage, type VaultPageResult, type VaultReadDeps } from "../../server/of-sessions/sync/vault-read.ts";
+import { readChatVaultView as readVaultPage, vaultReadAccessError, type VaultPageResult, type VaultReadDeps, type VaultReadPurpose } from "../../server/of-sessions/sync/vault-read.ts";
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
 import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
@@ -2023,15 +2023,14 @@ export async function resolveChatSendHooks(
 
 export async function readChatVaultView(
   userId: string,
-  input: { creatorId: string; threadKey: string; listId?: string; offset?: number; refresh?: boolean },
+  input: { creatorId: string; threadKey: string; listId?: string; offset?: number; refresh?: boolean; purpose?: VaultReadPurpose },
   deps?: Partial<VaultReadDeps>,
 ): Promise<VaultPageResult> {
   const own = deps?.access ? null : await accessFor(userId);
   const access = deps?.access ?? own;
   if (!access) throw new WorkspaceAccessError("No tienes permiso para escribir.");
-  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
-    throw new WorkspaceAccessError("No tienes permiso para escribir.");
-  }
+  const denied = vaultReadAccessError(access, input.purpose ?? "chat");
+  if (denied) throw new WorkspaceAccessError(denied);
   // En producción `own` trae las cuentas asignadas. Los tests enchufan su propio acceso.
   if (own) assertCreatorAccess(own, input.creatorId);
   await assertCreatorNotPaused(input.creatorId);
