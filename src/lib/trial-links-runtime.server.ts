@@ -148,7 +148,7 @@ function rangeOrDefault(start?: string | null, end?: string | null): { start: st
 
 export async function growthLinksView(
   userId: string,
-  input: { creatorId: string; start?: string | null; end?: string | null },
+  input: { creatorId: string; kind?: GrowthLinkKind; start?: string | null; end?: string | null },
 ): Promise<GrowthLinksView> {
   const access = await assertLinksAccess(userId, input.creatorId);
   const canSeeMoney = canSeeAgencyEarnings(access);
@@ -170,10 +170,14 @@ export async function growthLinksView(
   const session = await sessionOf(input.creatorId);
   if (!session.ok) return { ...empty, reason: session.reason };
   const meta = await loadMeta(input.creatorId);
+  // Cada pantalla lee solo lo suyo: prueba gratuita = /trials (+ stats); seguimiento = /campaigns.
+  const wantTrials = input.kind !== "campaign";
+  const wantCampaigns = input.kind !== "trial";
+  const skipped = { ok: true, links: [] as GrowthLink[], reason: null as string | null };
   const packed = await withAccountApiUi(session.account.id, async () => {
-    const trials = await fetchTrialLinks(session.state, session.deps, session.handle, metaGetter(meta, "trial"));
-    const campaigns = await fetchTrackingLinks(session.state, session.deps, session.handle, metaGetter(meta, "campaign"));
-    const stats = trials.ok ? await fetchTrialStats(session.state, session.deps, range.start, range.end) : { ok: false, items: [], reason: trials.reason };
+    const trials = wantTrials ? await fetchTrialLinks(session.state, session.deps, session.handle, metaGetter(meta, "trial")) : skipped;
+    const campaigns = wantCampaigns ? await fetchTrackingLinks(session.state, session.deps, session.handle, metaGetter(meta, "campaign")) : skipped;
+    const stats = wantTrials && trials.ok ? await fetchTrialStats(session.state, session.deps, range.start, range.end) : { ok: false, items: [], reason: trials.reason };
     const charts = await fetchGrowthCharts(session.state, session.deps, range.start, range.end);
     const shared = await fetchSharedWithMe(session.state, session.deps, session.handle);
     return { trials, campaigns, stats, charts, shared };
