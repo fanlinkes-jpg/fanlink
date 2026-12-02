@@ -6,7 +6,7 @@
 import type { SendAccount } from "../send/gate.ts";
 import { backoffDelayMs, pauseAccountFor } from "./backoff.ts";
 import type { ReadSql } from "./store.ts";
-import { awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "./api-list-pace.ts";
+import { awaitAccountGap, REQUEST_GAP_MS, withAccountApiUi } from "./api-list-pace.ts";
 import { noteUnreadMarked } from "./chat-store.ts";
 import { signedHeaders } from "./of-chat-api.ts";
 import type { SignRules } from "./of-sign.ts";
@@ -62,7 +62,7 @@ export function markOpenedChat(input: {
   const key = `${input.accountId}\0${input.threadKey}`;
   const running = jobs.get(key);
   if (running) return running;
-  const job = withAccountApi(input.accountId, () => postMark(input, path)).finally(() => {
+  const job = withAccountApiUi(input.accountId, () => postMark(input, path)).finally(() => {
     if (jobs.get(key) === job) jobs.delete(key);
   });
   jobs.set(key, job);
