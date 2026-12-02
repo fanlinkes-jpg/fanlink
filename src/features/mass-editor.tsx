@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { Badge, Button, Field, Select } from "@/components/ui";
+import { Badge, Button, Field } from "@/components/ui";
 import { SfwMedia } from "@/components/sfw-media";
 import { EnhancePanel, type EnhanceBase } from "@/features/enhance-panel";
 import { useSmartCreator } from "@/features/smart-lists-panel";
+import { useCrm } from "@/lib/crm";
+import { resolveMassCreator } from "@/lib/mass/creator";
 import { vaultMediaSrc } from "@/lib/chat-media";
 import { listOnlineFans, queryVaultMirror } from "@/lib/of-sessions";
 import { loadFanLists, type FanListCard } from "@/lib/smart-lists-api";
@@ -350,7 +352,11 @@ function KindCard({ kind, active, onClick }: { kind: MassKind; active: boolean; 
 
 /** Editor del masivo: tipo (general / prioritario), Enviar a, Mensaje, Opciones y Revisar. Guardar no envía nada. */
 export function MassEditor({ onClose, initial }: { onClose: (savedId: string | null) => void; initial?: { creatorId: string; wizard: MassWizard } }) {
-  const { creators, creatorId, setCreatorId } = useSmartCreator();
+  const { creators } = useSmartCreator();
+  // La creadora es la de la columna izquierda CREADORAS; solo un masivo duplicado o un atajo con creadora propia conserva la suya.
+  const sharedCreatorId = useCrm((state) => state.creatorId);
+  const [forcedCreatorId, setForcedCreatorId] = useState<string | null>(initial?.creatorId ?? null);
+  const creatorId = resolveMassCreator({ sharedId: sharedCreatorId, creators, forcedId: forcedCreatorId });
   const [step, setStep] = useState<WizardStep>(1);
   const [wizard, setWizard] = useState<MassWizard>(() => initial?.wizard ?? emptyWizard());
   const [confirmGeneral, setConfirmGeneral] = useState(false);
@@ -365,12 +371,12 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
 
   useEffect(() => {
     if (initial) {
-      setCreatorId(initial.creatorId);
+      setForcedCreatorId(initial.creatorId);
       return;
     }
     const preset = takeMassPreset();
     if (preset) {
-      setCreatorId(preset.creatorId);
+      setForcedCreatorId(preset.creatorId);
       setWizard((current) => ({ ...current, audience: { ...current.audience, include: preset.groups } }));
     }
     // Solo al abrir.
@@ -549,12 +555,10 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
         <Section title="Enviar a" hint="Elige a quién se lo envías. Si un fan no tiene un dato del filtro, no entra.">
           <div className="space-y-3 text-sm">
             <div className="flex flex-wrap items-end gap-3">
-              <label className="text-xs text-muted">
-                Creadora
-                <Select value={creatorId} onChange={(event) => setCreatorId(event.target.value)} className="mt-1 block" aria-label="Creadora">
-                  {creators.map((creator) => <option key={creator.id} value={creator.id}>{creator.name}</option>)}
-                </Select>
-              </label>
+              <p className="text-xs text-muted" data-testid="mass-creator">
+                Creadora: <span className="font-semibold text-fg">{creatorName(creatorId) || "—"}</span>
+                <span className="ml-1">(la de la columna izquierda)</span>
+              </p>
               <Field value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Buscar lista" aria-label="Buscar lista" className="w-56" />
               <Toggle checked={wizard.audience.all} onChange={(all) => setA({ all, include: all ? [] : wizard.audience.include })} label="Todos los fans" />
             </div>
