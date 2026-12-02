@@ -36,6 +36,7 @@ export class FrameStats {
   private maxBytes = 0;
   private inputAt: number | null = null;
   private latencies: number[] = [];
+  private inputsNoChange = 0;
   private since: number;
   private readonly intervalMs: number;
 
@@ -44,7 +45,11 @@ export class FrameStats {
     this.intervalMs = intervalMs;
   }
 
-  /** Un gesto del visor llegó al navegador. El siguiente fotograma enviado cierra la medida. */
+  /**
+   * Un gesto que puede cambiar la pantalla (clic, rueda, tecla). El siguiente
+   * fotograma 1x cierra la medida. Un 2x (pantalla quieta) no cuenta, ni un
+   * gesto anterior sin 1x: se anota como gesto sin cambio.
+   */
   input(now: number = Date.now()): void {
     if (this.inputAt == null) this.inputAt = now;
   }
@@ -54,7 +59,8 @@ export class FrameStats {
     else this.sent1x += 1;
     this.bytes += bytes;
     if (bytes > this.maxBytes) this.maxBytes = bytes;
-    if (this.inputAt != null) {
+    // Solo un 1x (cambio de pantalla del screencast) cierra el gesto. La 2x es la pantalla quieta.
+    if (kind === "1x" && this.inputAt != null) {
       if (this.latencies.length < 500) this.latencies.push(Math.max(0, now - this.inputAt));
       this.inputAt = null;
     }
@@ -81,8 +87,12 @@ export class FrameStats {
     const active = sent + this.replaced + this.sharpSkipped + this.captures > 0;
     const seconds = Math.max(1, Math.round((now - this.since) / 1000));
     const hora = formatMadridStamp(new Date(now));
+    if (this.inputAt != null) {
+      this.inputsNoChange += 1;
+      this.inputAt = null;
+    }
     const line = active
-      ? `[fanlink:live] fotogramas cuenta=${accountId} enviados-1x=${this.sent1x} enviados-2x=${this.sent2x} capturas-nitida=${this.captures} kb-medio=${sent ? Math.round(this.bytes / sent / 1024) : 0} descartados=${this.replaced} nitida-omitida=${this.sharpSkipped} kb-max=${Math.round(this.maxBytes / 1024)} input-a-fotograma-ms=${this.latencyText()} calidad=${quality} segundos=${seconds} hora=${hora}`
+      ? `[fanlink:live] fotogramas cuenta=${accountId} enviados-1x=${this.sent1x} enviados-2x=${this.sent2x} capturas-nitida=${this.captures} kb-medio=${sent ? Math.round(this.bytes / sent / 1024) : 0} descartados=${this.replaced} nitida-omitida=${this.sharpSkipped} kb-max=${Math.round(this.maxBytes / 1024)} input-a-cambio-ms=${this.latencyText()} gestos-sin-cambio=${this.inputsNoChange} calidad=${quality} segundos=${seconds} hora=${hora}`
       : null;
     this.sent1x = 0;
     this.sent2x = 0;
@@ -92,6 +102,7 @@ export class FrameStats {
     this.sharpSkipped = 0;
     this.maxBytes = 0;
     this.latencies = [];
+    this.inputsNoChange = 0;
     this.since = now;
     return line;
   }

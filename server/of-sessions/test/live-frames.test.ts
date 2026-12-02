@@ -15,7 +15,7 @@ test("el log de fotogramas separa 1x/2x, cuenta capturas y lleva hora de Madrid,
   stats.sharpSkip();
   stats.sharpSkip();
   const line = stats.report("acc", 60, at);
-  assert.equal(line, "[fanlink:live] fotogramas cuenta=acc enviados-1x=1 enviados-2x=1 capturas-nitida=1 kb-medio=30 descartados=1 nitida-omitida=2 kb-max=40 input-a-fotograma-ms=sin-gestos calidad=60 segundos=10 hora=2026-12-02T00:34:12+01:00");
+  assert.equal(line, "[fanlink:live] fotogramas cuenta=acc enviados-1x=1 enviados-2x=1 capturas-nitida=1 kb-medio=30 descartados=1 nitida-omitida=2 kb-max=40 input-a-cambio-ms=sin-gestos gestos-sin-cambio=0 calidad=60 segundos=10 hora=2026-12-02T00:34:12+01:00");
   // Se reinicia y sin actividad no escribe.
   assert.equal(stats.report("acc", 60, at + 10_000), null);
   assert.ok(!/cookie|token|password/i.test(line ?? ""));
@@ -72,13 +72,24 @@ test("con el buffer lleno el último fotograma espera y sale al vaciarse, sin pe
   out.stop();
 });
 
-test("mide el tiempo desde el gesto hasta el siguiente fotograma enviado", () => {
+test("mide el tiempo desde el gesto hasta el siguiente fotograma 1x (cambio de pantalla)", () => {
   const stats = new FrameStats(0, 1_000);
   stats.input(100);
   stats.input(120);
-  stats.sentFrame(10 * 1024, 180);
+  stats.sentFrame(10 * 1024, 180, "1x");
   stats.input(300);
-  stats.sentFrame(10 * 1024, 320);
+  stats.sentFrame(10 * 1024, 320, "1x");
   const line = stats.report("acc", 80, 1_000) ?? "";
-  assert.match(line, /input-a-fotograma-ms=50\/80 /);
+  assert.match(line, /input-a-cambio-ms=50\/80 /);
+  assert.match(line, /gestos-sin-cambio=0 /);
+});
+
+test("una 2x o un gesto sin 1x no cuentan como cambio de pantalla", () => {
+  const stats = new FrameStats(0, 1_000);
+  stats.input(100);
+  stats.sentFrame(40 * 1024, 200, "2x");
+  stats.input(400);
+  const line = stats.report("acc", 80, 1_000) ?? "";
+  assert.match(line, /input-a-cambio-ms=sin-gestos /);
+  assert.match(line, /gestos-sin-cambio=1 /);
 });
