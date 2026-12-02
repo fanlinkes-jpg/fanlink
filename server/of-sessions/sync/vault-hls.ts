@@ -244,7 +244,13 @@ export function hlsSegmentType(absolute: string, upstream: string): string {
 export async function readBoundedPlaylist(url: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
   if (!hlsHostAllowed(url)) return null;
   try {
-    const response = await fetchImpl(url, { redirect: "manual", signal: AbortSignal.timeout(8_000) });
+    // Sin cabeceras undici manda «user-agent: node» y ningún referer. Mismo UA nativo y referer que el resto de lecturas del CDN (no se cambia la huella).
+    await awaitNativeUserAgent();
+    const response = await fetchImpl(url, {
+      headers: { accept: "*/*", referer: "https://onlyfans.com/", origin: "https://onlyfans.com", "user-agent": effectiveUserAgent() },
+      redirect: "manual",
+      signal: AbortSignal.timeout(8_000),
+    });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       return null;
