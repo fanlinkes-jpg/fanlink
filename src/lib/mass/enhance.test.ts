@@ -303,12 +303,34 @@ test("[simulada] scrub: TLD inequívoco o con /, ? o # se corta con cualquier ca
   }
 });
 
-test("[simulada] scrub: puntos disfrazados (espacios, 。, (.) y [.]) se cortan", () => {
-  for (const text of ["onlyfans . com", "onlyfans。com", "onlyfans(.)com", "onlyfans[.]com", "onlyfans (.) com", "OnlyFans . Com/laura"]) {
+test("[simulada] scrub: puntos disfrazados (espacios, 。, (.) , [.] , ·, c0m y «dot c o m») se cortan", () => {
+  for (const text of ["onlyfans . com", "onlyfans。com", "onlyfans(.)com", "onlyfans[.]com", "onlyfans (.) com", "OnlyFans . Com/laura", "onlyfans·com", "onlyfans.c0m", "dot c o m", "punto c o m"]) {
     const out = scrubText(`mira ${text} adiós`);
     assert.equal(out.scrubbed, true, text);
     assert.equal(out.text, "mira [omitido] adiós", `${text} -> ${out.text}`);
   }
+});
+
+test("[simulada] scrub: colapsar espacios no convierte frases en dominios", () => {
+  for (const text of ["jaja . es broma", "ok. me voy", "etc. es verdad", "Dr. de la casa", "fin . de semana", "adiós . Com…", "Hola.\nme encantas", "1. 2. 3. com", "Vale . Me", "Hola amor.Me encantas", "Ven.Es tarde", "fin.De semana"]) {
+    const out = scrubText(text);
+    assert.equal(out.scrubbed, false, `${text} -> ${out.text}`);
+    assert.equal(out.text, text, text);
+  }
+});
+
+test("[simulada] scrub: NFKC y espacios solo detectan; el resto del texto original no se reescribe", () => {
+  const full = "Ｈola onlyfans.com";
+  const out = scrubText(full);
+  assert.equal(out.scrubbed, true);
+  assert.equal(out.text, "Ｈola [omitido]");
+  assert.notEqual(out.text, "Hola [omitido]");
+  const spaced = "Vale . Me y onlyfans.com";
+  const cut = scrubText(spaced);
+  assert.equal(cut.scrubbed, true);
+  assert.equal(cut.text, "Vale . Me y [omitido]");
+  assert.equal(scrubText("Ｈola").text, "Ｈola");
+  assert.equal(scrubText("Ｖale . Me").text, "Ｖale . Me");
 });
 
 test("[simulada] se descartan variantes con {{name}}, otros {…} o {name} pegado a letras", () => {

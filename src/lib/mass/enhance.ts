@@ -98,40 +98,92 @@ const TLD_AMBIGUOUS = "me|io|co|es|to|us|uk|de|fr|it|ai|so|sh|pro|cat|eu|mx|ar|c
 const SOCIAL_LONG = "snap(?:chat)?|insta(?:gram)?|telegram|whatsapp|wasap|tiktok|twitter|discord|kik|skype|wechat|reddit";
 const SOCIAL_SHORT = "ig|tg|wa|tw|x|onlyfans|fansly";
 
-/** Quita lo que no debe salir hacia la IA: enlaces (con o sin http), dominios, correos, teléfonos, @usuarios y «snap: usuario». Normaliza NFKC y quita caracteres invisibles. */
+/** Quita lo que no debe salir hacia la IA: enlaces (con o sin http), dominios, correos, teléfonos, @usuarios y «snap: usuario».
+ * NFKC y puntos disfrazados solo sirven para detectar: el texto que no se corta se deja como estaba («Ｈola», «Vale . Me»).
+ */
+type DetectView = { detect: string; indexAt: number[]; endAt: number[] };
+
+function detectionView(input: string): DetectView {
+  let detect = "";
+  const indexAt: number[] = [];
+  const endAt: number[] = [];
+  for (let i = 0; i < input.length; ) {
+    const raw = String.fromCodePoint(input.codePointAt(i)!);
+    const mapped = raw === "。" || raw === "·" ? "." : raw.normalize("NFKC");
+    const width = raw.length;
+    for (const char of mapped) {
+      detect += char;
+      indexAt.push(i);
+      endAt.push(i + width);
+    }
+    i += width;
+  }
+  return { detect, indexAt, endAt };
+}
+
+function collectCuts(view: DetectView, pattern: RegExp, into: Array<[number, number]>, keep?: (match: string) => boolean): void {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  const re = new RegExp(pattern.source, flags);
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(view.detect))) {
+    if (!match[0]) {
+      re.lastIndex += 1;
+      continue;
+    }
+    if (keep && !keep(match[0])) continue;
+    into.push([view.indexAt[match.index]!, view.endAt[match.index + match[0].length - 1]!]);
+  }
+}
+
+function mergeRanges(ranges: Array<[number, number]>): Array<[number, number]> {
+  if (!ranges.length) return [];
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out: Array<[number, number]> = [[sorted[0]![0], sorted[0]![1]]];
+  for (const [start, end] of sorted.slice(1)) {
+    const last = out[out.length - 1]!;
+    if (start <= last[1]) last[1] = Math.max(last[1], end);
+    else out.push([start, end]);
+  }
+  return out;
+}
+
 export function scrubText(input: string): { text: string; scrubbed: boolean } {
-  let scrubbed = false;
-  const clean = input.normalize("NFKC").replace(ZERO_WIDTH, "");
-  let text = clean;
-  const swap = (pattern: RegExp) => {
-    text = text.replace(pattern, () => {
-      scrubbed = true;
-      return "[omitido]";
-    });
-  };
-  // Puntos disfrazados: onlyfans . com, onlyfans。com, onlyfans(.)com, onlyfans[.]com.
-  text = text.replace(/。/g, ".").replace(/\(\s*\.\s*\)/g, ".").replace(/\[\s*\.\s*\]/g, ".").replace(/\s*\.\s*/g, ".");
-  swap(/\b(?:https?|ftp):\/\/\S+|\bwww\.\S+/giu);
+  const visible = input.replace(ZERO_WIDTH, "");
+  const view = detectionView(visible);
+  const cuts: Array<[number, number]> = [];
+  const cut = (pattern: RegExp, keep?: (match: string) => boolean) => collectCuts(view, pattern, cuts, keep);
+  cut(/\b(?:https?|ftp):\/\/\S+|\bwww\.\S+/giu);
   // Correo: «josé@correo.com», «ana arroba correo punto com», «ana (at) correo (dot) com».
-  swap(/[\p{L}\p{N}._+-]+\s*(?:@|\(at\)|\[at\]|\barroba\b)\s*[\p{L}\p{N}-]+(?:\s*(?:\.|\(dot\)|\[dot\]|\bpunto\b|\bdot\b)\s*[\p{L}\p{N}-]+)+/giu);
+  cut(/[\p{L}\p{N}._+-]+\s*(?:@|\(at\)|\[at\]|\barroba\b)\s*[\p{L}\p{N}-]+(?:\s*(?:\.|\(dot\)|\[dot\]|\bpunto\b|\bdot\b)\s*[\p{L}\p{N}-]+)+/giu);
   const host = `(?<![\\p{L}\\p{N}_@.-])[\\p{L}\\p{N}][\\p{L}\\p{N}-]*(?:\\.[\\p{L}\\p{N}-]+)*`;
-  // TLD inequívoco (com, net…): cualquier capitalización. Ambiguo (me, es, de…): minúsculas o MAYÚSCULAS, o cualquier capitalización si sigue /, ? o #.
-  swap(new RegExp(`${host}\\.(?:${TLD_CLEAR})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "giu"));
-  swap(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
-  swap(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS.toUpperCase()})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
-  swap(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS})(?=[/?#])[/?#][^\\s]*`, "giu"));
-  swap(/\b(?:punto|dot)\s*(?:com|net|org|es|me|io|ly|gg|tv|co)\b/giu);
-  swap(/(?<![\p{L}\p{N}_])[@＠][\p{L}\p{N}_.]{2,}/gu);
-  swap(/(?<![\p{L}\p{N}_])arroba\s+[\p{L}\p{N}_.]{2,}/giu);
+  const clearTld = `(?:${TLD_CLEAR}|c0m)`;
+  // Punto pegado: TLD inequívoco (o c0m) en cualquier capitalización; ambiguo solo minúsculas/MAYÚSCULAS, o cualquier capitalización si sigue /, ? o #.
+  cut(new RegExp(`${host}\\.${clearTld}(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "giu"));
+  cut(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
+  cut(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS.toUpperCase()})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
+  cut(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS})(?=[/?#])[/?#][^\\s]*`, "giu"));
+  // Espacios, (.) o [.] solo entre una etiqueta ASCII y un TLD inequívoco, nunca sobre un salto de línea («jaja . es broma» no se toca; «onlyfans . com» sí).
+  const asciiHost = `(?<![\\p{L}\\p{N}_@.-])[A-Za-z][A-Za-z0-9-]*`;
+  const spacedDot = `(?:[ \\t]*\\.[ \\t]*|[ \\t]*\\([ \\t]*\\.[ \\t]*\\)[ \\t]*|[ \\t]*\\[[ \\t]*\\.[ \\t]*\\][ \\t]*)`;
+  cut(new RegExp(`${asciiHost}${spacedDot}${clearTld}(?![A-Za-z0-9])(?:[/?#][^\\s]*)?`, "giu"));
+  cut(/\b(?:punto|dot)\s*(?:com|net|org|es|me|io|ly|gg|tv|co)\b/giu);
+  cut(/\b(?:punto|dot)[ \t]+c[ \t]+o[ \t]+m\b/gi);
+  cut(/(?<![\p{L}\p{N}_])[@＠][\p{L}\p{N}_.]{2,}/gu);
+  cut(/(?<![\p{L}\p{N}_])arroba\s+[\p{L}\p{N}_.]{2,}/giu);
   // Usuario sin @: «snap: pepe», «ig = pepe», «mi insta es pepe».
-  swap(new RegExp(`(?<![\\p{L}\\p{N}_])(?:${SOCIAL_LONG})\\s*(?:[:=]|\\bes\\b|\\bis\\b|-|–)\\s*@?[\\p{L}\\p{N}_.]{2,}`, "giu"));
-  swap(new RegExp(`(?<![\\p{L}\\p{N}_])(?:${SOCIAL_SHORT})\\s*[:=]\\s*@?[\\p{L}\\p{N}_.]{2,}`, "giu"));
-  text = text.replace(/(?:\+|\()?\d[\d\s().\-–]{7,}\d\)?/g, (match) => {
-    if (match.replace(/\D/g, "").length < 9) return match;
-    scrubbed = true;
-    return "[omitido]";
-  });
-  return { text: scrubbed ? text : input.replace(ZERO_WIDTH, ""), scrubbed };
+  cut(new RegExp(`(?<![\\p{L}\\p{N}_])(?:${SOCIAL_LONG})\\s*(?:[:=]|\\bes\\b|\\bis\\b|-|–)\\s*@?[\\p{L}\\p{N}_.]{2,}`, "giu"));
+  cut(new RegExp(`(?<![\\p{L}\\p{N}_])(?:${SOCIAL_SHORT})\\s*[:=]\\s*@?[\\p{L}\\p{N}_.]{2,}`, "giu"));
+  cut(/(?:\+|\()?\d[\d\s().\-–]{7,}\d\)?/g, (value) => value.replace(/\D/g, "").length >= 9);
+  const merged = mergeRanges(cuts);
+  if (!merged.length) return { text: visible, scrubbed: false };
+  let text = "";
+  let at = 0;
+  for (const [start, end] of merged) {
+    text += visible.slice(at, start) + "[omitido]";
+    at = end;
+  }
+  text += visible.slice(at);
+  return { text, scrubbed: true };
 }
 
 /** Listas que sí pueden viajar a la IA: las de OnlyFans y los grupos inteligentes. Las propias del CRM solo cuentan. */
