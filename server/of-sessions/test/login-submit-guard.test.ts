@@ -204,14 +204,63 @@ test("un POST que falla, termina sin respuesta o se cuelga no deja el bloqueo pu
   assert.equal(guard.blocked(2), false, "requestfailed libera sin enfriamiento");
 
   const hung = {};
-  guard.noteRequest(hung, 100);
-  assert.equal(guard.blocked(29_999), true);
-  assert.equal(guard.blocked(30_100), false, "tope duro de 30 s");
+  const stale: string[] = [];
+  const long = createLoginSubmitGuard(1_500, 3_000, 90_000, {
+    warnAfterMs: 30_000,
+    log: (line) => stale.push(line),
+  });
+  long.noteRequest(hung, 100);
+  assert.equal(long.blocked(29_999), true);
+  assert.equal(long.blocked(30_100), true, "a los 30 s el POST sigue bloqueando");
+  assert.equal(stale.some((line) => line.includes("aviso=sigue-en-vuelo>30s")), true);
+  assert.equal(stale[0]!.includes("envio=users/login"), true);
+  assert.equal(long.blocked(90_100), false, "tope duro de 90 s");
 
-  guard.noteRequest({}, 40_000);
-  assert.equal(guard.blocked(40_001), true);
-  guard.reset();
-  assert.equal(guard.blocked(40_002), false, "reset al empezar el login o cerrar la pestaña");
+  const afterCap = {};
+  long.noteRequest(afterCap, 200_000);
+  assert.equal(long.blocked(200_001), true);
+  long.reset();
+  assert.equal(long.blocked(200_002), false, "reset al empezar el login o cerrar la pestaña");
+});
+
+test("con topes inyectados un POST vivo no se suelta al avisar y el log sale una vez", () => {
+  const lines: string[] = [];
+  const guard = createLoginSubmitGuard(1_500, 200, 400, {
+    warnAfterMs: 80,
+    accountId: "acc-tope",
+    log: (line) => lines.push(line),
+  });
+  const post = {};
+  guard.noteRequest(post, 0);
+  assert.equal(guard.blocked(79), true);
+  assert.equal(lines.length, 0);
+  assert.equal(guard.blocked(80), true);
+  assert.deepEqual(lines, ["[fanlink:login] cuenta=acc-tope envio=users/login aviso=sigue-en-vuelo>30s"]);
+  assert.equal(guard.blocked(200), true, "el aviso no suelta el POST");
+  assert.equal(guard.blocked(399), true);
+  assert.equal(guard.blocked(400), false, "tope inyectado de 400 ms");
+  assert.equal(lines.length, 1, "el aviso no se repite");
+});
+
+test("la ventana armada por defecto dura 3 s y un captcha en vuelo la alarga", () => {
+  const guard = createLoginSubmitGuard();
+  guard.arm(0);
+  assert.equal(guard.blocked(700), true, "a 700 ms sigue armado (el captcha invisible puede tardar más de 500 ms)");
+  assert.equal(guard.blocked(2_999), true);
+  assert.equal(guard.blocked(3_000), false);
+
+  const captcha = {};
+  guard.arm(10_000);
+  guard.noteCaptchaRequest(captcha, 10_100);
+  assert.equal(guard.blocked(13_000), true, "pasada la ventana, el captcha en vuelo mantiene el bloqueo");
+  guard.noteCaptchaSettled(captcha);
+  assert.equal(guard.blocked(13_001), false);
+
+  const other = {};
+  const token = guard.arm(20_000);
+  guard.noteCaptchaRequest(other, 20_100);
+  guard.disarm(token);
+  assert.equal(guard.blocked(20_200), false, "soltar el armado no deja el captcha bloqueando");
 });
 
 test("una respuesta de otra petición no libera un POST en vuelo", () => {
@@ -265,6 +314,32 @@ test("el diagnóstico solo cuenta el POST: un GET a la misma ruta no libera, req
   context.emit("request", post);
   context.emit("close");
   assert.equal(guard.blocked(), false);
+});
+
+test("cerrar otra pestaña no suelta el bloqueo; cerrar la de login sí", () => {
+  resetAccountLoginSubmitGuards();
+  const login = new EventEmitter() as EventEmitter & { isClosed: () => boolean };
+  const other = new EventEmitter() as EventEmitter & { isClosed: () => boolean };
+  login.isClosed = () => false;
+  other.isClosed = () => false;
+  const pages = [login, other];
+  const context = new EventEmitter() as EventEmitter & { pages: () => typeof pages };
+  context.pages = () => pages;
+  armLoginDiagnostics(context as never, "acc-tabs", () => undefined, () => login as never);
+  context.emit("page", login);
+  context.emit("page", other);
+  const guard = accountLoginSubmitGuard("acc-tabs");
+  const post = { url: () => "https://onlyfans.com/api2/v2/users/login", method: () => "POST", postData: () => "{}" };
+  context.emit("request", post);
+  assert.equal(guard.blocked(), true);
+  other.isClosed = () => true;
+  pages.splice(1, 1);
+  other.emit("close");
+  assert.equal(guard.blocked(), true, "cerrar otra pestaña no resetea");
+  login.isClosed = () => true;
+  pages.splice(0, 1);
+  login.emit("close");
+  assert.equal(guard.blocked(), false, "cerrar la pestaña de login sí resetea");
 });
 
 test("armar el diagnóstico de un login nuevo borra un bloqueo heredado", () => {

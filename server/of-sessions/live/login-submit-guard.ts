@@ -2,20 +2,24 @@
  * Bloqueo de doble envío del login embebido y log mínimo de inputs.
  * El estado es por cuenta, así lo comparten dos sockets abiertos a la vez.
  * Se descartan solo los eventos de bajada (mouse down, Enter down); los de subida pasan.
- * El bloqueo se arma al ACEPTAR un clic o Enter (ventana de 500 ms hasta que llega la
- * petición) y luego dura mientras haya un POST a users/login en vuelo. Cada POST se
- * sigue por su objeto Request y se libera en response, requestfailed o requestfinished;
- * un tope de 30 s y el reset al empezar el login o cerrar la pestaña impiden que quede puesto.
- * Tras un 400 no se bloquea: el dueño tiene que poder resolver el captcha visible.
- * Tras otra respuesta, un enfriamiento corto; tras un fallo de red, ninguno.
+ * El bloqueo se arma al ACEPTAR un clic en un botón o un Enter (ventana de 3 s hasta que
+ * llega la petición, o mientras siga en vuelo un captcha disparado tras ese clic) y luego
+ * dura mientras haya un POST a users/login en vuelo. Cada POST se sigue por su objeto
+ * Request y se libera en response, requestfailed o requestfinished. Pasados 30 s con el
+ * POST aún vivo se registra aviso=sigue-en-vuelo>30s y el bloqueo se mantiene; un tope
+ * de 90 s y el reset al empezar el login o cerrar la pestaña de login impiden que quede
+ * puesto para siempre. Tras un 400 no se bloquea: el dueño tiene que poder resolver el
+ * captcha visible. Tras otra respuesta, un enfriamiento corto; tras un fallo de red, ninguno.
  * Nunca reenviamos nosotros users/login, tampoco tras 400/102.
  */
 
 export const LOGIN_SUBMIT_COOLDOWN_MS = 1_500;
-/** Cuánto vale el bloqueo armado al aceptar un clic/Enter si no llega la petición. */
-export const LOGIN_SUBMIT_PENDING_MS = 500;
+/** Cuánto vale el bloqueo armado al aceptar un clic/Enter si no llega la petición ni hay captcha en vuelo. */
+export const LOGIN_SUBMIT_PENDING_MS = 3_000;
+/** A esta edad se avisa de un POST que sigue en vuelo, sin soltarlo. */
+export const LOGIN_REQUEST_WARN_MS = 30_000;
 /** Tope duro de un POST en vuelo: pasado este tiempo deja de bloquear. */
-export const LOGIN_REQUEST_MAX_MS = 30_000;
+export const LOGIN_REQUEST_MAX_MS = 90_000;
 
 const LOGGED_KEYS = new Set(["Enter", "Tab", "Escape"]);
 
@@ -50,6 +54,12 @@ export function loginInputLogLine(accountId: string, input: LoginSubmitInput, ig
   return null;
 }
 
+export type LoginSubmitGuardOptions = {
+  warnAfterMs?: number;
+  log?: (line: string) => void;
+  accountId?: string;
+};
+
 export type LoginSubmitGuard = {
   blocked(now?: number): boolean;
   /** Arma el bloqueo al aceptar un clic/Enter. Devuelve un testigo para soltarlo. */
@@ -63,7 +73,10 @@ export type LoginSubmitGuard = {
   noteResponse(request: object, status: number, now?: number): void;
   /** requestfailed o requestfinished sin respuesta: libera sin enfriamiento. */
   noteSettled(request: object): void;
-  /** Quita todo el estado (al empezar el login y al cerrar la pestaña). */
+  /** Petición a un proveedor de captcha: mantiene el bloqueo armado mientras vuela. */
+  noteCaptchaRequest(request: object, now?: number): void;
+  noteCaptchaSettled(request: object): void;
+  /** Quita todo el estado (al empezar el login y al cerrar la pestaña de login). */
   reset(): void;
 };
 
@@ -71,22 +84,48 @@ export function createLoginSubmitGuard(
   cooldownMs = LOGIN_SUBMIT_COOLDOWN_MS,
   pendingMs = LOGIN_SUBMIT_PENDING_MS,
   maxRequestMs = LOGIN_REQUEST_MAX_MS,
+  extras: LoginSubmitGuardOptions = {},
 ): LoginSubmitGuard {
+  const warnAfterMs = extras.warnAfterMs ?? LOGIN_REQUEST_WARN_MS;
+  const log = extras.log;
+  const accountId = extras.accountId;
   const inFlight = new Map<object, number>();
+  const captchaInFlight = new Map<object, number>();
+  const warned = new Set<object>();
   let cooldownUntil = 0;
   let pendingUntil = 0;
+  let awaitingLoginPost = false;
   let armSeq = 0;
+  const pruneMap = (map: Map<object, number>, now: number, warn: boolean) => {
+    for (const [request, since] of map) {
+      const elapsed = now - since;
+      if (warn && elapsed >= warnAfterMs && !warned.has(request)) {
+        warned.add(request);
+        const who = accountId ? `cuenta=${accountId} ` : "";
+        log?.(`[fanlink:login] ${who}envio=users/login aviso=sigue-en-vuelo>30s`);
+      }
+      if (elapsed >= maxRequestMs) {
+        map.delete(request);
+        warned.delete(request);
+      }
+    }
+  };
   const prune = (now: number) => {
-    for (const [request, since] of inFlight) if (now - since >= maxRequestMs) inFlight.delete(request);
+    pruneMap(inFlight, now, true);
+    pruneMap(captchaInFlight, now, false);
   };
   return {
     arm(now = Date.now()) {
       pendingUntil = now + pendingMs;
+      awaitingLoginPost = true;
       armSeq += 1;
       return armSeq;
     },
     disarm(token: number) {
-      if (token === armSeq) pendingUntil = 0;
+      if (token === armSeq) {
+        pendingUntil = 0;
+        awaitingLoginPost = false;
+      }
     },
     extendPending(now = Date.now()) {
       if (now < pendingUntil) pendingUntil = now + pendingMs;
@@ -94,10 +133,12 @@ export function createLoginSubmitGuard(
     noteRequest(request: object, now = Date.now()) {
       inFlight.set(request, now);
       pendingUntil = 0;
+      awaitingLoginPost = false;
       cooldownUntil = 0;
     },
     noteResponse(request: object, status: number, now = Date.now()) {
       if (!inFlight.delete(request)) return;
+      warned.delete(request);
       if (status === 400) {
         cooldownUntil = 0;
         return;
@@ -106,15 +147,26 @@ export function createLoginSubmitGuard(
     },
     noteSettled(request: object) {
       inFlight.delete(request);
+      warned.delete(request);
+    },
+    noteCaptchaRequest(request: object, now = Date.now()) {
+      captchaInFlight.set(request, now);
+    },
+    noteCaptchaSettled(request: object) {
+      captchaInFlight.delete(request);
     },
     reset() {
       inFlight.clear();
+      captchaInFlight.clear();
+      warned.clear();
       cooldownUntil = 0;
       pendingUntil = 0;
+      awaitingLoginPost = false;
     },
     blocked(now = Date.now()) {
       prune(now);
       if (inFlight.size > 0) return true;
+      if (awaitingLoginPost && captchaInFlight.size > 0) return true;
       return now < pendingUntil || now < cooldownUntil;
     },
   };
@@ -123,10 +175,18 @@ export function createLoginSubmitGuard(
 const guards = new Map<string, LoginSubmitGuard>();
 
 /** El mismo guard por cuenta: dos sockets de la misma vista lo comparten. */
-export function accountLoginSubmitGuard(accountId: string): LoginSubmitGuard {
+export function accountLoginSubmitGuard(
+  accountId: string,
+  extras: LoginSubmitGuardOptions & { cooldownMs?: number; pendingMs?: number; maxRequestMs?: number } = {},
+): LoginSubmitGuard {
   const existing = guards.get(accountId);
   if (existing) return existing;
-  const created = createLoginSubmitGuard();
+  const created = createLoginSubmitGuard(
+    extras.cooldownMs ?? LOGIN_SUBMIT_COOLDOWN_MS,
+    extras.pendingMs ?? LOGIN_SUBMIT_PENDING_MS,
+    extras.maxRequestMs ?? LOGIN_REQUEST_MAX_MS,
+    { warnAfterMs: extras.warnAfterMs, log: extras.log ?? console.info, accountId },
+  );
   guards.set(accountId, created);
   return created;
 }
