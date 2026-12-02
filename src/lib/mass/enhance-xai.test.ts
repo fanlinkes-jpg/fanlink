@@ -88,8 +88,8 @@ test("[simulada] el log lleva código, modelo, tiempos y tokens, pero nunca la c
   assert.doesNotMatch(line, /secreto|Oferta para|creadora-interna/);
 });
 
-test("[simulada] 401 y 403: clave no válida; 429: IA saturada; 500: error genérico; sin filtrar la clave", async () => {
-  const codes: Array<[number, string]> = [[401, "clave-invalida"], [403, "clave-invalida"], [429, "xai-limite"], [500, "red"], [503, "red"]];
+test("[simulada] 401: mala configuración; 403: permiso (no siempre es la clave); 429: IA saturada; 500: error genérico; sin filtrar la clave", async () => {
+  const codes: Array<[number, string]> = [[401, "clave-invalida"], [403, "permiso"], [429, "xai-limite"], [500, "red"], [503, "red"]];
   for (const [status, code] of codes) {
     const { fetchImpl } = sim(async () => ({ ok: false, status, json: async () => ({ error: `fallo con ${SIMULATED_KEY}` }) }));
     const result = await runEnhance(request, deps({ fetchImpl }));
@@ -137,4 +137,21 @@ test("[simulada] 10 usos por usuario y minuto: el 11.º se rechaza sin llamar a 
   assert.equal(calls.length, 10);
   assert.equal((await runEnhance(request, deps({ fetchImpl, limiter, userKey: "usuario-2" }))).ok, true);
   assert.equal(calls.length, 11);
+});
+
+test("[simulada] 403 se explica como permiso y sin tecnicismos para el chatter", async () => {
+  const { fetchImpl } = sim(async () => ({ ok: false, status: 403, json: async () => ({}) }));
+  const result = (await runEnhance(request, deps({ fetchImpl }))) as { ok: false; code: string; message: string };
+  assert.equal(result.code, "permiso");
+  assert.match(result.message, /no está disponible con esta cuenta/);
+  assert.doesNotMatch(result.message, /clave|token|403|API|xAI|modelo/i);
+});
+
+test("[simulada] las variantes con enlaces o contactos que devuelva Grok no llegan al chatter", async () => {
+  const { fetchImpl } = sim(good(["Hola {name} 😘", "Escríbeme a pepe@correo.com", "mira t.me/pepe"]));
+  const result = await runEnhance(request, deps({ fetchImpl }));
+  assert.equal(result.ok, true);
+  assert.deepEqual((result as { variants: string[] }).variants, ["Hola {name} 😘"]);
+  const all = sim(good(["snap: pepe"]));
+  assert.equal(((await runEnhance(request, deps({ fetchImpl: all.fetchImpl }))) as { code: string }).code, "respuesta");
 });

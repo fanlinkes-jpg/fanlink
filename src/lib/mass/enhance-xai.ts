@@ -66,7 +66,9 @@ export async function runEnhance(rawRequest: unknown, deps: EnhanceDeps): Promis
       body: JSON.stringify(buildXaiBody(normalized.req, model)),
       signal: controller.signal,
     });
-    if (response.status === 401 || response.status === 403) return done(fail("clave-invalida", "La clave de la IA no es válida. Avisa a quien configura el servidor."), { status: response.status });
+    if (response.status === 401) return done(fail("clave-invalida", "La IA no está bien configurada. Avisa a quien administra el servidor."), { status: 401 });
+    // 403 no siempre es una clave mala: puede ser un permiso, un modelo no habilitado o una cuenta sin crédito.
+    if (response.status === 403) return done(fail("permiso", "La IA no está disponible con esta cuenta ahora mismo. Avisa a quien administra el servidor."), { status: 403 });
     if (response.status === 429) return done(fail("xai-limite", "La IA está saturada. Prueba de nuevo en un momento.", 30), { status: 429 });
     if (!response.ok) return done(fail("red", "No se ha podido generar. Inténtalo de nuevo en un momento."), { status: response.status });
     const payload = await response.json();

@@ -6,6 +6,9 @@
  * Sin probar contra la API real de Grok ni contra OnlyFans.
  */
 
+import { tierLabel, TIER_ORDER } from "../mass-plan.ts";
+import { SMART_GROUPS } from "../smart-lists.ts";
+
 export const ENHANCE_CATEGORIES = [
   { id: "sexting", label: "Sexting", guide: "Conversación caliente y juguetona que invite al fan a responder. Provoca, sostén la tensión y termina con una pregunta o un gancho. Puede ser explícito." },
   { id: "dickrate", label: "Dickrate", guide: "Invita al fan a mandar su foto para que la creadora le valore la polla (dick rate). Tono descarado y provocador, con un gancho claro de cómo participar." },
@@ -46,8 +49,12 @@ export type EnhanceContext = {
   daysBefore: number | null;
   pieceIndex: number;
   pieceCount: number;
+  /** Solo listas del sistema (OnlyFans y grupos inteligentes). Las listas propias no viajan: pueden llevar el nombre de un fan. */
   include: string[];
   exclude: string[];
+  /** Cuántas listas propias entran o salen. Solo el número. */
+  customIncluded: number;
+  customExcluded: number;
   spendUsd: EnhanceRange | null;
   tipsUsd: EnhanceRange | null;
   online: "todos" | "solo-online" | "sin-online" | null;
@@ -73,6 +80,7 @@ export type EnhanceErrorCode =
   | "no-valido"
   | "limite"
   | "clave-invalida"
+  | "permiso"
   | "xai-limite"
   | "red"
   | "respuesta";
@@ -81,25 +89,44 @@ export type EnhanceResult =
   | { ok: true; variants: string[]; scrubbed: boolean; model: string }
   | { ok: false; code: EnhanceErrorCode; message: string; retryAfterSec?: number };
 
-/** Quita lo que no debe salir hacia la IA: enlaces, correos, teléfonos y @usuarios. */
-export function scrubText(text: string): { text: string; scrubbed: boolean } {
+const ZERO_WIDTH = /[\u00ad\u200b-\u200f\u2060\ufeff]/g;
+const TLDS = "com|net|org|info|biz|me|io|co|es|ly|gg|tv|xyz|link|app|site|online|fans|ws|to|cc|us|uk|de|fr|it|ai|live|vip|club|shop|store|bio|page|ink|fm|so|sh|pro|cat|eu|mx|ar|cl|pe|ve|ec|bo|uy|py|br|pt|nl|be|ch|ru|jp|cn|in|au|ca";
+const SOCIAL_LONG = "snap(?:chat)?|insta(?:gram)?|telegram|whatsapp|wasap|tiktok|twitter|discord|kik|skype|wechat|reddit";
+const SOCIAL_SHORT = "ig|tg|wa|tw|x|onlyfans|fansly";
+
+/** Quita lo que no debe salir hacia la IA: enlaces (con o sin http), dominios, correos, teléfonos, @usuarios y «snap: usuario». Normaliza NFKC y quita caracteres invisibles. */
+export function scrubText(input: string): { text: string; scrubbed: boolean } {
   let scrubbed = false;
+  const clean = input.normalize("NFKC").replace(ZERO_WIDTH, "");
+  let text = clean;
   const swap = (pattern: RegExp) => {
     text = text.replace(pattern, () => {
       scrubbed = true;
       return "[omitido]";
     });
   };
-  swap(/https?:\/\/\S+|www\.\S+/gi);
-  swap(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g);
-  swap(/(?<![\w])@[A-Za-z0-9_.]{2,}/g);
-  text = text.replace(/\+?\d[\d\s().-]{7,}\d/g, (match) => {
+  swap(/\b(?:https?|ftp):\/\/\S+|\bwww\.\S+/giu);
+  // Correo: «josé@correo.com», «ana arroba correo punto com», «ana (at) correo (dot) com».
+  swap(/[\p{L}\p{N}._+-]+\s*(?:@|\(at\)|\[at\]|\barroba\b)\s*[\p{L}\p{N}-]+(?:\s*(?:\.|\(dot\)|\[dot\]|\bpunto\b|\bdot\b)\s*[\p{L}\p{N}-]+)+/giu);
+  // Dominio suelto: onlyfans.com/x, t.me/x, bit.ly/x, instagram.com/x.
+  swap(new RegExp(`(?<![\\p{L}\\p{N}_@.-])[\\p{L}\\p{N}][\\p{L}\\p{N}-]*(?:\\.[\\p{L}\\p{N}-]+)*\\.(?:${TLDS})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "giu"));
+  swap(/\b(?:punto|dot)\s*(?:com|net|org|es|me|io|ly|gg|tv|co)\b/giu);
+  swap(/(?<![\p{L}\p{N}_])[@＠][\p{L}\p{N}_.]{2,}/gu);
+  swap(/(?<![\p{L}\p{N}_])arroba\s+[\p{L}\p{N}_.]{2,}/giu);
+  // Usuario sin @: «snap: pepe», «ig = pepe», «mi insta es pepe».
+  swap(new RegExp(`(?<![\\p{L}\\p{N}_])(?:${SOCIAL_LONG})\\s*(?:[:=]|\\bes\\b|\\bis\\b|-|–)\\s*@?[\\p{L}\\p{N}_.]{2,}`, "giu"));
+  swap(new RegExp(`(?<![\\p{L}\\p{N}_])(?:${SOCIAL_SHORT})\\s*[:=]\\s*@?[\\p{L}\\p{N}_.]{2,}`, "giu"));
+  text = text.replace(/(?:\+|\()?\d[\d\s().\-–]{7,}\d\)?/g, (match) => {
     if (match.replace(/\D/g, "").length < 9) return match;
     scrubbed = true;
     return "[omitido]";
   });
-  return { text, scrubbed };
+  return { text: scrubbed ? text : input.replace(ZERO_WIDTH, ""), scrubbed };
 }
+
+/** Listas que sí pueden viajar a la IA: las de OnlyFans y los grupos inteligentes. Las propias del CRM solo cuentan. */
+export const ENHANCE_SYSTEM_LISTS: ReadonlySet<string> = new Set(["Fans", "Following", "Renew On", "Renew Off", "Tagged", "Todos los fans", ...SMART_GROUPS.map((group) => group.label)]);
+const ENHANCE_TIER_LABELS: ReadonlySet<string> = new Set(TIER_ORDER.map((tier) => tierLabel(tier)));
 
 function label(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -108,15 +135,20 @@ function label(value: unknown): string | null {
   return clean ? clean.slice(0, MAX_LABEL) : null;
 }
 
-function labels(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const out: string[] = [];
-  for (const item of value) {
-    const clean = label(item);
-    if (clean && !out.includes(clean)) out.push(clean);
-    if (out.length >= MAX_LIST_ITEMS) break;
+/** Separa las listas del sistema (se mandan por su nombre) de las propias (solo se cuentan). */
+function splitLists(value: unknown, declaredCustom: unknown): { system: string[]; custom: number } {
+  const system: string[] = [];
+  let custom = typeof declaredCustom === "number" && Number.isInteger(declaredCustom) && declaredCustom > 0 ? Math.min(declaredCustom, 50) : 0;
+  for (const item of Array.isArray(value) ? value : []) {
+    const name = typeof item === "string" ? item.replace(/\s+/g, " ").trim() : "";
+    if (!name) continue;
+    if (ENHANCE_SYSTEM_LISTS.has(name)) {
+      if (!system.includes(name)) system.push(name);
+    } else {
+      custom += 1;
+    }
   }
-  return out;
+  return { system: system.slice(0, MAX_LIST_ITEMS), custom: Math.min(custom, 50) };
 }
 
 function usd(value: unknown): number | null {
@@ -148,9 +180,11 @@ export function normalizeEnhanceRequest(value: unknown): { ok: true; req: Enhanc
   const ctxRaw = (raw.context && typeof raw.context === "object" ? raw.context : {}) as Record<string, unknown>;
   const flow: EnhanceFlow = ctxRaw.flow === "prioritario" || ctxRaw.flow === "automatico" ? ctxRaw.flow : "general";
   const online = ctxRaw.online === "solo-online" || ctxRaw.online === "sin-online" || ctxRaw.online === "todos" ? ctxRaw.online : null;
+  const included = splitLists(ctxRaw.include, ctxRaw.customIncluded);
+  const excluded = splitLists(ctxRaw.exclude, ctxRaw.customExcluded);
   const tierPrices = (Array.isArray(ctxRaw.tierPrices) ? ctxRaw.tierPrices : []).flatMap((item) => {
     const entry = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-    const name = label(entry.label);
+    const name = typeof entry.label === "string" && ENHANCE_TIER_LABELS.has(entry.label) ? entry.label : null;
     const price = usd(entry.usd);
     return name && price != null ? [{ label: name, usd: price }] : [];
   }).slice(0, 8);
@@ -161,8 +195,10 @@ export function normalizeEnhanceRequest(value: unknown): { ok: true; req: Enhanc
     daysBefore: flow === "automatico" && typeof ctxRaw.daysBefore === "number" && Number.isInteger(ctxRaw.daysBefore) && ctxRaw.daysBefore >= 1 && ctxRaw.daysBefore <= 30 ? ctxRaw.daysBefore : null,
     pieceIndex: Math.min(count(ctxRaw.pieceIndex, 4), pieceCount - 1),
     pieceCount,
-    include: labels(ctxRaw.include),
-    exclude: labels(ctxRaw.exclude),
+    include: included.system,
+    exclude: excluded.system,
+    customIncluded: included.custom,
+    customExcluded: excluded.custom,
     spendUsd: range(ctxRaw.spendUsd),
     tipsUsd: range(ctxRaw.tipsUsd),
     online: flow === "prioritario" ? online : null,
@@ -195,6 +231,11 @@ function rangeText(name: string, value: EnhanceRange | null): string | null {
 
 const FLOW_LABELS: Record<EnhanceFlow, string> = { general: "masivo general", prioritario: "masivo prioritario (bandeja prioritaria)", automatico: "mensaje automático" };
 
+/** Un borrador no puede cerrar el bloque: «>>>» y «<<<» se separan con espacios. */
+export function fenceSafe(text: string): string {
+  return text.replace(/[<>]{3,}/g, (run) => run.split("").join(" "));
+}
+
 /** Prompt para Grok. El borrador y los datos van como datos, no como instrucciones. */
 export function buildEnhancePrompt(req: EnhanceRequest): { system: string; user: string } {
   const category = categoryOf(req.category);
@@ -221,7 +262,9 @@ export function buildEnhancePrompt(req: EnhanceRequest): { system: string; user:
   ].join("\n");
   const audience = [
     c.include.length ? `Listas que reciben: ${c.include.join(", ")}` : null,
+    c.customIncluded ? `Listas propias que reciben: ${c.customIncluded} (sin detallar)` : null,
     c.exclude.length ? `Listas excluidas: ${c.exclude.join(", ")}` : null,
+    c.customExcluded ? `Listas propias excluidas: ${c.customExcluded} (sin detallar)` : null,
     rangeText("Gasto total del público", c.spendUsd),
     rangeText("Propinas del público", c.tipsUsd),
     c.online === "solo-online" ? "Solo fans conectados ahora" : c.online === "sin-online" ? "Sin los fans conectados ahora" : null,
@@ -235,7 +278,7 @@ export function buildEnhancePrompt(req: EnhanceRequest): { system: string; user:
     c.tierPrices.length ? `Precio por tipo de fan: ${c.tierPrices.map((item) => `${item.label} ${item.usd} $`).join("; ")}` : null,
     `Contenido: ${c.ppv ? "PPV de pago" : "gratis"}; medios adjuntos: ${c.mediaCount}`,
     `Variantes pedidas: ${req.variants}`,
-    req.draft ? `Borrador a mejorar (entre <<< y >>>):\n<<<\n${req.draft}\n>>>` : "Borrador: vacío. Escribe el mensaje desde cero para esta categoría.",
+    req.draft ? `Borrador a mejorar (entre <<< y >>>):\n<<<\n${fenceSafe(req.draft)}\n>>>` : "Borrador: vacío. Escribe el mensaje desde cero para esta categoría.",
   ].filter((line): line is string => line != null);
   return { system, user: lines.join("\n") };
 }
@@ -311,6 +354,8 @@ export function parseXaiVariants(payload: unknown, max: number): string[] | null
   // eslint-disable-next-line no-control-regex
     const clean = item.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim();
     if (!clean || clean.length > ENHANCE_MAX_VARIANT_CHARS || out.includes(clean)) continue;
+    // Una variante con enlace, correo, teléfono o @usuario se descarta entera: no se enseña ni se corrige a mano.
+    if (scrubText(clean).scrubbed) continue;
     out.push(clean);
     if (out.length >= max) break;
   }
