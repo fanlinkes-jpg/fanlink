@@ -5,18 +5,22 @@
  */
 export type FrameSocket = { readyState: number; OPEN: number; bufferedAmount: number; send: (data: Buffer) => void };
 
+export type FrameKind = "1x" | "2x";
+
+type QueuedFrame = { jpeg: Buffer; kind: FrameKind };
+
 export const FRAME_BUFFER_LIMIT = 180_000;
 
 export class FrameSender {
-  private pending: Buffer | null = null;
+  private pending: QueuedFrame | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly socket: FrameSocket;
-  private readonly onSent: (bytes: number) => void;
+  private readonly onSent: (bytes: number, kind: FrameKind) => void;
   private readonly onReplaced: () => void;
   private readonly limit: number;
   private readonly retryMs: number;
 
-  constructor(socket: FrameSocket, hooks: { onSent: (bytes: number) => void; onReplaced: () => void }, limit = FRAME_BUFFER_LIMIT, retryMs = 15) {
+  constructor(socket: FrameSocket, hooks: { onSent: (bytes: number, kind: FrameKind) => void; onReplaced: () => void }, limit = FRAME_BUFFER_LIMIT, retryMs = 15) {
     this.socket = socket;
     this.onSent = hooks.onSent;
     this.onReplaced = hooks.onReplaced;
@@ -24,21 +28,21 @@ export class FrameSender {
     this.retryMs = retryMs;
   }
 
-  push(frame: Buffer): void {
+  push(frame: Buffer, kind: FrameKind = "1x"): void {
     if (this.socket.readyState !== this.socket.OPEN) {
       this.pending = null;
       return;
     }
     if (this.socket.bufferedAmount > this.limit) {
       if (this.pending) this.onReplaced();
-      this.pending = frame;
+      this.pending = { jpeg: frame, kind };
       this.arm();
       return;
     }
     if (this.pending) this.onReplaced();
     this.pending = null;
     this.socket.send(frame);
-    this.onSent(frame.length);
+    this.onSent(frame.length, kind);
   }
 
   private arm(): void {
@@ -56,8 +60,8 @@ export class FrameSender {
         return;
       }
       this.pending = null;
-      this.socket.send(frame);
-      this.onSent(frame.length);
+      this.socket.send(frame.jpeg);
+      this.onSent(frame.jpeg.length, frame.kind);
     }, this.retryMs);
     this.timer.unref?.();
   }
