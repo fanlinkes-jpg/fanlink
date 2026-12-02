@@ -1,4 +1,5 @@
 import type { BrowserContext, Page } from "playwright";
+import { observeChromeHeaders } from "../net/cdn-headers.ts";
 import { loginUserAgentOverride } from "../live/fingerprint.ts";
 import { nativeIdentityEnabled, rememberNativeUserAgent } from "./native-identity.ts";
 
@@ -77,6 +78,7 @@ export async function armPageFingerprint(context: BrowserContext, env: NodeJS.Pr
   try {
     if (!state.listening) {
       state.listening = true;
+      observeChromeHeaders(context);
       context.on("page", (page) => {
         void armPage(context, page, state);
       });
