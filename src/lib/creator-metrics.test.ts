@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agencyEarningsReady, agencyReport, changeRatio, chartCoversPeriod, creatorReport } from "./creator-metrics.ts";
+import { agencyEarningsReady, agencyReport, changeRatio, chartCoversPeriod, creatorReport, syncedKindGross } from "./creator-metrics.ts";
 
 const NOW = new Date("2026-11-05T18:00:00.000Z");
 
@@ -138,4 +138,125 @@ test("una cuenta pausada o que siempre falla no deja la agencia en Sin datos", (
   assert.equal(agencyReport({ now, period: "day", reads: [base, paused, failing] }).grossCents, 400);
   // Una cuenta activa sin datos sí bloquea.
   assert.equal(agencyEarningsReady(now, "day", [base, { transactions: [], earnings: [], earningsSyncedAt: null }]), false);
+});
+
+
+test("D3: gráfico hasta su último día cubierto y movimientos posteriores, sin doble conteo", () => {
+  const now = new Date("2026-11-29T10:00:00.000Z");
+  const report = creatorReport({
+    now,
+    period: "month",
+    earningsSynced: true,
+    earningsSyncedAt: "2026-11-25T08:00:00.000Z",
+    fansSynced: false,
+    transactions: [{ occurredAt: "2026-11-28T12:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }],
+    earnings: [
+      { day: "2026-11-10", kind: "tip", amountCents: 500 },
+      { day: "2026-11-25", kind: "tip", amountCents: 300 },
+    ],
+    fans: [],
+  });
+  assert.equal(report.grossCents, 1800);
+});
+
+test("D4: earnings_synced_at de hoy no da por bueno un gráfico viejo; se usan los movimientos de hoy", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  assert.equal(
+    chartCoversPeriod({
+      now,
+      period: "day",
+      earnings: [{ day: "2026-11-20", kind: "tip", amountCents: 500 }],
+      earningsSyncedAt: "2026-12-02T07:30:00.000Z",
+    }),
+    false,
+  );
+  const report = creatorReport({
+    now,
+    period: "day",
+    earningsSynced: true,
+    earningsSyncedAt: "2026-12-02T07:30:00.000Z",
+    fansSynced: false,
+    transactions: [{ occurredAt: "2026-12-02T07:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }],
+    earnings: [{ day: "2026-11-20", kind: "tip", amountCents: 500 }],
+    fans: [],
+  });
+  assert.equal(report.grossCents, 1000);
+});
+
+test("D5: si el gráfico solo trae total, el desglose por tipo sale de los movimientos", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const onlyTotal = creatorReport({
+    now,
+    period: "day",
+    earningsSynced: true,
+    earningsSyncedAt: now.toISOString(),
+    fansSynced: false,
+    transactions: [{ occurredAt: "2026-12-02T07:00:00.000Z", grossCents: 900, netCents: 720, kind: "tip" }],
+    earnings: [{ day: "2026-12-02", kind: "total", amountCents: 900 }],
+    fans: [],
+  });
+  assert.equal(onlyTotal.grossCents, 900);
+  assert.deepEqual(onlyTotal.byKind, [{ kind: "tip", grossCents: 900 }]);
+  assert.equal(
+    syncedKindGross({
+      now,
+      period: "day",
+      kind: "tip",
+      transactions: [{ occurredAt: "2026-12-02T07:00:00.000Z", grossCents: 900, netCents: 720, kind: "tip" }],
+      earnings: [{ day: "2026-12-02", kind: "total", amountCents: 900 }],
+      earningsSynced: true,
+      earningsSyncedAt: now.toISOString(),
+    }),
+    900,
+  );
+  const parts = creatorReport({
+    now,
+    period: "day",
+    earningsSynced: true,
+    fansSynced: false,
+    transactions: [],
+    earnings: [
+      { day: "2026-12-02", kind: "tip", amountCents: 600 },
+      { day: "2026-12-02", kind: "subscription", amountCents: 300 },
+      { day: "2026-12-02", kind: "total", amountCents: 900 },
+    ],
+    fans: [],
+  });
+  assert.deepEqual(parts.byKind, [{ kind: "tip", grossCents: 600 }, { kind: "subscription", grossCents: 300 }]);
+  assert.equal(parts.grossCents, 900);
+});
+
+test("D7: una cuenta en error sin datos deja la cifra de la agencia marcada como parcial", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const report = agencyReport({
+    now,
+    period: "day",
+    reads: [
+      { earnings: [{ day: "2026-12-02", kind: "tip", amountCents: 700 }], earningsSyncedAt: now.toISOString(), lastStatus: "ok" },
+      { earnings: [], transactions: [], earningsSyncedAt: null, lastStatus: "error" },
+    ],
+  });
+  assert.equal(report.grossCents, 700);
+  assert.equal(report.partial, true);
+});
+
+test("D9: si el mes anterior no está cubierto por completo, no se publica el %", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const report = creatorReport({
+    now,
+    period: "month",
+    earningsSynced: true,
+    earningsSyncedAt: now.toISOString(),
+    fansSynced: false,
+    transactions: [{ occurredAt: "2026-11-01T12:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }],
+    earnings: zeros,
+    fans: [],
+  });
+  assert.equal(report.previousGrossCents, null);
+  assert.equal(changeRatio(report.grossCents, report.previousGrossCents), null);
 });
