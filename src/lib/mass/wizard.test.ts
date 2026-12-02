@@ -226,7 +226,7 @@ test("pasar de prioritario a general avisa de lo que se pierde y lo quita", () =
   assert.deepEqual(lostOnGeneral(ready("prioritario")), [], "un prioritario sin extras no necesita aviso");
 });
 
-test("paso 4 junta todos los errores; el resumen dice tipo, a quién, qué, cuándo y que está bloqueado", () => {
+test("paso 4 junta todos los errores; el resumen dice tipo, a quién, qué, cuándo y que guardar no envía", () => {
   assert.ok(validateStep(4, emptyWizard(), { now, audience: null }).length >= 2);
   const w: MassWizard = {
     ...ready("prioritario"),
@@ -244,7 +244,7 @@ test("paso 4 junta todos los errores; el resumen dice tipo, a quién, qué, cuá
   assert.match(text, /Retira lo gratis y los PPV sin comprar a las 24 h 0 min/);
   assert.match(text, /Si el fan responde, no recibe los mensajes que quedan/);
   assert.match(text, /Quita a quien ya compró ese PPV/);
-  assert.match(text, /bloqueado/);
+  assert.match(text, /no se envía/);
 });
 
 test("normalizeWizard rehace lo que llega del navegador; el general sale sin extras del prioritario", () => {

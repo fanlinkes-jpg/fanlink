@@ -22,7 +22,7 @@ export const MASS_KIND_LABELS: Record<MassKind, string> = { general: "Masivo gen
 export const PRIORITY_MAX_FANS = 5000;
 export const PRIORITY_HOURLY_CAP = 700;
 export const PRIORITY_LIMITS_NOTE =
-  "Cada masivo prioritario llega como máximo a 5.000 fans y cada creadora puede mandar hasta 700 mensajes por hora a bandejas prioritarias. Dato de Infloww, sin probar contra OnlyFans.";
+  "Cada masivo prioritario llega como máximo a 5.000 fans, y cada creadora puede mandar hasta 700 mensajes por hora a las bandejas prioritarias.";
 export const SWITCH_TO_GENERAL_WARNING =
   "Al pasar a masivo general se quitan el filtro online, las exclusiones del prioritario, los mensajes 2 y siguientes de la colección y el desenvío automático. ¿Seguro?";
 
@@ -480,7 +480,7 @@ function pieceLine(piece: MassPiece, clusters: readonly MassCluster[]): string {
   return line;
 }
 
-/** Resumen en lenguaje natural de lo que haría el masivo. Siempre termina diciendo que el envío real está bloqueado. */
+/** Resumen en lenguaje natural de lo que haría el masivo. Termina aclarando que guardar no envía. */
 export function summarizeWizard(wizard: MassWizard, ctx: SummaryContext): string {
   const a = wizard.audience;
   const priority = wizard.kind === "prioritario";
@@ -536,7 +536,7 @@ export function summarizeWizard(wizard: MassWizard, ctx: SummaryContext): string
     ].filter((item): item is string => Boolean(item));
     if (out.length) parts.push(`Se quedan fuera ${joinEs(out)}.`);
   }
-  parts.push("El envío real a OnlyFans está bloqueado: guardar no envía nada.");
+  parts.push("Al guardar no se envía nada: queda como borrador o programado.");
   return parts.join(" ");
 }
 

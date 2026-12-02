@@ -36,7 +36,7 @@ function priceCell(row: MassRow): string {
   return `${dollars(row.minPriceCents)}–${dollars(row.maxPriceCents ?? row.minPriceCents)}`;
 }
 
-/** Mensajes: dos pestañas, Mensajes masivos y Mensajes automáticos. El envío real está bloqueado. */
+/** Mensajes: dos pestañas, Mensajes masivos y Mensajes automáticos. */
 export function MassMessagesPage() {
   const [tab, setTab] = useState<"masivos" | "automaticos">("masivos");
   return (
@@ -223,7 +223,7 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
     setBusy(true);
     try {
       const result = await launchMass({ data: { id } });
-      setNote(result.status === "bloqueado" ? `Bloqueado: ${result.reason}` : `${result.status}: ${result.sent} enviados, ${result.failed} fallidos`);
+      setNote(result.status === "bloqueado" ? "Aún no se puede enviar. El masivo queda guardado." : `Enviados: ${result.sent}. No enviados: ${result.failed}.`);
       setView(await massTracking({ data: { id } }));
     } catch (err: unknown) {
       setNote(err instanceof Error ? err.message : "No se ha podido lanzar");
@@ -233,7 +233,7 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
   }
 
   const r = view?.results;
-  const sinDatos = "OnlyFans no ata hoy vistos ni compras a un masivo del CRM.";
+  const sinDatos = "Aún no podemos ver quién lo abrió o lo compró.";
   return (
     <Section title={`Resultados${row ? ` · ${row.name}` : ""}`} hint={row ? `${MASS_KIND_LABELS[row.kind]} · ${row.recipients} destinatarios` : undefined}>
       {view && r ? (
@@ -257,13 +257,12 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
             {view.runState === "pausado"
               ? <Button variant="soft" disabled={busy} onClick={() => void act("reanudar")}>Reanudar</Button>
               : <Button variant="soft" disabled={busy} onClick={() => void act("pausar")}>Pausar</Button>}
-            <Button variant="ghost" disabled={busy} onClick={() => void launch()} title="Pasa por la compuerta de masivos">Lanzar (envío real bloqueado)</Button>
+            <Button variant="soft" disabled={busy} onClick={() => void launch()}>Enviar ahora</Button>
           </div>
-          {view.errors.length ? <ul className="text-xs text-danger">{view.errors.map((item) => <li key={item.fanKey}>{item.fanKey}: {item.error}</li>)}</ul> : null}
+          {view.errors.length ? <ul className="text-xs text-danger">{view.errors.map((item) => <li key={item.fanKey}>{item.error || "No se pudo enviar a un destinatario."}</li>)}</ul> : null}
         </div>
       ) : <p className="text-sm text-muted">{note ?? "Cargando…"}</p>}
       {view && note ? <p className="mt-2 text-sm text-muted">{note}</p> : null}
-      <p className="mt-2 text-xs text-muted">El envío real a OnlyFans está bloqueado. Solo se abriría para una cuenta de prueba en FANLINK_MASS_TEST_ACCOUNTS y con FANLINK_ENABLE_MASS_SEND=true.</p>
     </Section>
   );
 }
