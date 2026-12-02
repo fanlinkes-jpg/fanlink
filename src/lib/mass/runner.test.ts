@@ -133,7 +133,7 @@ test("el despliegue deja los masivos apagados", async () => {
   // Sin cuentas de prueba por defecto: la barrera de masivos no deja pasar a nadie.
   assert.match(example, /^FANLINK_MASS_TEST_ACCOUNTS=$/m);
   assert.match(example, /^FANLINK_MASS_TEST_MAX_FANS=3$/m);
-  // Primera prueba en seco: con esto, «Sí, enviar» no aparece y el servidor no envía.
+  // Por defecto va en seco (env.example=true). Solo exactamente false deja enviar de verdad.
   assert.match(example, /^FANLINK_MASS_DRY_RUN=true$/m);
 });
 

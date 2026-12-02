@@ -307,11 +307,16 @@ export async function takeLaunchConfirm(sql: ReadSql, id: string, userId: string
   return rows.length > 0;
 }
 
-/** Masivos que ya recibió cada fan según el CRM (filas «enviado»). Lo enviado desde OnlyFans no está aquí. */
+/**
+ * Masivos que ya tocó cada fan según el CRM: «enviado», «enviando» o «comprobar».
+ * Así un «Duplicar» o un masivo nuevo no vuelve a elegir a quien ya está en curso o hay que mirar en OnlyFans.
+ * Lo enviado fuera del CRM no está aquí. La hora es sent_at o, si aún no hay, claimed_at.
+ */
 export async function loadMassHistory(sql: ReadSql, creatorId: string, sinceHours: number): Promise<Map<string, number[]>> {
   const rows = await sql.query<{ fan_key: string; sent_at: Date | string }>(
-    `select fan_key, sent_at from of_mass_recipient
-     where creator_id = $1 and state = 'enviado' and sent_at is not null and sent_at > now() - ($2::int * interval '1 hour')`,
+    `select fan_key, coalesce(sent_at, claimed_at, now()) as sent_at from of_mass_recipient
+     where creator_id = $1 and state in ('enviado', 'enviando', 'comprobar')
+       and coalesce(sent_at, claimed_at, now()) > now() - ($2::int * interval '1 hour')`,
     [creatorId, Math.max(1, Math.min(168, Math.floor(sinceHours)))],
   );
   const out = new Map<string, number[]>();

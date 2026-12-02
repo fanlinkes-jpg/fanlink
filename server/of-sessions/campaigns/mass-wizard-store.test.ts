@@ -86,6 +86,13 @@ test("pausar, registrar un envío y leer el historial para el límite por fan", 
     const history = await loadMassHistory(sql, "cuenta-prueba", 24);
     assert.equal(history.get("f1")?.length, 1);
     assert.equal(history.has("f2"), false);
+    // «enviando» y «comprobar» también cuentan: un Duplicar no los vuelve a incluir.
+    await sql.query("update of_mass_recipient set state = 'enviando', claimed_at = now() where draft_id = 'm2' and fan_key = 'f2'");
+    await sql.query("insert into of_mass_recipient (draft_id, creator_id, fan_key, state, claimed_at) values ('m2', 'cuenta-prueba', 'f3', 'comprobar', now())");
+    const again = await loadMassHistory(sql, "cuenta-prueba", 24);
+    assert.equal(again.get("f1")?.length, 1);
+    assert.equal(again.has("f2"), true);
+    assert.equal(again.has("f3"), true);
     await assert.rejects(pg.query("update of_campaign_draft set run_state = 'otro' where id = 'm2'"));
   } finally {
     await pg.close();
