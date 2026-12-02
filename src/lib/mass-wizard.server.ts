@@ -11,6 +11,9 @@ import {
   loadMassHistory,
   loadMassResults,
   loadRecipients,
+  cancelMassDraft,
+  listMassReportRows,
+  loadWizardDraft,
   readDraftMeta,
   recordRecipient,
   saveWizardDraft,
@@ -42,6 +45,9 @@ import {
   type RunState,
 } from "@/lib/mass/wizard";
 import { runMassBatch, unverifiedTransport, type RunnerResult } from "@/lib/mass/runner";
+import { massSendGate } from "@/lib/mass/gates";
+import { massTestLaunchBlock, massTestMaxFans } from "../../server/of-sessions/send/mass-transport.ts";
+import { copyNameOf, type MassReportRow } from "@/lib/mass/report";
 
 export type WizardRequest = { creatorId: string; wizard: MassWizard; online?: string[] | null };
 
@@ -176,25 +182,78 @@ export async function setRunStateView(userId: string, input: { id: string; actio
 }
 
 /**
- * Lanzar pasa por la compuerta de masivos. Con FANLINK_ENABLE_MASS_SEND apagado no se llama a nada.
- * Aunque se abriera, el transporte es `unverifiedTransport` (SIN PROBAR CONTRA ONLYFANS) y el motor devuelve «bloqueado».
+ * Lanzar pasa por la compuerta de masivos. Con FANLINK_ENABLE_MASS_SEND apagado no se llama a nada ni se abre sesión.
+ * Si la compuerta abre, se enlaza el transporte de mensaje 1:1. Un fan no pasa a enviado sin entrega confirmada.
  */
 export async function launchMassView(userId: string, input: { id: string }): Promise<RunnerResult> {
   const { sql, meta } = await draftFor(userId, input.id);
   const rows = await loadRecipients(sql, input.id);
-  return runMassBatch({
+  const env = {
+    FANLINK_ENABLE_SEND: process.env.FANLINK_ENABLE_SEND,
+    FANLINK_ENABLE_MASS_SEND: process.env.FANLINK_ENABLE_MASS_SEND,
+    FANLINK_MASS_TEST_ACCOUNTS: process.env.FANLINK_MASS_TEST_ACCOUNTS,
+  };
+  const batch = {
     accountId: meta.creatorId,
-    env: {
-      FANLINK_ENABLE_SEND: process.env.FANLINK_ENABLE_SEND,
-      FANLINK_ENABLE_MASS_SEND: process.env.FANLINK_ENABLE_MASS_SEND,
-      FANLINK_MASS_TEST_ACCOUNTS: process.env.FANLINK_MASS_TEST_ACCOUNTS,
-    },
+    env,
     runState: meta.runState,
     recipients: rows.map((row) => ({ fanKey: row.fanKey, state: row.state, priceCents: row.priceCents })),
-    isPaused: async () => (await readDraftMeta(sql, input.id))?.runState === "pausado",
-    deliver: unverifiedTransport,
-    record: (fanKey, state, error) => recordRecipient(sql, input.id, fanKey, state, error),
+    isPaused: async () => {
+      const current = await readDraftMeta(sql, input.id);
+      return current?.runState === "pausado" || current?.runState === "cancelado";
+    },
+    record: (fanKey: string, state: "pendiente" | "enviado" | "fallido" | "omitido", error: string | null) => recordRecipient(sql, input.id, fanKey, state, error),
+  };
+  if (!massSendGate(meta.creatorId, env).open) {
+    return runMassBatch({ ...batch, deliver: unverifiedTransport });
+  }
+  const loaded = await loadWizardDraft(sql, input.id);
+  if (!loaded) return { status: "bloqueado", reason: "Ese masivo no existe.", attempted: 0 };
+  const first = loaded.wizard.messages[0];
+  const priced = Boolean(first && (Object.values(first.prices).some((value) => typeof value === "number" && value > 0) || rows.some((row) => row.priceCents && row.priceCents > 0)));
+  const cap = massTestLaunchBlock({
+    audienceAll: loaded.wizard.audience.all,
+    recipients: rows.length,
+    priced,
+    hasPpv: Boolean(first && first.ppvVaultIds.length > 0),
+    maxFans: massTestMaxFans(process.env.FANLINK_MASS_TEST_MAX_FANS),
   });
+  if (cap) return { status: "bloqueado", reason: cap, attempted: 0 };
+  const { bindLiveMassDeliver } = await import("../../server/of-sessions/send/mass-transport-live.ts");
+  const { getOfSessionManager } = await import("@/lib/of-sessions-runtime.server");
+  const names = new Map((await loadSmartFans(sql, meta.creatorId)).map((fan) => [fan.fanKey, { name: fan.name ?? null, nickname: fan.nickname ?? null }]));
+  const bound = await bindLiveMassDeliver({
+    creatorId: meta.creatorId,
+    wizard: loaded.wizard,
+    sessions: await getOfSessionManager(),
+    env: process.env,
+    names,
+  });
+  if (!bound.ok) return { status: "bloqueado", reason: bound.reason, attempted: 0 };
+  return runMassBatch({ ...batch, deliver: bound.deliver });
+}
+
+export async function listMassReportView(userId: string): Promise<{ rows: MassReportRow[] }> {
+  const access = await accessFor(userId);
+  const sql = await getSql();
+  const rows = await listMassReportRows(sql, seesAllCreators(access) || access.role === "owner" ? null : access.creatorIds);
+  return { rows };
+}
+
+export async function cancelMassView(userId: string, input: { id: string }): Promise<{ ok: true }> {
+  const { sql } = await draftFor(userId, input.id);
+  const access = await accessFor(userId);
+  const staff = await sql.query<{ display_name: string | null }>("select display_name from staff_profile where user_id = $1", [access.userId]);
+  const result = await cancelMassDraft(sql, input.id, { id: access.userId, name: staff[0]?.display_name ?? null });
+  if (!result.ok) throw new WorkspaceAccessError(result.reason);
+  return { ok: true };
+}
+
+export async function copyWizardView(userId: string, input: { id: string }): Promise<{ creatorId: string; wizard: import("@/lib/mass/wizard").MassWizard }> {
+  const { sql } = await draftFor(userId, input.id);
+  const loaded = await loadWizardDraft(sql, input.id);
+  if (!loaded) throw new WorkspaceAccessError("Ese masivo no existe.");
+  return { creatorId: loaded.creatorId, wizard: { ...loaded.wizard, name: copyNameOf(loaded.wizard.name) } };
 }
 
 // ───────── Mensajes automáticos (fase 1: solo se guardan) ─────────

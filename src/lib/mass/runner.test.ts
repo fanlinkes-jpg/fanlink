@@ -128,4 +128,35 @@ test("el despliegue deja los masivos apagados", async () => {
   assert.match(example, /^FANLINK_ENABLE_MASS_SEND=false$/m);
   // Sin cuentas de prueba por defecto: la barrera de masivos no deja pasar a nadie.
   assert.match(example, /^FANLINK_MASS_TEST_ACCOUNTS=$/m);
+  assert.match(example, /^FANLINK_MASS_TEST_MAX_FANS=3$/m);
+});
+
+test("un masivo cancelado no llama al transporte", async () => {
+  const value = await runMassBatch({
+    accountId: CUENTA,
+    env: { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_MASS_TEST_ACCOUNTS: CUENTA },
+    runState: "cancelado",
+    recipients: RECIPIENTS,
+    isPaused: () => false,
+    deliver: async () => ({ ok: true }),
+    record: () => assert.fail("no debe registrar"),
+  });
+  assert.deepEqual(value, { status: "bloqueado", reason: "El masivo está cancelado.", attempted: 0 });
+});
+
+test("401 o 429 paran el lote y no marcan enviado al fan que falló", async () => {
+  const recorded: string[] = [];
+  const value = await runMassBatch({
+    accountId: CUENTA,
+    env: { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_MASS_TEST_ACCOUNTS: CUENTA },
+    runState: "listo",
+    recipients: RECIPIENTS,
+    isPaused: () => false,
+    deliver: async () => ({ ok: false, error: "OnlyFans respondió 429", stop: "429" }),
+    record: (fanKey, state) => void recorded.push(`${fanKey}:${state}`),
+  });
+  assert.equal(value.status, "parado");
+  assert.equal(value.attempted, 1);
+  assert.equal(value.sent, 0);
+  assert.deepEqual(recorded, ["prueba-1:fallido"]);
 });
