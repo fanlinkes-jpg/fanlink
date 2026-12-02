@@ -101,8 +101,12 @@ export async function saveCreatorRead(
   const syncedAt = now.toISOString();
   let fanWarning: string | null = null;
   await withSqlTransaction(sql, async (sql) => {
-    if (read.earningsCaptured) {
-      await sql.query("delete from of_earning where creator_id = $1", [creatorId]);
+    // Solo si la pasiva trae filas de gráfico. Con solo movimientos (payouts/transactions, 0 filas) «earningsCaptured» es true pero no
+    // hay serie: borrar entonces vaciaría lo que escribió la lectura firmada y el histórico. Y aun con filas, se reemplaza solo el
+    // tramo de días que trae, no todo lo guardado.
+    if (read.earningsCaptured && read.earnings.length > 0) {
+      const days = read.earnings.map((row) => row.day).sort();
+      await sql.query("delete from of_earning where creator_id = $1 and day between $2::date and $3::date", [creatorId, days[0], days[days.length - 1]]);
       for (const row of read.earnings) {
         await sql.query(
           `insert into of_earning (creator_id, day, kind, amount_cents, currency, synced_at, origin)
