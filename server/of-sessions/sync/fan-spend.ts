@@ -1,5 +1,6 @@
 import { spendLogLine } from "../../../src/lib/row-spend.ts";
 import { mapLimited } from "./api-list-pace.ts";
+import { itemShape, listsDebugEnabled } from "./lists-debug.ts";
 
 /** La lista de suscriptores activos se refresca cada 10 minutos. */
 export const SUBSCRIBER_TTL_MS = 10 * 60_000;
@@ -28,6 +29,8 @@ type SubEntry = { at: number; byId: Map<string, number> };
 const subscribers = new Map<string, SubEntry>();
 const userKnown = new Map<string, { at: number; cents: number }>();
 const nullUntil = new Map<string, number>();
+/** Con FANLINK_LISTS_DEBUG, la forma (solo nombres de clave) del primer GET /users/{id} de cada cuenta: sirve para ver si OnlyFans trae un apodo. */
+const userShapeLogged = new Set<string>();
 /** Un 403, 404 o 5xx de suscriptores no se repite en cada ciclo de 15 s. */
 const subscriberHold = new Map<string, number>();
 
@@ -36,6 +39,7 @@ export function clearFanSpendCache(): void {
   userKnown.clear();
   nullUntil.clear();
   subscriberHold.clear();
+  userShapeLogged.clear();
 }
 
 export function pruneFanSpendCache(now: number): void {
@@ -148,6 +152,10 @@ export async function collectFanSpend(input: {
       if (!page.ok) {
         halt = { status: page.status, retryAfterMs: page.retryAfterMs, sessionRejected: page.sessionRejected };
         return;
+      }
+      if (!userShapeLogged.has(input.accountId) && listsDebugEnabled()) {
+        userShapeLogged.add(input.accountId);
+        (input.log ?? console.info)(`[fanlink:listas-of:debug] creator=${input.creatorId} users-id forma elemento=${itemShape([page.body])}`);
       }
       const cents = userSpendCents(page.body);
       const key = cacheKey(input.accountId, id);
