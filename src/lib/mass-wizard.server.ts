@@ -14,8 +14,11 @@ import {
   cancelMassDraft,
   listMassReportRows,
   loadWizardDraft,
+  checkLaunchConfirm,
   openLaunchConfirm,
   readDraftMeta,
+  readLaunchLock,
+  resolveCheckRecipient,
   saveWizardDraft,
   takeLaunchConfirm,
   setRunState,
@@ -165,16 +168,33 @@ async function draftFor(userId: string, id: string) {
   return { sql, meta };
 }
 
-export type TrackingView = MassTracking & { runState: RunState; errors: Array<{ fanKey: string; error: string }>; results: MassResults };
+export type CheckRow = { fanKey: string; label: string; error: string | null };
+
+export type TrackingView = MassTracking & {
+  runState: RunState;
+  errors: Array<{ fanKey: string; error: string }>;
+  checks: CheckRow[];
+  results: MassResults;
+  /** Si hay candado vivo, hasta cuándo (tras una caída, como mucho 10 minutos). */
+  lockUntil: string | null;
+};
 
 export async function trackingView(userId: string, input: { id: string }): Promise<TrackingView> {
   const { sql, meta } = await draftFor(userId, input.id);
-  const [rows, results] = await Promise.all([loadRecipients(sql, input.id), loadMassResults(sql, input.id)]);
+  const [rows, results, lock, fans] = await Promise.all([
+    loadRecipients(sql, input.id),
+    loadMassResults(sql, input.id),
+    readLaunchLock(sql, input.id),
+    loadSmartFans(sql, meta.creatorId),
+  ]);
+  const labels = new Map(fans.map((fan) => [fan.fanKey, fan.nickname?.trim() || fan.name?.trim() || fan.fanKey]));
   return {
     ...trackingOf(rows.map((row) => row.state)),
     results,
     runState: meta.runState,
+    lockUntil: lock.until,
     errors: rows.filter((row) => row.state === "fallido" && row.lastError).slice(0, 20).map((row) => ({ fanKey: row.fanKey, error: row.lastError! })),
+    checks: rows.filter((row) => row.state === "comprobar").map((row) => ({ fanKey: row.fanKey, label: labels.get(row.fanKey) ?? row.fanKey, error: row.lastError })),
   };
 }
 
@@ -208,17 +228,23 @@ async function launcherFor(userId: string, id: string) {
 
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
+export const NAME_HINT = "En cada fan, {name} se sustituye por su apodo o su nombre.";
+
 export type LaunchPrompt = {
-  /** Código de un solo uso para el paso 2. Null si ahora no se puede enviar de verdad (la prueba sin enviar sigue disponible). */
+  /** Código de un solo uso para el paso 2 («Sí, enviar»). «Probar sin enviar» no lo gasta. */
   token: string | null;
   expiresAt: string | null;
   fans: number;
-  /** Texto del primer mensaje (plantilla, sin rellenar el nombre). */
+  /** Texto del primer mensaje, con {name} resuelto en el primer fan (o la plantilla si no hay). */
   text: string;
+  /** Cómo se rellena {name}. */
+  nameHint: string;
   /** Por qué no saldría ahora, en español llano. Null si saldría. */
   blocked: string | null;
-  /** El servidor solo deja la prueba sin enviar (FANLINK_MASS_DRY_RUN=true). */
+  /** El servidor solo deja la prueba sin enviar (todo lo que no sea FANLINK_MASS_DRY_RUN=false). */
   dryRunOnly: boolean;
+  /** Candado vivo hasta esta hora (caída o envío en curso). */
+  lockUntil: string | null;
 };
 
 /**
@@ -233,13 +259,20 @@ export async function prepareMassLaunchView(userId: string, input: { id: string 
   const token = randomUUID();
   const expiresAt = await openLaunchConfirm(sql, input.id, access.userId, hashToken(token));
   const reason = pre.gateReason ?? pre.block;
+  const names = new Map((await loadSmartFans(sql, pre.creatorId)).map((fan) => [fan.fanKey, { name: fan.name ?? null, nickname: fan.nickname ?? null }]));
+  const first = pre.pending[0];
+  const body = (pre.wizard.messages[0]?.body ?? "").slice(0, 500);
+  const text = first ? fillMassName(body, names.get(first.fanKey) ?? { name: null, nickname: null }) : body;
+  const lock = await readLaunchLock(sql, input.id);
   return {
     token,
     expiresAt,
     fans: pre.pending.length,
-    text: (pre.wizard.messages[0]?.body ?? "").slice(0, 500),
+    text,
+    nameHint: NAME_HINT,
     blocked: reason ? plainReason(reason) : null,
     dryRunOnly: massDryRunForced(env),
+    lockUntil: lock.until,
   };
 }
 
@@ -252,9 +285,13 @@ export type LaunchReply = { outcome: LaunchOutcome; note: string; who: string[];
 export async function confirmMassLaunchView(userId: string, input: { id: string; token: string; mode: "prueba" | "real" }): Promise<LaunchReply> {
   const { sql, access } = await launcherFor(userId, input.id);
   if (input.mode !== "prueba" && input.mode !== "real") throw new WorkspaceAccessError("Acción no válida.");
-  if (typeof input.token !== "string" || !(await takeLaunchConfirm(sql, input.id, access.userId, hashToken(input.token)))) {
-    throw new WorkspaceAccessError("La confirmación ha caducado. Pulsa «Enviar ahora» otra vez.");
-  }
+  if (typeof input.token !== "string") throw new WorkspaceAccessError("La confirmación ha caducado. Pulsa «Enviar ahora» otra vez.");
+  const hash = hashToken(input.token);
+  // «Probar sin enviar» no gasta el código: después se puede pulsar «Sí, enviar» con el mismo.
+  const ok = input.mode === "prueba"
+    ? await checkLaunchConfirm(sql, input.id, access.userId, hash)
+    : await takeLaunchConfirm(sql, input.id, access.userId, hash);
+  if (!ok) throw new WorkspaceAccessError("La confirmación ha caducado. Pulsa «Enviar ahora» otra vez.");
   const env = launchEnv();
   const outcome = await runMassLaunch(sql, {
     draftId: input.id,
@@ -277,6 +314,14 @@ export async function confirmMassLaunchView(userId: string, input: { id: string;
     who: outcome.status === "simulado" ? outcome.who : [],
     sample: outcome.status === "simulado" ? outcome.text || null : null,
   };
+}
+
+/** «Salió» / «No salió» en un fan por comprobar. Solo la dueña o un admin. «No salió» libera el tope. */
+export async function resolveCheckView(userId: string, input: { id: string; fanKey: string; action: "salio" | "no-salio" }): Promise<TrackingView> {
+  const { sql } = await launcherFor(userId, input.id);
+  const result = await resolveCheckRecipient(sql, { draftId: input.id, fanKey: input.fanKey, action: input.action });
+  if (!result.ok) throw new WorkspaceAccessError(result.reason);
+  return trackingView(userId, { id: input.id });
 }
 
 export async function listMassReportView(userId: string): Promise<{ rows: MassReportRow[] }> {

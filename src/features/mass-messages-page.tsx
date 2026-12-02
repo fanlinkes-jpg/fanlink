@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Badge, Button, Field, Select } from "@/components/ui";
 import { AutoMessagesTab } from "@/features/auto-messages-tab";
 import { MassEditor, Modal, Section, TZ } from "@/features/mass-editor";
-import { confirmMassLaunch, listMassMessages, massTracking, prepareMassLaunch, setMassRunState, type LaunchPrompt, type TrackingView } from "@/lib/mass-wizard-api";
+import { confirmMassLaunch, listMassMessages, massTracking, prepareMassLaunch, resolveMassCheck, setMassRunState, type LaunchPrompt, type TrackingView } from "@/lib/mass-wizard-api";
 import { canManageOfSessions } from "@/lib/access-policy";
 import { useCrm } from "@/lib/crm";
 import {
@@ -246,17 +246,33 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
     setBusy(true);
     try {
       const reply = await confirmMassLaunch({ data: { id, token: prompt.token, mode } });
-      setPrompt(null);
       setNote(reply.note);
       setWho(reply.who);
       setView(await massTracking({ data: { id } }));
       onChange();
+      if (mode === "real") setPrompt(null);
     } catch (err: unknown) {
       setPrompt(null);
       setNote(err instanceof Error ? err.message : "No se ha podido enviar.");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function resolve(fanKey: string, action: "salio" | "no-salio") {
+    setBusy(true);
+    try {
+      setView(await resolveMassCheck({ data: { id, fanKey, action } }));
+      onChange();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "No se ha podido guardar");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function fmtUntil(iso: string): string {
+    return new Intl.DateTimeFormat("es-ES", { timeZone: TZ, hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
   }
 
   const r = view?.results;
@@ -281,12 +297,35 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
           <div className="h-2 w-full overflow-hidden rounded-full bg-raised" aria-label="Progreso">
             <div className="h-2 rounded-full bg-primary" style={{ width: `${view.progress ?? 0}%` }} />
           </div>
+          {view.lockUntil ? (
+            <p className="rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              Este masivo está bloqueado hasta las {fmtUntil(view.lockUntil)}. Si el envío se cortó, espera esos 10 minutos y vuelve a intentarlo.
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             {view.runState === "pausado"
               ? <Button variant="soft" disabled={busy} onClick={() => void act("reanudar")}>Reanudar</Button>
               : <Button variant="soft" disabled={busy} onClick={() => void act("pausar")}>Pausar</Button>}
             {canLaunch ? <Button variant="soft" disabled={busy || prompt != null} onClick={() => void askLaunch()}>Enviar ahora</Button> : null}
           </div>
+          {view.checks.length ? (
+            <div className="space-y-2 rounded-[10px] border border-line px-3 py-2">
+              <p className="text-xs text-muted">Hay que mirar en OnlyFans si les llegó. No se reenvía solo.</p>
+              <ul className="space-y-1.5">
+                {view.checks.map((item) => (
+                  <li key={item.fanKey} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <span>{item.label}</span>
+                    {canLaunch ? (
+                      <span className="flex gap-1">
+                        <Button variant="soft" disabled={busy} onClick={() => void resolve(item.fanKey, "salio")}>Salió</Button>
+                        <Button variant="ghost" disabled={busy} onClick={() => void resolve(item.fanKey, "no-salio")}>No salió</Button>
+                      </span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {view.errors.length ? <ul className="text-xs text-danger">{view.errors.map((item) => <li key={item.fanKey}>{item.error || "No se pudo enviar a un destinatario."}</li>)}</ul> : null}
         </div>
       ) : <p className="text-sm text-muted">{note ?? "Cargando…"}</p>}
@@ -297,14 +336,16 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
           <div className="space-y-3 text-sm">
             <p>Va a <strong>{prompt.fans === 1 ? "1 fan" : `${prompt.fans} fans`}</strong>.</p>
             {prompt.text ? <p className="rounded-[10px] bg-raised px-3 py-2 text-[13px]">{prompt.text}</p> : null}
+            <p className="text-xs text-muted">{prompt.nameHint}</p>
+            {prompt.lockUntil ? <p className="rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">Está bloqueado hasta las {fmtUntil(prompt.lockUntil)}. Si el envío se cortó, espera esos 10 minutos.</p> : null}
             {prompt.blocked ? <p className="rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">Ahora no saldría: {prompt.blocked}</p> : null}
             {prompt.dryRunOnly ? <p className="text-xs text-muted">Por ahora solo se puede probar sin enviar.</p> : null}
-            <p className="text-xs text-muted">«Probar sin enviar» no manda nada: te dice a quién iría. Esta confirmación vale 2 minutos.</p>
+            <p className="text-xs text-muted">«Probar sin enviar» no manda nada: te dice a quién iría y no gasta esta confirmación (vale 2 minutos).</p>
           </div>
           <div className="mt-4 flex flex-wrap justify-end gap-2">
             <Button variant="ghost" disabled={busy} onClick={() => setPrompt(null)}>Volver</Button>
             <Button variant="soft" disabled={busy} onClick={() => void confirmLaunch("prueba")}>Probar sin enviar</Button>
-            {!prompt.blocked && !prompt.dryRunOnly ? <Button disabled={busy} onClick={() => void confirmLaunch("real")}>Sí, enviar</Button> : null}
+            {!prompt.blocked && !prompt.dryRunOnly && !prompt.lockUntil ? <Button disabled={busy} onClick={() => void confirmLaunch("real")}>Sí, enviar</Button> : null}
           </div>
         </Modal>
       ) : null}
