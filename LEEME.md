@@ -194,6 +194,7 @@ Con Postgres (`DATABASE_URL`) la tabla persiste. Sin esa variable el CRM usa el 
 - `FANLINK_LIVE_VIEW_CHROME_PATH` — binario de Chrome o Chromium para la vista nativa. Si no está, se usa el de Playwright.
 - `FANLINK_LIVE_VIEW_DEBUG` — `true` escribe el diagnóstico `[fanlink:live]`. Apagado si no se define.
 - `FANLINK_LIVE_VIEW_HEADLESS` — `true` abre la vista sin ventana. Sin esta variable, en un escritorio se ve la ventana.
+- `FANLINK_LIVE_SHARP` — captura nítida 2x con la pantalla quieta. Por defecto encendida; `false`, `0`, `off` o `no` la apagan. No se hace con un campo de texto enfocado.
 - `FANLINK_LIVE_QUALITY` — calidad JPEG del screencast, de 20 a 92. Por defecto 80, fija: no cambia con el movimiento y no reinicia el screencast. La captura nítida 2x va a 82 y solo se manda con la pantalla quieta y el socket sin datos pendientes.
 - `FANLINK_LIVE_IDLE_MS` — suelta el control si quien lo tiene no toca la pestaña. Quien solo mira sigue dentro. Por defecto 90 segundos.
 - `FANLINK_LIVE_GRACE_MS` — una sala en directo sin visores se cierra tras esta espera y suelta el perfil. Por defecto 60 segundos, entre 0 y 30 minutos. `FANLINK_LIVE_ROOM_GRACE_MS` sigue valiendo (hasta 120 segundos) si la otra no está.
