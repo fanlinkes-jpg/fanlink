@@ -762,6 +762,8 @@ async function pullOlder(sessions: SessionManager, accountId: string, creatorId:
   if (options?.yieldIfBusy && accountApiBusy(accountId)) return { status: "busy", hasMore: true, retryAfterMs: 0 };
   const cursor = known && known.stored > 0 ? known.cursor : null;
   let state;
+  // Generación de la sesión ANTES de leer: un 401 de una lectura vieja no tumba un login nuevo (como en el resto de lecturas).
+  const epoch = sessions.sessionGeneration(accountId);
   try {
     state = await sessions.readStorageState(accountId);
   } catch {
@@ -783,7 +785,7 @@ async function pullOlder(sessions: SessionManager, accountId: string, creatorId:
     noteAccountBlock(accountId, "429");
     return { status: "wait", hasMore: true, retryAfterMs: page.retryAfterMs };
   }
-  if (page.status === 401) await sessions.noteApiSessionRejected(accountId);
+  if (page.status === 401) await sessions.noteApiSessionRejected(accountId, epoch);
   if (page.status != null && page.status !== 200) return { status: "empty", hasMore: true, retryAfterMs: 0 };
   const step = historyAdvance({ previousCursor: cursor, incoming: page.messages, hasMore: page.hasMore });
   if (page.messages.length > 0) {
