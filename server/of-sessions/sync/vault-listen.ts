@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { logSafeText, urlLogShape } from "../live/log-safe.ts";
 import { parseVaultBundle, vaultFolderMark } from "./vault-model.ts";
 
 export type VaultFile = {
@@ -156,7 +157,7 @@ export async function captureVaultAt(page: Page, vaultUrl: string, waitMs = 15_0
   try {
     await page.goto(vaultUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
     const clicked = await clickVaultButton(page) || await clickComposerMedia(page, () => found.some((payload) => parseVaultBundle(payload).items.length > 0));
-    console.info(`[fanlink:vault] url=${page.url()} boton=${clicked ? "si" : "no"}`);
+    console.info(`[fanlink:vault] url=${urlLogShape(page.url())} boton=${clicked ? "si" : "no"}`);
     const deadline = Date.now() + waitMs;
     while (Date.now() < deadline) {
       if (found.some((payload) => parseVaultBundle(payload).items.length > 0)) break;
@@ -184,7 +185,7 @@ async function clickVaultButton(page: Page): Promise<boolean> {
   const visible = await button.waitFor({ state: "visible", timeout: 8_000 }).then(() => true).catch(() => false);
   if (!visible) {
     const attrs = await page.locator("[at-attr]").evaluateAll((nodes) => nodes.slice(0, 20).map((node) => node.getAttribute("at-attr") ?? "")).catch(() => []);
-    console.info(`[fanlink:vault] sin boton attrs=${attrs.join(",")}`);
+    console.info(`[fanlink:vault] sin boton attrs=${logSafeText(attrs.join(",")).slice(0, 200)}`);
     return false;
   }
   await button.click({ timeout: 2_000 }).catch(() => undefined);

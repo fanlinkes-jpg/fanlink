@@ -1,4 +1,5 @@
 import { assertCreatorAccess, WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
+import { errorLogText } from "../live/log-safe.ts";
 import { ONLINE_FAN_CAP } from "../../../src/lib/online-fan-row.ts";
 import { noteStaleOnlineSends } from "../send/online-claim.ts";
 import { type SendAccount } from "../send/gate.ts";
@@ -57,7 +58,7 @@ export async function recordOnlineWhales(sql: ReadSql, creatorId: string, read: 
   try {
     await noteOnlineRead(sql, creatorId, read.fans.map((fan) => ({ fanKey: fan.fanKey, fanName: fan.fanName, spentCents: fan.spentCents })));
   } catch (error) {
-    console.warn(`[fanlink:whale] no se pudo guardar la lectura de ${creatorId}: ${error instanceof Error ? error.message.slice(0, 80) : "error"}`);
+    console.warn(`[fanlink:whale] no se pudo guardar la lectura de ${creatorId}: ${errorLogText(error)}`);
   }
 }
 
