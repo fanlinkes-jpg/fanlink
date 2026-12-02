@@ -80,3 +80,16 @@ test("si quedan ingresos pendientes, el log sigue en error solo por ingresos", a
 test("lectura en curso no espera al estado de la BD", () => {
   assert.equal(creatorReadLogLine("c1", { reason: "sin datos todavía (fans)", alreadyRunning: true }), "[fanlink:lectura] cuenta=c1 resultado=en curso");
 });
+
+test("el resultado lo decide el last_status de la BD: un aviso guardado con estado ok no es error", async () => {
+  const warned = creatorReadLogLine("c-aviso", { reason: "Atención: 40 fans activos no aparecen en la lectura", status: "ok", earnings: [], transactions: [] });
+  assert.match(warned, /resultado=ok/);
+  assert.match(warned, / aviso=Atención/);
+  assert.doesNotMatch(warned, /motivo=/);
+  const failed = creatorReadLogLine("c-error", { reason: "sin datos todavía (ingresos)", status: "error", earnings: [], transactions: [] });
+  assert.match(failed, /resultado=error/);
+  assert.match(failed, / motivo=sin datos todavía \(ingresos\)/);
+  // Sin estado guardado («idle» o ausente) se decide por la razón de la lectura, como antes.
+  assert.match(creatorReadLogLine("c-idle", { reason: "x", status: "idle", earnings: [], transactions: [] }), /resultado=error/);
+  assert.match(creatorReadLogLine("c-none", { reason: null, earnings: [], transactions: [] }), /resultado=ok/);
+});

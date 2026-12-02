@@ -14,10 +14,13 @@ import {
   saveSignedEarnings,
   shouldReadSignedEarnings,
   signedEarningsLogLine,
+  signedEarningsWarning,
   type SignedEarningsRead,
 } from "../sync/earnings-signed.ts";
 import type { OfGet } from "../sync/of-user-lists.ts";
+import { parseEarningsJson } from "../sync/parse.ts";
 import { saveCreatorRead, type ReadSql } from "../sync/store.ts";
+import { creatorReport } from "../../../src/lib/creator-metrics.ts";
 
 const NOW = new Date("2026-12-02T08:00:00.000Z"); // 09:00 en Madrid
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -271,7 +274,12 @@ test("un cero real (gráfico vacío) pone a 0 solo la ventana y deja estado ok s
     assert.equal(result.outcome, "empty");
     const saved = await saveSignedEarnings(sql, "jose", result, NOW);
     assert.equal(saved.written, true);
-    assert.deepEqual(await earnings(sql, "jose"), []);
+    // Cero real: un total de 0 por cada día de la ventana (30 días: 3 nov – 2 dic), nada fuera de ella.
+    const zeros = await earnings(sql, "jose");
+    assert.equal(zeros.length, 30);
+    assert.ok(zeros.every((row) => row.kind === "total" && row.amount_cents === 0));
+    assert.equal(zeros[0]?.day, "2026-11-03");
+    assert.equal(zeros[29]?.day, "2026-12-02");
     const state = await syncState(sql, "jose");
     assert.equal(state?.last_status, "ok");
     assert.equal(state?.last_reason, null);
@@ -353,20 +361,156 @@ test("reasonWithoutEarnings quita solo la parte de ingresos", () => {
   assert.equal(reasonWithoutEarnings(null), null);
 });
 
-test("solo se pide por la API firmada si la pasiva no capturó, hay sesión y no está apagado; no depende de FANLINK_OF_STATS_PAGES", () => {
-  assert.equal(shouldReadSignedEarnings({ earningsCaptured: false }, {}), true);
-  assert.equal(shouldReadSignedEarnings({ earningsCaptured: true }, {}), false);
-  assert.equal(shouldReadSignedEarnings({ earningsCaptured: false, loginRequired: true }, {}), false);
-  assert.equal(shouldReadSignedEarnings({ earningsCaptured: false, alreadyRunning: true }, {}), false);
-  assert.equal(shouldReadSignedEarnings({ earningsCaptured: false }, { FANLINK_EARNINGS_SIGNED: "false" }), false);
-  assert.equal(shouldReadSignedEarnings({ earningsCaptured: false }, { FANLINK_OF_STATS_PAGES: "false" }), true);
+test("se pide por la API firmada siempre que la pasiva no trajo filas de gráfico, aunque «capturó» por movimientos; no depende de FANLINK_OF_STATS_PAGES", () => {
+  const row = { day: "2026-12-01", kind: "total", amountCents: 100, currency: "USD" };
+  assert.equal(shouldReadSignedEarnings({ earnings: [] }, {}), true);
+  assert.equal(shouldReadSignedEarnings({ earnings: [row] }, {}), false);
+  assert.equal(shouldReadSignedEarnings({ earnings: [], loginRequired: true }, {}), false);
+  assert.equal(shouldReadSignedEarnings({ earnings: [], alreadyRunning: true }, {}), false);
+  assert.equal(shouldReadSignedEarnings({ earnings: [] }, { FANLINK_EARNINGS_SIGNED: "false" }), false);
+  assert.equal(shouldReadSignedEarnings({ earnings: [] }, { FANLINK_OF_STATS_PAGES: "false" }), true);
+});
+
+test("cuenta con movimientos y sin gráfico (las 3 que facturan): la lectura pasiva da ok por payouts/transactions y aun así se pide la firmada", async () => {
+  const { pg, sql } = await database();
+  try {
+    const transactions = [{ txKey: "t1", occurredAt: "2026-12-01T10:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" as const, fanKey: null, currency: "USD" }];
+    const passive = read({ transactions, earnings: [], earningsCaptured: true, reason: null }) as Parameters<typeof saveCreatorRead>[2];
+    await saveCreatorRead(sql, "factura", passive, NOW);
+    assert.equal(passive.earningsCaptured, true);
+    assert.equal(shouldReadSignedEarnings(passive, {}), true);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("pasiva con solo movimientos → firmada → pasiva con solo movimientos: no se borra la serie ni el histórico", async () => {
+  const { pg, sql } = await database();
+  try {
+    const passive = () => read({ earnings: [], earningsCaptured: true, reason: null });
+    await saveCreatorRead(sql, "sec", read({ earnings: [{ day: "2026-08-01", kind: "total", amountCents: 700, currency: "USD" }], earningsCaptured: true, reason: null }), NOW);
+    await saveCreatorRead(sql, "sec", passive(), NOW);
+    const body = { chartAmount: [{ date: "2026-12-01", count: 20 }, { date: "2026-12-02", count: 5 }] };
+    const signed = await readSignedEarnings({ get: getOf(okPage(body)), now: NOW });
+    assert.equal((await saveSignedEarnings(sql, "sec", signed, NOW)).written, true);
+    const afterSigned = await earnings(sql, "sec");
+    assert.equal(afterSigned.length, 3);
+    // Otras dos pasivas sin filas de gráfico: nada cambia.
+    await saveCreatorRead(sql, "sec", passive(), NOW);
+    await saveCreatorRead(sql, "sec", passive(), NOW);
+    assert.deepEqual(await earnings(sql, "sec"), afterSigned);
+    // Una pasiva CON filas reemplaza solo el tramo de días que trae; lo anterior (histórico) y lo de fuera se queda.
+    await saveCreatorRead(sql, "sec", read({ earnings: [{ day: "2026-12-02", kind: "total", amountCents: 900, currency: "USD" }], earningsCaptured: true, reason: null }), NOW);
+    assert.deepEqual(await earnings(sql, "sec"), [
+      { day: "2026-08-01", kind: "total", amount_cents: 700 },
+      { day: "2026-12-01", kind: "total", amount_cents: 2000 },
+      { day: "2026-12-02", kind: "total", amount_cents: 900 },
+    ]);
+  } finally {
+    await pg.close();
+  }
+});
+
+// ── tips: el total y su desglose no se cuentan dos veces ───────────────────────
+
+test("tips + tips_post/profile/chat: manda el total de tips (10 $ son 10 $, no 20 $); solo desglose: se suma; sin tips: nada", () => {
+  const day = "2026-12-01";
+  const both = parseEarningsJson({
+    total: { chartAmount: [{ date: day, count: 10 }] },
+    tips: { chartAmount: [{ date: day, count: 10 }] },
+    tips_post: { chartAmount: [{ date: day, count: 4 }] },
+    tips_profile: { chartAmount: [{ date: day, count: 2 }] },
+    tips_chat: { chartAmount: [{ date: day, count: 4 }] },
+  }, NOW);
+  assert.equal(both.filter((row) => row.kind === "tip").reduce((sum, row) => sum + row.amountCents, 0), 1000);
+  const partsOnly = parseEarningsJson({
+    tips_post: { chartAmount: [{ date: day, count: 4 }] },
+    tips_chat: { chartAmount: [{ date: day, count: 6 }] },
+  }, NOW);
+  assert.equal(partsOnly.filter((row) => row.kind === "tip").reduce((sum, row) => sum + row.amountCents, 0), 1000);
+  const only = parseEarningsJson({ tips: { chartAmount: [{ date: day, count: 3 }] } }, NOW);
+  assert.equal(only.filter((row) => row.kind === "tip").reduce((sum, row) => sum + row.amountCents, 0), 300);
+});
+
+// ── Día de Madrid en los puntos del gráfico ────────────────────────────────────
+
+test("un punto con instante UTC cae en su día de Madrid; un AAAA-MM-DD suelto se queda como viene", () => {
+  const rows = parseEarningsJson({
+    chartAmount: [
+      { date: "2026-12-01T23:00:00Z", count: 5 },
+      { date: "2026-12-01T22:59:00.000Z", count: 7 },
+      { date: "2026-11-30", count: 1 },
+      { date: 1_795_000_000_000, count: 2 },
+    ],
+  }, NOW);
+  const byDay = Object.fromEntries(rows.map((row) => [row.day, row.amountCents]));
+  assert.equal(byDay["2026-12-02"], 500);
+  assert.equal(byDay["2026-12-01"], 700);
+  assert.equal(byDay["2026-11-30"], 100);
+});
+
+// ── La cola no cuenta para el tiempo máximo ────────────────────────────────────
+
+test("sin timeoutMs no se descarta una petición lenta (la cola no consume el tiempo; el límite va en el fetch)", async () => {
+  const slow: OfGet = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    return okPage({ chartAmount: [{ date: "2026-12-01", count: 5 }] });
+  };
+  const result = await readSignedEarnings({ get: slow, now: NOW });
+  assert.equal(result.outcome, "ok");
+});
+
+// ── 401/403: aviso ─────────────────────────────────────────────────────────────
+
+test("un 401 o 403 deja un aviso en el log, sin tocar nada; otro estado no avisa", async () => {
+  for (const status of [401, 403]) {
+    const result = await readSignedEarnings({ get: getOf(failPage(status)), now: NOW });
+    const warning = signedEarningsWarning("c9", result);
+    assert.ok(warning?.includes(`status=${status}`));
+    assert.ok(warning?.includes("AVISO"));
+    assert.equal(result.rows.length, 0);
+  }
+  for (const status of [429, 500, 200]) assert.equal(signedEarningsWarning("c9", { status, path: "/api2/v2/earnings/chart" }), null);
+});
+
+// ── Informe: «Sin datos» y desglose por tipos del gráfico ──────────────────────
+
+test("informe: earningsSynced por movimientos sin gráfico ni ventas hoy es «Sin datos» (null), no 0 $; con gráfico (aunque vacío por ceros) es 0 real", () => {
+  const base = { now: NOW, period: "day" as const, fansSynced: false, fans: [], transactions: [] };
+  assert.equal(creatorReport({ ...base, earningsSynced: true, earnings: [] }).grossCents, null);
+  assert.equal(creatorReport({ ...base, earningsSynced: true, earnings: [{ day: "2026-12-02", kind: "total", amountCents: 0 }] }).grossCents, 0);
+});
+
+test("informe: el desglose por tipo sale del gráfico cuando no hay movimientos en el periodo", () => {
+  const report = creatorReport({
+    now: NOW,
+    period: "week",
+    fansSynced: false,
+    fans: [],
+    transactions: [],
+    earningsSynced: true,
+    earnings: [
+      { day: "2026-12-01", kind: "subscription", amountCents: 3000 },
+      { day: "2026-12-01", kind: "tip", amountCents: 1000 },
+      { day: "2026-12-02", kind: "tip", amountCents: 500 },
+      { day: "2026-12-02", kind: "total", amountCents: 4500 },
+      { day: "2026-09-01", kind: "message", amountCents: 9999 },
+    ],
+  });
+  assert.deepEqual(report.byKind, [{ kind: "subscription", grossCents: 3000 }, { kind: "tip", grossCents: 1500 }]);
 });
 
 test("el log lleva ruta sin query, estado y claves; nunca valores ni cookies", async () => {
   const body = { chartAmount: [{ date: "2026-12-02", count: 123.45 }], sess: "COOKIE-SECRETA", total: 1 };
   const result: SignedEarningsRead = await readSignedEarnings({ get: getOf(okPage(body)), now: NOW });
   const line = signedEarningsLogLine("c6", result, { written: true, why: "ok" });
-  assert.match(line, /ruta=\/api2\/v2\/earnings\/chart status=200 resultado=ok filas=1 claves=chartAmount,sess,total escrito=sí$/);
+  assert.match(line, /ruta=\/api2\/v2\/earnings\/chart status=200 resultado=ok filas=1 fecha=NNNN-NN-NN claves=chartAmount,sess,total escrito=sí$/);
+  // Solo el formato de la fecha del primer punto: nunca la fecha real, ni con hora.
+  const stamped = await readSignedEarnings({ get: getOf(okPage({ chartAmount: [{ date: "2026-12-01T23:00:00.000Z", count: 9.87 }] })), now: NOW });
+  const stampedLine = signedEarningsLogLine("c6", stamped, null);
+  assert.match(stampedLine, / fecha=NNNN-NN-NNTNN:NN:NN\.NNNZ /);
+  assert.equal(stampedLine.includes("2026-12-01"), false);
+  assert.equal(stampedLine.includes("987"), false);
   assert.equal(line.includes("startDate"), false);
   assert.equal(line.includes("COOKIE-SECRETA"), false);
   assert.equal(line.includes("123"), false);

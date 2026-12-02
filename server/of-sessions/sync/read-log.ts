@@ -1,14 +1,16 @@
 import { messages, publicSyncReason } from "../messages.ts";
 
 /**
- * Línea `[fanlink:lectura]`. El motivo tiene que ser el de of_sync_state DESPUÉS de confirmFansFromLists
- * (y el resto de confirmaciones), no el de la lectura pasiva: si las listas confirman los fans, una razón
- * «sin datos todavía (fans)» deja de ser error y el log debe decir ok.
+ * Línea `[fanlink:lectura]`. El resultado lo decide el `last_status` de of_sync_state DESPUÉS de confirmFansFromLists y de la
+ * lectura firmada de ingresos, no el motivo de la lectura pasiva: si las listas confirman los fans, «sin datos todavía (fans)» deja
+ * de ser error. Un aviso guardado con estado ok (p. ej. fans a punto de caducar) sale como `aviso=`, no como error.
  */
 export function creatorReadLogLine(
   creatorId: string,
   read: {
     reason: string | null;
+    /** Estado guardado en of_sync_state (`last_status`). Manda sobre `reason`: la BD puede guardar un aviso con estado ok. */
+    status?: "ok" | "error" | "idle" | null;
     alreadyRunning?: boolean;
     earnings?: Array<{ kind?: string }>;
     transactions?: Array<{ kind?: string }>;
@@ -16,8 +18,10 @@ export function creatorReadLogLine(
   },
 ): string {
   if (read.alreadyRunning) return `[fanlink:lectura] cuenta=${creatorId} resultado=en curso`;
-  const motivo = read.reason ? ` motivo=${publicSyncReason(read.reason) ?? messages.loginRequired}` : "";
-  return `[fanlink:lectura] cuenta=${creatorId} resultado=${read.reason ? "error" : "ok"} tipos=${earningsTypeSummary(read.earnings, read.transactions)} ranking=${read.ofRanking != null ? `top ${read.ofRanking}%` : "no"}${motivo}`;
+  const decided = read.status === "ok" || read.status === "error" ? read.status : read.reason ? "error" : "ok";
+  const text = read.reason ? (publicSyncReason(read.reason) ?? messages.loginRequired) : null;
+  const motivo = text ? ` ${decided === "ok" ? "aviso" : "motivo"}=${text}` : "";
+  return `[fanlink:lectura] cuenta=${creatorId} resultado=${decided} tipos=${earningsTypeSummary(read.earnings, read.transactions)} ranking=${read.ofRanking != null ? `top ${read.ofRanking}%` : "no"}${motivo}`;
 }
 
 /** Conteo de filas por tipo, sin importes ni datos sensibles. */

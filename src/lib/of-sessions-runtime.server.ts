@@ -1,4 +1,4 @@
-import { earningsDaysFromEnv, readSignedEarnings, saveSignedEarnings, shouldReadSignedEarnings, signedEarningsLogLine } from "../../server/of-sessions/sync/earnings-signed.ts";
+import { EARNINGS_GET_TIMEOUT_MS, earningsDaysFromEnv, readSignedEarnings, saveSignedEarnings, shouldReadSignedEarnings, signedEarningsLogLine, signedEarningsWarning } from "../../server/of-sessions/sync/earnings-signed.ts";
 import { creatorReadLogLine } from "../../server/of-sessions/sync/read-log.ts";
 import { noteOfListsFailure, ofListsRunning, signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
 import { bootNativeIdentity } from "../../server/of-sessions/sessions/native-identity-boot.ts";
@@ -293,13 +293,21 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
     try {
       const epoch = sessions.sessionGeneration(accountId);
       const read = await readWhenFree(() => sessions.readsBusy(accountId), () => sessions.readCreatorData(accountId, true, txCursorOf(prior[0])), { onWait });
-      logCreatorRead(creator, read);
-      if (read.alreadyRunning) return;
+      if (read.alreadyRunning) {
+        logCreatorRead(creator, read);
+        return;
+      }
       if (read.loginRequired) await sessions.markLoginRequired(accountId, { readEpoch: epoch });
-      await saveCreatorRead(await getSql(), creator, read);
-      await saveReadSnapshots(await getSql(), creator, read);
-      await syncAssignments(await getSql(), creator);
-      await refreshListsQuietly(await getSql(), creator);
+      const blockedRead = blockKind(0, read.reason ?? "");
+      if (blockedRead) noteAccountBlock(accountId, blockedRead);
+      const firstSql = await getSql();
+      await saveCreatorRead(firstSql, creator, read);
+      await saveReadSnapshots(firstSql, creator, read);
+      await syncAssignments(firstSql, creator);
+      // Tras un login la primera lectura también pide los ingresos firmados (Jose seguía en «sin datos (ingresos)» hasta el corte).
+      if (!blockedRead && !read.loginRequired) await syncEarningsSignedQuietly(sessions, firstSql, accountId, creator, read);
+      await refreshListsQuietly(firstSql, creator);
+      await logCreatorReadFromStore(firstSql, creator, read);
     } catch (error) {
       const text = errorLogText(error);
       logCreatorRead(creator, { reason: text, fans: [], earnings: [], transactions: [] });
@@ -329,17 +337,23 @@ function bootSyncLoop(sessions: SessionManager): void {
       const creatorId = account?.creatorId ?? accountId;
       const prior = account?.creatorId ? await listCreatorReads(await getSql(), [account.creatorId]) : [];
       const read = await sessions.readCreatorData(accountId, true, txCursorOf(prior[0]));
-      logCreatorRead(creatorId, read);
-      if (read.alreadyRunning) return;
+      if (read.alreadyRunning) {
+        logCreatorRead(creatorId, read);
+        return;
+      }
       if (read.loginRequired) await sessions.markLoginRequired(accountId);
       const blocked = blockKind(0, read.reason ?? "");
       if (blocked) noteAccountBlock(accountId, blocked);
-      if (!account?.creatorId) return;
+      if (!account?.creatorId) {
+        logCreatorRead(creatorId, read);
+        return;
+      }
       const sql = await getSql();
       await saveCreatorRead(sql, account.creatorId, read);
       await saveReadSnapshots(sql, account.creatorId, read);
       await syncAssignments(sql, account.creatorId);
       if (!blocked && !read.loginRequired) await syncEarningsSignedQuietly(sessions, sql, accountId, account.creatorId, read);
+      await logCreatorReadFromStore(sql, account.creatorId, read);
     },
   });
 }
@@ -393,7 +407,7 @@ async function syncEarningsSignedQuietly(
   sql: Awaited<ReturnType<typeof getSql>>,
   accountId: string,
   creatorId: string,
-  read: { earningsCaptured: boolean; loginRequired?: boolean; alreadyRunning?: boolean },
+  read: { earnings: readonly unknown[]; loginRequired?: boolean; alreadyRunning?: boolean },
 ): Promise<void> {
   if (!shouldReadSignedEarnings(read)) return;
   try {
@@ -406,7 +420,7 @@ async function syncEarningsSignedQuietly(
     const rawFetch = sessions.netFetch(accountId, "api2-lectura");
     const deps = {
       fetch: ((input: Parameters<typeof rawFetch>[0], init?: Parameters<typeof rawFetch>[1]) =>
-        rawFetch(input, { ...init, signal: AbortSignal.timeout(20_000) })) as typeof rawFetch,
+        rawFetch(input, { ...init, signal: AbortSignal.timeout(EARNINGS_GET_TIMEOUT_MS) })) as typeof rawFetch,
       now: () => Date.now(),
       sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
       minGapMs: REQUEST_GAP_MS,
@@ -421,6 +435,8 @@ async function syncEarningsSignedQuietly(
     // La cuenta pudo borrarse mientras esperaba: saveSignedEarnings lo vuelve a comprobar dentro de su transacción.
     const saved = result.outcome === "ok" || result.outcome === "empty" ? await saveSignedEarnings(sql, creatorId, result) : null;
     console.info(signedEarningsLogLine(creatorId, result, saved));
+    const warning = signedEarningsWarning(creatorId, result);
+    if (warning) console.warn(warning);
     if (result.rateLimited) noteAccountBlock(accountId, "429");
   } catch (error) {
     console.info(`[fanlink:ingresos-firmados] creator=${creatorId} estado=error motivo=${errorLogText(error)}`);
@@ -1453,10 +1469,14 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
     // La lectura completa de listas puede tardar minutos (1,5 s por página): va en segundo plano y el panel enseña el progreso.
     // El log de resultado se escribe al terminar, con el estado final tras confirmFansFromLists.
     if (!read.loginRequired) {
-      void syncOfListsQuietly(sessions, sql, account.id, id).then(async () => {
-        await refreshListsQuietly(sql, id);
-        await logCreatorReadFromStore(sql, id, read);
-      });
+      void syncOfListsQuietly(sessions, sql, account.id, id)
+        .then(async () => {
+          await refreshListsQuietly(sql, id);
+          await logCreatorReadFromStore(sql, id, read);
+        })
+        .catch((error: unknown) => {
+          console.info(`[fanlink:lectura] cuenta=${id} resultado=sin-estado motivo=${errorLogText(error)}`);
+        });
     } else {
       await logCreatorReadFromStore(sql, id, read);
     }
@@ -2685,6 +2705,7 @@ function logCreatorRead(
   creatorId: string,
   read: {
     reason: string | null;
+    status?: "ok" | "error" | "idle" | null;
     fans?: unknown[];
     earnings?: Array<{ kind?: string }>;
     transactions?: Array<{ kind?: string }>;
@@ -2708,7 +2729,7 @@ async function logCreatorReadFromStore(
   },
 ): Promise<void> {
   const [stored] = await listCreatorReads(sql, [creatorId]);
-  logCreatorRead(creatorId, { ...read, reason: stored ? stored.lastReason : read.reason });
+  logCreatorRead(creatorId, stored ? { ...read, reason: stored.lastReason, status: stored.lastStatus } : read);
 }
 
 function toView(account: Account): CreatorSessionView | null {
