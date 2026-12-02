@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readOfList, syncOfUserLists, systemListsOf, type OfGet } from "../sync/of-user-lists.ts";
+import { declaredTotalOf, readOfList, syncOfUserLists, systemListsOf, type OfGet } from "../sync/of-user-lists.ts";
 import { parseFansJson } from "../sync/parse.ts";
 import type { ReadSql } from "../sync/store.ts";
 
@@ -119,11 +119,15 @@ test("si OnlyFans declara más usuarios de los que se leyeron se registra total-
   const warns: string[] = [];
   const short = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now, { expectedTotal: 5, warn: (line) => warns.push(line) });
   assert.equal(short.complete, true);
-  assert.equal(short.reason, null);
+  assert.equal(short.declared, 5);
+  assert.equal(declaredTotalOf(short.reason), 5);
+  assert.match(short.reason ?? "", /OnlyFans declara 5/);
   assert.equal(short.fans.length, 3, "las filas leídas se conservan");
   assert.match(warns.join("\n"), /total-menor declarado=5 leidos=3/);
   const exact = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now, { expectedTotal: 3 });
   assert.equal(exact.complete, true);
+  assert.equal(exact.reason, null);
+  assert.equal(exact.declared ?? null, null);
   const more = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now, { expectedTotal: 2 });
   assert.equal(more.complete, true, "leer más de lo declarado no es «Sin datos»");
   const none = await readOfList(() => ok({ list: rows, hasMore: false }), "rebill_on", now);

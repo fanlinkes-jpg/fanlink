@@ -97,12 +97,28 @@ export type OfUserRow = FanRow & {
   followedAt?: string | null;
 };
 
+export const DECLARED_TOTAL_PREFIX = "OnlyFans declara ";
+
+/** Motivo que se guarda cuando la lista está completa pero OnlyFans declaró más usuarios. */
+export function declaredTotalReason(declared: number): string {
+  return `${DECLARED_TOTAL_PREFIX}${declared}`;
+}
+
+/** El total declarado persistido en `reason`, o null si el motivo es otro. */
+export function declaredTotalOf(reason: string | null | undefined): number | null {
+  if (!reason || !reason.startsWith(DECLARED_TOTAL_PREFIX)) return null;
+  const n = Number(reason.slice(DECLARED_TOTAL_PREFIX.length));
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
 export type OfListRead = {
   key: OfListKey;
   /** La lectura llegó hasta el final (hasMore=false o página vacía). */
   complete: boolean;
   pages: number;
   reason: string | null;
+  /** Total que OnlyFans declaró en el índice, si es mayor que los fans únicos leídos. */
+  declared?: number | null;
   /** Código HTTP del fallo, si lo hubo. */
   status?: number | null;
   /** La lectura paró por algo que afecta a toda la cuenta (401, 429, sesión). */
@@ -287,6 +303,7 @@ export async function readOfList(
       const accounted = byKey.size + knownDrops;
       if (declared != null && declared > accounted) {
         opts.warn?.(`[fanlink:listas-of] lista=${key} total-menor declarado=${declared} leidos=${accounted} filas=${byKey.size}`);
+        return { key, complete: true, pages, reason: declaredTotalReason(declared), declared, fans: [...byKey.values()] };
       }
       return { key, complete: true, pages, reason: null, fans: [...byKey.values()] };
     }
@@ -327,7 +344,7 @@ export function signedGet(state: StorageStateFile, deps: SignedChatDeps): OfGet 
   };
 }
 
-export type OfListsSummary = Array<{ key: OfListKey; fans: number; complete: boolean; reason: string | null }>;
+export type OfListsSummary = Array<{ key: OfListKey; fans: number; complete: boolean; reason: string | null; declared?: number | null }>;
 
 /** Estado en vivo de la lectura de listas de una creadora. Solo lo ve la dueña. */
 export type OfListsProgress = {
@@ -336,7 +353,7 @@ export type OfListsProgress = {
   finishedAt: string | null;
   /** Lista que se está leyendo ahora y cuántos fans van. `total` solo si OnlyFans lo dio. */
   current: { key: OfListKey; label: string; read: number; total: number | null; pages: number } | null;
-  done: Array<{ key: OfListKey; label: string; fans: number; complete: boolean; reason: string | null }>;
+  done: Array<{ key: OfListKey; label: string; fans: number; complete: boolean; reason: string | null; declared?: number | null }>;
   error: string | null;
 };
 
@@ -421,8 +438,8 @@ export async function syncOfUserLists(
       if (key === "active") activeComplete = read.complete;
       await saveOfList(sql, creatorId, read, now, { activeComplete });
       log(`[fanlink:listas-of] creator=${creatorId} lista=${key} fans=${read.fans.length} paginas=${read.pages} completa=${read.complete}${read.reason ? ` motivo=${read.reason}` : ""}`);
-      summary.push({ key, fans: read.fans.length, complete: read.complete, reason: read.reason });
-      progress.done.push({ key, label: OF_LIST_NAMES[key], fans: read.fans.length, complete: read.complete, reason: read.reason });
+      summary.push({ key, fans: read.fans.length, complete: read.complete, reason: read.reason, declared: read.declared ?? declaredTotalOf(read.reason) });
+      progress.done.push({ key, label: OF_LIST_NAMES[key], fans: read.fans.length, complete: read.complete, reason: read.reason, declared: read.declared ?? declaredTotalOf(read.reason) });
       if (!read.complete && read.stopAll) {
         progress.error = read.reason;
         break;

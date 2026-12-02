@@ -327,7 +327,8 @@ test("si OnlyFans duplica usuarios entre páginas, se registra total-menor y la 
   const warnings: string[] = [];
   const read = await readOfList(get, "active", now, { expectedTotal: 15, warn: (line) => warnings.push(line) });
   assert.equal(read.complete, true);
-  assert.equal(read.reason, null);
+  assert.equal(read.declared, 15);
+  assert.match(read.reason ?? "", /OnlyFans declara 15/);
   assert.equal(read.fans.length, 12);
   assert.equal(warnings.some((line) => line.includes("total-menor") && line.includes("declarado=15") && line.includes("leidos=12")), true, warnings.join("\n"));
 });
