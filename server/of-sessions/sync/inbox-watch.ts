@@ -1,4 +1,5 @@
 import type { BrowserContext, Page } from "playwright";
+import { errorLogText } from "../live/log-safe.ts";
 import { isChatReadWrite } from "../live/desk.ts";
 import { openWorkPage } from "../sessions/work-page.ts";
 import { closeIfIdle } from "../live/pages.ts";
@@ -118,7 +119,7 @@ export async function runInboxWatch(input: {
       try {
         session = await input.open(target.accountId);
       } catch (error) {
-        console.info(`[fanlink:chat] escucha no abre: ${error instanceof Error ? error.message.slice(0, 80) : "error"}`);
+        console.info(`[fanlink:chat] escucha no abre: ${errorLogText(error)}`);
         await input.sleep(2_000);
         continue;
       }
