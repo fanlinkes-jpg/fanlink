@@ -12,7 +12,7 @@ import { isLiveChallengeText, isLiveLoginText, LIVE_CHALLENGE_NOTICE, LIVE_LOGIN
 import { loginUserAgentOverride } from "./fingerprint.ts";
 import { nativeIdentityEnabled } from "../sessions/native-identity.ts";
 import { captureSharp, SharpStill } from "./sharp.ts";
-import { screencastFrameHash } from "./screencast-dedupe.ts";
+import { ScreencastEcho, screencastFrameHash } from "./screencast-dedupe.ts";
 import { isTargetClosedMessage, LIVE_CLOSED_NOTICE } from "./closed.ts";
 import { clearancePresent, liveChallengeUrl, liveRequestTrace, liveViewDebug, vaultCdnTrace, vaultWebTrace } from "./debug.ts";
 import { newArmedPage } from "../sessions/page-fingerprint.ts";
@@ -404,13 +404,23 @@ export async function startLiveCast(input: {
     input.onFrame({ jpeg, width, height, sharp: sharpFrame });
   };
   // Con la pantalla quieta, una captura a 2x (sin tocar devicePixelRatio ni el viewport).
-  let lastCastHash: string | null = null;
+  // La captura emite fotogramas 1x de eco (A,B): ScreencastEcho los acusa sin pintar ni hacer touch().
+  const echo: ScreencastEcho = new ScreencastEcho((data) => {
+    lastFrame = Date.now();
+    paintFrame(Buffer.from(data, "base64"), viewport.width, viewport.height);
+    if (liveSharpEnabled()) sharp.touch();
+  });
   const sharp = new SharpStill(
     async () => {
       if (!cdp || !liveSharpEnabled()) return null;
-      const jpeg = await captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport, LIVE_SHARP_QUALITY);
-      if (jpeg) input.onSharpCapture?.();
-      return jpeg;
+      echo.captureStart();
+      try {
+        const jpeg = await captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport, LIVE_SHARP_QUALITY);
+        if (jpeg) input.onSharpCapture?.();
+        return jpeg;
+      } finally {
+        echo.captureEnd();
+      }
     },
     (jpeg) => paintFrame(jpeg, viewport.width, viewport.height, true),
     undefined,
@@ -435,14 +445,13 @@ export async function startLiveCast(input: {
     // (lo emite captureScreenshot). No se pinta ni se llama touch(): eso reabría el bucle ~510 ms.
     lastImageAt = now;
     castRestarts = 0;
-    const hash = screencastFrameHash(event.data);
-    if (hash === lastCastHash) return;
+    if (echo.frame(event.data) === "ignorar") return;
     const hot = now < hotUntil;
     // 0,8: la fluctuación de Chrome (≈35 ms entre fotogramas) no debe tirar la mitad a 30 fps.
     const gap = Math.round((1000 / liveCastFps(fps, hot)) * 0.8);
     if (now - lastFrame < gap) return;
     lastFrame = now;
-    lastCastHash = hash;
+    echo.painted(screencastFrameHash(event.data));
     if (event.metadata?.deviceWidth && event.metadata.deviceHeight) {
       viewport = { width: event.metadata.deviceWidth, height: event.metadata.deviceHeight };
     }
@@ -537,6 +546,7 @@ export async function startLiveCast(input: {
       if (stopped) return;
       stopped = true;
       sharp.stop();
+      echo.stop();
       console.info(liveLog("fin", { accountId: input.accountId }));
       await cdp?.send("Page.stopScreencast").catch(() => undefined);
       // La pestaña se reutiliza (sync, otra sala): vuelve al viewport de la huella si seguía al panel.

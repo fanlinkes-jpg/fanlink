@@ -413,7 +413,7 @@ async function handle(
             username: "fanuno",
             name: "Fan Uno",
             password: "no-guardar",
-            subscribedOnData: { subscribedAt: "2026-10-01T00:00:00.000Z", totalSumm: 15.5, autoRenew: true, expiredAt: "2026-12-01T00:00:00.000Z" },
+            subscribedOnData: { subscribedAt: "2026-10-01T00:00:00.000Z", totalSumm: 15.5, autoRenew: true, expiredAt: new Date(Date.now() + 365 * 86_400_000).toISOString() },
           },
           {
             id: 8,
