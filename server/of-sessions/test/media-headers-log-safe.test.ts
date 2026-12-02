@@ -107,3 +107,22 @@ test("urlLogShape (BAJOS): un username en la ruta sale como :x, las palabras de 
   assert.equal(urlLogShape("https://onlyfans.com/my/chats/chat/123456789"), "onlyfans.com/my/chats/chat/:id");
   assert.equal(urlLogShape("https://onlyfans.com/api2/v2/users/maria_perez"), "onlyfans.com/api2/v2/users/:x");
 });
+
+test("logSafeText: camelCase, palabras juntas, user-id, auth_uid_ y texto libre del fan", () => {
+  const casos: Array<[string, string[]]> = [
+    ["sessionid=s1 y sigue", ["s1"]],
+    ["fallo apiKey: k1 en la petición", ["k1"]],
+    ["cabecera user-id: 4242 rechazada", ["4242"]],
+    ["auth_uid_=999 no vale", ["999"]],
+    ["user_id=4242 y userid: 77", ["4242", "77"]],
+    ["sessionId: s9 junto a api_key=z3", ["s9", "z3"]],
+    ["text=te echo de menos otra vez", ["te echo de menos"]],
+    ['error {"text":"hola guapa, me llamo Ana"}', ["hola guapa", "Ana"]],
+    ["note: 'un mensaje del fan' al guardar", ["un mensaje del fan"]],
+    ['{"message":"te echo de menos"}', ["te echo de menos"]],
+  ];
+  for (const [input, secretos] of casos) {
+    const out = logSafeText(input);
+    for (const secreto of secretos) assert.equal(out.includes(secreto), false, `«${input}» → «${out}» filtra ${secreto}`);
+  }
+});
