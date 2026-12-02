@@ -444,8 +444,11 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
       daysBefore: null,
       pieceIndex: index,
       pieceCount: wizard.messages.length,
-      include: a.all ? ["Todos los fans"] : a.include.map(listName),
-      exclude: a.exclude.map(listName),
+      // Las listas propias (list:<id>) pueden llevar el nombre de un fan: no viajan, solo se cuentan.
+      include: a.all ? ["Todos los fans"] : a.include.filter((id) => !id.startsWith("list:")).map(listName),
+      exclude: a.exclude.filter((id) => !id.startsWith("list:")).map(listName),
+      customIncluded: a.all ? 0 : a.include.filter((id) => id.startsWith("list:")).length,
+      customExcluded: a.exclude.filter((id) => id.startsWith("list:")).length,
       spendUsd: usd(a.spendCents),
       tipsUsd: usd(a.tipsCents),
       online: priority ? a.online : null,

@@ -6,7 +6,7 @@ import { TIER_ORDER, tierLabel } from "@/lib/mass-plan";
 import type { MassPiece } from "@/lib/mass/wizard";
 
 /** Lo que cada editor aporta del segmento. El precio, los medios y el PPV los saca el panel de la propia pieza. */
-export type EnhanceBase = Omit<EnhanceContext, "tierPrices" | "ppv" | "mediaCount">;
+export type EnhanceBase = Omit<EnhanceContext, "tierPrices" | "ppv" | "mediaCount" | "customIncluded" | "customExcluded"> & { customIncluded?: number; customExcluded?: number };
 
 const CATEGORY_KEY = "fanlink:ia:categoria";
 const LANGUAGE_KEY = "fanlink:ia:idioma";
@@ -97,7 +97,7 @@ export function EnhancePanel({ creatorId, piece, base, onApply }: { creatorId: s
           draft: now.piece.body,
           variants: ENHANCE_MAX_VARIANTS,
           language: now.language,
-          context: { ...now.base, tierPrices, ppv: now.piece.ppvVaultIds.length > 0, mediaCount: now.piece.vaultIds.length },
+          context: { ...now.base, customIncluded: now.base.customIncluded ?? 0, customExcluded: now.base.customExcluded ?? 0, tierPrices, ppv: now.piece.ppvVaultIds.length > 0, mediaCount: now.piece.vaultIds.length },
         },
       });
       if (mine !== turn.current) return;
