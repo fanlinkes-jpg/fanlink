@@ -223,3 +223,136 @@ test("el día de la agencia es Sin datos si alguna cuenta no tiene gráfico ni m
   });
   assert.equal(onlyJose.dayGrossCents, 0);
 });
+
+
+test("10 $ de movimiento más 7 $ de gráfico de otra cuenta salen 17 $ en el día de la agencia", () => {
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  const accounts = [
+    { id: "a", creatorId: "txs", label: "T", status: "active", connection: "live" },
+    { id: "b", creatorId: "chart", label: "C", status: "active", connection: "live" },
+  ];
+  const baseRead = { fansSyncedAt: null, lastStatus: "ok" as const, lastReason: null, fans: [] };
+  const view = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts,
+    reads: [
+      {
+        creatorId: "txs",
+        earningsSyncedAt: now.toISOString(),
+        earnings: [],
+        transactions: [{ occurredAt: "2026-12-02T10:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }],
+        ...baseRead,
+      },
+      {
+        creatorId: "chart",
+        earningsSyncedAt: now.toISOString(),
+        earnings: [{ day: "2026-12-02", kind: "total", amountCents: 700 }],
+        transactions: [],
+        ...baseRead,
+      },
+    ],
+    pauses: [],
+    now,
+  });
+  assert.equal(view.dayGrossCents, 1700);
+});
+
+test("una creadora archivada sin gráfico de hoy no deja el día de la agencia en Sin datos", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const view = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts: [{ id: "a", creatorId: "jose", label: "J", status: "active", connection: "live" }],
+    reads: [
+      {
+        creatorId: "jose",
+        earningsSyncedAt: now.toISOString(),
+        earnings: zeros,
+        transactions: [],
+        fansSyncedAt: null,
+        lastStatus: "ok",
+        lastReason: null,
+        fans: [],
+      },
+      {
+        creatorId: "archivada",
+        earningsSyncedAt: "2026-11-01T12:00:00.000Z",
+        earnings: [{ day: "2026-10-01", kind: "total", amountCents: 5000 }],
+        transactions: [],
+        fansSyncedAt: null,
+        lastStatus: "ok",
+        lastReason: null,
+        fans: [],
+      },
+    ],
+    pauses: [],
+    now,
+    archivedCreatorIds: ["archivada"],
+  });
+  assert.equal(view.dayGrossCents, 0);
+});
+
+test("una cuenta pausada o en error no deja el día de la agencia en Sin datos", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const baseRead = { fansSyncedAt: null, lastReason: null, fans: [], transactions: [] };
+  const paused = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts: [
+      { id: "a", creatorId: "jose", label: "J", status: "active", connection: "live" },
+      { id: "b", creatorId: "pausa", label: "P", status: "pausa", connection: "live" },
+    ],
+    reads: [
+      { creatorId: "jose", earningsSyncedAt: now.toISOString(), earnings: zeros, lastStatus: "ok", ...baseRead },
+      { creatorId: "pausa", earningsSyncedAt: null, earnings: [], lastStatus: "ok", ...baseRead },
+    ],
+    pauses: [{ accountId: "b", reason: "pausa" }],
+    now,
+  });
+  assert.equal(paused.dayGrossCents, 0);
+  const failing = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts: [
+      { id: "a", creatorId: "jose", label: "J", status: "active", connection: "live" },
+      { id: "c", creatorId: "caida", label: "X", status: "active", connection: "login_required" },
+    ],
+    reads: [
+      { creatorId: "jose", earningsSyncedAt: now.toISOString(), earnings: zeros, lastStatus: "ok", ...baseRead },
+      { creatorId: "caida", earningsSyncedAt: null, earnings: [], lastStatus: "error", ...baseRead },
+    ],
+    pauses: [],
+    now,
+  });
+  assert.equal(failing.dayGrossCents, 0);
+});
+
+test("un gráfico viejo no cuenta como visto hoy: la agencia sigue en Sin datos", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const view = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts: [{ id: "a", creatorId: "vieja", label: "V", status: "active", connection: "live" }],
+    reads: [
+      {
+        creatorId: "vieja",
+        earningsSyncedAt: "2026-11-05T12:00:00.000Z",
+        earnings: [{ day: "2026-11-05", kind: "total", amountCents: 9000 }],
+        transactions: [],
+        fansSyncedAt: null,
+        lastStatus: "ok",
+        lastReason: null,
+        fans: [],
+      },
+    ],
+    pauses: [],
+    now,
+  });
+  assert.equal(view.dayGrossCents, null);
+});

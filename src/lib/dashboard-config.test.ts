@@ -269,3 +269,34 @@ test("el resumen de la agencia es Sin datos si alguna cuenta no tiene gráfico n
   });
   assert.equal(figures.cards.ingresos.value, SIN_DATOS);
 });
+
+
+test("el resumen suma 10 $ de movimiento y 7 $ de gráfico de otra cuenta", () => {
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  const figures = buildSummary({
+    role: "owner",
+    now,
+    period: "day",
+    reads: [
+      {
+        creatorId: "txs",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: [],
+        transactions: [{ occurredAt: "2026-12-02T10:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }],
+        fans: [],
+      },
+      {
+        creatorId: "chart",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: [{ day: "2026-12-02", kind: "total", amountCents: 700 }],
+        transactions: [],
+        fans: [],
+      },
+    ],
+    alerts: [],
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.value, "$17.00");
+});
