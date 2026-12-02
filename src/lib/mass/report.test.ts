@@ -8,6 +8,7 @@ import {
   filterReportRows,
   formatMetric,
   paginateReportRows,
+  csvEscape,
   reportCsv,
   sentToLabel,
   sortReportRows,
@@ -95,4 +96,14 @@ test("la media de la creadora deja en Sin datos lo que no viene de OnlyFans", ()
   assert.equal(avg.enviados, 3);
   assert.equal(avg.vistos, null);
   assert.equal(avg.ingresosCents, null);
+});
+
+test("el CSV no deja fórmulas: = + - @ y tabulador al principio van como texto", () => {
+  assert.equal(csvEscape("=HYPERLINK(\"x\")"), `"'=HYPERLINK(""x"")"`);
+  assert.equal(csvEscape("+34 600"), "'+34 600");
+  assert.equal(csvEscape("-5"), "'-5");
+  assert.equal(csvEscape("@SUM(A1)"), "'@SUM(A1)");
+  assert.equal(csvEscape("\tHola"), "'\tHola");
+  assert.equal(csvEscape("Hola, baby"), '"Hola, baby"');
+  assert.equal(csvEscape("Hola"), "Hola");
 });

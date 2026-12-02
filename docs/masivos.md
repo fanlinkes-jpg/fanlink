@@ -8,21 +8,45 @@ Todo lo que viene de Infloww está **sin probar contra OnlyFans**. Ningún núme
 
 El envío real de un masivo solo es posible si se cumplen las tres cosas (`src/lib/mass/gates.ts`):
 
-- `FANLINK_ENABLE_SEND=true` (mismo criterio que el 1:1),
+- `FANLINK_ENABLE_SEND=true` (leída con `sendFlagEnabled`, como para el chat),
 - `FANLINK_ENABLE_MASS_SEND=true` (exactamente `true`),
 - la cuenta está en `FANLINK_MASS_TEST_ACCOUNTS`.
 
-`FANLINK_MASS_TEST_ACCOUNTS` es una lista propia de masivos, separada de `FANLINK_SEND_ALLOW_ACCOUNTS`. Solo acepta ids de cuenta completos con forma de UUID. `*`, `all`, `true`, handles o trozos de id se ignoran. Por defecto está vacía, y `FANLINK_ENABLE_MASS_SEND` está en `false`. La única cuenta prevista para las pruebas es la de Jose (`c312c7d3-b3ad-4bef-a0ce-1e0cc3696ccf`), y solo cuando el dueño dé el OK.
+`FANLINK_MASS_TEST_ACCOUNTS` es una lista propia de masivos, separada de `FANLINK_SEND_ALLOW_ACCOUNTS`. Solo acepta ids de cuenta completos con forma de UUID. `*`, `all`, `true`, handles o trozos de id se ignoran. Por defecto está vacía, y `FANLINK_ENABLE_MASS_SEND` está en `false`. El código no lleva ninguna cuenta escrita: el id de la cuenta de prueba lo confirma el Servidor en la base el día de la prueba.
 
-Si la barrera se abre, el transporte usa `POST` a la misma ruta de mensaje 1:1 ya usada en el repo (`/api2/v2/chats/{fan}/messages`). Un destinatario solo pasa a «enviado» con HTTP 200 y un id de mensaje. 401 y 429 (o un error de red) no cuentan como enviado y paran el lote. **Sin probar como masivo contra OnlyFans**.
+**Cómo sale.** No es el envío 1:1 del chat (ese va por Chromium y `of_chat_outbound`). El masivo va firmado desde Node, como el broadcast de fans en línea: `POST /api2/v2/chats/{fan}/messages` (`server/of-sessions/send/mass-transport*.ts`). Su reserva por fan vive en `of_mass_recipient`. **Sin probar como masivo contra OnlyFans**.
 
-Por defecto la prueba real tiene un tope de 3 fans (`FANLINK_MASS_TEST_MAX_FANS=3`): no admite «Todos los fans» ni PPV. `0` lo quita, solo cuando el dueño lo ponga en el servidor después de la primera prueba.
+**Quién lanza.** Solo la dueña o un admin (con acceso a esa creadora). Un chatter con el permiso «campanas» crea, guarda, ve la lista y el informe, pausa y cancela, pero no ve «Enviar ahora». El servidor lo comprueba, no solo el botón. La lista y el informe también exigen «campanas» en el servidor.
+
+**Confirmación en dos pasos.** «Enviar ahora» pide al servidor un resumen (cuántos fans, el texto, si ahora saldría) y un código de un solo uso de 2 minutos (en la base solo va su hash, quién lo pidió y la caducidad según el reloj de la base). La ventana dice «¿Enviar este masivo?» con tres botones: **Volver**, **Probar sin enviar** y **Sí, enviar**. El código solo vale una vez, para la misma persona y dentro de los 2 minutos.
+
+**Probar sin enviar (dry-run).** 0 envíos y no cambia ningún destinatario. Pasa por las mismas comprobaciones y dice a quién iría (nombres) y cómo queda el texto del primero. Con `FANLINK_MASS_DRY_RUN=true` (exacto) el servidor solo deja esta prueba: «Sí, enviar» no aparece y, aunque se pida, va en seco.
+
+**Reserva por fan (sin doble envío).** Antes de cada POST el fan pasa de `pendiente` a `enviando` con `UPDATE … SET state = 'enviando' WHERE state = 'pendiente' RETURNING`. Si otro lanzamiento ya lo tiene, se salta. Solo el lanzamiento que lo reservó lo cierra (`WHERE state = 'enviando'`). Además hay un candado por borrador (`launch_lock`): con dos pestañas o dos personas, el segundo lanzamiento dice «Este masivo ya se está enviando». El candado late con cada fan y se da por muerto a los 10 minutos sin latido. Al coger el candado, un fan que siguiera en `enviando` (el proceso se cayó, por ejemplo tras un 200 y antes de guardarlo) pasa a `comprobar` y **nunca se reenvía solo**.
+
+**Estados de cada fan.** `pendiente`, `enviando` (reservado ahora), `enviado` (HTTP 200 con id de mensaje; se guarda el id), `comprobar` (200 sin id, corte de red, corte de 20 s o caída a medias: pudo salir; hay que mirarlo en OnlyFans), `fallido` (OnlyFans lo rechazó) y `omitido` (cancelado o filtrado). 401, 429, cuenta en pausa o masivo pausado/cancelado en la espera devuelven el fan a `pendiente` (o a `omitido` si se canceló): no salió.
+
+**Ritmo.** El mismo cupo que el chat suelto y el broadcast en línea: `FANLINK_SEND_PER_MINUTE` (4 por defecto, máximo 30) con un hueco mínimo de 60000/por-minuto ms entre dos envíos de la cuenta, y dentro del lector de la cuenta 1,5 s (`awaitAccountGap`) respecto a cualquier otra petición firmada. Justo antes del POST, después de esas esperas, se vuelve a mirar si el masivo sigue activo: si lo cancelaron o pausaron mientras esperaba, no sale. Un 429 pausa la cuenta lo que diga `Retry-After` (60 s si no lo dice) y para el lote; un 401 la pausa 60 s y para el lote. Con la cuenta en pausa o la creadora desactivada no sale nada.
+
+**Bloqueos de la prueba (siempre, mientras los masivos solo salgan a cuentas de prueba).** Sin «Todos los fans», sin precio ni PPV, solo texto (sin medios), un solo mensaje (el prioritario con colección no sale: antes solo salía el primero y se marcaba enviado), sin desenvío automático, sin «Parar si responde» del prioritario y sin etiquetar creadoras. Son independientes del tope.
+
+**Tope.** `FANLINK_MASS_TEST_MAX_FANS` (3 por defecto) es el total de fans por cuenta durante la prueba, sumando todos los masivos (`enviando`, `enviado` y `comprobar`). Se cuenta otra vez al reservar cada fan, bajo un candado de cuenta, para que dos masivos lanzados a la vez no lo pasen. `0` u `off` quita solo este número, no los bloqueos de arriba.
+
+**Log.** Una línea por lanzamiento: `[fanlink:masivo] lanzamiento borrador=<id> cuenta=<8 hex> fans=<n> modo=<prueba|real> resultado=<estado> enviados= comprobar= fallidos= quien=<usuario>` y, si lo hay, `motivo="…"`. Sin textos de mensajes.
+
+**Pantalla.** El aviso tras lanzar va en español llano y sin nada técnico (por ejemplo «El envío real está apagado. El masivo queda guardado.» o «OnlyFans pide esperar. Prueba otra vez en unos minutos.»). El motivo técnico va solo al log. «Programado» no sale solo a esa hora: hay que pulsar «Enviar ahora» (la etiqueta dice «Programado (no sale solo)»).
 
 El envío masivo desde la bóveda (`/api/vault-send`, modo `mass`) ya no devuelve `sent: true` sin transporte: solo es `true` si el transporte confirma la entrega.
 
 ## Modelo de datos (uno solo)
 
-`of_campaign_draft` + `of_mass_recipient` (migración `0082`). El asistente guarda aquí y la pantalla lee de aquí.
+`of_campaign_draft` + `of_mass_recipient`. El asistente guarda aquí y la pantalla lee de aquí. Migraciones (`npm run db:migrate`):
+
+- `0082_masivos_asistente.sql`: `wizard_json`, prioritario, `run_state`, autor, una fila por destinatario (`of_mass_recipient`) y los automáticos.
+- `0083_masivos_informe.sql`: quién canceló y cuándo, y `run_state = 'cancelado'`.
+- `0084_masivos_reserva.sql`: estados `enviando` y `comprobar`, `claimed_at` y `message_id` por fan, el candado del borrador (`launch_lock`, `launch_lock_at`) y la confirmación en dos pasos (`launch_confirm_hash`, `launch_confirm_user`, `launch_confirm_until`).
+
+Los borradores viejos de Campañas (sin `wizard_json`) no salen en la lista ni en el informe: no se envían y salían como «programado» con cientos de destinatarios.
 
 Se ha quitado el modelo duplicado que no usaba ninguna pantalla: el dominio de `of_mass_message` (`src/lib/mass/{access,composer,dry-run,from-synced,queue,segments,smart,spend,stats,status,text,types,index}.ts`, `campaigns/mass-store.ts`) y el compositor antiguo de Campañas (`mass-composer.tsx`, `campaign-draft.tsx`, `of-campaigns.ts`, `campaign-runtime.server.ts`, `saveMass`/`previewMass`). La tabla `of_mass_message` (migración `0027`) sigue en la base: no se borra nada.
 
@@ -115,10 +139,12 @@ Desde Mensajes masivos, cada fila tiene **Ver informe** (`/#masivos:<id>`).
 
 ## Plan de la primera prueba real (cuenta de Jose)
 
-Lo despliega el dueño en el servidor. Este repo no enciende las banderas ni envía nada.
+Lo hace el Servidor con el dueño. Este repo no enciende las banderas ni envía nada.
 
-1. En el servidor, solo para esa prueba: `FANLINK_ENABLE_SEND=true`, `FANLINK_ENABLE_MASS_SEND=true` (exactamente `true`) y `FANLINK_MASS_TEST_ACCOUNTS=c312c7d3-b3ad-4bef-a0ce-1e0cc3696ccf`. Dejar `FANLINK_MASS_TEST_MAX_FANS=3`. No poner otras cuentas en la lista. El resto de cuentas sigue bloqueado.
-2. En el CRM, con la creadora Jose Vicente (`ftzpx7r`): masivo **general**, **nunca** «Todos los fans». Incluir una lista pequeña de **1 a 3 fans** (o la propia cuenta si aparece como fan). Mensaje gratis, **sin PPV ni precio**, por ejemplo: `Hola {name}, prueba Fanlink`. Guardar borrador y revisar que el preview dice 1–3 destinatarios.
-3. Lanzar. Si la cola se tuerce, **Cancelar** en el informe: los pendientes quedan omitidos; lo ya entregado en OnlyFans no se borra.
-4. Comprobar en OnlyFans el chat de esos 1–3 fans: el texto con `{name}` resuelto (apodo, primer nombre o «baby») y que no hay precio. En el CRM, el informe debe marcar «enviado» solo a quien tuvo HTTP 200 con id; el resto, fallido u omitido, nunca enviado inventado.
-5. Al terminar, apagar en el servidor `FANLINK_ENABLE_MASS_SEND` (volver a `false`) y vaciar `FANLINK_MASS_TEST_ACCOUNTS`. El tope de 3 se puede quitar más tarde con `FANLINK_MASS_TEST_MAX_FANS=0`, no en esta primera prueba.
+1. El Servidor confirma en la base el id (UUID) de la creadora de Jose. No dar por bueno ningún id escrito en un documento.
+2. En el servidor, solo para esa prueba: `FANLINK_ENABLE_SEND=true`, `FANLINK_ENABLE_MASS_SEND=true` (exactamente `true`), `FANLINK_MASS_TEST_ACCOUNTS=<ese id>` (una sola cuenta), `FANLINK_MASS_TEST_MAX_FANS=3` y `FANLINK_MASS_DRY_RUN=true`. Reiniciar `app`.
+3. En el CRM, la dueña o un admin, en una sola pestaña: masivo **general**, nunca «Todos los fans», una lista de **1 a 3 fans**, **solo texto**, gratis, un mensaje (por ejemplo `Hola {name}, prueba Fanlink`). Guardar.
+4. **Dry-run primero**: «Enviar ahora» → «Probar sin enviar». Debe decir a quién iría (1–3 nombres) y no cambiar nada. El Servidor ve la línea `[fanlink:masivo] … modo=prueba resultado=simulado`.
+5. Si todo cuadra: `FANLINK_MASS_DRY_RUN=false` y reiniciar. «Enviar ahora» → «Sí, enviar», **un clic**, una pestaña. El Servidor mira los logs (`[fanlink:masivo] … modo=real`).
+6. Comprobar en OnlyFans el chat de esos fans: el texto con `{name}` resuelto y sin precio. En el CRM, «enviado» solo con HTTP 200 e id; «Por comprobar» si pudo salir; nunca un enviado inventado. Si algo se tuerce, **Cancelar**.
+7. **Apagar al terminar**: `FANLINK_ENABLE_MASS_SEND=false`, vaciar `FANLINK_MASS_TEST_ACCOUNTS`, `FANLINK_MASS_DRY_RUN=true`, reiniciar.

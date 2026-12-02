@@ -302,9 +302,14 @@ export function formatMetric(value: number | null, kind: "int" | "money" | "pct"
   return value.toFixed(1);
 }
 
+/**
+ * Celda de CSV. Lo que empieza por = + - @, tabulador o retorno se abre en Excel/Sheets como fórmula:
+ * se le antepone un apóstrofo para que quede como texto.
+ */
 export function csvEscape(value: string): string {
-  if (/[",\n\r]/.test(value)) return `"${value.replaceAll('"', '""')}"`;
-  return value;
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  if (/[",\n\r]/.test(safe)) return `"${safe.replaceAll('"', '""')}"`;
+  return safe;
 }
 
 /** CSV del filtro actual. Las métricas sin leer de OnlyFans salen como «Sin datos», no como cero. */
