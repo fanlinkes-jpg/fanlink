@@ -106,3 +106,19 @@ export function resolveCreatorFetch(input: {
   }
   return input.directFor();
 }
+
+/** La creadora está en pausa o ya se borró: no se escriben filas nuevas (hilos huérfanos). */
+export async function creatorWriteAllowed(
+  creatorId: string,
+  query?: <T>(text: string, params?: unknown[]) => Promise<T[]>,
+): Promise<boolean> {
+  if (isPausedCreator(creatorId)) return false;
+  if (!query) return true;
+  try {
+    const rows = await query("select 1 from of_deleted_creator where creator_id = $1 limit 1", [creatorId]);
+    return rows.length === 0;
+  } catch {
+    // Tests o un esquema sin la tabla: la marca en memoria sigue valiendo.
+    return true;
+  }
+}
