@@ -23,6 +23,9 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let generation = 0;
     let closedByServer = false;
+    // Fallos seguidos sin ver un fotograma. Cada reinicio del servidor empieza de cero: solo un
+    // fotograma pintado demuestra que la conexión funciona (no basta con abrir el socket).
+    let failures = 0;
     const logical = { current: null as { width: number; height: number } | null };
     const paint = {
       busy: false,
@@ -37,6 +40,7 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
             logical.current = paintFrameOnCanvas(canvas, bitmap, logical.current);
             if (!readyOnce.current) {
               readyOnce.current = true;
+              failures = 0;
               setReady(true);
               setMessage((current) => (openingMessage(current) ? "" : current));
             }
@@ -59,7 +63,15 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
       socketRef.current = null;
     };
 
-    const start = async (attempt = 0) => {
+    const retryLater = (): boolean => {
+      if (failures >= 5) return false;
+      failures += 1;
+      // 0,8 s, 1,6 s, 2,4 s… (12 s en total): da tiempo a un reinicio del servidor.
+      reconnectTimer = setTimeout(() => void start(), 800 * failures);
+      return true;
+    };
+
+    const start = async () => {
       const gen = ++generation;
       closedByServer = false;
       if (reconnectTimer) {
@@ -79,9 +91,8 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
       }));
       if (cancelled || gen !== generation) return;
       if (!result.ok || !result.ticket) {
-        // Mismo backoff que el login embebido: hasta 5 reintentos, 800 ms.
-        if (attempt < 5) {
-          reconnectTimer = setTimeout(() => void start(attempt + 1), 800);
+        if (retryLater()) {
+          setMessage("Reconectando…");
           return;
         }
         setMessage(explainLiveReason(result.reason));
@@ -137,9 +148,8 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
         if (cancelled || gen !== generation) return;
         setReady(false);
         if (closedByServer) return;
-        // Mismo backoff que el login embebido: hasta 5 reintentos, 800 ms.
-        if (attempt < 5) {
-          reconnectTimer = setTimeout(() => void start(attempt + 1), 800);
+        if (retryLater()) {
+          setMessage((current) => current || "Reconectando…");
           return;
         }
         setMessage((current) => current || "La conexión con la vista nativa se ha cerrado.");
@@ -274,7 +284,7 @@ export function LiveOfViewer({ creatorId, section, page = null }: { creatorId: s
 }
 
 function openingMessage(text: string): boolean {
-  return text.startsWith("Preparando") || text.startsWith("Esperando") || text.startsWith("Cargando");
+  return text.startsWith("Preparando") || text.startsWith("Reconectando") || text.startsWith("Esperando") || text.startsWith("Cargando");
 }
 
 function phaseMessage(name: string | undefined): string {
