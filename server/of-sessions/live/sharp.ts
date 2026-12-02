@@ -64,6 +64,19 @@ export class SharpStill {
     this.timer = setTimeout(() => void this.fire(mine), this.quietMs);
   }
 
+  /**
+   * Tras calibrar una pantalla nueva: una captura ya, sin esperar el silencio,
+   * que sustituye la 2x anterior. No pinta 1x (lo envuelve ScreencastEcho).
+   * Una sola por pantalla si no hay un gesto o un cambio de por medio.
+   */
+  confirm(): void {
+    if (this.stopped) return;
+    this.generation += 1;
+    if (this.timer) clearTimeout(this.timer);
+    const mine = this.generation;
+    this.timer = setTimeout(() => void this.fire(mine), 0);
+  }
+
   private async fire(mine: number): Promise<void> {
     this.timer = null;
     if (this.stopped || this.busy || mine !== this.generation) return;
