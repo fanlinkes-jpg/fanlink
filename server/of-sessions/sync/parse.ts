@@ -231,7 +231,22 @@ export function parseTransactions(value: unknown, now = new Date()): Transaction
 export function parseEarningsJson(value: unknown, now = new Date(), hint: EarningsHint = {}): EarningRow[] {
   const rows: EarningRow[] = [];
   walkEarnings(value, "USD", rows, 0, chartKindOf(hint.by));
-  return dedupeEarnings(rows.filter((row) => dayOk(row.day, now)));
+  return dedupeEarnings(withoutDoubleTips(rows).filter((row) => dayOk(row.day, now)));
+}
+
+/** Clave del bloque del gráfico de la que salió cada fila (solo para los tips). */
+const rowBlock = new WeakMap<EarningRow, string>();
+
+/**
+ * La variante agregada trae `tips` (el total de propinas) y, a veces, su desglose `tips_post`, `tips_profile`, `tips_chat`.
+ * Todos son el tipo «tip» y se sumarían el mismo día: las propinas saldrían dobles. Si viene el bloque `tips`/`tip`, mandan
+ * ellos y el desglose se descarta; si solo vienen las partes, se suman (son partes de un mismo total). Sin probar contra OnlyFans.
+ */
+function withoutDoubleTips(rows: EarningRow[]): EarningRow[] {
+  const blocks = rows.map((row) => rowBlock.get(row));
+  const hasTotalTips = blocks.some((block) => block === "tips" || block === "tip");
+  if (!hasTotalTips) return rows;
+  return rows.filter((_, index) => !blocks[index]?.startsWith("tips_"));
 }
 
 /**
@@ -382,7 +397,7 @@ function chartRows(record: Record<string, unknown>, kind: EarningKind, currency:
   for (const item of chart.slice(0, 400)) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const point = item as Record<string, unknown>;
-    const day = DATE_KEYS.map((key) => dayOf(point[key])).find((value) => value != null) ?? null;
+    const day = DATE_KEYS.map((key) => chartDayOf(point[key])).find((value) => value != null) ?? null;
     const amount = cents(point.count ?? point.amount ?? point.value);
     if (day && amount != null) points.push({ day, cents: amount });
   }
@@ -413,7 +428,10 @@ function walkEarnings(value: unknown, currency: string, rows: EarningRow[], dept
     if (SECRET.test(key)) continue;
     const typed = CHART_TYPES[key.toLowerCase()];
     if (typed && child && typeof child === "object") {
+      const before = rows.length;
       walkEarnings(child, nextCurrency, rows, depth + 1, typed);
+      const block = key.toLowerCase();
+      if (typed === "tip") for (let index = before; index < rows.length; index += 1) rowBlock.set(rows[index]!, block);
       continue;
     }
     if (LIST_KEYS.includes(key)) {
@@ -439,7 +457,7 @@ const KIND_PRIORITY: Array<{ kind: EarningKind; keys: string[] }> = [
 ];
 
 function pushEarningPoint(record: Record<string, unknown>, currency: string, rows: EarningRow[]): void {
-  const day = DATE_KEYS.map((key) => dayOf(record[key])).find((value) => value != null) ?? null;
+  const day = DATE_KEYS.map((key) => chartDayOf(record[key])).find((value) => value != null) ?? null;
   if (!day) return;
   for (const group of KIND_PRIORITY) {
     for (const key of group.keys) {
@@ -700,6 +718,24 @@ function cents(value: unknown): number | null {
     if (/^\d+(\.\d{1,2})?$/.test(text)) return Math.round(Number(text) * 100);
   }
   return null;
+}
+
+const MADRID_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Madrid", year: "numeric", month: "2-digit", day: "2-digit" });
+
+/**
+ * Día natural de Madrid de una fecha de GRÁFICO de ingresos. Un instante (número, o texto con hora y zona: `…Z`, `+01:00`)
+ * pasa a Madrid: `2026-12-01T23:00:00Z` es el día 2. Un `AAAA-MM-DD` suelto, o con hora pero sin zona, se queda como viene.
+ * El resto del parser (fans, caducidades) sigue con `dayOf`. Formato real de OnlyFans: sin probar.
+ */
+function chartDayOf(value: unknown): string | null {
+  let at: Date | null = null;
+  if (typeof value === "number" && Number.isFinite(value) && value > 1_000_000_000) {
+    at = new Date(value > 10_000_000_000 ? value : value * 1000);
+  } else if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?\s*(Z|[+-]\d{2}(:?\d{2})?)$/i.test(value.trim())) {
+    at = new Date(value.trim().replace(" ", "T"));
+  }
+  if (at && !Number.isNaN(at.getTime())) return MADRID_DAY.format(at);
+  return dayOf(value);
 }
 
 function dayOf(value: unknown): string | null {
