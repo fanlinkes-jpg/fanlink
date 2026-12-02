@@ -32,6 +32,54 @@ function openPrefixSource(prefix: string): string {
   return `window.__fanlinkOpenPrefix = ${JSON.stringify(prefix)};`;
 }
 
+
+/** Tope para mirar el foco: un evaluate colgado no puede atrasar la captura nítida. */
+export const TEXT_FOCUS_TIMEOUT_MS = 200;
+
+/**
+ * Campo de texto enfocado: se mira el `activeElement` de la página de arriba
+ * y, si es un iframe, solo se baja a ese iframe (no a todos los frames).
+ * Si el documento no responde, se da por no enfocado en `timeoutMs`.
+ */
+export async function pageTextFocused(page: Page, timeoutMs = TEXT_FOCUS_TIMEOUT_MS): Promise<boolean> {
+  const check = async (): Promise<boolean> => {
+    const handle = await page.mainFrame().evaluateHandle(() => document.activeElement);
+    try {
+      const element = handle.asElement();
+      if (!element) return false;
+      const tag = await element.evaluate((node) => (node as Element).tagName);
+      if (tag === "IFRAME" || tag === "FRAME") {
+        const child = await element.contentFrame();
+        if (!child) return false;
+        return await child.evaluate(() => {
+          const node = document.activeElement as HTMLElement | null;
+          if (!node) return false;
+          const t = node.tagName;
+          return t === "INPUT" || t === "TEXTAREA" || t === "SELECT" || node.isContentEditable;
+        });
+      }
+      return await element.evaluate((node) => {
+        const el = node as HTMLElement;
+        const t = el.tagName;
+        return t === "INPUT" || t === "TEXTAREA" || t === "SELECT" || el.isContentEditable;
+      });
+    } finally {
+      await handle.dispose().catch(() => undefined);
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      check().catch(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function startLiveCast(input: {
   context: BrowserContext;
   accountId: string;
@@ -419,18 +467,7 @@ export async function startLiveCast(input: {
     },
   );
   let confirmNext = false;
-  const textFocused = async (): Promise<boolean> => {
-    for (const frame of page.frames()) {
-      const on = await frame.evaluate(() => {
-        const node = document.activeElement as HTMLElement | null;
-        if (!node) return false;
-        const tag = node.tagName;
-        return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || node.isContentEditable;
-      }).catch(() => false);
-      if (on) return true;
-    }
-    return false;
-  };
+  const textFocused = (): Promise<boolean> => pageTextFocused(page);
   const sharp = new SharpStill(
     async () => {
       if (!cdp || !liveSharpEnabled()) return null;
