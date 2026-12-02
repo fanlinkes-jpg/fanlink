@@ -1227,7 +1227,7 @@ export class SessionManager {
       }
       const page = context.pages()[0] ?? (await newArmedPage(context));
       this.loginPages.set(accountId, page);
-      armLoginDiagnostics(context, accountId);
+      armLoginDiagnostics(context, accountId, console.info, () => this.loginPageFor(accountId));
       let sawLoggedInUser = false;
       let loginIdentity: ReadIdentity | null = null;
       const loginPending: Promise<void>[] = [];
