@@ -2,8 +2,8 @@ import type { StorageStateFile } from "../sessions/storage-state.ts";
 import { awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
 import { sessionForApi, signedHeaders, type SignedChatDeps } from "./of-chat-api.ts";
 import { loadSignRules } from "./of-sign.ts";
-import { failureDebugLine, indexDebugLine, listsDebugEnabled, pageDebugLine, verdictOf, type ItemVerdict } from "./lists-debug.ts";
-import { parseFansJson, type FanRow } from "./parse.ts";
+import { failureDebugLine, indexDebugLine, itemShape, listsDebugEnabled, pageDebugLine, verdictOf, type ItemVerdict } from "./lists-debug.ts";
+import { fanWrapperKey, parseFansJson, unwrapFanRecord, type FanRow } from "./parse.ts";
 import { withSqlTransaction, type ReadSql } from "./store.ts";
 
 /**
@@ -57,17 +57,31 @@ export const OF_LIST_PATHS: Record<OfListKey, (offset: number) => string> = {
   rebill_off: (offset) => ofListPath("rebill_off", offset),
 };
 
-/** Busca en la respuesta de /lists el id y el total de las listas del sistema por su `type`. */
+/** Un id de lista de OnlyFans: número o texto corto de letras, cifras, guion y guion bajo. */
+function listIdOf(row: Record<string, unknown>): string | null {
+  const raw = row.id ?? row.listId;
+  const id = typeof raw === "number" || typeof raw === "string" ? String(raw).trim() : "";
+  return /^[A-Za-z0-9_-]{1,40}$/.test(id) ? id : null;
+}
+
+const SYSTEM_LIST_TYPES = new Set(["rebill_on", "rebill_off", "following"]);
+
+/**
+ * Busca en la respuesta de /lists el id y el total de las listas del sistema.
+ * Se reconoce por `type` (o `listType`) y, si no lo trae, porque el propio id sea el tipo.
+ * Sin id real de una lista no se pide su ruta: ya no se usa el tipo como si fuera el id.
+ */
 export function systemListsOf(body: unknown): { ids: OfListIds; totals: Partial<Record<OfListKey, number>> } {
   const ids: OfListIds = {};
   const totals: Partial<Record<OfListKey, number>> = {};
   for (const item of listItems(body) ?? []) {
     const row = asRecord(item);
     if (!row) continue;
-    const type = typeof row.type === "string" ? row.type : null;
+    const typeRaw = typeof row.type === "string" ? row.type : typeof row.listType === "string" ? row.listType : null;
+    const id = listIdOf(row);
+    const type = typeRaw && SYSTEM_LIST_TYPES.has(typeRaw) ? typeRaw : typeRaw == null && id && SYSTEM_LIST_TYPES.has(id) ? id : null;
     if (type !== "rebill_on" && type !== "rebill_off" && type !== "following") continue;
-    const id = typeof row.id === "number" || typeof row.id === "string" ? String(row.id).trim() : "";
-    if (type !== "following" && /^[A-Za-z0-9_-]{1,40}$/.test(id)) ids[type] = id;
+    if (type !== "following" && id) ids[type] = id;
     const count = row.usersCount ?? row.users_count;
     if (typeof count === "number" && Number.isFinite(count) && count >= 0) totals[type] = count;
   }
@@ -176,16 +190,47 @@ export type OfReadProgress = (key: OfListKey, read: number, pages: number) => vo
 /**
  * Pagina una lista hasta el final. `status` fuerza el estado de los fans de las listas de suscriptores
  * (la ruta ya dice si son activos o caducados), para no depender de adivinarlo por la fecha.
+ * - Renew On/Off solo se piden con el id real de /lists (`requireIds`); sin él la lista queda «Sin datos», no en 404 ni en 0.
+ * - Si OnlyFans devuelve elementos (o declara un total > 0) y ninguno da fila, la forma no se reconoce:
+ *   la lista queda incompleta («Sin datos», no 0) y `warn` deja la forma de la respuesta, sin valores.
  */
 export async function readOfList(
   get: OfGet,
   key: OfListKey,
   now: Date = new Date(),
-  opts: { ids?: OfListIds; onPage?: OfReadProgress; debug?: (line: string) => void } = {},
+  opts: {
+    ids?: OfListIds;
+    onPage?: OfReadProgress;
+    debug?: (line: string) => void;
+    requireIds?: boolean;
+    expectedTotal?: number | null;
+    warn?: (line: string) => void;
+  } = {},
 ): Promise<OfListRead> {
   const forced = key === "active" ? "active" : key === "expired" ? "expired" : null;
+  if ((key === "rebill_on" || key === "rebill_off") && opts.requireIds && !opts.ids?.[key]) {
+    opts.warn?.(`[fanlink:listas-of] lista=${key} sin-id-en-indice (no se pide la ruta)`);
+    return { key, complete: false, pages: 0, reason: `${OF_LIST_NAMES[key]}: OnlyFans no ha dado el id de la lista (sin datos).`, status: null, fans: [] };
+  }
   const byKey = new Map<string, OfUserRow>();
   let pages = 0;
+  let seen = 0;
+  let performers = 0;
+  let wrapped = 0;
+  let firstShape: string | null = null;
+  const unrecognized = (status: number | null): OfListRead => {
+    opts.warn?.(
+      `[fanlink:listas-of] lista=${key} forma-no-reconocida elementos=${seen} filas=0 performers=${performers} envueltas=${wrapped} declarado=${opts.expectedTotal ?? "sin"} elemento=${firstShape ?? "ninguno"}`,
+    );
+    return {
+      key,
+      complete: false,
+      pages,
+      reason: `${OF_LIST_NAMES[key]}: OnlyFans devolvió elementos con un formato que no se reconoce (sin datos).`,
+      status,
+      fans: [],
+    };
+  };
   for (let page = 0; page < OF_PAGE_CAP; page += 1) {
     const path = ofListPath(key, page * OF_PAGE_SIZE, opts.ids);
     const read = await get(path);
@@ -200,22 +245,36 @@ export async function readOfList(
     }
     const items = listItems(read.body);
     if (!items) {
-      opts.debug?.(pageDebugLine({ key, page: page + 1, path, status: read.status, body: read.body, items: null, verdicts: [] }));
+      (opts.debug ?? opts.warn)?.(pageDebugLine({ key, page: page + 1, path, status: read.status, body: read.body, items: null, verdicts: [] }));
     }
     if (!items) return { key, complete: false, pages, reason: `${OF_LIST_NAMES[key]}: OnlyFans no devolvió la lista con el formato esperado.`, status: read.status, fans: [...byKey.values()] };
     pages += 1;
     const verdicts: ItemVerdict[] = [];
     for (const raw of items) {
-      const item = fanSideOf(key, raw);
-      const row = parseFansJson([item], now)[0];
+      seen += 1;
+      const record = asRecord(raw);
+      const flat = record ? unwrapFanRecord(record) : raw;
+      if (record && flat !== record) wrapped += 1;
+      if (asRecord(flat)?.isPerformer === true) performers += 1;
+      const item = fanSideOf(key, flat);
+      const row = parseFansJson([item], now, { keepPerformers: key !== "following" })[0];
+      if (!firstShape && !row) firstShape = itemShape([raw]);
       if (opts.debug) verdicts.push(verdictOf(item, Boolean(row)));
       if (!row) continue;
-      const followedAt = key === "following" ? followedAtOf(raw) : null;
+      const followedAt = key === "following" ? followedAtOf(flat) : null;
       byKey.set(row.fanKey, { ...row, status: forced ?? row.status, ...breakdownOf(item), followedAt });
     }
-    opts.debug?.(pageDebugLine({ key, page: pages, path, status: read.status, body: read.body, items, verdicts }));
+    if (opts.debug) {
+      const base = pageDebugLine({ key, page: pages, path, status: read.status, body: read.body, items, verdicts });
+      const first = asRecord(items[0]);
+      const wrapperKey = first ? fanWrapperKey(first) : null;
+      opts.debug(`${base} performers=${performers} envueltas=${wrapped}${wrapperKey && /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(wrapperKey) ? ` envuelta-en=${wrapperKey}` : ""}`);
+    }
     opts.onPage?.(key, byKey.size, pages);
-    if (items.length === 0 || !hasMoreOf(read.body, items.length)) return { key, complete: true, pages, reason: null, fans: [...byKey.values()] };
+    if (items.length === 0 || !hasMoreOf(read.body, items.length)) {
+      if (byKey.size === 0 && (seen > 0 || (opts.expectedTotal ?? 0) > 0)) return unrecognized(read.status);
+      return { key, complete: true, pages, reason: null, fans: [...byKey.values()] };
+    }
   }
   return { key, complete: false, pages, reason: `${OF_LIST_NAMES[key]}: se llegó al tope de páginas.`, fans: [...byKey.values()] };
 }
@@ -309,6 +368,8 @@ export async function syncOfUserLists(
 ): Promise<OfListsSummary> {
   // Con FANLINK_LISTS_DEBUG=true, la forma (sin valores) de cada página. Ver lists-debug.ts.
   const debug = listsDebugEnabled(env) ? (line: string) => log(line.replace("[fanlink:listas-of:debug] ", `[fanlink:listas-of:debug] creator=${creatorId} `)) : undefined;
+  // La forma no reconocida se anota siempre (sin valores), con o sin FANLINK_LISTS_DEBUG.
+  const warn = (line: string) => log(line.replace("[fanlink:listas-of] ", `[fanlink:listas-of] creator=${creatorId} `).replace("[fanlink:listas-of:debug] ", `[fanlink:listas-of:debug] creator=${creatorId} `));
   const summary: OfListsSummary = [];
   const progress: OfListsProgress = { running: true, startedAt: now.toISOString(), finishedAt: null, current: null, done: [], error: null };
   progressByCreator.set(creatorId, progress);
@@ -335,6 +396,9 @@ export async function syncOfUserLists(
       const read = await readOfList(get, key, now, {
         ids,
         debug,
+        requireIds: true,
+        expectedTotal: totals[key] ?? null,
+        warn,
         onPage: (_key, count, pages) => {
           if (progress.current) Object.assign(progress.current, { read: count, pages });
         },

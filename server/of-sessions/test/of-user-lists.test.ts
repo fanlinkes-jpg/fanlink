@@ -96,12 +96,15 @@ test("sincronización completa: activos, caducados, Renew On/Off y Following; so
       rebill_on: range(1, 20),
       rebill_off: range(21, 25),
       following: [...range(1, 37), user(999)],
+    }, {
+      index: { list: [{ id: 11, type: "rebill_on", usersCount: 20 }, { id: 12, type: "rebill_off", usersCount: 5 }], hasMore: false },
+      ids: { rebill_on: "11", rebill_off: "12" },
     });
     // Estado previo: la lectura antigua solo conocía algunos activos y los daba a todos con renovación.
     await sql.query("insert into of_fan_read (creator_id, fan_key, display_name, status, spent_cents, renew_auto, synced_at) values ('c-1','1','Fan 1','active',1100,true,now())");
     const summary = await syncOfUserLists(sql, "c-1", of.get, now);
     assert.deepEqual(summary.map((item) => [item.key, item.fans, item.complete]), [["active", 25, true], ["expired", 12, true], ["rebill_on", 20, true], ["rebill_off", 5, true], ["following", 38, true]]);
-    assert.ok(of.paths.every((path) => /^\/api2\/v2\/(lists\?|subscriptions\/subscribers\?type=(active|expired)|subscriptions\/subscribes\?|lists\/(rebill_on|rebill_off)\/users\?)/.test(path)), "solo rutas de lectura");
+    assert.ok(of.paths.every((path) => /^\/api2\/v2\/(lists\?|subscriptions\/subscribers\?type=(active|expired)|subscriptions\/subscribes\?|lists\/(11|12)\/users\?)/.test(path)), "solo rutas de lectura");
 
     const fans = await loadSmartFans(sql, "c-1");
     assert.equal(fans.length, 38, "25 activos, 12 caducados y el 999 de Following (seguido y no activo = caducado)");
