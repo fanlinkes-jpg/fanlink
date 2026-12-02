@@ -56,7 +56,29 @@ export function idleRefreshEnv(env: NodeJS.ProcessEnv = process.env): {
 }
 
 /** Un lote pequeño de fans de la cuenta: GET /users/{id} incremental, sin recorrer suscriptores. */
-export async function refreshIdleSpend(input: {
+/** Qué hace el reposo cuando OnlyFans corta: pausa de la cuenta ante un 429 o 400, sesión rechazada ante un 401. */
+export type IdleBlockHandlers = {
+  onRateLimit?: (reason: "429" | "400") => void;
+  onSessionRejected?: () => Promise<void> | void;
+};
+
+async function applyBlock(handlers: IdleBlockHandlers | undefined, block: { status?: number | null; retryAfterMs?: number; sessionRejected?: boolean; signatureRejected?: boolean }): Promise<boolean> {
+  if (block.sessionRejected || block.status === 401) {
+    await handlers?.onSessionRejected?.();
+    return true;
+  }
+  if (block.signatureRejected || block.status === 400) {
+    handlers?.onRateLimit?.("400");
+    return true;
+  }
+  if (block.status === 429 || (block.retryAfterMs ?? 0) > 0) {
+    handlers?.onRateLimit?.("429");
+    return true;
+  }
+  return false;
+}
+
+export async function refreshIdleSpend(input: IdleBlockHandlers & {
   accountId: string;
   creatorId: string;
   sql: ReadSql;
@@ -89,10 +111,11 @@ export async function refreshIdleSpend(input: {
     now: input.now,
   });
   await saveFanSpendCents(input.sql, input.creatorId, read.byFan);
+  if (read.stopped) await applyBlock(input, read.stopped);
   return ids.length;
 }
 
-export function idleListGet(input: {
+export function idleListGet(input: IdleBlockHandlers & {
   accountId: string;
   get: OfGet;
   urgentWaiting: () => boolean;
@@ -105,11 +128,12 @@ export function idleListGet(input: {
     }
     const page = await withAccountApi(input.accountId, () => input.get(path), "background");
     input.pages.count += 1;
+    if (!page.ok) await applyBlock(input, { status: page.status });
     return page;
   };
 }
 
-export async function refreshIdleVault(input: {
+export async function refreshIdleVault(input: IdleBlockHandlers & {
   creatorId: string;
   accountId: string;
   state: StorageStateFile;
@@ -134,6 +158,7 @@ export async function refreshIdleVault(input: {
     background: true,
     budget: Math.max(1, input.cap),
   });
+  await applyBlock(input, walk);
   vaultCursor.set(input.accountId, walk.hasMore ? walk.nextOffset : 0);
   return 1;
 }
