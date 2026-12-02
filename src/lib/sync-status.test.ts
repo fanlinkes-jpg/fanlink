@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { creatorSyncTooltip, dashboardSyncErrors, shortSyncReason, sourceLabel, syncStatusOf } from "./sync-status.ts";
+import { creatorSyncTooltip, dashboardPartialNotes, dashboardSyncErrors, shortSyncReason, sourceLabel, syncStatusOf } from "./sync-status.ts";
 
 const base = { earningsSyncedAt: null, fansSyncedAt: null, lastStatus: "idle" as const, lastReason: null };
 
@@ -99,10 +99,25 @@ test("el dashboard solo avisa cuando hay un error real, no por un respaldo ni po
   ]);
 
   const blocked = { name: "Jose", ...syncStatusOf({ ...base, readAllowed: false }) };
-  assert.deepEqual(dashboardSyncErrors([blocked]), [
-    "Ingresos de Jose: sin lectura autorizada",
-    "Fans de Jose: sin lectura autorizada",
+  // Sin lectura autorizada no es un error: va como «Parcial», sin la palabra blocked ni variables de entorno.
+  assert.deepEqual(dashboardSyncErrors([blocked]), []);
+  const notes = dashboardPartialNotes([blocked]);
+  assert.equal(notes.partial, true);
+  assert.deepEqual(notes.lines, ["Jose: todavía sin datos de chats, ingresos, fans"]);
+  assert.doesNotMatch(notes.lines.join(" "), /blocked|FANLINK|error/i);
+});
+
+test("Parcial: faltan cuentas o la cifra sale de un respaldo; todo bien no avisa", () => {
+  const ok = { name: "Ana", ...syncStatusOf({ ...base, earningsSyncedAt: "2026-11-28T10:00:00.000Z", fansSyncedAt: "2026-11-28T10:00:00.000Z", chatSyncedAt: "2026-11-28T10:00:00.000Z", chatStatus: "ok" }) };
+  assert.deepEqual(dashboardPartialNotes([ok]), { partial: false, lines: [] });
+  const respaldo = { name: "Eva", ...syncStatusOf({ ...base, chatSyncedAt: "2026-11-28T10:00:00.000Z", chatStatus: "ok", earningsFallback: "notificaciones", fansFallback: "chats", fansSyncedAt: "2026-11-28T10:00:00.000Z" }) };
+  const notes = dashboardPartialNotes([ok, respaldo]);
+  assert.equal(notes.partial, true);
+  assert.deepEqual(notes.lines, [
+    "Ingresos de Eva: solo con las notificaciones de compra",
+    "Fans de Eva: solo con lo visto en los chats",
   ]);
+  assert.equal(dashboardPartialNotes([]).partial, false);
 });
 
 test("el tooltip de Creadoras junta chats, ingresos y fans", () => {
