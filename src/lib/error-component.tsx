@@ -1,15 +1,22 @@
-import type { ErrorComponentProps } from "@tanstack/react-router";
+import { useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
+import { useEffect } from "react";
+import { isTransientError } from "./user-error.ts";
 
-const FALLBACK_MESSAGE = "An unexpected error occurred. Try reloading the page.";
+const RETRY_MS = 3000;
 
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (typeof error === "string" && error) return error;
-  return FALLBACK_MESSAGE;
-}
-
-export function AppErrorComponent({ error }: ErrorComponentProps) {
+/** Pantalla de error: en español y sin texto técnico. Si es un reinicio del servidor, reintenta sola. */
+export function AppErrorComponent({ error, reset }: ErrorComponentProps) {
+  const router = useRouter();
+  const restarting = isTransientError(error);
+  useEffect(() => {
+    if (!restarting) return;
+    const timer = setTimeout(() => {
+      reset();
+      void router.invalidate();
+    }, RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [restarting, reset, router]);
   return (
     <main
       className={
@@ -20,10 +27,31 @@ export function AppErrorComponent({ error }: ErrorComponentProps) {
       <span className="text-red-500" aria-hidden="true">
         <TriangleAlert className="size-10" strokeWidth={2} />
       </span>
-      <h1 className="text-lg font-semibold">Something went wrong</h1>
-      <p className="max-w-md text-sm break-words text-zinc-500 dark:text-zinc-400">
-        {errorMessage(error)}
+      <h1 className="text-lg font-semibold">{restarting ? "Reconectando…" : "Algo no ha salido bien"}</h1>
+      <p className="max-w-md text-sm text-zinc-500 dark:text-zinc-400">
+        {restarting
+          ? "El servidor se está reiniciando. Esta pantalla se recupera sola en unos segundos."
+          : "No se ha podido mostrar esta pantalla. Prueba a reintentar o a recargar la página."}
       </p>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white dark:bg-zinc-50 dark:text-zinc-900"
+          onClick={() => {
+            reset();
+            void router.invalidate();
+          }}
+        >
+          Reintentar
+        </button>
+        <button
+          type="button"
+          className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium dark:border-zinc-700"
+          onClick={() => window.location.reload()}
+        >
+          Recargar
+        </button>
+      </div>
     </main>
   );
 }

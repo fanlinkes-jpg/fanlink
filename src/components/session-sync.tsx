@@ -3,6 +3,7 @@ import { useCurrentUser } from "@/lib/auth/use-current-user";
 import { useCrm } from "@/lib/crm";
 import { adoptStaffDisplayName, loadWorkspace, saveWorkspace, snapshot, type SharedSlice } from "@/lib/workspace";
 import { createWorkspaceSaver, registerWorkspaceReload } from "@/lib/workspace-sync";
+import { friendlyError, isTransientError } from "@/lib/user-error";
 
 const LEGACY_KEY = "fanlink-management-v2";
 
@@ -51,6 +52,8 @@ export function SessionSync() {
     let stop = false;
     let applying = false;
     let ready = false;
+    // El aviso de «servidor no responde» lo pone este sondeo y lo quita él mismo al reconectar.
+    let connectivityNotice = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const saver = createWorkspaceSaver({
       save: (input) => saveWorkspace({ data: { state: input.state as SharedSlice, expectedVersion: input.expectedVersion } }),
@@ -83,14 +86,14 @@ export function SessionSync() {
         remote = await loadWorkspace();
       } catch (error) {
         if (!stop) {
-          const raw = error instanceof Error ? error.message : "";
-          const offline = raw === "Failed to fetch" || raw === "Load failed";
+          const offline = isTransientError(error);
+          connectivityNotice = true;
           const current = useCrm.getState().teamAccess;
           useCrm.setState({
             workspaceReady: true,
             workspaceNotice: offline
-              ? "El servidor no responde. Espera unos segundos o vuelve a arrancar npm run dev."
-              : (raw || "No se ha podido leer la base compartida."),
+              ? friendlyError(error, "")
+              : friendlyError(error, "No se ha podido leer la base compartida. Se reintenta solo."),
             ...(current?.userId ? {} : {
               teamAccess: {
                 userId: "",
@@ -107,6 +110,10 @@ export function SessionSync() {
       }
       if (stop) return;
       useCrm.setState({ teamAccess: remote.access });
+      if (connectivityNotice) {
+        connectivityNotice = false;
+        useCrm.setState({ workspaceNotice: null });
+      }
       if (!remote.state || remote.version === 0) {
         const legacy = readLegacy();
         dropLegacy();
