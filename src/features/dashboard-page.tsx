@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { canSeeAgencyEarnings, hasPerm } from "@/lib/access-policy";
 import { ShiftBoard } from "@/features/shift-board";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { NotificationBell } from "@/features/notification-bell";
 import { useCrm } from "@/lib/crm";
 import {
@@ -39,15 +39,12 @@ export function DashboardPage() {
   const setDashboardConfig = useCrm((s) => s.setDashboardConfig);
   const setCreator = useCrm((s) => s.setCreator);
   const navigate = useNavigate();
-  const [zone, setZone] = useState<DashboardZone>(() => dashboardZone(window.location.hash));
+  // El apartado sale del hash del router: los enlaces del menú lateral navegan con pushState,
+  // que no dispara `hashchange`, y la pantalla no cambiaba aunque la URL sí.
+  const routerHash = useRouterState({ select: (s) => s.location.hash });
+  const zone: DashboardZone = useMemo(() => dashboardZone(routerHash ? `#${routerHash.replace(/^#/, "")}` : ""), [routerHash]);
   const [filters, setFilters] = useState<InsightFilters>(() => defaultFilters());
   const insights = useDashboardInsights(filters, Boolean(teamAccess));
-
-  useEffect(() => {
-    const onHash = () => setZone(dashboardZone(window.location.hash));
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
 
   if (!teamAccess) return null;
 
