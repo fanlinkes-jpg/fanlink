@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { invariant } from "@tanstack/router-core";
-import { friendlyError, isTransientError, SERVER_RESTART_MESSAGE } from "./user-error.ts";
+import { ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS, friendlyError, isTransientError, logSafeError, MAX_ERROR_RETRIES, retryDelayMs, SERVER_RESTART_MESSAGE, WORKSPACE_POLL_BASE_MS, workspacePollMs } from "./user-error.ts";
 
 test("el «Invariant failed» del cliente de server functions (502 sin content-type) no se enseña", () => {
   // Es exactamente lo que lanza serverFnFetcher.getResponse en producción sin Content-Type.
@@ -25,4 +25,32 @@ test("errores de red, proxy y JSON roto se tratan como reinicio; los mensajes en
   assert.equal(friendlyError(new Error("Cannot read properties of undefined (reading 'id')"), "No se ha podido guardar."), "No se ha podido guardar.");
   assert.equal(friendlyError(new TypeError("x"), "No se ha podido guardar."), "No se ha podido guardar.");
   assert.equal(friendlyError(undefined, "No se ha podido guardar."), "No se ha podido guardar.");
+});
+
+test("un «502» o un «content-type» en un mensaje de negocio no se tratan como reinicio", () => {
+  for (const raw of ["factura 502 del mes", "Campaña 502 enviada", "content-type no permitido", "Unexpected token in expression", "la invariante del contrato"]) {
+    assert.equal(isTransientError(new Error(raw)), false, raw);
+    assert.equal(friendlyError(new Error(raw), "x"), raw, raw);
+  }
+  assert.equal(isTransientError(new Error("status code 503")), true);
+  assert.equal(isTransientError(new Error("Error: 504")), true);
+});
+
+test("la espera de reintento crece y tiene tope; el sondeo del workspace también", () => {
+  assert.equal(retryDelayMs(0, ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS), 3_000);
+  assert.equal(retryDelayMs(1, ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS), 6_000);
+  assert.equal(retryDelayMs(2, ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS), 9_000);
+  assert.equal(retryDelayMs(20, ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS), ERROR_RETRY_CAP_MS);
+  assert.equal(MAX_ERROR_RETRIES, 5);
+  assert.equal(workspacePollMs(0), WORKSPACE_POLL_BASE_MS);
+  assert.equal(workspacePollMs(1), 8_000);
+  assert.equal(workspacePollMs(2), 12_000);
+  assert.equal(workspacePollMs(20), 30_000);
+});
+
+test("el registro seguro del error quita URLs, tokens y secretos y conserva el nombre", () => {
+  const text = logSafeError(new Error("Invariant failed at https://crm.example/api?token=super-secret-value-1234567890 cookie=abc"));
+  assert.match(text, /^Error: Invariant failed/);
+  assert.doesNotMatch(text, /crm\.example|super-secret|cookie=abc/i);
+  assert.match(text, /<url>/);
 });
