@@ -116,7 +116,7 @@ async function refreshVault(sql: Awaited<ReturnType<typeof getSql>>, raw: string
       fetch,
       now: Date.now(),
       refreshPage: async () => {
-        const again = await fetchSignedVault(state, { fetch, now: () => Date.now(), accountId: account.id, sleep }, "all", 0, { includeLists: false });
+        const again = await fetchSignedVault(state, { fetch, now: () => Date.now(), accountId: account.id, sleep, priority: "ui" }, "all", 0, { includeLists: false });
         if (again.sessionRejected || again.signatureRejected || again.retryAfterMs > 0) return saved;
         const next = await persistVaultRead(sql, creatorId, again.payloads, { listId: "all", offset: 0 });
         return next.length > 0 ? next : saved;
