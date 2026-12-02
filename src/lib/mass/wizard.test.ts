@@ -299,7 +299,10 @@ test("lista: chips, búsqueda, estado, remitente, precio y fecha", () => {
 
 test("seguimiento: enviados y pendientes; pausar y reanudar", () => {
   const t = trackingOf(["enviado", "pendiente", "pendiente", "fallido"]);
-  assert.deepEqual(t, { total: 4, enviados: 1, pendientes: 2, fallidos: 1, omitidos: 0, progress: 25 });
+  assert.deepEqual(t, { total: 4, enviados: 1, pendientes: 2, fallidos: 1, omitidos: 0, enviando: 0, comprobar: 0, progress: 25 });
+  const c = trackingOf(["enviado", "enviando", "comprobar"]);
+  assert.equal(c.enviando, 1);
+  assert.equal(c.comprobar, 1);
   assert.equal(trackingOf([]).progress, null);
   assert.deepEqual(nextRunState("listo", "pausar", 2), { ok: true, state: "pausado" });
   assert.equal(nextRunState("pausado", "pausar", 2).ok, false);

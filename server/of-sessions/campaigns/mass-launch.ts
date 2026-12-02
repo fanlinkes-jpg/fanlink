@@ -1,0 +1,176 @@
+/**
+ * Lanzamiento de un masivo, sin depender de la sesión HTTP (lo usa mass-wizard.server.ts y lo prueban los tests con PGlite).
+ * Este módulo no abre red: el transporte lo da `bind`, que el servidor solo importa con la compuerta abierta.
+ *
+ * Modo «prueba» (dry-run): 0 envíos y no cambia ningún destinatario. Pasa por las mismas comprobaciones y dice a quién iría.
+ * Modo «real»: compuerta → bloqueos de la prueba → candado del borrador → «enviando» atascados a «comprobar» →
+ * transporte → motor (reserva cada fan antes del POST) → suelta el candado. Una línea de log por lanzamiento.
+ */
+import { randomUUID } from "node:crypto";
+import type { ReadSql } from "../sync/store.ts";
+import { massSendGate, type MassEnv } from "../../../src/lib/mass/gates.ts";
+import { runMassBatch, type DeliverContext, type DeliverResult, type RunnerRecipient, type RunnerResult } from "../../../src/lib/mass/runner.ts";
+import { fillMassName } from "../../../src/lib/fan-name.ts";
+import type { MassWizard } from "../../../src/lib/mass/wizard.ts";
+import { massTestLaunchBlock, massTestMaxFans } from "../send/mass-transport.ts";
+import {
+  acquireLaunchLock,
+  claimRecipient,
+  countMassTestUse,
+  loadRecipients,
+  loadWizardDraft,
+  readDraftMeta,
+  recordRecipient,
+  recoverStuckRecipients,
+  releaseLaunchLock,
+  type TrackingRow,
+} from "./mass-wizard-store.ts";
+
+export type LaunchEnv = MassEnv & { FANLINK_MASS_TEST_MAX_FANS?: string; FANLINK_MASS_DRY_RUN?: string };
+
+export type FanNames = ReadonlyMap<string, { name: string | null; nickname: string | null }>;
+
+export type BindDeliver = (input: { creatorId: string; wizard: MassWizard; names: FanNames }) => Promise<
+  { ok: true; deliver: (recipient: RunnerRecipient, ctx: DeliverContext) => Promise<DeliverResult> } | { ok: false; reason: string }
+>;
+
+export type DryRunResult = { status: "simulado"; fans: number; who: string[]; text: string; blocked: string | null };
+
+export type LaunchOutcome = RunnerResult | DryRunResult;
+
+export const LAUNCH_BUSY = "Este masivo ya se está enviando (otra pestaña o persona). Espera a que termine.";
+
+/** FANLINK_MASS_DRY_RUN=true (exacto): todo lanzamiento va en seco, aunque pidan el real. */
+export function massDryRunForced(env: { FANLINK_MASS_DRY_RUN?: string }): boolean {
+  return env.FANLINK_MASS_DRY_RUN === "true";
+}
+
+/** Cuenta en el log: solo los 8 primeros hex. */
+export function shortAccount(id: string): string {
+  return id.replace(/[^0-9a-f]/gi, "").slice(0, 8).toLowerCase() || "sin-id";
+}
+
+type Preflight = {
+  creatorId: string;
+  wizard: MassWizard;
+  rows: TrackingRow[];
+  pending: TrackingRow[];
+  maxFans: number | null;
+  gateReason: string | null;
+  block: string | null;
+};
+
+export async function massPreflight(sql: ReadSql, draftId: string, env: LaunchEnv): Promise<Preflight | null> {
+  const meta = await readDraftMeta(sql, draftId);
+  const loaded = await loadWizardDraft(sql, draftId);
+  if (!meta || !loaded) return null;
+  const rows = await loadRecipients(sql, draftId);
+  const pending = rows.filter((row) => row.state === "pendiente");
+  const wizard = loaded.wizard;
+  const first = wizard.messages[0];
+  const maxFans = massTestMaxFans(env.FANLINK_MASS_TEST_MAX_FANS);
+  const gate = massSendGate(meta.creatorId, env);
+  const priced = Boolean(
+    first && (Object.values(first.prices).some((value) => typeof value === "number" && value > 0) || pending.some((row) => row.priceCents && row.priceCents > 0)),
+  );
+  const block =
+    meta.runState === "cancelado"
+      ? "El masivo está cancelado."
+      : massTestLaunchBlock({
+          audienceAll: wizard.audience.all,
+          recipients: pending.length,
+          priced,
+          hasPpv: wizard.messages.some((piece) => piece.ppvVaultIds.length > 0),
+          hasMedia: wizard.messages.some((piece) => piece.vaultIds.length > 0),
+          messages: wizard.messages.length,
+          unsend: wizard.unsend.enabled,
+          stopOnReply: wizard.kind === "prioritario" && wizard.stopOnReply,
+          tagged: wizard.tagCreatorIds.length,
+          maxFans,
+          alreadyUsed: await countMassTestUse(sql, meta.creatorId),
+        });
+  return { creatorId: meta.creatorId, wizard, rows, pending, maxFans, gateReason: gate.open ? null : gate.reason, block };
+}
+
+export async function runMassLaunch(
+  sql: ReadSql,
+  input: {
+    draftId: string;
+    actorId: string;
+    env: LaunchEnv;
+    mode: "prueba" | "real";
+    bind: BindDeliver;
+    names: (creatorId: string) => Promise<FanNames>;
+    log?: (line: string) => void;
+    lockId?: string;
+  },
+): Promise<LaunchOutcome> {
+  const mode = input.mode === "real" && !massDryRunForced(input.env) ? "real" : "prueba";
+  const pre = await massPreflight(sql, input.draftId, input.env);
+  const log = (outcome: LaunchOutcome, fans: number, creatorId: string) => {
+    const counts = outcome.status === "simulado" || outcome.status === "bloqueado"
+      ? "enviados=0 comprobar=0 fallidos=0"
+      : `enviados=${outcome.sent} comprobar=${outcome.check} fallidos=${outcome.failed}`;
+    const why = outcome.status === "bloqueado" ? outcome.reason : outcome.status === "simulado" ? outcome.blocked : "reason" in outcome ? outcome.reason : null;
+    input.log?.(
+      `[fanlink:masivo] lanzamiento borrador=${input.draftId} cuenta=${shortAccount(creatorId)} fans=${fans} modo=${mode} resultado=${outcome.status} ${counts} quien=${input.actorId}${why ? ` motivo="${why.replace(/"/g, "'").slice(0, 120)}"` : ""}`,
+    );
+  };
+  if (!pre) {
+    const outcome: LaunchOutcome = { status: "bloqueado", reason: "Ese masivo no existe.", attempted: 0 };
+    log(outcome, 0, "");
+    return outcome;
+  }
+  if (mode === "prueba") {
+    const names = await input.names(pre.creatorId);
+    const piece = pre.wizard.messages[0];
+    const label = (fanKey: string) => {
+      const fan = names.get(fanKey);
+      return fan?.nickname?.trim() || fan?.name?.trim() || fanKey;
+    };
+    const firstFan = pre.pending[0];
+    const outcome: DryRunResult = {
+      status: "simulado",
+      fans: pre.pending.length,
+      who: pre.pending.slice(0, 50).map((row) => label(row.fanKey)),
+      text: piece && firstFan ? fillMassName(piece.body, names.get(firstFan.fanKey) ?? { name: null, nickname: null }) : "",
+      blocked: pre.gateReason ?? pre.block,
+    };
+    log(outcome, outcome.fans, pre.creatorId);
+    return outcome;
+  }
+  const blocked = (reason: string): LaunchOutcome => {
+    const outcome: LaunchOutcome = { status: "bloqueado", reason, attempted: 0 };
+    log(outcome, pre.pending.length, pre.creatorId);
+    return outcome;
+  };
+  if (pre.gateReason) return blocked(pre.gateReason);
+  if (pre.block) return blocked(pre.block);
+  const lockId = input.lockId ?? randomUUID();
+  if (!(await acquireLaunchLock(sql, input.draftId, lockId))) return blocked(LAUNCH_BUSY);
+  try {
+    const stuck = await recoverStuckRecipients(sql, input.draftId);
+    const names = await input.names(pre.creatorId);
+    const bound = await input.bind({ creatorId: pre.creatorId, wizard: pre.wizard, names });
+    if (!bound.ok) return blocked(bound.reason);
+    const rows = await loadRecipients(sql, input.draftId);
+    const meta = await readDraftMeta(sql, input.draftId);
+    const outcome = await runMassBatch({
+      accountId: pre.creatorId,
+      env: input.env,
+      runState: meta?.runState ?? "cancelado",
+      recipients: rows.map((row) => ({ fanKey: row.fanKey, state: row.state, priceCents: row.priceCents })),
+      currentState: async () => (await readDraftMeta(sql, input.draftId))?.runState ?? "cancelado",
+      claim: (fanKey) => claimRecipient(sql, { draftId: input.draftId, creatorId: pre.creatorId, fanKey, lockId, maxFans: pre.maxFans }),
+      deliver: bound.deliver,
+      record: async (fanKey, state, error, messageId) => {
+        await recordRecipient(sql, input.draftId, fanKey, state, error, messageId);
+      },
+    });
+    const final: LaunchOutcome = stuck && outcome.status !== "bloqueado" ? { ...outcome, check: outcome.check + stuck } : outcome;
+    log(final, rows.filter((row) => row.state === "pendiente").length, pre.creatorId);
+    return final;
+  } finally {
+    await releaseLaunchLock(sql, input.draftId, lockId);
+  }
+}
