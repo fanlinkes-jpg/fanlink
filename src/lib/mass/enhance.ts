@@ -92,7 +92,9 @@ export type EnhanceResult =
   | { ok: false; code: EnhanceErrorCode; message: string; retryAfterSec?: number };
 
 const ZERO_WIDTH = /[\u00ad\u200b-\u200f\u2060\ufeff]/g;
-const TLDS = "com|net|org|info|biz|me|io|co|es|ly|gg|tv|xyz|link|app|site|online|fans|ws|to|cc|us|uk|de|fr|it|ai|live|vip|club|shop|store|bio|page|ink|fm|so|sh|pro|cat|eu|mx|ar|cl|pe|ve|ec|bo|uy|py|br|pt|nl|be|ch|ru|jp|cn|in|au|ca";
+/** TLD inequívocos: se cortan con cualquier capitalización (OnlyFans.Com). Los cortos y ambiguos (me, es, de…) solo en minúsculas/MAYÚSCULAS, salvo si detrás va /, ? o # (t.Me/laura). */
+const TLD_CLEAR = "com|net|org|info|biz|ly|gg|tv|xyz|link|app|site|online|fans|ws|cc|live|vip|club|shop|store|bio|page|ink|fm|dev|lol|wtf|top";
+const TLD_AMBIGUOUS = "me|io|co|es|to|us|uk|de|fr|it|ai|so|sh|pro|cat|eu|mx|ar|cl|pe|ve|ec|bo|uy|py|br|pt|nl|be|ch|ru|jp|cn|in|au|ca";
 const SOCIAL_LONG = "snap(?:chat)?|insta(?:gram)?|telegram|whatsapp|wasap|tiktok|twitter|discord|kik|skype|wechat|reddit";
 const SOCIAL_SHORT = "ig|tg|wa|tw|x|onlyfans|fansly";
 
@@ -107,11 +109,17 @@ export function scrubText(input: string): { text: string; scrubbed: boolean } {
       return "[omitido]";
     });
   };
+  // Puntos disfrazados: onlyfans . com, onlyfans。com, onlyfans(.)com, onlyfans[.]com.
+  text = text.replace(/。/g, ".").replace(/\(\s*\.\s*\)/g, ".").replace(/\[\s*\.\s*\]/g, ".").replace(/\s*\.\s*/g, ".");
   swap(/\b(?:https?|ftp):\/\/\S+|\bwww\.\S+/giu);
   // Correo: «josé@correo.com», «ana arroba correo punto com», «ana (at) correo (dot) com».
   swap(/[\p{L}\p{N}._+-]+\s*(?:@|\(at\)|\[at\]|\barroba\b)\s*[\p{L}\p{N}-]+(?:\s*(?:\.|\(dot\)|\[dot\]|\bpunto\b|\bdot\b)\s*[\p{L}\p{N}-]+)+/giu);
-  // Dominio suelto: onlyfans.com/x, t.me/x. El TLD va en minúsculas o en MAYÚSCULAS, nunca «Me»/«Es»/«De» (evita «Hola amor.Me encantas»).
-  swap(new RegExp(`(?<![\\p{L}\\p{N}_@.-])[\\p{L}\\p{N}][\\p{L}\\p{N}-]*(?:\\.[\\p{L}\\p{N}-]+)*\\.(?:${TLDS}|${TLDS.toUpperCase()})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
+  const host = `(?<![\\p{L}\\p{N}_@.-])[\\p{L}\\p{N}][\\p{L}\\p{N}-]*(?:\\.[\\p{L}\\p{N}-]+)*`;
+  // TLD inequívoco (com, net…): cualquier capitalización. Ambiguo (me, es, de…): minúsculas o MAYÚSCULAS, o cualquier capitalización si sigue /, ? o #.
+  swap(new RegExp(`${host}\\.(?:${TLD_CLEAR})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "giu"));
+  swap(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
+  swap(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS.toUpperCase()})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
+  swap(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS})(?=[/?#])[/?#][^\\s]*`, "giu"));
   swap(/\b(?:punto|dot)\s*(?:com|net|org|es|me|io|ly|gg|tv|co)\b/giu);
   swap(/(?<![\p{L}\p{N}_])[@＠][\p{L}\p{N}_.]{2,}/gu);
   swap(/(?<![\p{L}\p{N}_])arroba\s+[\p{L}\p{N}_.]{2,}/giu);
@@ -245,7 +253,8 @@ export function draftRequiresName(draft: string): boolean {
  * («{{name}}» al enviar quedaría «{Juan}»; «Hola{name}tal» quedaría «HolaJuantal»).
  */
 export function nameTokensOk(text: string): boolean {
-  const rest = text.split(NAME_TOKEN).join("");
+  // NFKC para detectar llaves de ancho completo u otras formas: «｛name｝» no vale (al enviar no es {name}).
+  const rest = text.split(NAME_TOKEN).join("").normalize("NFKC");
   if (rest.includes("{") || rest.includes("}")) return false;
   const pattern = /\{name\}/g;
   let match: RegExpExecArray | null;
@@ -265,7 +274,7 @@ export function keepVariantsWithName(variants: string[], draft: string): string[
   return draftRequiresName(draft) ? safe.filter((item) => item.includes(NAME_TOKEN)) : safe;
 }
 
-export const ENHANCE_CLIENT_TIMEOUT_MS = 50_000;
+export const ENHANCE_CLIENT_TIMEOUT_MS = 58_000;
 export const ENHANCE_ACCESS_MESSAGE = "No tienes acceso a esa creadora.";
 export const ENHANCE_SLOW_MESSAGE = "La IA está tardando demasiado. Inténtalo otra vez.";
 
@@ -276,11 +285,13 @@ export class EnhanceTimeoutError extends Error {
   }
 }
 
-/** Aviso para el chatter si la petición del panel falla (permiso, tope de ~50 s u otro error). */
+/** Aviso para el chatter si la petición del panel falla (permiso, tope de ~58 s u otro error). */
 export function enhanceClientError(error: unknown): string {
   if (error instanceof EnhanceTimeoutError || (error instanceof Error && error.name === "EnhanceTimeoutError")) return ENHANCE_SLOW_MESSAGE;
-  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  if ((error instanceof Error && error.name === "WorkspaceAccessError") || /acceso/i.test(text)) return ENHANCE_ACCESS_MESSAGE;
+  if (error && typeof error === "object") {
+    const rec = error as { name?: unknown; code?: unknown };
+    if (rec.name === "WorkspaceAccessError" || rec.code === "sin-acceso") return ENHANCE_ACCESS_MESSAGE;
+  }
   return "No se ha podido generar. Inténtalo de nuevo en un momento.";
 }
 
