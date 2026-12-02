@@ -6,7 +6,7 @@ import { type SendAccount } from "../send/gate.ts";
 import { canSeeOnlineFans, onlineBroadcastGate, visibleOnlineCreatorIds } from "../send/online-broadcast.ts";
 import type { SessionManager } from "../sessions/session-manager.ts";
 import { accountPause, noteAccountBlock } from "./backoff.ts";
-import { withAccountApi } from "./api-list-pace.ts";
+import { withAccountApiUi } from "./api-list-pace.ts";
 import { markOpenedChat, markOpenRejected, markReadGate } from "./mark-read.ts";
 import { fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
 import { netFetchOf } from "../net/account-net.ts";
@@ -166,7 +166,7 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
     [creatorId, fanIds],
   ).catch(() => [] as Array<{ fan_key: string; spent_cents: number | null }>);
   const knownSpend = new Map(known.map((row) => [row.fan_key, row.spent_cents]));
-  return withAccountApi(account.id, async () => runVisibleFanSpend({
+  return withAccountApiUi(account.id, async () => runVisibleFanSpend({
     accountId: account.id,
     creatorId,
     fanIds,
@@ -273,7 +273,7 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   } catch {
     return { ok: false, hits: [], reason: "No se pudo leer.", untested: true };
   }
-  const read = await withAccountApi(account.id, () => fetchSignedChatSearch(state, { fetch: netFetchOf(sessions, account.id, "api2-lectura"), now: () => Date.now() }, { query: input.query, offset: 0 }));
+  const read = await withAccountApiUi(account.id, () => fetchSignedChatSearch(state, { fetch: netFetchOf(sessions, account.id, "api2-lectura"), now: () => Date.now() }, { query: input.query, offset: 0 }));
   if (read.sessionRejected) {
     const epoch = sessions.sessionGeneration(account.id);
     sessions.noteApiSessionRejected(account.id, epoch);
