@@ -8,6 +8,7 @@
  */
 import { Server } from "node:http";
 import { attachLiveView } from "../of-sessions/live/attach.ts";
+import { errorLogText } from "../of-sessions/live/log-safe.ts";
 
 export default function fanlinkLiveSocket(): void {
   const holder = globalThis as typeof globalThis & { __fanlinkListenPatched?: boolean };
@@ -19,7 +20,7 @@ export default function fanlinkLiveSocket(): void {
       attachLiveView(this);
       console.info("[fanlink:live] websocket=enganchado rutas=/api/live-view,/api/login-view");
     } catch (error) {
-      console.error("[fanlink:live] websocket=error", error instanceof Error ? error.message : "enganche");
+      console.error("[fanlink:live] websocket=error", errorLogText(error, 120, "enganche"));
     }
     return (listen as (...input: unknown[]) => Server).apply(this, args);
   } as typeof Server.prototype.listen;
