@@ -123,12 +123,20 @@ type AccountApiJob = {
 
 const pendingApi = new Map<string, AccountApiJob[]>();
 
-/** Una lectura firmada a la vez por cuenta. Las de la UI se cuelan delante de las de fondo (listas de OnlyFans). */
-export function withAccountApi<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "ui"): Promise<T> {
+/**
+ * Una lectura firmada a la vez por cuenta. Por defecto es de FONDO: no cuenta como actividad de un chatter y cede ante la UI.
+ * Solo lo que un humano está esperando va con `withAccountApiUi` (se cuela delante y marca actividad para el reposo).
+ */
+export function withAccountApi<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background"): Promise<T> {
   return withAccountChatReader(accountId, run, priority);
 }
 
-export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "ui"): Promise<T> {
+/** Una petición que un humano está esperando: pasa delante de las de fondo y marca actividad. */
+export function withAccountApiUi<T>(accountId: string, run: () => Promise<T>): Promise<T> {
+  return withAccountChatReader(accountId, run, "ui");
+}
+
+export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background"): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const start = (): void => {
       inflight.set(accountId, (inflight.get(accountId) ?? 0) + 1);
