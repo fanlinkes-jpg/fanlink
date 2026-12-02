@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Field, Select } from "@/components/ui";
 import { useSmartCreator } from "@/features/smart-lists-panel";
-import { PieceEditor, Section, Toggle, TZ, useVaultOptions } from "@/features/mass-editor";
+import { PieceEditor, Section, Toggle, TZ } from "@/features/mass-editor";
 import { deleteAutoMessage, listAutoMessages, saveAutoMessage, type AutoRow } from "@/lib/mass-wizard-api";
 import { AUTO_FREQUENCY_LABELS, AUTO_TEMPLATES, newAuto, templateOf, validateAuto, type AutoMessage, type AutoTrigger } from "@/lib/mass/auto";
 import { emptyPiece, MAX_MESSAGES } from "@/lib/mass/wizard";
@@ -111,7 +111,6 @@ export function AutoMessagesTab() {
 function AutoEditor({ initial, creatorName, onClose }: { initial: AutoMessage; creatorName: string; onClose: (saved: boolean) => void }) {
   const [auto, setAuto] = useState<AutoMessage>(initial);
   const [busy, setBusy] = useState(false);
-  const { items: vault, state: vaultState } = useVaultOptions(auto.creatorId);
   const errors = validateAuto(auto);
   const template = templateOf(auto.trigger);
 
@@ -198,8 +197,6 @@ function AutoEditor({ initial, creatorName, onClose }: { initial: AutoMessage; c
               key={index}
               title={auto.messages.length > 1 ? `Mensaje ${index + 1}` : "Mensaje"}
               creatorId={auto.creatorId}
-              vault={vault}
-              vaultState={vaultState}
               piece={piece}
               clusters={null}
               enhance={{

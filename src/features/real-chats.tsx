@@ -67,9 +67,10 @@ import { withDateSeparators } from "@/lib/chat-dates";
 import { MessageActionMenu, MessageReplyQuote, MessageReportDialog, MessageUnsendDialog, ReplyComposeBar } from "@/features/message-action-menu";
 import { replyBarTitle, replyQuoteText, type MessageMenuAction, type ReplyTarget } from "@/lib/message-actions";
 import { mergeHistoryMessages, rememberThreadMessages } from "@/lib/chat-history";
-import { VAULT_THUMB_MISSING, vaultMediaSrc } from "@/lib/chat-media";
+import { vaultMediaSrc, vaultPieceName } from "@/lib/chat-media";
 import { VaultBrowser } from "@/features/vault-browser";
 import { VaultModalFrame } from "@/features/vault-modal-frame";
+import { VaultOfferThumb } from "@/features/vault-offer-thumb";
 
 function madridClock(value: string): string {
   const date = new Date(value);
@@ -2632,11 +2633,6 @@ type ComposerPanel = "guiones" | "vault" | "gif" | "etiqueta" | "formato" | "tra
 
 type PendingFile = { id: string; url: string | null; name: string; kind: "image" | "video" | "vault"; free?: boolean; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null };
 
-function vaultPieceName(title: string): string {
-  const clean = title.replace(/\s+/g, " ").trim();
-  return !clean || clean === "Sin datos" ? "" : clean;
-}
-
 function VaultThumbRow({ creatorId, pieces }: { creatorId: string; pieces: Array<{ id: string; name: string }> }) {
   return (
     <span className="mb-1 flex justify-end gap-1">
@@ -2645,57 +2641,6 @@ function VaultThumbRow({ creatorId, pieces }: { creatorId: string; pieces: Array
       ))}
     </span>
   );
-}
-
-function VaultOfferThumb({
-  creatorId,
-  mediaId,
-  name,
-  free,
-  seconds,
-  dateLabel,
-  offerLabel,
-  onToggle,
-  onRemove,
-}: {
-  creatorId: string;
-  mediaId: string;
-  name: string;
-  free: boolean;
-  seconds: number | null;
-  dateLabel: string | null;
-  offerLabel: string | null;
-  onToggle: () => void;
-  onRemove: () => void;
-}) {
-  const [broken, setBroken] = useState(false);
-  return (
-    <figure className="relative h-28 w-24 shrink-0 overflow-hidden rounded-xl bg-[#d7dee8]">
-      {broken || !creatorId ? (
-        <span className="grid h-full w-full place-items-center px-1 text-center text-[10px] text-[#5c6570]">{vaultPieceName(name) || VAULT_THUMB_MISSING}</span>
-      ) : (
-        <img src={vaultMediaSrc(creatorId, mediaId)} alt="" className="h-full w-full object-cover" onError={() => setBroken(true)} />
-      )}
-      <button
-        type="button"
-        aria-pressed={!free}
-        aria-label={free ? "Gratis. Pulsar para dejarlo de pago" : "De pago. Pulsar para dejarlo gratis"}
-        className={`absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${free ? "bg-black/70 text-white" : "bg-[#ff5a7a] text-white"}`}
-        onClick={onToggle}
-      >
-        {free ? "Gratis" : (offerLabel ?? "De pago")}
-      </button>
-      <button type="button" aria-label={`Quitar ${name}`} className="absolute right-1 top-1 grid h-4 w-4 place-items-center rounded-full bg-black/70 text-[10px] text-white" onClick={onRemove}>×</button>
-      {seconds != null ? <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 text-[10px] text-white">{formatClip(seconds)}</span> : null}
-      {dateLabel ? <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 text-[10px] text-white">{dateLabel}</span> : null}
-    </figure>
-  );
-}
-
-function formatClip(seconds: number): string {
-  const min = Math.floor(seconds / 60);
-  const sec = seconds % 60;
-  return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
 }
 
 function panelLabel(panel: Exclude<ComposerPanel, null>): string {

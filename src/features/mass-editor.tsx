@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Field } from "@/components/ui";
-import { SfwMedia } from "@/components/sfw-media";
+import { MassMediaPicker } from "@/features/mass-media-picker";
 import { EnhancePanel, type EnhanceBase } from "@/features/enhance-panel";
 import { useSmartCreator } from "@/features/smart-lists-panel";
 import { useCrm } from "@/lib/crm";
 import { lockedMassCreator, massCreatorRailHint, resolveMassCreator } from "@/lib/mass/creator";
-import { vaultMediaSrc } from "@/lib/chat-media";
-import { listOnlineFans, queryVaultMirror } from "@/lib/of-sessions";
+import { listOnlineFans } from "@/lib/of-sessions";
 import { loadFanLists, type FanListCard } from "@/lib/smart-lists-api";
 import { previewWizard, saveWizard, type WizardPreview } from "@/lib/mass-wizard-api";
 import { takeMassPreset } from "@/lib/mass-preset";
@@ -38,44 +37,8 @@ import {
 
 export const TZ = "Europe/Madrid";
 
-/** Misma consulta base que Vault Pro: toda la bóveda de la creadora, sin filtros. */
-const VAULT_QUERY = {
-  text: "", kinds: [], minSeconds: null, maxSeconds: null, uploadedFrom: null, uploadedTo: null, list: null, folderId: null, scope: "todas",
-  couples: [], offer: "todas", minPriceCents: null, maxPriceCents: null, sent: "cualquiera", bought: "cualquiera", bestSeller: false,
-  minBuyRate: null, sort: "fecha", themes: [],
-};
-
 /** Nombres cortos de las listas de OnlyFans, como las enseña OnlyFans. */
 const OF_LIST_NAMES: Record<string, string> = { fans: "Fans", following: "Following", rebill_on: "Renew On", rebill_off: "Renew Off", tagged: "Tagged" };
-
-export type VaultOption = { id: string; title: string; kind: string; blocked: boolean };
-
-/** Bóveda de la creadora para el selector de medios. Lee el espejo de la bóveda (el mismo que Vault Pro). */
-export function useVaultOptions(creatorId: string): { items: VaultOption[]; state: "cargando" | "listo" | "error" } {
-  const [items, setItems] = useState<VaultOption[]>([]);
-  const [state, setState] = useState<"cargando" | "listo" | "error">("cargando");
-  useEffect(() => {
-    if (!creatorId) return;
-    let alive = true;
-    setState("cargando");
-    queryVaultMirror({ data: { creatorId, fanKey: null, remember: false, listText: "", query: VAULT_QUERY } })
-      .then((payload) => {
-        if (!alive) return;
-        const rows = (payload as { items?: Array<{ id: string; title: string; kind: string; blocked: boolean }> }).items ?? [];
-        setItems(rows.map((item) => ({ id: item.id, title: item.title || "Sin título", kind: item.kind, blocked: item.blocked })));
-        setState("listo");
-      })
-      .catch(() => {
-        if (!alive) return;
-        setItems([]);
-        setState("error");
-      });
-    return () => {
-      alive = false;
-    };
-  }, [creatorId]);
-  return { items, state };
-}
 
 /** Ventana encima de la pantalla. Se cierra con Esc, la X o un clic fuera. */
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -135,68 +98,6 @@ export function Toggle({ checked, onChange, label, detail }: { checked: boolean;
 
 function intValue(raw: string): number {
   return raw.trim() === "" ? Number.NaN : Number(raw);
-}
-
-/** Selector de medios: buscar, marcar los que van y cuáles van como PPV. Los NO VENDER salen bloqueados. */
-export function MediaPicker({ creatorId, vault, state, piece, onChange }: { creatorId: string; vault: VaultOption[]; state: "cargando" | "listo" | "error"; piece: MassPiece; onChange: (piece: MassPiece) => void }) {
-  const [q, setQ] = useState("");
-  const shown = useMemo(() => {
-    const text = q.trim().toLowerCase();
-    const list = text ? vault.filter((item) => item.title.toLowerCase().includes(text)) : vault;
-    return list.slice(0, 60);
-  }, [vault, q]);
-  const toggle = (id: string) => {
-    const on = piece.vaultIds.includes(id);
-    onChange({ ...piece, vaultIds: on ? piece.vaultIds.filter((item) => item !== id) : [...piece.vaultIds, id], ppvVaultIds: on ? piece.ppvVaultIds.filter((item) => item !== id) : piece.ppvVaultIds });
-  };
-  const togglePpv = (id: string) => {
-    const on = piece.ppvVaultIds.includes(id);
-    onChange({ ...piece, ppvVaultIds: on ? piece.ppvVaultIds.filter((item) => item !== id) : [...piece.ppvVaultIds, id] });
-  };
-  const selected = piece.vaultIds.map((id) => vault.find((item) => item.id === id) ?? { id, title: id, kind: "", blocked: false });
-  return (
-    <div className="space-y-2">
-      {selected.length ? (
-        <ul className="flex flex-wrap gap-2" aria-label="Medios elegidos">
-          {selected.map((item) => (
-            <li key={item.id} className="flex items-center gap-2 rounded-[10px] border border-line bg-raised px-2 py-1 text-xs">
-              <span className="max-w-[160px] truncate">{item.title}</span>
-              <button type="button" onClick={() => togglePpv(item.id)} className={`rounded-md px-1.5 py-0.5 font-semibold ${piece.ppvVaultIds.includes(item.id) ? "bg-primary text-white" : "bg-white text-muted"}`} aria-pressed={piece.ppvVaultIds.includes(item.id)}>
-                {piece.ppvVaultIds.includes(item.id) ? "PPV" : "Gratis"}
-              </button>
-              <button type="button" aria-label={`Quitar ${item.title}`} onClick={() => toggle(item.id)} className="text-muted">×</button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <Field value={q} onChange={(event) => setQ(event.target.value)} placeholder="Buscar en la bóveda" aria-label="Buscar en la bóveda" className="w-full" />
-      {state === "cargando" ? <p className="text-xs text-muted">Cargando la bóveda…</p> : null}
-      {state === "error" ? <p className="text-xs text-danger">No se ha podido leer la bóveda de esta creadora.</p> : null}
-      {state === "listo" && vault.length === 0 ? <p className="text-xs text-muted">La bóveda de esta creadora está vacía.</p> : null}
-      <div className="grid max-h-64 grid-cols-3 gap-2 overflow-auto sm:grid-cols-5 lg:grid-cols-6" aria-label="Bóveda">
-        {shown.map((item) => {
-          const on = piece.vaultIds.includes(item.id);
-          return (
-            <button
-              key={item.id}
-              type="button"
-              disabled={item.blocked}
-              onClick={() => toggle(item.id)}
-              title={item.blocked ? `${item.title} (NO VENDER)` : item.title}
-              className={`group relative aspect-square overflow-hidden rounded-[10px] border text-left ${on ? "border-primary ring-2 ring-primary/40" : "border-line"} ${item.blocked ? "cursor-not-allowed opacity-40" : ""}`}
-            >
-              <SfwMedia className="block h-full w-full">
-                <img alt={item.title} loading="lazy" src={vaultMediaSrc(creatorId, item.id, "preview")} className="h-full w-full bg-raised object-cover" />
-              </SfwMedia>
-              <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/70 to-transparent px-1.5 pb-1 pt-3 text-[10px] text-white">{item.blocked ? "NO VENDER" : item.title}</span>
-              {on ? <span className="absolute right-1 top-1 rounded-full bg-primary px-1.5 text-[10px] font-semibold text-white">✓</span> : null}
-            </button>
-          );
-        })}
-      </div>
-      {vault.length > shown.length ? <p className="text-xs text-muted">Se enseñan {shown.length} de {vault.length}. Busca por título para ver más.</p> : null}
-    </div>
-  );
 }
 
 /** Precio por tipo de fan (mejora 3). Sin clusters (automáticos): un solo precio para todos. */
@@ -265,12 +166,10 @@ const EMOJIS = ["😘", "🔥", "💕", "😍", "🥵", "😈", "💦", "🍑", 
 
 /** Un mensaje: texto con {name} y emojis, medios y precio. Lo usan el masivo y los automáticos. */
 export function PieceEditor({
-  title, creatorId, vault, vaultState, piece, clusters, suggestions, showDelay, onChange, onRemove, enhance,
+  title, creatorId, piece, clusters, suggestions, showDelay, onChange, onRemove, enhance,
 }: {
   title: string;
   creatorId: string;
-  vault: VaultOption[];
-  vaultState: "cargando" | "listo" | "error";
   piece: MassPiece;
   clusters: MassCluster[] | null;
   suggestions?: Partial<Record<PriceTier, { cents: number; sample: number } | null>>;
@@ -305,7 +204,7 @@ export function PieceEditor({
       <p className="text-xs text-muted">Escribe {"{name}"} y se pondrá el apodo del fan, o su nombre, o «{NAME_FALLBACK}» si no hay.</p>
       <div>
         <p className="mb-1 text-xs font-semibold text-muted">Medios de la bóveda</p>
-        <MediaPicker creatorId={creatorId} vault={vault} state={vaultState} piece={piece} onChange={onChange} />
+        <MassMediaPicker creatorId={creatorId} piece={piece} clusters={clusters} onChange={onChange} />
       </div>
       <div>
         <p className="mb-1 text-xs font-semibold text-muted">Precio (vacío = gratis; PPV de 3 a 200 $ en dólares enteros)</p>
@@ -367,7 +266,6 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
   const [preview, setPreview] = useState<WizardPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const { items: vault, state: vaultState } = useVaultOptions(creatorId);
 
   useEffect(() => {
     if (forcedCreatorId) return;
@@ -631,8 +529,6 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
                 key={index}
                 title={wizard.messages.length > 1 ? `Mensaje ${index + 1}` : "Mensaje"}
                 creatorId={creatorId}
-                vault={vault}
-                vaultState={vaultState}
                 piece={piece}
                 clusters={preview?.clusters ?? []}
                 suggestions={suggestions}
