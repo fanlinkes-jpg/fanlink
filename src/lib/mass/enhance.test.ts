@@ -203,7 +203,7 @@ test("[simulada] scrub: enlaces sin http, dominios, redes y «arroba» (reservas
   const cases = [
     "onlyfans.com/pepe", "t.me/pepe", "https://bit.ly/abc", "bit.ly/abc", "instagram.com/pepe_1", "www.pepe.es/hola",
     "ana arroba correo punto com", "ana (at) correo (dot) com", "josé@correo.com", "arroba pepe_9", "＠pepe_9", "@pepe_9",
-    "snap: pepe_9", "insta es pepe_9", "ig = pepe_9", "telegram - pepe_9", "punto com",
+    "snap: pepe_9", "insta es pepe_9", "ig = pepe_9", "telegram - pepe_9", "onlyfans punto com",
   ];
   for (const text of cases) {
     const out = scrubText(`Hola ${text} adiós`);
@@ -304,7 +304,7 @@ test("[simulada] scrub: TLD inequívoco o con /, ? o # se corta con cualquier ca
 });
 
 test("[simulada] scrub: puntos disfrazados (espacios, 。, (.) , [.] , ·, c0m y «dot c o m») se cortan", () => {
-  for (const text of ["onlyfans . com", "onlyfans。com", "onlyfans(.)com", "onlyfans[.]com", "onlyfans (.) com", "OnlyFans . Com/laura", "onlyfans·com", "onlyfans.c0m", "dot c o m", "punto c o m"]) {
+  for (const text of ["onlyfans . com", "onlyfans。com", "onlyfans(.)com", "onlyfans[.]com", "onlyfans (.) com", "OnlyFans . Com/laura", "onlyfans·com", "onlyfans.c0m", "onlyfans dot c o m", "onlyfans punto c o m"]) {
     const out = scrubText(`mira ${text} adiós`);
     assert.equal(out.scrubbed, true, text);
     assert.equal(out.text, "mira [omitido] adiós", `${text} -> ${out.text}`);
@@ -312,11 +312,42 @@ test("[simulada] scrub: puntos disfrazados (espacios, 。, (.) , [.] , ·, c0m y
 });
 
 test("[simulada] scrub: colapsar espacios no convierte frases en dominios", () => {
-  for (const text of ["jaja . es broma", "ok. me voy", "etc. es verdad", "Dr. de la casa", "fin . de semana", "adiós . Com…", "Hola.\nme encantas", "1. 2. 3. com", "Vale . Me", "Hola amor.Me encantas", "Ven.Es tarde", "fin.De semana"]) {
+  for (const text of [
+    "jaja . es broma",
+    "ok. me voy",
+    "etc. es verdad",
+    "Dr. de la casa",
+    "fin . de semana",
+    "adiós . Com…",
+    "Hola.\nme encantas",
+    "1. 2. 3. com",
+    "Vale . Me",
+    "Hola amor.Me encantas",
+    "Ven.Es tarde",
+    "fin.De semana",
+    "Vale . comó bien",
+    "Juan. comía pan",
+    "bien. orgánico",
+    "vale.comó bien",
+    "hola. live ahora",
+    "un pack. info útil",
+    "casa. club privado",
+    "polka dot com fortable",
+    "punto com de reunión",
+  ]) {
     const out = scrubText(text);
     assert.equal(out.scrubbed, false, `${text} -> ${out.text}`);
     assert.equal(out.text, text, text);
   }
+});
+
+test("[simulada] scrub: con espacio, TLD de marca o inequívoco sí se corta; «punto/dot com» solo con host o al final", () => {
+  assert.equal(scrubText("mira onlyfans . live ahora").text, "mira [omitido] ahora");
+  assert.equal(scrubText("mira fansly. info útil").text, "mira [omitido] útil");
+  assert.equal(scrubText("mira telegram . me").text, "mira [omitido]");
+  assert.equal(scrubText("mira onlyfans punto com adiós").text, "mira [omitido] adiós");
+  assert.equal(scrubText("eso es punto com").text, "eso es [omitido]");
+  assert.equal(scrubText("eso es dot com.").text, "eso es [omitido]");
 });
 
 test("[simulada] scrub: NFKC y espacios solo detectan; el resto del texto original no se reescribe", () => {
