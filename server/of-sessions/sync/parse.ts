@@ -490,7 +490,13 @@ export function unwrapFanRecord(record: Record<string, unknown>): Record<string,
   for (const [key, value] of Object.entries(record)) {
     if (key !== wrapperKey && (FAN_DATA_KEYS.has(key) || /^(subscribed|expire|isAuth)/i.test(key))) rest[key] = value;
   }
-  return { ...rest, ...(nestedRecord(inner) as Record<string, unknown>) };
+  // Un null o undefined de la fila interior (p. ej. subscribedOnData: null) no pisa el dato de fuera.
+  const merged: Record<string, unknown> = { ...rest };
+  for (const [key, value] of Object.entries(nestedRecord(inner) as Record<string, unknown>)) {
+    if ((value === null || value === undefined) && merged[key] != null) continue;
+    merged[key] = value;
+  }
+  return merged;
 }
 
 /** Nombre de la clave que envuelve a la persona, si la hay. Solo para el log (la clave, nunca un valor). */
