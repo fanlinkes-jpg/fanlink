@@ -5,6 +5,7 @@ import {
 } from "../../../src/lib/fan-lists.ts";
 import type { ReadSql } from "../sync/store.ts";
 import { loadPaymentsSince, loadSmartFans, loadSyncedLists } from "./smart-data.ts";
+import { declaredTotalOf } from "../sync/of-user-lists.ts";
 
 export type FanListRow = {
   id: string;
@@ -215,7 +216,7 @@ export async function criteriaById(sql: ReadSql, creatorId: string): Promise<Map
   return new Map((await listFanLists(sql, creatorId)).map((list) => [list.id, list.criteria]));
 }
 
-export type OfListSync = { key: string; fans: number; complete: boolean; syncedAt: string | null; reason: string | null };
+export type OfListSync = { key: string; fans: number; complete: boolean; syncedAt: string | null; reason: string | null; declared: number | null };
 export type DataGaps = {
   fans: number; noSpend: number; noSubscribed: number; noRenewal: number; noBreakdown: number; hasMovements: boolean;
   /** Lo que OnlyFans devolvió en cada lista y si la lectura llegó hasta el final. */
@@ -269,6 +270,7 @@ export async function dataGaps(sql: ReadSql, creatorId: string): Promise<DataGap
       complete: row.complete === true || row.complete === "t" || row.complete === "true",
       syncedAt: row.synced_at == null ? null : (row.synced_at instanceof Date ? row.synced_at : new Date(row.synced_at)).toISOString(),
       reason: row.reason,
+      declared: declaredTotalOf(row.reason),
     })),
   };
 }

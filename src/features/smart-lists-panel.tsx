@@ -379,7 +379,7 @@ function OfReadAdmin({ ofRead }: { ofRead: NonNullable<FanListsView["ofRead"]> }
         <p className="mt-1 text-muted">Última lectura terminada: {stamp(ofRead.finishedAt)}</p>
       ) : null}
       {ofRead.done.length ? (
-        <p className="mt-1 text-muted">{ofRead.done.map((item) => `${item.label}: ${item.complete ? `${item.fans} ✓` : `${item.reason ?? "incompleta"}`}`).join(" · ")}</p>
+        <p className="mt-1 text-muted">{ofRead.done.map((item) => `${item.label}: ${item.complete ? `${item.fans} ✓${item.declared != null && item.declared > item.fans ? ` (OnlyFans declara ${item.declared})` : ""}` : `${item.reason ?? "incompleta"}`}`).join(" · ")}</p>
       ) : null}
       {ofRead.error ? <p className="mt-1 text-danger">{ofRead.error}</p> : null}
       {ofRead.kickReason ? <p className="mt-1 text-danger">{ofRead.kickReason}</p> : null}
@@ -402,7 +402,7 @@ function OfSyncStatus({ gaps, ofRead }: { gaps: NonNullable<FanListsView["gaps"]
           return (
             <li key={key}>
               <span className="font-medium text-ink">{label}:</span>{" "}
-              {item ? (item.complete ? `${item.fans} (completa, ${stamp(item.syncedAt)})${item.reason ? ` · último intento: ${item.reason}` : ""}` : `incompleta${item.reason ? `: ${item.reason}` : ""}`) : "sin leer todavía"}
+              {item ? (item.complete ? `${item.fans} (completa, ${stamp(item.syncedAt)})${item.declared != null && item.declared > item.fans ? ` · OnlyFans declara ${item.declared}` : item.reason ? ` · último intento: ${item.reason}` : ""}` : `incompleta${item.reason ? `: ${item.reason}` : ""}`) : "sin leer todavía"}
             </li>
           );
         })}
