@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { fansFromSubscribersJson } from "../sync/collect.ts";
-import { earningsOutcomeFor, outcomeFromParsed, parseEarningsJson } from "../sync/parse.ts";
+import { earningsOutcomeFor, isAuthFlag, outcomeFromParsed, parseEarningsJson, parseFansJson } from "../sync/parse.ts";
 import { confirmFansFromLists, reasonWithoutFans, saveCreatorRead, type ReadSql } from "../sync/store.ts";
 
 const NOW = new Date("2026-12-02T08:00:00.000Z");
@@ -93,6 +93,45 @@ test("si falla también ingresos, el estado sigue en error solo por ingresos; li
     assert.equal(after?.last_reason, "sin datos todavía (ingresos)");
     assert.ok(after?.fans_synced_at);
     assert.equal(await confirmFansFromLists(sql, "c-sin-fila", true, NOW), false);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("isAuth también cuenta como propia cuenta con \"true\" o 1", () => {
+  assert.equal(isAuthFlag(true), true);
+  assert.equal(isAuthFlag("true"), true);
+  assert.equal(isAuthFlag("TRUE"), true);
+  assert.equal(isAuthFlag(1), true);
+  assert.equal(isAuthFlag("1"), true);
+  assert.equal(isAuthFlag(false), false);
+  assert.equal(isAuthFlag("false"), false);
+  assert.equal(isAuthFlag(0), false);
+  assert.equal(isAuthFlag(null), false);
+  const fans = parseFansJson({
+    list: [
+      { id: 1, username: "yo_texto", isAuth: "true" },
+      { id: 2, username: "yo_num", isAuth: 1 },
+      { id: 3, username: "fan_ok", isAuth: false },
+    ],
+  }, NOW);
+  assert.deepEqual(fans.map((fan) => fan.handle), ["fan_ok"]);
+});
+
+test("confirmFansFromLists no pisa un error más nuevo que ya no habla de fans (login)", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveCreatorRead(sql, "c-login", failedRead("sin datos todavía (fans)"), NOW);
+    await sql.query(
+      "update of_sync_state set last_reason = $2, last_status = 'error', consecutive_failures = 4, fans_synced_at = null where creator_id = $1",
+      ["c-login", "Sesión caducada: pulsa Reconectar"],
+    );
+    assert.equal(await confirmFansFromLists(sql, "c-login", true, NOW), false);
+    const after = await state(sql, "c-login");
+    assert.equal(after?.last_reason, "Sesión caducada: pulsa Reconectar");
+    assert.equal(after?.last_status, "error");
+    assert.equal(Number(after?.consecutive_failures), 4);
+    assert.equal(after?.fans_synced_at, null);
   } finally {
     await pg.close();
   }

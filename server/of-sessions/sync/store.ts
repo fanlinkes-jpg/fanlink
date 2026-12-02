@@ -484,21 +484,29 @@ export function reasonWithoutFans(reason: string | null): string | null {
  * pasiva de la página de suscriptores no viera ningún JSON («sin datos todavía (fans)»). En ese caso se marca `fans_synced_at`
  * y se quita de la razón solo la parte de fans; si no queda otra razón, el estado vuelve a ok y los fallos a 0.
  * Con la lista incompleta o sin leer no se toca nada. Una lista vacía y completa también vale (0 fans no es un error).
- * No escribe fans ni ingresos: solo el estado de la lectura. Sin probar contra OnlyFans.
+ * No escribe fans ni ingresos: solo el estado de la lectura. Si entre medias llega otra razón que ya no habla de fans (p. ej. un error de login), no se toca. Sin probar contra OnlyFans.
  */
 export async function confirmFansFromLists(sql: ReadSql, creatorId: string, activeComplete: boolean, now = new Date()): Promise<boolean> {
   if (!activeComplete) return false;
-  const rows = await sql.query<{ last_reason: string | null }>("select last_reason from of_sync_state where creator_id = $1", [creatorId]);
-  if (rows.length === 0) return false;
-  const next = reasonWithoutFans(rows[0]?.last_reason ?? null);
-  await sql.query(
-    `update of_sync_state set
-       fans_synced_at = $2,
-       last_reason = $3,
-       last_status = case when $3::text is null then 'ok' else last_status end,
-       consecutive_failures = case when $3::text is null then 0 else consecutive_failures end
-     where creator_id = $1`,
-    [creatorId, now.toISOString(), next],
-  );
-  return true;
+  // Una sola transacción con bloqueo de la fila: no pisa una razón más nueva (p. ej. un error de login) que ya no habla de fans.
+  return withSqlTransaction(sql, async (tx) => {
+    const rows = await tx.query<{ last_reason: string | null }>(
+      "select last_reason from of_sync_state where creator_id = $1 for update",
+      [creatorId],
+    );
+    if (rows.length === 0) return false;
+    const current = rows[0]?.last_reason ?? null;
+    if (current && !/\(fans\)/i.test(current)) return false;
+    const next = reasonWithoutFans(current);
+    await tx.query(
+      `update of_sync_state set
+         fans_synced_at = $2,
+         last_reason = $3,
+         last_status = case when $3::text is null then 'ok' else last_status end,
+         consecutive_failures = case when $3::text is null then 0 else consecutive_failures end
+       where creator_id = $1`,
+      [creatorId, now.toISOString(), next],
+    );
+    return true;
+  });
 }

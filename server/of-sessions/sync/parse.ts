@@ -505,6 +505,11 @@ export function fanWrapperKey(record: Record<string, unknown>): string | null {
   return Object.entries(record).find(([key, child]) => !FAN_DATA_KEYS.has(key) && !SECRET.test(key) && nestedRecord(child) != null && hasFanIdentity(nestedRecord(child)!))?.[0] ?? null;
 }
 
+/** La propia cuenta (`isAuth`): true, "true" o 1. Otros valores no cuentan. */
+export function isAuthFlag(value: unknown): boolean {
+  return value === true || value === 1 || (typeof value === "string" && /^(true|1)$/i.test(value.trim()));
+}
+
 function fanFrom(rawRecord: Record<string, unknown>, now: Date, opts: FanParseOptions = {}): FanRow | null {
   const record = unwrapFanRecord(rawRecord);
   const nested = nestedRecord(record.subscribedOnData) ?? nestedRecord(record.subscribedByData);
@@ -512,7 +517,7 @@ function fanFrom(rawRecord: Record<string, unknown>, now: Date, opts: FanParseOp
   const displayName = clean(record.name, 80) ?? clean(record.displayName, 80);
   const ofUserId = numericId(record.id) ?? numericId(record.userId);
   if (!handle && !displayName && !ofUserId) return null;
-  if (record.isAuth === true || (record.isPerformer === true && !opts.keepPerformers)) return null;
+  if (isAuthFlag(record.isAuth) || (record.isPerformer === true && !opts.keepPerformers)) return null;
   const subscribedAt =
     iso(record.subscribedAt) ??
     iso(record.subscribeAt) ??
