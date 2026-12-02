@@ -18,23 +18,36 @@ export function isRepeatScreencastFrame(data: string, previousHash: string | nul
 
 export const SCREENCAST_ECHO_GRACE_MS = 300;
 
+type Frame = { hash: string; data: string };
+
 /**
  * Filtro de eco de la captura nítida. Medido en Chromium real: cada
  * `Page.captureScreenshot` emite DOS fotogramas 1x, A (JPEG algo distinto) y
  * después B (el original), así que con una página quieta llegan A,B,A,B…
  * Comparar solo con el fotograma anterior no basta: B≠A y el bucle seguía.
  *
- * Los fotogramas que llegan durante la captura y `graceMs` después son eco:
- * se acusan, no se pintan y no hacen `touch()`. Al cerrarse la ventana, solo
- * si el ÚLTIMO fotograma difiere del último pintado la página cambió de
- * verdad: se entrega por `onChanged` (que pinta y hace `touch()`).
- * Fuera de la ventana, un fotograma idéntico al último pintado es un clon.
+ * Los fotogramas que llegan durante la captura y `graceMs` después se guardan
+ * y se acusan (ni pintar ni `touch()`). Al cerrarse la ventana se mira TODO lo
+ * que llegó, no solo el último: es cambio real cualquier fotograma que no sea
+ * el último pintado ni un eco aprendido de esta pantalla. Así un cambio que
+ * aparece y se revierte dentro de la captura (la 2x guardó el estado
+ * intermedio) también se repinta con el fotograma actual y vuelve a capturarse.
+ *
+ * Los ecos se aprenden en la primera captura tras pintar una pantalla nueva
+ * («calibración»): ahí los hashes de la ventana, si acaba en el último pintado,
+ * son sus A y B. Fuera de ventana, un fotograma que sea el último pintado o un
+ * eco aprendido es un clon.
+ * Un gesto del visor (`interrupt`) cierra la ventana al instante: no retiene fotogramas.
  */
 export class ScreencastEcho {
   private lastPainted: string | null = null;
+  private echoes = new Set<string>();
+  private calibrating = true;
   private capturing = false;
+  private epoch = 0;
+  private startedEpoch = 0;
   private until = 0;
-  private pending: { hash: string; data: string } | null = null;
+  private window: Frame[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly graceMs: number;
   private readonly onChanged: (data: string, hash: string) => void;
@@ -48,45 +61,73 @@ export class ScreencastEcho {
 
   /** Un fotograma 1x nuevo, ya cobrado por el ritmo, se acaba de pintar. */
   painted(hash: string): void {
+    if (hash === this.lastPainted) return;
     this.lastPainted = hash;
+    this.echoes = new Set();
+    this.calibrating = true;
+  }
+
+  private known(hash: string): boolean {
+    return hash === this.lastPainted || this.echoes.has(hash);
   }
 
   /** "nuevo": pintar y hacer touch. "ignorar": solo ack (clon o eco). */
   frame(data: string): "nuevo" | "ignorar" {
     const hash = screencastFrameHash(data);
     if (this.capturing || this.now() < this.until) {
-      this.pending = { hash, data };
+      this.window.push({ hash, data });
       return "ignorar";
     }
-    return hash === this.lastPainted ? "ignorar" : "nuevo";
+    return this.known(hash) ? "ignorar" : "nuevo";
   }
 
   captureStart(): void {
     this.capturing = true;
-    this.pending = null;
+    this.startedEpoch = this.epoch;
+    this.window = [];
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
 
   captureEnd(): void {
     this.capturing = false;
+    // Si un gesto cerró la ventana durante la captura, no se vuelve a abrir: ya no retiene nada.
+    if (this.startedEpoch !== this.epoch) return;
     this.until = this.now() + this.graceMs;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => this.settle(), this.graceMs + 5);
   }
 
+  /** Entrada del chatter: la ventana deja de retener y se resuelve ya lo que hubiera. */
+  interrupt(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.epoch += 1;
+    this.capturing = false;
+    this.until = 0;
+    this.settle();
+  }
+
   private settle(): void {
     this.timer = null;
-    const last = this.pending;
-    this.pending = null;
-    if (!last || last.hash === this.lastPainted) return;
-    this.lastPainted = last.hash;
+    const frames = this.window;
+    this.window = [];
+    const last = frames.at(-1);
+    if (!last) return;
+    if (this.calibrating && last.hash === this.lastPainted) {
+      this.echoes = new Set(frames.map((frame) => frame.hash));
+      this.calibrating = false;
+      return;
+    }
+    if (!this.calibrating && frames.every((frame) => this.known(frame.hash))) return;
+    this.painted(last.hash);
+    this.calibrating = true;
     this.onChanged(last.data, last.hash);
   }
 
   stop(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.pending = null;
+    this.window = [];
   }
 }

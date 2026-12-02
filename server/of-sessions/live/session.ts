@@ -410,9 +410,19 @@ export async function startLiveCast(input: {
     paintFrame(Buffer.from(data, "base64"), viewport.width, viewport.height);
     if (liveSharpEnabled()) sharp.touch();
   });
+  const textFocused = (): Promise<boolean> =>
+    page.evaluate(() => {
+      const node = document.activeElement as HTMLElement | null;
+      if (!node) return false;
+      const tag = node.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || node.isContentEditable;
+    }).catch(() => false);
   const sharp = new SharpStill(
     async () => {
       if (!cdp || !liveSharpEnabled()) return null;
+      // Con un campo de texto enfocado el cursor parpadea y cada parpadeo es un cambio real: la captura
+      // nítida reabriría el bucle (8 capturas en 9 s medido en Mensajes). Ahí se queda en 1x.
+      if (await textFocused()) return null;
       echo.captureStart();
       try {
         const jpeg = await captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport, LIVE_SHARP_QUALITY);
@@ -486,6 +496,8 @@ export async function startLiveCast(input: {
       // El resize del panel no es un gesto: no sube los fps ni reinicia el temporizador de la captura nítida.
       if (command.type !== "resize") {
         hotUntil = Date.now() + 2_000;
+        // Un gesto no espera a la ventana de eco: se entrega lo retenido y los fotogramas siguientes fluyen.
+        echo.interrupt();
         sharp.touch();
         input.onInput?.();
       }
