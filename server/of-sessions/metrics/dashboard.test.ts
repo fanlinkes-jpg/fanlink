@@ -190,3 +190,36 @@ test("una cuenta con el navegador parado tras el tope sale como alerta de sesió
   assert.deepEqual(alerts, [{ kind: "session", text: `Alba: ${SUPERVISOR_STOPPED_LABEL}` }]);
   assert.match(alerts[0]!.text, /Reconectar/);
 });
+
+test("el día de la agencia es Sin datos si alguna cuenta no tiene gráfico ni movimientos hoy (los ceros de otra no tapan)", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const accounts = [
+    { id: "a", creatorId: "jose", label: "J", status: "active", connection: "live" },
+    { id: "b", creatorId: "fact", label: "F", status: "active", connection: "live" },
+  ];
+  const baseRead = { fansSyncedAt: null, lastStatus: "ok" as const, lastReason: null, fans: [] };
+  const mixed = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts,
+    reads: [
+      { creatorId: "jose", earningsSyncedAt: now.toISOString(), earnings: zeros, transactions: [], ...baseRead },
+      { creatorId: "fact", earningsSyncedAt: now.toISOString(), earnings: [], transactions: [{ occurredAt: "2026-11-21T15:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }], ...baseRead },
+    ],
+    pauses: [],
+    now,
+  });
+  assert.equal(mixed.dayGrossCents, null);
+  const onlyJose = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts: [accounts[0]!],
+    reads: [{ creatorId: "jose", earningsSyncedAt: now.toISOString(), earnings: zeros, transactions: [], ...baseRead }],
+    pauses: [],
+    now,
+  });
+  assert.equal(onlyJose.dayGrossCents, 0);
+});

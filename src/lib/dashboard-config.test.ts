@@ -248,3 +248,24 @@ test("un miembro no guarda otra configuración de widgets", () => {
   assert.throws(() => assertWorkspaceChange(chatter, prev, { ...prev, dashboardConfig: hidden }), WorkspaceAccessError);
   assert.doesNotThrow(() => assertWorkspaceChange(owner, prev, { ...prev, dashboardConfig: hidden }));
 });
+
+test("el resumen de la agencia es Sin datos si alguna cuenta no tiene gráfico ni movimientos en el periodo", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const figures = buildSummary({
+    role: "owner",
+    period: "day",
+    now,
+    reads: [
+      { creatorId: "jose", earningsSyncedAt: now.toISOString(), fansSyncedAt: null, earnings: zeros, transactions: [], fans: [] },
+      { creatorId: "fact", earningsSyncedAt: now.toISOString(), fansSyncedAt: null, earnings: [], transactions: [{ occurredAt: "2026-11-21T15:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }], fans: [] },
+    ],
+    alerts: null,
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.value, SIN_DATOS);
+});
