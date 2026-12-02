@@ -12,20 +12,20 @@ const BARE_DOMAIN_URL = /(?<![\w@.-])(?:[a-z0-9-]+\.)+(?:com|net|org|io|es|app|c
 const SECRET_HEADER_LINE = /\b(set-cookie|cookie|authorization|proxy-authorization)\b[ \t]*[:=][^\n]*/gi;
 const BEARER = /\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]+/gi;
 /**
- * Nombre secreto = SEGMENTOS completos (separados por _ . -): `access_token`, `user_session`, `x-bc`, `auth_id`, `pass`.
- * Así `keyword:`, `fps:` o `passed:` no se confunden con `key`, `fp` o `pass`.
- * Fuertes: se omite el valor con «=», «:» o «%3D». Débiles (session, sess, key, fp, auth, sign, policy): solo con «=»,
- * «%3D» o entre comillas (JSON/query), no con «session: expirada», que es texto.
+ * Nombre secreto: segmentos (`access_token`, `user_session`, `x-bc`), camelCase (`apiKey`, `sessionId`) y
+ * palabras juntas con sufijo corto (`sessionid`, `userid`). Así `keyword:`, `fps:` o `passed:` no se confunden
+ * con `key`, `fp` o `pass`.
+ * Fuertes (token, password, user-id, uid…): se omite el valor con «=», «:» o «%3D».
+ * Débiles (session, sess, key, fp, auth, sign, policy): con «=» o «%3D», o entre comillas (JSON);
+ * un débil calificado (`apiKey:`, `session_id:`) también con «:»; no «session: expirada», que es texto.
  */
-const NAME_SEG = "[A-Za-z0-9]+";
-const STRONG_WORD = "(?:token|ticket|cookie|authorization|bearer|password|passwd|pwd|pass|secret|signature|csrf|authid|xbc|x[_.-]bc|auth[_.-]id)";
-const WEAK_WORD = "(?:sess|session|key|fp|auth|sign|policy)";
-const SEP_EQ = "(?:=|%3[Dd])";
-const SEP_ANY = "(?:=|:|%3[Dd]|%3[Aa])";
-const VALUE = "(?:\"[^\"]*\"|'[^']*'|[^\\s,;&)\"'}]+)";
-const STRONG_PAIR = new RegExp(`(?:${NAME_SEG}[_.-])*${STRONG_WORD}(?:[_.-]${NAME_SEG})*["']?[ \\t]*${SEP_ANY}[ \\t]*${VALUE}`, "gi");
-const WEAK_PAIR_EQ = new RegExp(`(?:${NAME_SEG}[_.-])*${WEAK_WORD}(?:[_.-]${NAME_SEG})*["']?[ \\t]*${SEP_EQ}[ \\t]*${VALUE}`, "gi");
-const WEAK_PAIR_QUOTED = new RegExp(`"(?:${NAME_SEG}[_.-])*${WEAK_WORD}(?:[_.-]${NAME_SEG})*"[ \\t]*:[ \\t]*${VALUE}`, "gi");
+const PAIR_CANDIDATE = /(?<![A-Za-z0-9])["']?[A-Za-z][A-Za-z0-9_.-]*["']?[ \t]*(?:=|:|%3[DdAa])[ \t]*(?:"[^"]*"|'[^']*'|[^\s,;&)\"'}]+)/gi;
+const STRONG_WORDS = new Set(["token", "ticket", "cookie", "authorization", "bearer", "password", "passwd", "pwd", "pass", "secret", "signature", "csrf", "authid", "xbc", "uid", "userid"]);
+const WEAK_WORDS = new Set(["sess", "session", "key", "fp", "auth", "sign", "policy"]);
+const JOINED_SUFFIXES = new Set(["", "id", "ids", "uid", "uuid"]);
+/** Texto libre de un fan en pares text=/note=/caption= o en JSON ("text"|"message"|"body"|…). */
+const FAN_TEXT_PAIR = /\b(?:text|note|caption|comment)["']?[ \t]*[=:][ \t]*(?:"[^"]*"|'[^']*'|[^\n;|&]+)/gi;
+const FAN_TEXT_JSON = /["'](?:text|message|note|caption|comment|body|content)["'][ \t]*:[ \t]*(?:"[^"]*"|'[^']*')/gi;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
 const LONG_TOKEN = /[A-Za-z0-9_\-+/=.~]{24,}/g;
 /** Valores de fila o de texto que Postgres copia en sus errores: el texto de un fan puede ir ahí. */
@@ -59,11 +59,62 @@ function pairName(match: string): string {
   return `${name}=[omitido]`;
 }
 
+function splitIdent(name: string): string[] {
+  return name
+    .replace(/['"]/g, "")
+    .split(/[_.-]+/)
+    .flatMap((seg) => seg.split(/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/))
+    .filter(Boolean);
+}
+
+function peelJoined(part: string): string[] {
+  const lower = part.toLowerCase();
+  for (const word of [...STRONG_WORDS, ...WEAK_WORDS]) {
+    if (lower === word) return [word];
+    if (lower.startsWith(word)) {
+      const rest = lower.slice(word.length);
+      const camel = part.length > word.length && part[word.length] >= "A" && part[word.length]! <= "Z";
+      if (JOINED_SUFFIXES.has(rest) || camel) return rest ? [word, rest] : [word];
+    }
+  }
+  return [part];
+}
+
+function secretKind(name: string): "strong" | "weak" | null {
+  const cleaned = name.replace(/['"]/g, "").replace(/[_.-]+$/g, "");
+  const parts = splitIdent(cleaned).flatMap(peelJoined);
+  const lower = parts.map((part) => part.toLowerCase());
+  if (lower.includes("uid") || (lower.includes("user") && lower.includes("id")) || (lower.includes("auth") && lower.includes("id")) || (lower.includes("x") && lower.includes("bc"))) {
+    return "strong";
+  }
+  if (lower.some((part) => STRONG_WORDS.has(part))) return "strong";
+  if (lower.some((part) => WEAK_WORDS.has(part))) return "weak";
+  return null;
+}
+
+function isQualifiedName(name: string): boolean {
+  const cleaned = name.replace(/['"]/g, "").replace(/[_.-]+$/g, "");
+  return splitIdent(cleaned).flatMap(peelJoined).length > 1 || /[_.-]/.test(cleaned) || /[a-z][A-Z]/.test(cleaned);
+}
+
+function redactSecretPair(match: string): string {
+  const name = match.split(/=|:|%3[DdAa]/)[0]!.replace(/["']/g, "").trim();
+  const kind = secretKind(name);
+  if (kind === "strong") return pairName(match);
+  if (kind !== "weak") return match;
+  const joined = match.match(/=|%3[Dd]/i);
+  const quoted = /^["']/.test(match.trimStart()) || /^["']/.test(name) || match.includes('":') || match.includes("':");
+  // Débil con «=» / %3D, JSON entre comillas, o nombre calificado (apiKey:, session_id:). No «session: expirada».
+  if (joined || quoted || (match.includes(":") && isQualifiedName(name))) return pairName(match);
+  return match;
+}
+
 /**
  * Texto libre para el log (mensajes de error): sin URLs (con o sin esquema), sin cabeceras con credenciales, sin pares
- * nombre=valor secretos (corto o largo, en texto, JSON con comillas o %3D), sin Bearer/Basic, sin emails, sin valores
- * copiados por Postgres, con las rutas de la API reducidas a sus palabras conocidas (username e ids salen como «:x»),
- * las rutas de fichero intactas y sin cadenas largas tipo token.
+ * nombre=valor secretos (corto o largo, en texto, JSON con comillas o %3D, camelCase o palabras juntas), sin Bearer/Basic,
+ * sin emails, sin valores copiados por Postgres, sin texto libre de un fan (text=/note= o JSON), con las rutas de la API
+ * reducidas a sus palabras conocidas (username e ids salen como «:x»), las rutas de fichero intactas y sin cadenas
+ * largas tipo token.
  */
 export function logSafeText(text: string): string {
   let out = text;
@@ -73,9 +124,9 @@ export function logSafeText(text: string): string {
     .replace(BARE_DOMAIN_URL, "<url>")
     .replace(SECRET_HEADER_LINE, "$1: [omitido]")
     .replace(BEARER, "$1 [omitido]")
-    .replace(STRONG_PAIR, pairName)
-    .replace(WEAK_PAIR_QUOTED, pairName)
-    .replace(WEAK_PAIR_EQ, pairName)
+    .replace(PAIR_CANDIDATE, redactSecretPair)
+    .replace(FAN_TEXT_JSON, pairName)
+    .replace(FAN_TEXT_PAIR, pairName)
     .replace(EMAIL, "<email>")
     .replace(PATH_TEXT, pathShape)
     .replace(LONG_TOKEN, (token) => (FILE_EXT.test(token) || SERVER_DIR.test(token) ? token : "<id>"));
