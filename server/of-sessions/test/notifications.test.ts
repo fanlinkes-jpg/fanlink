@@ -7,12 +7,13 @@ import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { notificationSyncState, countFanlinkUnread, listNotificationRows, markNotificationPage, markNotificationsSeen, notificationPageFor, saveNotificationRead } from "../sync/notification-store.ts";
+import { removeDir } from "./helpers.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 test("guardar no borra lo ya leído y no inventa un cuerpo", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     await saveNotificationRead(sql, "c-alba", {
       captured: true,
@@ -43,12 +44,12 @@ test("guardar no borra lo ya leído y no inventa un cuerpo", async () => {
     const otherPerson = (await listNotificationRows(sql, "c-alba", "chatter")).rows.find((row) => row.key === "n1");
     assert.equal(otherPerson?.seenAt, null);
   } finally {
-    await pg.close();
+    await close();
   }
 });
 
 test("la lista pagina y olvida lo que pasa de 90 días", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     const old = new Date(Date.now() - 100 * 86_400_000).toISOString();
     await saveNotificationRead(sql, "c-alba", {
@@ -68,12 +69,12 @@ test("la lista pagina y olvida lo que pasa de 90 días", async () => {
     assert.deepEqual(second.rows.map((row) => row.key), ["a"]);
     assert.equal(second.rows.some((row) => row.key === "vieja"), false);
   } finally {
-    await pg.close();
+    await close();
   }
 });
 
 test("agencia y desconocido no pasan a un tipo que vea el chatter", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     await saveNotificationRead(sql, "c-alba", {
       captured: true,
@@ -92,12 +93,12 @@ test("agencia y desconocido no pasan a un tipo que vea el chatter", async () => 
     assert.equal(rows.find((row) => row.key === "ag")?.kind, "agency");
     assert.equal(rows.find((row) => row.key === "un")?.kind, "other");
   } finally {
-    await pg.close();
+    await close();
   }
 });
 
 test("el chatter no recibe páginas vacías ni la cuenta de otra persona", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     await saveNotificationRead(sql, "c-alba", {
       captured: true,
@@ -138,12 +139,12 @@ test("el chatter no recibe páginas vacías ni la cuenta de otra persona", async
     const clean = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" });
     assert.deepEqual(first.rows.map((row) => row.key), clean.rows.map((row) => row.key));
   } finally {
-    await pg.close();
+    await close();
   }
 });
 
 test("el total de Fanlink no es la página y una lista caída no es 0", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     await saveNotificationRead(sql, "c-alba", {
       captured: true,
@@ -175,12 +176,12 @@ test("el total de Fanlink no es la página y una lista caída no es 0", async ()
     const failed = await notificationPageFor(sql, { userId: "dueña", role: "owner", creatorIds: ["c-alba"] }, "c-alba");
     assert.equal(failed.fanlinkUnread, null);
   } finally {
-    await pg.close();
+    await close();
   }
 });
 
 test("un chatter no cuenta la agencia en el total de Fanlink", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     await saveNotificationRead(sql, "c-alba", {
       captured: true,
@@ -195,7 +196,7 @@ test("un chatter no cuenta la agencia en el total de Fanlink", async () => {
     assert.equal(await countFanlinkUnread(sql, "c-alba", "dueña", "owner"), 2);
     assert.equal(await countFanlinkUnread(sql, "c-alba", "chatter", "member"), 1);
   } finally {
-    await pg.close();
+    await close();
   }
 });
 
@@ -247,7 +248,7 @@ test("una 0046 ya aplicada recibe el enlace del comentario y el insert sigue", a
 });
 
 test("la ficha guarda listas y renovación y deja null lo que no vino", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     await saveNotificationRead(sql, "c-alba", {
       captured: true,
@@ -296,7 +297,7 @@ test("la ficha guarda listas y renovación y deja null lo que no vino", async ()
     assert.equal(bare?.postRef, null);
     assert.equal(bare?.fanSeenAt, null);
   } finally {
-    await pg.close();
+    await close();
   }
 });
 
@@ -509,7 +510,7 @@ test("reaplicar 0036 no recorta una clave nueva de más de 120 caracteres", asyn
 });
 
 test("un aviso sin fecha caduca desde la primera vez que se vio", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     await saveNotificationRead(sql, "c-alba", {
       captured: true,
@@ -526,7 +527,7 @@ test("un aviso sin fecha caduca desde la primera vez que se vio", async () => {
     const rows = (await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" })).rows;
     assert.equal(rows.some((row) => row.key === "suelto"), false);
   } finally {
-    await pg.close();
+    await close();
   }
 });
 
@@ -560,7 +561,7 @@ test("0058 une u7022542 y 129795686060 en sus dos variantes", async () => {
 });
 
 test("las propinas de Allison salen aunque haya más de 50 avisos más nuevos", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     const likes = Array.from({ length: 60 }, (_, index) => ({
       key: `like-${index}`,
@@ -594,7 +595,7 @@ test("las propinas de Allison salen aunque haya más de 50 avisos más nuevos", 
     assert.equal(everything.rows.some((row) => row.kind === "tip"), false);
     assert.equal(everything.nextCursor != null, true);
   } finally {
-    await pg.close();
+    await close();
   }
 });
 
@@ -655,12 +656,19 @@ async function database() {
   const sql = {
     query: async <T>(text: string, params: unknown[] = []) => (await pg.query<T>(text, params)).rows,
   };
-  return { pg, sql };
+  return {
+    pg,
+    sql,
+    close: async () => {
+      await pg.close();
+      await removeDir(dir);
+    },
+  };
 }
 
 
 test("el total y los chats de OnlyFans se guardan, se mezclan sin perder claves y mandan sobre la BD local", async () => {
-  const { pg, sql } = await database();
+  const { pg, sql, close } = await database();
   try {
     const all = { all: 10, subscriptions: 0, purchases: 0, tips: 0, tags: 9, comments: 0, mentions: 0, likes: 0, promotions: 1, onlyfans: 0 };
     await saveNotificationRead(sql, "3zk7kbr", {
@@ -698,6 +706,6 @@ test("el total y los chats de OnlyFans se guardan, se mezclan sin perder claves 
     assert.equal(third.counts?.tags, 0);
     assert.equal(third.chatUnread, 0);
   } finally {
-    await pg.close();
+    await close();
   }
 });
