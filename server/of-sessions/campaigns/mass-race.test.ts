@@ -190,6 +190,43 @@ test("barrera cerrada: no se carga el transporte ni cambia nada", async () => {
   }
 });
 
+test("un enviando atascado pasa a comprobar aunque la barrera esté cerrada, el masivo esté bloqueado o solo se pruebe", async () => {
+  const { pg: lite, sql } = await db();
+  try {
+    const posts: string[] = [];
+    const { bind, calls } = fakeBind(posts);
+    async function stall(id: string, fanKey: string) {
+      await seed(sql, id, [fanKey]);
+      assert.equal(await acquireLaunchLock(sql, id, `muerto-${id}`), true);
+      assert.equal(await claimRecipient(sql, { draftId: id, creatorId: CUENTA, fanKey, lockId: `muerto-${id}`, maxFans: null }), "ok");
+      await sql.query("update of_campaign_draft set launch_lock = null, launch_lock_at = null where id = $1", [id]);
+      await sql.query("update of_mass_recipient set claimed_at = now() - interval '3 minutes' where draft_id = $1 and fan_key = $2", [id, fanKey]);
+    }
+
+    // Caída en el último fan y, al relanzar, la barrera está cerrada: antes se salía sin recuperar.
+    await stall("s1", "f1");
+    const closed = await runMassLaunch(sql, { draftId: "s1", actorId: "dueña", env: { ...OPEN, FANLINK_ENABLE_MASS_SEND: "false" }, mode: "real", bind, names });
+    assert.equal(closed.status, "bloqueado");
+    assert.equal(calls(), 0);
+    assert.equal((await loadRecipients(sql, "s1"))[0]?.state, "comprobar");
+
+    // Relanzar con el masivo bloqueado (hay tope y este fan ya cuenta como enviando/comprobar).
+    await stall("s2", "f2");
+    const blocked = await runMassLaunch(sql, { draftId: "s2", actorId: "dueña", env: { ...OPEN, FANLINK_MASS_TEST_MAX_FANS: "1" }, mode: "real", bind, names });
+    assert.equal(blocked.status, "bloqueado");
+    assert.equal((await loadRecipients(sql, "s2"))[0]?.state, "comprobar");
+
+    // Solo «Probar sin enviar»: también recupera, sin mandar nada.
+    await stall("s3", "f3");
+    const dry = await runMassLaunch(sql, { draftId: "s3", actorId: "dueña", env: OPEN, mode: "prueba", bind, names });
+    assert.equal(dry.status, "simulado");
+    assert.equal((await loadRecipients(sql, "s3"))[0]?.state, "comprobar");
+    assert.deepEqual(posts, []);
+  } finally {
+    await lite.close();
+  }
+});
+
 test("prueba sin enviar (dry-run): 0 envíos, no cambia ningún fan y dice a quién iría", async () => {
   const { pg: lite, sql } = await db();
   try {

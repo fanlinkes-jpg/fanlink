@@ -244,10 +244,10 @@ export async function releaseLaunchLock(sql: ReadSql, id: string, lockId: string
 export const CLAIM_STALE_MINUTES = 2;
 
 /**
- * Con el candado en la mano, un fan en «enviando» cuya reserva ya no late (claimed_at de hace más de
- * CLAIM_STALE_MINUTES, o sin hora) viene de un lanzamiento caído a medias. Pasa a «comprobar» y no se reenvía solo.
- * Un fan reservado hace un momento (cola larga que ha renovado el candado, o el proceso sigue vivo) no se toca:
- * no debe quedar «comprobar» sin haber habido un envío dudoso.
+ * Un fan en «enviando» cuya reserva ya no late (claimed_at de hace más de CLAIM_STALE_MINUTES, o sin hora)
+ * viene de un lanzamiento caído a medias. Pasa a «comprobar» y no se reenvía solo. Se llama también cuando
+ * no se va a enviar (barrera cerrada, masivo bloqueado o prueba en seco), para que salgan Salió/No salió
+ * y deje de gastar el tope. Un fan reservado hace un momento no se toca.
  */
 export async function recoverStuckRecipients(sql: ReadSql, id: string): Promise<number> {
   const rows = await sql.query<{ fan_key: string }>(

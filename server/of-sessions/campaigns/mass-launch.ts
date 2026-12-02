@@ -2,9 +2,11 @@
  * Lanzamiento de un masivo, sin depender de la sesión HTTP (lo usa mass-wizard.server.ts y lo prueban los tests con PGlite).
  * Este módulo no abre red: el transporte lo da `bind`, que el servidor solo importa con la compuerta abierta.
  *
- * Modo «prueba» (dry-run): 0 envíos y no cambia ningún destinatario. Pasa por las mismas comprobaciones y dice a quién iría.
- * Modo «real»: compuerta → bloqueos de la prueba → candado del borrador → «enviando» atascados a «comprobar» →
- * transporte → motor (reserva cada fan antes del POST) → suelta el candado. Una línea de log por lanzamiento.
+ * Modo «prueba» (dry-run): 0 envíos. Pasa por las mismas comprobaciones y dice a quién iría.
+ * En ambos modos, antes de salir, un «enviando» con reserva vieja pasa a «comprobar» aunque no se envíe nada
+ * (barrera cerrada, masivo bloqueado o solo prueba): así aparecen Salió/No salió y deja de gastar el tope en falso.
+ * Modo «real»: candado del borrador → transporte → motor (reserva cada fan antes del POST) → suelta el candado.
+ * Una línea de log por lanzamiento.
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { ReadSql } from "../sync/store.ts";
@@ -130,6 +132,9 @@ export async function runMassLaunch(
     log(outcome, 0, "");
     return outcome;
   }
+  // Siempre, aunque luego no se envíe: un fan atascado en «enviando» (caída en el último, barrera cerrada al relanzar)
+  // pasa a «comprobar» para que salgan Salió/No salió y deje de contar en el tope. Solo reservas ya viejas.
+  const stuck = await recoverStuckRecipients(sql, input.draftId);
   if (mode === "prueba") {
     const names = await input.names(pre.creatorId);
     const piece = pre.wizard.messages[0];
@@ -158,7 +163,7 @@ export async function runMassLaunch(
   const lockId = input.lockId ?? randomUUID();
   if (!(await acquireLaunchLock(sql, input.draftId, lockId))) return blocked(LAUNCH_BUSY);
   try {
-    const stuck = await recoverStuckRecipients(sql, input.draftId);
+    const stuckAfterLock = stuck + (await recoverStuckRecipients(sql, input.draftId));
     const names = await input.names(pre.creatorId);
     const bound = await input.bind({ creatorId: pre.creatorId, wizard: pre.wizard, names });
     if (!bound.ok) return blocked(bound.reason);
@@ -179,7 +184,7 @@ export async function runMassLaunch(
         await recordRecipient(sql, input.draftId, fanKey, state, error, messageId);
       },
     });
-    const final: LaunchOutcome = stuck && outcome.status !== "bloqueado" ? { ...outcome, check: outcome.check + stuck } : outcome;
+    const final: LaunchOutcome = stuckAfterLock && outcome.status !== "bloqueado" ? { ...outcome, check: outcome.check + stuckAfterLock } : outcome;
     log(final, rows.filter((row) => row.state === "pendiente").length, pre.creatorId);
     return final;
   } finally {
