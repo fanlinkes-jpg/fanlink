@@ -3,7 +3,7 @@ import { PPV_NEEDS_MEDIA } from "../../../src/lib/composer-tools.ts";
 import type { SignRules } from "../sync/of-sign.ts";
 import { readJsonBody } from "../sync/of-sign.ts";
 import { signedHeaders } from "../sync/of-chat-api.ts";
-import { withAccountApi } from "../sync/api-list-pace.ts";
+import { withAccountApiUi } from "../sync/api-list-pace.ts";
 import { chatSendGate, createSendLimiter, sendPerMinute, sharedSendLimiter, type SendAccount } from "./gate.ts";
 import { ONLINE_STALE_REASON, parseOnlineBatchId } from "./online-claim.ts";
 
@@ -378,7 +378,7 @@ async function postWhenPaced(
   const limiter = input.limiter ?? sharedSendLimiter;
   return limiter.run(key, async () => {
     if (signal.aborted) throw new DOMException("aborted", "AbortError");
-    return withAccountApi(key, async () => {
+    return withAccountApiUi(key, async () => {
       const now = input.now();
       try {
         return await input.fetch(`https://onlyfans.com${path}`, {
