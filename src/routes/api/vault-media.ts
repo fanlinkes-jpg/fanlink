@@ -287,6 +287,7 @@ async function reloadPreview(
         now: () => Date.now(),
         accountId: account.id,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        priority: "ui",
       }, list, skip, { includeLists: false });
       if (read.sessionRejected || read.signatureRejected || read.retryAfterMs > 0) {
         vaultDiag(`miniatura relectura=no creator=${creatorId} status=${read.status ?? "sin"} sesion=${read.sessionRejected ? "rechazada" : "ok"} firma=${read.signatureRejected ? "rechazada" : "ok"}`);
