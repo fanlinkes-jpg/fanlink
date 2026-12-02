@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { invariant } from "@tanstack/router-core";
-import { ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS, friendlyError, isTransientError, logSafeError, MAX_ERROR_RETRIES, retryDelayMs, SERVER_RESTART_MESSAGE, WORKSPACE_POLL_BASE_MS, workspacePollMs } from "./user-error.ts";
+import { canAutoRetryError, clearErrorRetries, consumeErrorRetry, ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS, errorRetryCount, friendlyError, isTransientError, logSafeError, MAX_ERROR_RETRIES, retryDelayMs, SERVER_RESTART_MESSAGE, WORKSPACE_POLL_BASE_MS, workspacePollMs } from "./user-error.ts";
 
 test("el «Invariant failed» del cliente de server functions (502 sin content-type) no se enseña", () => {
   // Es exactamente lo que lanza serverFnFetcher.getResponse en producción sin Content-Type.
@@ -53,4 +53,25 @@ test("el registro seguro del error quita URLs, tokens y secretos y conserva el n
   assert.match(text, /^Error: Invariant failed/);
   assert.doesNotMatch(text, /crm\.example|super-secret|cookie=abc/i);
   assert.match(text, /<url>/);
+});
+
+test("el tope de reintentos sobrevive a un reset() que desmonta el componente; se pone a 0 al cargar bien", () => {
+  clearErrorRetries();
+  assert.equal(errorRetryCount(), 0);
+  // Simula 5 auto-reintentos, cada uno con remonte (el recuento vive en el módulo / sessionStorage).
+  for (let i = 0; i < MAX_ERROR_RETRIES; i += 1) {
+    assert.equal(canAutoRetryError(), true, `intento ${i}`);
+    assert.equal(retryDelayMs(errorRetryCount(), ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS) >= ERROR_RETRY_BASE_MS, true);
+    assert.equal(consumeErrorRetry(), true, `consume ${i}`);
+  }
+  assert.equal(errorRetryCount(), MAX_ERROR_RETRIES);
+  assert.equal(canAutoRetryError(), false);
+  assert.equal(consumeErrorRetry(), false, "un 6.º reintento (o un remonte) no arranca otro ciclo");
+  // Tras un remonte el recuento sigue en el tope: no vuelve a 0.
+  assert.equal(errorRetryCount(), MAX_ERROR_RETRIES);
+  clearErrorRetries();
+  assert.equal(errorRetryCount(), 0);
+  assert.equal(canAutoRetryError(), true);
+  assert.equal(consumeErrorRetry(), true);
+  clearErrorRetries();
 });

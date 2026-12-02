@@ -1,22 +1,36 @@
-import { useRouter, type ErrorComponentProps } from "@tanstack/react-router";
+import { useRouter, useRouterState, type ErrorComponentProps } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
-import { useEffect, useRef } from "react";
-import { ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS, isTransientError, logSafeError, MAX_ERROR_RETRIES, retryDelayMs } from "./user-error.ts";
+import { useEffect } from "react";
+import { canAutoRetryError, clearErrorRetries, consumeErrorRetry, ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS, errorRetryCount, isTransientError, logSafeError, retryDelayMs } from "./user-error.ts";
+
+/**
+ * Pone a 0 el recuento de reintentos cuando la app carga bien.
+ * El recuento vive fuera de AppErrorComponent (módulo + sessionStorage):
+ * un reset() que desmonte la pantalla no puede volverlo a 0.
+ */
+export function ErrorRetryReset() {
+  const hasError = useRouterState({
+    select: (s) => s.matches.some((m) => m.status === "error" || m.error != null),
+  });
+  useEffect(() => {
+    if (!hasError) clearErrorRetries();
+  }, [hasError]);
+  return null;
+}
 
 /** Pantalla de error: en español y sin texto técnico. Si es un reinicio del servidor, reintenta sola. */
 export function AppErrorComponent({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
   const restarting = isTransientError(error);
-  const attempts = useRef(0);
   useEffect(() => {
     console.error("[fanlink]", logSafeError(error));
   }, [error]);
   useEffect(() => {
     if (!restarting) return;
-    if (attempts.current >= MAX_ERROR_RETRIES) return;
-    const delay = retryDelayMs(attempts.current, ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS);
+    if (!canAutoRetryError()) return;
+    const delay = retryDelayMs(errorRetryCount(), ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS);
     const timer = setTimeout(() => {
-      attempts.current += 1;
+      if (!consumeErrorRetry()) return;
       reset();
       void router.invalidate();
     }, delay);
@@ -43,7 +57,6 @@ export function AppErrorComponent({ error, reset }: ErrorComponentProps) {
           type="button"
           className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white dark:bg-zinc-50 dark:text-zinc-900"
           onClick={() => {
-            attempts.current = 0;
             reset();
             void router.invalidate();
           }}
@@ -53,7 +66,10 @@ export function AppErrorComponent({ error, reset }: ErrorComponentProps) {
         <button
           type="button"
           className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium dark:border-zinc-700"
-          onClick={() => window.location.reload()}
+          onClick={() => {
+            clearErrorRetries();
+            window.location.reload();
+          }}
         >
           Recargar
         </button>
