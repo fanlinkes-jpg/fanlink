@@ -163,7 +163,7 @@ async function rememberPageThumbs(
     fetch: deps.fetch,
     now: deps.now(),
     refreshPage: async () => {
-      const again = await fetchSignedVault(state, { fetch: deps.fetch, now: deps.now, accountId, sleep: deps.sleep }, list, offset);
+      const again = await fetchSignedVault(state, { fetch: deps.fetch, now: deps.now, accountId, sleep: deps.sleep, priority: "ui" }, list, offset);
       if (again.sessionRejected || again.signatureRejected || again.retryAfterMs > 0) return saved;
       const next = await persistVaultRead(deps.sql, creatorId, again.payloads, { listId: list, offset });
       return next.length > 0 ? next : saved;
