@@ -345,10 +345,10 @@ function KindCard({ kind, active, onClick }: { kind: MassKind; active: boolean; 
 }
 
 /** Editor del masivo: tipo (general / prioritario), Enviar a, Mensaje, Opciones y Revisar. Guardar no envía nada. */
-export function MassEditor({ onClose }: { onClose: (savedId: string | null) => void }) {
+export function MassEditor({ onClose, initial }: { onClose: (savedId: string | null) => void; initial?: { creatorId: string; wizard: MassWizard } }) {
   const { creators, creatorId, setCreatorId } = useSmartCreator();
   const [step, setStep] = useState<WizardStep>(1);
-  const [wizard, setWizard] = useState<MassWizard>(() => emptyWizard());
+  const [wizard, setWizard] = useState<MassWizard>(() => initial?.wizard ?? emptyWizard());
   const [confirmGeneral, setConfirmGeneral] = useState(false);
   const [lists, setLists] = useState<FanListCard[]>([]);
   const [ofLists, setOfLists] = useState<Array<{ key: string; fans: number; complete: boolean }>>([]);
@@ -360,6 +360,10 @@ export function MassEditor({ onClose }: { onClose: (savedId: string | null) => v
   const { items: vault, state: vaultState } = useVaultOptions(creatorId);
 
   useEffect(() => {
+    if (initial) {
+      setCreatorId(initial.creatorId);
+      return;
+    }
     const preset = takeMassPreset();
     if (preset) {
       setCreatorId(preset.creatorId);
