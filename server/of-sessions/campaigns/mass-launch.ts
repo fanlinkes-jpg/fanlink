@@ -40,9 +40,12 @@ export type LaunchOutcome = RunnerResult | DryRunResult;
 
 export const LAUNCH_BUSY = "Este masivo ya se está enviando (otra pestaña o persona). Espera a que termine.";
 
-/** FANLINK_MASS_DRY_RUN=true (exacto): todo lanzamiento va en seco, aunque pidan el real. */
+/**
+ * En seco salvo FANLINK_MASS_DRY_RUN=false (exactamente).
+ * TRUE, 1, yes, true, vacío o sin definir: 0 envíos, aunque pidan el real.
+ */
 export function massDryRunForced(env: { FANLINK_MASS_DRY_RUN?: string }): boolean {
-  return env.FANLINK_MASS_DRY_RUN === "true";
+  return env.FANLINK_MASS_DRY_RUN !== "false";
 }
 
 /** Cuenta en el log: solo los 8 primeros hex. */

@@ -20,7 +20,7 @@ El envío real de un masivo solo es posible si se cumplen las tres cosas (`src/l
 
 **Confirmación en dos pasos.** «Enviar ahora» pide al servidor un resumen (cuántos fans, el texto, si ahora saldría) y un código de un solo uso de 2 minutos (en la base solo va su hash, quién lo pidió y la caducidad según el reloj de la base). La ventana dice «¿Enviar este masivo?» con tres botones: **Volver**, **Probar sin enviar** y **Sí, enviar**. El código solo vale una vez, para la misma persona y dentro de los 2 minutos.
 
-**Probar sin enviar (dry-run).** 0 envíos y no cambia ningún destinatario. Pasa por las mismas comprobaciones y dice a quién iría (nombres) y cómo queda el texto del primero. Con `FANLINK_MASS_DRY_RUN=true` (exacto) el servidor solo deja esta prueba: «Sí, enviar» no aparece y, aunque se pida, va en seco.
+**Probar sin enviar (dry-run).** 0 envíos y no cambia ningún destinatario. Pasa por las mismas comprobaciones y dice a quién iría (nombres) y cómo queda el texto del primero. Solo `FANLINK_MASS_DRY_RUN=false` (exactamente) deja enviar de verdad. Cualquier otro valor (`true`, `TRUE`, `1`, `yes`, vacío o sin definir) deja solo esta prueba: «Sí, enviar» no aparece y, aunque se pida, va en seco.
 
 **Reserva por fan (sin doble envío).** Antes de cada POST el fan pasa de `pendiente` a `enviando` con `UPDATE … SET state = 'enviando' WHERE state = 'pendiente' RETURNING`. Si otro lanzamiento ya lo tiene, se salta. Solo el lanzamiento que lo reservó lo cierra (`WHERE state = 'enviando'`). Además hay un candado por borrador (`launch_lock`): con dos pestañas o dos personas, el segundo lanzamiento dice «Este masivo ya se está enviando». El candado late con cada fan y se da por muerto a los 10 minutos sin latido. Al coger el candado, un fan que siguiera en `enviando` (el proceso se cayó, por ejemplo tras un 200 y antes de guardarlo) pasa a `comprobar` y **nunca se reenvía solo**.
 
@@ -142,9 +142,9 @@ Desde Mensajes masivos, cada fila tiene **Ver informe** (`/#masivos:<id>`).
 Lo hace el Servidor con el dueño. Este repo no enciende las banderas ni envía nada.
 
 1. El Servidor confirma en la base el id (UUID) de la creadora de Jose. No dar por bueno ningún id escrito en un documento.
-2. En el servidor, solo para esa prueba: `FANLINK_ENABLE_SEND=true`, `FANLINK_ENABLE_MASS_SEND=true` (exactamente `true`), `FANLINK_MASS_TEST_ACCOUNTS=<ese id>` (una sola cuenta), `FANLINK_MASS_TEST_MAX_FANS=3` y `FANLINK_MASS_DRY_RUN=true`. Reiniciar `app`.
+2. En el servidor, solo para esa prueba: `FANLINK_ENABLE_SEND=true`, `FANLINK_ENABLE_MASS_SEND=true` (exactamente `true`), `FANLINK_MASS_TEST_ACCOUNTS=<ese id>` (una sola cuenta), `FANLINK_MASS_TEST_MAX_FANS=3` y `FANLINK_MASS_DRY_RUN=true` (vale cualquier valor que no sea exactamente `false`). Aplicar con `docker compose up -d --force-recreate app` (reiniciar el contenedor no vuelve a leer el `.env`).
 3. En el CRM, la dueña o un admin, en una sola pestaña: masivo **general**, nunca «Todos los fans», una lista de **1 a 3 fans**, **solo texto**, gratis, un mensaje (por ejemplo `Hola {name}, prueba Fanlink`). Guardar.
 4. **Dry-run primero**: «Enviar ahora» → «Probar sin enviar». Debe decir a quién iría (1–3 nombres) y no cambiar nada. El Servidor ve la línea `[fanlink:masivo] … modo=prueba resultado=simulado`.
-5. Si todo cuadra: `FANLINK_MASS_DRY_RUN=false` y reiniciar. «Enviar ahora» → «Sí, enviar», **un clic**, una pestaña. El Servidor mira los logs (`[fanlink:masivo] … modo=real`).
+5. Si todo cuadra: `FANLINK_MASS_DRY_RUN=false` y `docker compose up -d --force-recreate app`. «Enviar ahora» → «Sí, enviar», **un clic**, una pestaña. El Servidor mira los logs (`[fanlink:masivo] … modo=real`).
 6. Comprobar en OnlyFans el chat de esos fans: el texto con `{name}` resuelto y sin precio. En el CRM, «enviado» solo con HTTP 200 e id; «Por comprobar» si pudo salir; nunca un enviado inventado. Si algo se tuerce, **Cancelar**.
-7. **Apagar al terminar**: `FANLINK_ENABLE_MASS_SEND=false`, vaciar `FANLINK_MASS_TEST_ACCOUNTS`, `FANLINK_MASS_DRY_RUN=true`, reiniciar.
+7. **Apagar al terminar**: `FANLINK_ENABLE_MASS_SEND=false`, vaciar `FANLINK_MASS_TEST_ACCOUNTS`, `FANLINK_MASS_DRY_RUN=true` y `docker compose up -d --force-recreate app`.

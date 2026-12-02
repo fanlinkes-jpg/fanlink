@@ -13,7 +13,7 @@ import pg from "pg";
 import type { ReadSql } from "../sync/store.ts";
 import { emptyWizard, type MassWizard } from "../../../src/lib/mass/wizard.ts";
 import type { DeliverContext, DeliverResult, RunnerRecipient } from "../../../src/lib/mass/runner.ts";
-import { LAUNCH_BUSY, runMassLaunch, type BindDeliver, type LaunchEnv } from "./mass-launch.ts";
+import { LAUNCH_BUSY, massDryRunForced, runMassLaunch, type BindDeliver, type LaunchEnv } from "./mass-launch.ts";
 import {
   acquireLaunchLock,
   cancelMassDraft,
@@ -28,7 +28,7 @@ const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..
 const MIGRATIONS = ["0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql", "0083_masivos_informe.sql", "0084_masivos_reserva.sql"];
 /** Cuenta de prueba inventada (UUID). */
 const CUENTA = "11111111-2222-4333-8444-555555555555";
-const OPEN: LaunchEnv = { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_MASS_TEST_ACCOUNTS: CUENTA, FANLINK_MASS_TEST_MAX_FANS: "3" };
+const OPEN: LaunchEnv = { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_MASS_TEST_ACCOUNTS: CUENTA, FANLINK_MASS_TEST_MAX_FANS: "3", FANLINK_MASS_DRY_RUN: "false" };
 
 /** PGlite con un `isolate` que serializa transacciones, como hace el pool de Postgres con una conexión por transacción. */
 async function db(): Promise<{ pg: PGlite; sql: ReadSql }> {
@@ -197,9 +197,11 @@ test("prueba sin enviar (dry-run): 0 envíos, no cambia ningún fan y dice a qui
     assert.deepEqual(dry.who, ["Ana", "f2"]);
     assert.equal(dry.text, "Hola Ana");
     assert.equal(dry.blocked, null);
-    // Con FANLINK_MASS_DRY_RUN=true, pedir el real también va en seco.
-    const forced = await runMassLaunch(sql, { draftId: "d5", actorId: "dueña", env: { ...OPEN, FANLINK_MASS_DRY_RUN: "true" }, mode: "real", bind, names });
-    assert.equal(forced.status, "simulado");
+    // Todo lo que no sea exactamente "false" va en seco, aunque pidan el real: TRUE, 1, yes o sin definir.
+    for (const raw of ["true", "TRUE", "1", "yes", "", undefined]) {
+      const forced = await runMassLaunch(sql, { draftId: "d5", actorId: "dueña", env: { ...OPEN, FANLINK_MASS_DRY_RUN: raw }, mode: "real", bind, names });
+      assert.equal(forced.status, "simulado", String(raw));
+    }
     assert.equal(calls(), 0);
     assert.deepEqual(posts, []);
     assert.deepEqual((await loadRecipients(sql, "d5")).map((row) => row.state), ["pendiente", "pendiente"]);
@@ -272,6 +274,14 @@ test("confirmación en dos pasos: un solo uso, la misma persona y 2 minutos", as
   } finally {
     await lite.close();
   }
+});
+
+test("FANLINK_MASS_DRY_RUN: solo exactamente false deja enviar de verdad", () => {
+  assert.equal(massDryRunForced({ FANLINK_MASS_DRY_RUN: "false" }), false);
+  for (const raw of ["true", "TRUE", "1", "yes", "on", "", " ", undefined]) {
+    assert.equal(massDryRunForced({ FANLINK_MASS_DRY_RUN: raw }), true, String(raw));
+  }
+  assert.equal(massDryRunForced({}), true);
 });
 
 test("Postgres real: dos conexiones no reservan dos veces el mismo fan ni cogen dos veces el candado", async (t) => {
