@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import { enhanceCopy, enhanceStatus } from "@/lib/mass-enhance-api";
-import { ENHANCE_CATEGORIES, ENHANCE_MAX_VARIANTS, isEnhanceCategory, type EnhanceCategoryId, type EnhanceContext, type EnhanceLanguage } from "@/lib/mass/enhance";
+import { ENHANCE_CATEGORIES, ENHANCE_CLIENT_TIMEOUT_MS, ENHANCE_MAX_VARIANTS, enhanceClientError, isEnhanceCategory, withEnhanceTimeout, type EnhanceCategoryId, type EnhanceContext, type EnhanceLanguage } from "@/lib/mass/enhance";
 import { TIER_ORDER, tierLabel } from "@/lib/mass-plan";
 import type { MassPiece } from "@/lib/mass/wizard";
 
@@ -90,7 +90,7 @@ export function EnhancePanel({ creatorId, piece, base, onApply }: { creatorId: s
       return typeof cents === "number" ? [{ label: tierLabel(tier), usd: cents / 100 }] : [];
     });
     try {
-      const result = await enhanceCopy({
+      const result = await withEnhanceTimeout(enhanceCopy({
         data: {
           creatorId: now.creatorId,
           category: chosen,
@@ -99,12 +99,12 @@ export function EnhancePanel({ creatorId, piece, base, onApply }: { creatorId: s
           language: now.language,
           context: { ...now.base, customIncluded: now.base.customIncluded ?? 0, customExcluded: now.base.customExcluded ?? 0, tierPrices, ppv: now.piece.ppvVaultIds.length > 0, mediaCount: now.piece.vaultIds.length },
         },
-      });
+      }), ENHANCE_CLIENT_TIMEOUT_MS);
       if (mine !== turn.current) return;
       setState(result.ok ? { kind: "ready", variants: result.variants, scrubbed: result.scrubbed } : { kind: "error", message: result.message });
-    } catch {
+    } catch (error) {
       if (mine !== turn.current) return;
-      setState({ kind: "error", message: "No se ha podido generar. Inténtalo de nuevo en un momento." });
+      setState({ kind: "error", message: enhanceClientError(error) });
     }
   }, []);
 
