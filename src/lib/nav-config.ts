@@ -1,5 +1,5 @@
 import { canManageOfSessions, hasPerm, type TeamAccess, type TeamPerm } from "./access-policy.ts";
-import { parseScreen, type ScreenId } from "./dashboard-config.ts";
+import { parseScreen, parseScreenFocus, type ScreenId } from "./dashboard-config.ts";
 
 export const NAV_ROLES = ["owner", "manager", "chatter", "model"] as const;
 export type NavRole = (typeof NAV_ROLES)[number];
@@ -24,8 +24,8 @@ export const FUNCTION_TABS = [
 export type FunctionTabId = (typeof FUNCTION_TABS)[number]["id"];
 export type AdminTab = "creadoras" | "empleados";
 
-/** Una sola zona: las pantallas de Informes (Resumen, Creadoras, Chatters, Fans, Campañas, Message dashboard). */
-export type DashboardZone = { kind: "metricas"; screen: ScreenId };
+/** Una sola zona: las pantallas de Informes (Resumen, Creadoras, Chatters, Fans, Campañas, Masivos, Message dashboard). */
+export type DashboardZone = { kind: "metricas"; screen: ScreenId; focus: string | null };
 
 export type NavSearch = Record<string, string>;
 
@@ -119,7 +119,7 @@ export function visibleNavBlocks(role: NavRole | null, access: TeamAccess | null
 }
 
 export function dashboardZone(hash: string): DashboardZone {
-  return { kind: "metricas", screen: parseScreen(hash) };
+  return { kind: "metricas", screen: parseScreen(hash), focus: parseScreenFocus(hash) };
 }
 
 export function functionTab(value: unknown): FunctionTabId {

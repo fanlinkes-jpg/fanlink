@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Badge, Button, Field, Select } from "@/components/ui";
 import { AutoMessagesTab } from "@/features/auto-messages-tab";
@@ -164,7 +165,12 @@ function MassList() {
                 <td className="px-3 py-2.5">{row.senderName ?? "Sin datos"}</td>
                 <td className="px-3 py-2.5">{row.attachments ? `${row.attachments} ${row.attachments === 1 ? "medio" : "medios"}` : "—"}</td>
                 <td className="px-3 py-2.5"><Badge tone={row.status === "pausado" ? "danger" : row.status === "programado" ? "primary" : "muted"}>{MASS_ROW_STATUS_LABELS[row.status]}</Badge></td>
-                <td className="px-3 py-2.5"><Button variant="soft" onClick={() => setSelected(selected === row.id ? null : row.id)}>Resultados</Button></td>
+                <td className="px-3 py-2.5">
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="soft" onClick={() => setSelected(selected === row.id ? null : row.id)}>Resultados</Button>
+                    <Link to="/" hash={`masivos:${row.id}`} className="inline-flex h-9 items-center rounded-md bg-raised px-3 text-sm font-medium text-primary hover:bg-raised/80">Ver informe</Link>
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>

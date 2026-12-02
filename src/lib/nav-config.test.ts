@@ -132,10 +132,10 @@ test("la modelo no ve funciones, administrar, proxys ni configuración", () => {
 });
 
 test("Informes: los enlaces viejos de informes caen en los apartados nuevos y el chatter no ve Creadoras", () => {
-  assert.deepEqual(dashboardZone("#informes-mensajes"), { kind: "metricas", screen: "mensajes" });
-  assert.deepEqual(dashboardZone("#informes-equipo"), { kind: "metricas", screen: "chatters" });
-  assert.deepEqual(dashboardZone("#informes-fans"), { kind: "metricas", screen: "fans" });
-  assert.deepEqual(dashboardZone("#informes"), { kind: "metricas", screen: "creadoras" });
+  assert.deepEqual(dashboardZone("#informes-mensajes"), { kind: "metricas", screen: "mensajes", focus: null });
+  assert.deepEqual(dashboardZone("#informes-equipo"), { kind: "metricas", screen: "chatters", focus: null });
+  assert.deepEqual(dashboardZone("#informes-fans"), { kind: "metricas", screen: "fans", focus: null });
+  assert.deepEqual(dashboardZone("#informes"), { kind: "metricas", screen: "creadoras", focus: null });
   const chatterScreens = screensFor(chatterAccess);
   assert.equal(chatterScreens.includes("creadoras"), false);
   assert.equal(chatterScreens.includes("mensajes"), true, "con analítica ve el Message dashboard, solo con sus mensajes");
@@ -159,9 +159,9 @@ test("la analítica y el resto de rutas viejas apuntan a su sitio nuevo", () => 
   assert.deepEqual(legacyRedirect("/proximamente/promocion-perfil"), { to: "/funciones", search: { tab: "promocion" } });
   assert.deepEqual(legacyRedirect("/proximamente/enlaces-prueba"), { to: "/funciones", search: { tab: "prueba" } });
   assert.equal(legacyRedirect("/notificaciones"), null);
-  assert.deepEqual(dashboardZone("#fans"), { kind: "metricas", screen: "fans" });
-  assert.deepEqual(dashboardZone("#resumen"), { kind: "metricas", screen: "resumen" });
-  assert.deepEqual(dashboardZone(""), { kind: "metricas", screen: "resumen" });
+  assert.deepEqual(dashboardZone("#fans"), { kind: "metricas", screen: "fans", focus: null });
+  assert.deepEqual(dashboardZone("#resumen"), { kind: "metricas", screen: "resumen", focus: null });
+  assert.deepEqual(dashboardZone(""), { kind: "metricas", screen: "resumen", focus: null });
 });
 
 test("conectar es solo de la dueña o un admin, no de un supervisor ni un chatter", () => {

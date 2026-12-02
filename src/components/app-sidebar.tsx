@@ -23,7 +23,7 @@ import {
   type NavLink,
   type NavRole,
 } from "@/lib/nav-config";
-import { screenLabel, screensFor, type ScreenId } from "@/lib/dashboard-config";
+import { parseScreen, screenLabel, screensFor } from "@/lib/dashboard-config";
 import type { TeamAccess } from "@/lib/access-policy";
 
 const SIDEBAR_KEY = "fanlink.sidebar-expanded";
@@ -188,7 +188,7 @@ export function AppSidebar({
   const navigate = useNavigate();
   const hash = useRouterState({ select: (s) => s.location.hash.replace(/^#/, "") });
   const search = useRouterState({ select: (s) => s.location.search as Record<string, unknown> });
-  const currentScreen = (hash || "resumen") as ScreenId;
+  const currentScreen = parseScreen(hash || "resumen");
   const currentFnTab = (typeof search.tab === "string" ? search.tab : "masivos") as FunctionTabId;
   const adminTab = search.tab === "empleados" || search.tab === "chatters" || search.tab === "equipos" ? "empleados" : "creadoras";
   const dashScreens = screensFor(teamAccess);
