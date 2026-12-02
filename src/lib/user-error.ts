@@ -5,8 +5,29 @@
  */
 export const SERVER_RESTART_MESSAGE = "El servidor se está reiniciando. Se reconecta solo en unos segundos.";
 
+export const MAX_ERROR_RETRIES = 5;
+export const ERROR_RETRY_BASE_MS = 3_000;
+export const ERROR_RETRY_CAP_MS = 30_000;
+export const WORKSPACE_POLL_BASE_MS = 4_000;
+export const WORKSPACE_POLL_CAP_MS = 30_000;
+
+/** Espera creciente: base, 2×, 3×… hasta el tope. `attempt` empieza en 0. */
+export function retryDelayMs(attempt: number, baseMs: number, capMs: number): number {
+  const n = Math.max(0, Math.floor(attempt));
+  if (baseMs <= 0) return 0;
+  return Math.min(capMs, baseMs * (n + 1));
+}
+
+export function workspacePollMs(failures: number): number {
+  return retryDelayMs(Math.max(0, failures), WORKSPACE_POLL_BASE_MS, WORKSPACE_POLL_CAP_MS);
+}
+
+/**
+ * Solo fallos de red o de reinicio del proceso, no un «502» suelto en un mensaje
+ * de negocio ni un «content-type» de una subida.
+ */
 const TRANSIENT = [
-  /invariant/i,
+  /^invariant failed/i,
   /failed to fetch/i,
   /load failed/i,
   /fetch failed/i,
@@ -16,14 +37,20 @@ const TRANSIENT = [
   /bad gateway/i,
   /service unavailable/i,
   /gateway time-?out/i,
-  /\b50[234]\b/,
+  /^(?:error[:\s]*)?50[234](?:\s|$)/i,
+  /\b50[234]\s+(?:bad gateway|service unavailable|gateway time-?out|error)\b/i,
+  /\bstatus(?:\s*code)?\s*[:=]?\s*50[234]\b/i,
   /<html|<!doctype/i,
-  /unexpected token|unexpected end of json|is not valid json/i,
-  /content-type/i,
+  /unexpected token ['"<]|unexpected end of json|is not valid json/i,
+  /expected content-type header/i,
   /econnrefused|econnreset|socket hang up/i,
 ];
 
 const TECHNICAL = [/undefined|is not a function|cannot read|cannot access|not defined|\bnull\b/i, /^(type|range|reference|syntax)error/i, /\bat\s+\S+\s+\(/];
+
+const URL_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+const SECRET_PAIR = /\b(token|ticket|cookie|sess|session|authorization|bearer|password|secret|signature|policy|key)\b\s*[=:]\s*\S+/gi;
+const LONG_TOKEN = /[A-Za-z0-9_\-+/=.~]{24,}/g;
 
 export function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -43,4 +70,12 @@ export function friendlyError(error: unknown, fallback: string): string {
   const text = errorText(error).trim();
   if (!text || error instanceof TypeError || TECHNICAL.some((pattern) => pattern.test(text))) return fallback;
   return text;
+}
+
+/** El error real, sin URLs ni secretos, para el registro de la pantalla de error. */
+export function logSafeError(error: unknown): string {
+  const name = error instanceof Error ? error.name : "Error";
+  const text = errorText(error) || "sin mensaje";
+  const safe = text.replace(URL_TEXT, "<url>").replace(SECRET_PAIR, "$1=[omitido]").replace(LONG_TOKEN, "<id>");
+  return `${name}: ${safe}`.slice(0, 300);
 }
