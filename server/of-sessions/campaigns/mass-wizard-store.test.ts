@@ -15,10 +15,16 @@ const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..
 
 async function db(): Promise<{ pg: PGlite; sql: ReadSql }> {
   const pg = new PGlite();
-  for (const file of ["0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql", "0083_masivos_informe.sql"]) {
+  for (const file of ["0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql", "0083_masivos_informe.sql", "0084_masivos_reserva.sql"]) {
     await pg.exec(await readFile(path.join(dir, file), "utf8"));
   }
   return { pg, sql: { query: async <T>(text: string, params?: unknown[]) => (await pg.query<T>(text, params)).rows } };
+}
+
+/** Reserva el fan (pendiente → enviando) y cierra la reserva, como hace el motor. */
+async function closeAs(sql: ReadSql, draftId: string, fanKey: string, state: "enviado" | "fallido", error: string | null): Promise<void> {
+  await sql.query("update of_mass_recipient set state = 'enviando' where draft_id = $1 and fan_key = $2 and state = 'pendiente'", [draftId, fanKey]);
+  assert.equal(await recordRecipient(sql, draftId, fanKey, state, error), true);
 }
 
 const wizard = (): MassWizard => ({
@@ -72,7 +78,10 @@ test("pausar, registrar un envío y leer el historial para el límite por fan", 
     assert.deepEqual(await readDraftMeta(sql, "m2"), { creatorId: "cuenta-prueba", runState: "pausado" });
     assert.equal((await listMassRows(sql, null))[0]!.status, "pausado");
     await setRunState(sql, "m2", "listo");
-    await recordRecipient(sql, "m2", "f1", "enviado", null);
+    // Sin reserva no se marca nada: recordRecipient solo cierra filas en «enviando».
+    assert.equal(await recordRecipient(sql, "m2", "f1", "enviado", null), false);
+    assert.equal((await loadRecipients(sql, "m2")).find((row) => row.fanKey === "f1")?.state, "pendiente");
+    await closeAs(sql, "m2", "f1", "enviado", null);
     assert.equal((await listMassRows(sql, null))[0]!.status, "enviando");
     const history = await loadMassHistory(sql, "cuenta-prueba", 24);
     assert.equal(history.get("f1")?.length, 1);
@@ -98,8 +107,8 @@ test("resultados: enviados del CRM; vistos, comprados e ingresos «Sin datos» (
       recipients: [{ fanKey: "f1", priceCents: null }, { fanKey: "f2", priceCents: null }, { fanKey: "f3", priceCents: null }],
       createdBy: { id: "u1", name: null }, scheduledAt: null,
     });
-    await recordRecipient(sql, "m3", "f1", "enviado", null);
-    await recordRecipient(sql, "m3", "f2", "fallido", "x");
+    await closeAs(sql, "m3", "f1", "enviado", null);
+    await closeAs(sql, "m3", "f2", "fallido", "x");
     assert.deepEqual(await loadMassResults(sql, "m3"), { enviados: 1, pendientes: 1, fallidos: 1, omitidos: 0, vistos: null, comprados: null, ingresosCents: null });
   } finally {
     await pg.close();
@@ -157,7 +166,7 @@ test("cancelar deja registro y pasa los pendientes a omitido; un enviado no se t
       recipients: [{ fanKey: "f1", priceCents: null }, { fanKey: "f2", priceCents: null }],
       createdBy: { id: "u1", name: "Ana" }, scheduledAt: null,
     });
-    await recordRecipient(sql, "m3", "f1", "enviado", null);
+    await closeAs(sql, "m3", "f1", "enviado", null);
     const done = await cancelMassDraft(sql, "m3", { id: "u2", name: "Luis" });
     assert.equal(done.ok, true);
     assert.equal((await listMassRows(sql, null))[0]!.status, "cancelado");
@@ -173,6 +182,20 @@ test("cancelar deja registro y pasa los pendientes a omitido; un enviado no se t
     assert.equal(again.ok, false);
     const copy = await loadWizardDraft(sql, "m3");
     assert.equal(copy?.wizard.name, "Viernes");
+  } finally {
+    await pg.close();
+  }
+});
+
+test("los borradores viejos de Campañas (sin asistente) no salen en la lista ni en el informe", async () => {
+  const { pg, sql } = await db();
+  try {
+    await pg.query(
+      `insert into of_campaign_draft (id, creator_id, name, segment, body, scheduled_at, recipient_count, status)
+       values ('viejo', 'cuenta-prueba', 'Campaña vieja', 'grupos', 'Hola', now(), 500, 'scheduled')`,
+    );
+    assert.equal((await listMassRows(sql, null)).some((row) => row.id === "viejo"), false);
+    assert.equal((await listMassReportRows(sql, null)).some((row) => row.id === "viejo"), false);
   } finally {
     await pg.close();
   }

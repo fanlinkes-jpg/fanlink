@@ -22,7 +22,7 @@ export const MASS_KIND_LABELS: Record<MassKind, string> = { general: "Masivo gen
 export const PRIORITY_MAX_FANS = 5000;
 export const PRIORITY_HOURLY_CAP = 700;
 export const PRIORITY_LIMITS_NOTE =
-  "Cada masivo prioritario llega como máximo a 5.000 fans, y cada creadora puede mandar hasta 700 mensajes por hora a las bandejas prioritarias.";
+  "Cada masivo prioritario llega como máximo a 5.000 fans, y cada creadora puede mandar hasta 700 mensajes por hora a las bandejas prioritarias. Dato de Infloww, sin probar contra OnlyFans.";
 export const SWITCH_TO_GENERAL_WARNING =
   "Al pasar a masivo general se quitan el filtro online, las exclusiones del prioritario, los mensajes 2 y siguientes de la colección y el desenvío automático. ¿Seguro?";
 
@@ -536,7 +536,7 @@ export function summarizeWizard(wizard: MassWizard, ctx: SummaryContext): string
     ].filter((item): item is string => Boolean(item));
     if (out.length) parts.push(`Se quedan fuera ${joinEs(out)}.`);
   }
-  parts.push("Al guardar no se envía nada: queda como borrador o programado.");
+  parts.push("Al guardar no se envía nada: queda como borrador o programado. Programado no sale solo a esa hora: hay que pulsar «Enviar ahora».");
   return parts.join(" ");
 }
 
@@ -545,7 +545,8 @@ export function summarizeWizard(wizard: MassWizard, ctx: SummaryContext): string
 export type MassRowStatus = "borrador" | "programado" | "pausado" | "enviando" | "enviado" | "bloqueado" | "cancelado";
 export const MASS_ROW_STATUS_LABELS: Record<MassRowStatus, string> = {
   borrador: "Borrador",
-  programado: "Programado",
+  /** Programado no sale solo a esa hora: hay que pulsar «Enviar ahora». */
+  programado: "Programado (no sale solo)",
   pausado: "Pausado",
   enviando: "Enviando",
   enviado: "Enviado",
@@ -622,7 +623,12 @@ export const MASIVOS_OF_PENDIENTE = "SIN PROBAR CONTRA ONLYFANS: los masivos hec
 
 // ───────── Seguimiento ─────────
 
-export type RecipientState = "pendiente" | "enviado" | "fallido" | "omitido";
+/**
+ * «enviando»: reservado por un lanzamiento justo antes del POST. «comprobar»: pudo salir (200 sin id, corte de red
+ * o el proceso se cayó en «enviando»); no se reenvía solo, hay que mirarlo en OnlyFans.
+ */
+export type RecipientState = "pendiente" | "enviando" | "enviado" | "comprobar" | "fallido" | "omitido";
+export const RECIPIENT_STATES: readonly RecipientState[] = ["pendiente", "enviando", "enviado", "comprobar", "fallido", "omitido"];
 export type RunState = "listo" | "pausado" | "cancelado";
 
 export type MassTracking = {
@@ -631,6 +637,10 @@ export type MassTracking = {
   pendientes: number;
   fallidos: number;
   omitidos: number;
+  /** Reservados ahora mismo por un envío en curso. */
+  enviando: number;
+  /** Pudieron salir o no: hay que mirarlo en OnlyFans. Nunca se reenvían solos. */
+  comprobar: number;
   /** Porcentaje entero de enviados sobre el total. Null sin destinatarios. */
   progress: number | null;
 };
@@ -644,6 +654,8 @@ export function trackingOf(states: readonly RecipientState[]): MassTracking {
     pendientes: count("pendiente"),
     fallidos: count("fallido"),
     omitidos: count("omitido"),
+    enviando: count("enviando"),
+    comprobar: count("comprobar"),
     progress: states.length ? Math.floor((enviados * 100) / states.length) : null,
   };
 }

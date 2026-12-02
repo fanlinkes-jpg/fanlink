@@ -2,10 +2,10 @@
  * Guardado, seguimiento y resultados del masivo (of_campaign_draft + of_mass_recipient, migración 0082).
  * Es el único modelo de datos de masivos: el asistente guarda aquí y la pantalla lee de aquí.
  * Solo base de datos: no abre red ni toca OnlyFans. Las filas «enviado» solo las escribe el motor
- * (runMassBatch), que hoy no sale porque la compuerta y el transporte están cerrados.
+ * (runMassBatch) al cerrar una reserva «enviando» (migración 0084), con la compuerta de masivos abierta.
  */
 import { withSqlTransaction, type ReadSql } from "../sync/store.ts";
-import { normalizeWizard, type MassKind, type MassRow, type MassRowStatus, type MassWizard, type RecipientState, type RunState } from "../../../src/lib/mass/wizard.ts";
+import { normalizeWizard, RECIPIENT_STATES, type MassKind, type MassRow, type MassRowStatus, type MassWizard, type RecipientState, type RunState } from "../../../src/lib/mass/wizard.ts";
 import { sentToLabel, triggerLabel, type MassReportRow, type ReportMessage } from "../../../src/lib/mass/report.ts";
 import { listAutoMessages } from "./auto-message-store.ts";
 
@@ -66,6 +66,7 @@ type DraftRow = {
   recipient_count: number | string;
   pendientes: number | string | null;
   enviados: number | string | null;
+  en_curso: number | string | null;
   last_sent: Date | string | null;
 };
 
@@ -99,12 +100,16 @@ function wizardMeta(raw: string | null, priority: boolean): { kind: MassKind; me
   return { kind: priority ? "prioritario" : "general", messages: 1 };
 }
 
-/** Estado de la fila: cancelado y pausado mandan; luego lo que dicen los destinatarios; si no, borrador o programado. */
-export function rowStatus(input: { status: string; runState: string | null; pendientes: number; enviados: number }): MassRowStatus {
+/**
+ * Estado de la fila: cancelado y pausado mandan; luego lo que dicen los destinatarios; si no, borrador o programado.
+ * `enCurso` son los fans en «enviando» o «comprobar»: el masivo ya empezó aunque aún no haya enviados confirmados.
+ */
+export function rowStatus(input: { status: string; runState: string | null; pendientes: number; enviados: number; enCurso?: number }): MassRowStatus {
   if (input.runState === "cancelado") return "cancelado";
   if (input.runState === "pausado") return "pausado";
-  if (input.enviados > 0 && input.pendientes > 0) return "enviando";
-  if (input.enviados > 0 && input.pendientes === 0) return "enviado";
+  const started = input.enviados + (input.enCurso ?? 0);
+  if (started > 0 && (input.pendientes > 0 || (input.enCurso ?? 0) > 0)) return "enviando";
+  if (started > 0 && input.pendientes === 0) return "enviado";
   return input.status === "scheduled" ? "programado" : "borrador";
 }
 
@@ -113,16 +118,20 @@ export async function listMassRows(sql: ReadSql, creatorIds: readonly string[] |
   const rows = await sql.query<DraftRow>(
     `select d.id, d.creator_id, d.name, d.body, d.vault_ids, d.scheduled_at, d.created_at, d.status, d.prices_json,
             d.priority, d.wizard_json, d.run_state, d.created_by_name, d.canceled_at, d.canceled_by_name, d.recipient_count,
-            r.pendientes, r.enviados, r.last_sent
+            r.pendientes, r.enviados, r.en_curso, r.last_sent
      from of_campaign_draft d
      left join (
        select draft_id,
               count(*) filter (where state = 'pendiente') as pendientes,
               count(*) filter (where state = 'enviado') as enviados,
+              count(*) filter (where state in ('enviando', 'comprobar')) as en_curso,
               max(sent_at) as last_sent
        from of_mass_recipient group by draft_id
      ) r on r.draft_id = d.id
      where ($1::text[] is null or d.creator_id = any($1::text[]))
+       -- Solo masivos del asistente. Los borradores viejos de Campañas (sin wizard_json) no se envían
+       -- y salían como «programado» con cientos de destinatarios.
+       and d.wizard_json is not null
      order by d.created_at desc
      limit 500`,
     [creatorIds ? [...creatorIds] : null],
@@ -143,7 +152,7 @@ export async function listMassRows(sql: ReadSql, creatorIds: readonly string[] |
       attachments: row.vault_ids ? row.vault_ids.split(",").filter(Boolean).length : 0,
       minPriceCents: prices.min,
       maxPriceCents: prices.max,
-      status: rowStatus({ status: row.status, runState: row.run_state, pendientes, enviados }),
+      status: rowStatus({ status: row.status, runState: row.run_state, pendientes, enviados, enCurso: Number(row.en_curso ?? 0) }),
       kind: meta.kind,
       priority: meta.kind === "prioritario",
       recipients: Number(row.recipient_count),
@@ -169,7 +178,7 @@ export async function loadRecipients(sql: ReadSql, id: string): Promise<Tracking
   );
   return rows.map((row) => ({
     fanKey: row.fan_key,
-    state: (["pendiente", "enviado", "fallido", "omitido"] as const).find((state) => state === row.state) ?? "pendiente",
+    state: RECIPIENT_STATES.find((state) => state === row.state) ?? "comprobar",
     sentAt: iso(row.sent_at),
     lastError: row.last_error,
     priceCents: row.price_cents == null ? null : Number(row.price_cents),
@@ -180,14 +189,122 @@ export async function setRunState(sql: ReadSql, id: string, state: RunState): Pr
   await sql.query("update of_campaign_draft set run_state = $2 where id = $1", [id, state]);
 }
 
-/** Lo escribe el motor tras cada intento. «enviado» guarda la hora; «fallido» suma un intento. */
-export async function recordRecipient(sql: ReadSql, id: string, fanKey: string, state: RecipientState, error: string | null): Promise<void> {
-  await sql.query(
+/**
+ * Cierra la reserva de un fan. Solo toca filas en «enviando»: si otro proceso ya la pasó a «comprobar»
+ * (lanzamiento caído y recuperado), no la pisa. «enviado» guarda la hora y el id de OnlyFans.
+ * Devuelve false si la fila ya no estaba en «enviando».
+ */
+export async function recordRecipient(
+  sql: ReadSql,
+  id: string,
+  fanKey: string,
+  state: RecipientState,
+  error: string | null,
+  messageId: string | null = null,
+): Promise<boolean> {
+  const rows = await sql.query<{ fan_key: string }>(
     `update of_mass_recipient
-     set state = $3, attempt = attempt + 1, sent_at = case when $3 = 'enviado' then now() else sent_at end, last_error = $4
-     where draft_id = $1 and fan_key = $2`,
-    [id, fanKey, state, error],
+     set state = $3, sent_at = case when $3 = 'enviado' then now() else sent_at end, last_error = $4,
+         message_id = coalesce($5, message_id), claimed_at = case when $3 = 'pendiente' then null else claimed_at end
+     where draft_id = $1 and fan_key = $2 and state = 'enviando'
+     returning fan_key`,
+    [id, fanKey, state, error, messageId],
   );
+  return rows.length > 0;
+}
+
+/** Fans de la cuenta ya tocados por un masivo (enviados, en curso o por comprobar), de cualquier borrador. */
+export async function countMassTestUse(sql: ReadSql, creatorId: string): Promise<number> {
+  const rows = await sql.query<{ total: number | string }>(
+    "select count(*)::int as total from of_mass_recipient where creator_id = $1 and state in ('enviando', 'enviado', 'comprobar')",
+    [creatorId],
+  );
+  return Number(rows[0]?.total ?? 0);
+}
+
+/** Minutos sin latido tras los que un candado se da por muerto (el proceso se cayó). */
+export const LAUNCH_LOCK_STALE_MINUTES = 10;
+
+/** Candado por borrador: un solo lanzamiento a la vez, aunque haya dos pestañas o dos procesos. */
+export async function acquireLaunchLock(sql: ReadSql, id: string, lockId: string): Promise<boolean> {
+  const rows = await sql.query<{ id: string }>(
+    `update of_campaign_draft set launch_lock = $2, launch_lock_at = now()
+     where id = $1 and (launch_lock is null or launch_lock_at is null or launch_lock_at < now() - ($3::int * interval '1 minute'))
+     returning id`,
+    [id, lockId, LAUNCH_LOCK_STALE_MINUTES],
+  );
+  return rows.length > 0;
+}
+
+export async function releaseLaunchLock(sql: ReadSql, id: string, lockId: string): Promise<void> {
+  await sql.query("update of_campaign_draft set launch_lock = null, launch_lock_at = null where id = $1 and launch_lock = $2", [id, lockId]);
+}
+
+/**
+ * Con el candado en la mano, un fan que sigue en «enviando» viene de un lanzamiento que se cayó a medias
+ * (por ejemplo, 200 de OnlyFans y reinicio antes de guardarlo). Pasa a «comprobar» y no se reenvía solo.
+ */
+export async function recoverStuckRecipients(sql: ReadSql, id: string): Promise<number> {
+  const rows = await sql.query<{ fan_key: string }>(
+    `update of_mass_recipient set state = 'comprobar', last_error = 'Hay que comprobar si salió'
+     where draft_id = $1 and state = 'enviando' returning fan_key`,
+    [id],
+  );
+  return rows.length;
+}
+
+/**
+ * Reserva un fan antes del POST: UPDATE ... SET state = 'enviando' WHERE state = 'pendiente' RETURNING.
+ * Dentro de la misma transacción: renueva el candado del borrador (si ya no es nuestro, «ocupado») y, con tope de
+ * prueba, cuenta lo ya tocado en la cuenta bajo un candado de cuenta, para que dos masivos a la vez no se lo salten.
+ */
+export async function claimRecipient(
+  sql: ReadSql,
+  input: { draftId: string; creatorId: string; fanKey: string; lockId: string; maxFans: number | null },
+): Promise<"ok" | "ocupado" | "tope"> {
+  return withSqlTransaction(sql, async (tx) => {
+    const mine = await tx.query<{ id: string }>(
+      "update of_campaign_draft set launch_lock_at = now() where id = $1 and launch_lock = $2 returning id",
+      [input.draftId, input.lockId],
+    );
+    if (!mine.length) return "ocupado";
+    if (input.maxFans != null) {
+      await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`fanlink-masivo:${input.creatorId}`]);
+      if ((await countMassTestUse(tx, input.creatorId)) >= input.maxFans) return "tope";
+    }
+    const rows = await tx.query<{ fan_key: string }>(
+      `update of_mass_recipient set state = 'enviando', claimed_at = now(), attempt = attempt + 1, last_error = null
+       where draft_id = $1 and fan_key = $2 and state = 'pendiente'
+       returning fan_key`,
+      [input.draftId, input.fanKey],
+    );
+    return rows.length ? "ok" : "ocupado";
+  });
+}
+
+/** Segundos que vale el código de confirmación del lanzamiento. */
+export const LAUNCH_CONFIRM_SECONDS = 120;
+
+/** Paso 1 de la confirmación: guarda el hash del código, quién lo pidió y hasta cuándo vale. */
+export async function openLaunchConfirm(sql: ReadSql, id: string, userId: string, tokenHash: string): Promise<string> {
+  const rows = await sql.query<{ until: Date | string }>(
+    `update of_campaign_draft
+     set launch_confirm_hash = $3, launch_confirm_user = $2, launch_confirm_until = now() + ($4::int * interval '1 second')
+     where id = $1 returning launch_confirm_until as until`,
+    [id, userId, tokenHash, LAUNCH_CONFIRM_SECONDS],
+  );
+  return iso(rows[0]?.until ?? null) ?? new Date(Date.now() + LAUNCH_CONFIRM_SECONDS * 1000).toISOString();
+}
+
+/** Paso 2: el código vale una sola vez, para la misma persona y dentro de los 2 minutos. */
+export async function takeLaunchConfirm(sql: ReadSql, id: string, userId: string, tokenHash: string): Promise<boolean> {
+  const rows = await sql.query<{ id: string }>(
+    `update of_campaign_draft set launch_confirm_hash = null, launch_confirm_user = null, launch_confirm_until = null
+     where id = $1 and launch_confirm_hash = $3 and launch_confirm_user = $2 and launch_confirm_until > now()
+     returning id`,
+    [id, userId, tokenHash],
+  );
+  return rows.length > 0;
 }
 
 /** Masivos que ya recibió cada fan según el CRM (filas «enviado»). Lo enviado desde OnlyFans no está aquí. */
@@ -312,6 +429,7 @@ export async function cancelMassDraft(
     runState: meta.runState,
     pendientes: rows.filter((row) => row.state === "pendiente").length,
     enviados: rows.filter((row) => row.state === "enviado").length,
+    enCurso: rows.filter((row) => row.state === "enviando" || row.state === "comprobar").length,
   });
   if (status === "enviado") return { ok: false, reason: "Ya está enviado. No se deshace en OnlyFans." };
   if (status !== "borrador" && status !== "programado" && status !== "enviando" && status !== "pausado") {
@@ -336,16 +454,20 @@ export async function listMassReportRows(sql: ReadSql, creatorIds: readonly stri
   const drafts = await sql.query<ReportDraft>(
     `select d.id, d.creator_id, d.name, d.body, d.vault_ids, d.scheduled_at, d.created_at, d.status, d.prices_json,
             d.priority, d.wizard_json, d.run_state, d.created_by_name, d.canceled_at, d.canceled_by_name, d.recipient_count,
-            r.pendientes, r.enviados, r.last_sent
+            r.pendientes, r.enviados, r.en_curso, r.last_sent
      from of_campaign_draft d
      left join (
        select draft_id,
               count(*) filter (where state = 'pendiente') as pendientes,
               count(*) filter (where state = 'enviado') as enviados,
+              count(*) filter (where state in ('enviando', 'comprobar')) as en_curso,
               max(sent_at) as last_sent
        from of_mass_recipient group by draft_id
      ) r on r.draft_id = d.id
      where ($1::text[] is null or d.creator_id = any($1::text[]))
+       -- Solo masivos del asistente. Los borradores viejos de Campañas (sin wizard_json) no se envían
+       -- y salían como «programado» con cientos de destinatarios.
+       and d.wizard_json is not null
      order by d.created_at desc
      limit 500`,
     [creatorIds ? [...creatorIds] : null],
@@ -371,7 +493,7 @@ export async function listMassReportRows(sql: ReadSql, creatorIds: readonly stri
       endsAt: null,
       senderName: row.created_by_name,
       attachments: messages.reduce((sum, item) => sum + item.attachments, 0) || (row.vault_ids ? row.vault_ids.split(",").filter(Boolean).length : 0),
-      status: rowStatus({ status: row.status, runState: row.run_state, pendientes, enviados }),
+      status: rowStatus({ status: row.status, runState: row.run_state, pendientes, enviados, enCurso: Number(row.en_curso ?? 0) }),
       trigger: null,
       triggerId: null,
       minPriceCents: prices.min,
