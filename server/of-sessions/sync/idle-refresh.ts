@@ -133,7 +133,7 @@ export function rememberBudget(accountId: string, budget: IdleBudget): void {
 
 export type IdleTickResult = {
   ran: IdleRefreshKind | null;
-  reason: "ok" | "disabled" | "not-idle" | "busy" | "urgent" | "budget" | "yielded";
+  reason: "ok" | "disabled" | "not-idle" | "busy" | "urgent" | "budget" | "yielded" | "paused";
   pages: number;
   budget: IdleBudget | undefined;
 };
@@ -153,6 +153,8 @@ export async function runIdleRefreshTick(input: {
   jitterMs: number;
   urgentWaiting: () => boolean;
   busy: () => boolean;
+  /** La cuenta está en pausa por un 429/400 (accountPause): el reposo no pide nada hasta que acabe. */
+  paused?: () => boolean;
   refresh: Record<IdleRefreshKind, () => Promise<number>>;
   sleep: (ms: number) => Promise<void>;
   random?: () => number;
@@ -160,6 +162,7 @@ export async function runIdleRefreshTick(input: {
 }): Promise<IdleTickResult> {
   const budget = budgets.get(input.accountId);
   if (!input.enabled) return { ran: null, reason: "disabled", pages: 0, budget };
+  if (input.paused?.()) return { ran: null, reason: "paused", pages: 0, budget };
   if (input.urgentWaiting()) return { ran: null, reason: "urgent", pages: 0, budget };
   if (input.busy()) return { ran: null, reason: "busy", pages: 0, budget };
   if (!accountIsIdle(input.accountId, input.now, input.idleMs, input.startedAt)) {

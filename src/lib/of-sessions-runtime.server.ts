@@ -79,7 +79,7 @@ import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api
 import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
-import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
+import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
 import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts";
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
@@ -606,6 +606,7 @@ function bootIdleRefreshLoop(sessions: SessionManager): void {
             jitterMs: cfg.jitterMs,
             urgentWaiting: () => accountApiUrgentWaiting(accountId),
             busy: () => accountApiBusy(accountId),
+            paused: () => accountPause(accountId) != null,
             refresh: {
               spend: () => idleRefreshSpend(sessions, accountId, creatorId, cfg.dailyLimit, sleep),
               lists: () => idleRefreshLists(sessions, accountId, creatorId, cfg, sleep),
@@ -625,10 +626,20 @@ function bootIdleRefreshLoop(sessions: SessionManager): void {
   })();
 }
 
+/** Lo que hace el reposo cuando OnlyFans corta: la misma pausa y el mismo 401 que el resto de lecturas. */
+function idleBlockHandlers(sessions: SessionManager, accountId: string): { onRateLimit: (reason: "429" | "400") => void; onSessionRejected: () => Promise<void> } {
+  const epoch = sessions.sessionGeneration(accountId);
+  return {
+    onRateLimit: (reason) => { noteAccountBlock(accountId, reason); },
+    onSessionRejected: () => sessions.noteApiSessionRejected(accountId, epoch),
+  };
+}
+
 async function idleRefreshSpend(sessions: SessionManager, accountId: string, creatorId: string, dailyLimit: number, sleep: (ms: number) => Promise<void>): Promise<number> {
   const state = await sessions.readStorageState(accountId);
   const get = signedGet(state, { fetch: sessions.netFetch(accountId, "api2-lectura"), now: () => Date.now(), sleep, minGapMs: REQUEST_GAP_MS, accountId });
   return refreshIdleSpend({
+    ...idleBlockHandlers(sessions, accountId),
     accountId,
     creatorId,
     sql: await getSql(),
@@ -654,6 +665,7 @@ async function idleRefreshLists(sessions: SessionManager, accountId: string, cre
   const pages = { count: 0 };
   const cap = remainingCap(accountId, cfg.dailyLimit);
   const get = idleListGet({
+    ...idleBlockHandlers(sessions, accountId),
     accountId,
     get: inner,
     urgentWaiting: () => accountApiUrgentWaiting(accountId),
@@ -666,6 +678,7 @@ async function idleRefreshLists(sessions: SessionManager, accountId: string, cre
 
 async function idleRefreshVaultPage(sessions: SessionManager, accountId: string, creatorId: string, dailyLimit: number, sleep: (ms: number) => Promise<void>): Promise<number> {
   return refreshIdleVault({
+    ...idleBlockHandlers(sessions, accountId),
     creatorId,
     accountId,
     state: await sessions.readStorageState(accountId),
@@ -679,6 +692,8 @@ async function idleRefreshVaultPage(sessions: SessionManager, accountId: string,
 
 async function idleRefreshHistory(sessions: SessionManager, account: Account, sleep: (ms: number) => Promise<void>): Promise<number> {
   if (!account.creatorId) return 0;
+  // El histórico se enciende con FANLINK_HISTORY_ENABLED; apagado, el reposo tampoco lo recorre. Y no con la cuenta en pausa.
+  if (!historyLoopEnabled(process.env.FANLINK_HISTORY_ENABLED) || accountPause(account.id)) return 0;
   const open = await listOpenHistory(await getSql(), account.creatorId);
   const next = open.find((item) => !item.done);
   if (!next) return 0;
@@ -714,7 +729,7 @@ function bootHistoryLoop(sessions: SessionManager): void {
           if (!next) continue;
           const pace = sendPace(recent, Date.now(), historyPerMinute(process.env.FANLINK_HISTORY_PER_MINUTE));
           if (pace.waitMs > 0) await sleep(Math.min(pace.waitMs, 60_000));
-          const got = await pullOlder(sessions, account.id, account.creatorId, next.threadKey, account.identityUserId, { yieldIfBusy: true });
+          const got = await pullOlder(sessions, account.id, account.creatorId, next.threadKey, account.identityUserId, { yieldIfBusy: true, priority: "background" });
           if (got.status === "empty") skipUntil.set(`${account.creatorId}:${next.threadKey}`, Date.now() + 10 * 60_000);
           if (got.status === "wait") skipUntil.set(`${account.creatorId}:${next.threadKey}`, Date.now() + got.retryAfterMs);
           recent.push(Date.now());
@@ -765,6 +780,7 @@ async function pullOlder(sessions: SessionManager, accountId: string, creatorId:
     noteAccountBlock(accountId, "429");
     return { status: "wait", hasMore: true, retryAfterMs: page.retryAfterMs };
   }
+  if (page.status === 401) await sessions.noteApiSessionRejected(accountId);
   if (page.status != null && page.status !== 200) return { status: "empty", hasMore: true, retryAfterMs: 0 };
   const step = historyAdvance({ previousCursor: cursor, incoming: page.messages, hasMore: page.hasMore });
   if (page.messages.length > 0) {
@@ -1927,7 +1943,7 @@ export async function resolveChatSendHooks(
       return deliverPpvPost({
         ...posted,
         dryRun: ppvDryRun(process.env),
-        request: (path, payload) => withAccountApi(account.id, async () => {
+        request: (path, payload) => withAccountApiUi(account.id, async () => {
           await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
           const response = await sessions.netFetch(account.id, "api2-envio")(`https://onlyfans.com${path}`, {
             method: "POST",
@@ -1957,7 +1973,7 @@ export async function resolveChatSendHooks(
       return deliverTextReplyPost({
         ...posted,
         dryRun: ppvDryRun(process.env),
-        request: (path, payload) => withAccountApi(account.id, async () => {
+        request: (path, payload) => withAccountApiUi(account.id, async () => {
           await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
           const response = await sessions.netFetch(account.id, "api2-envio")(`https://onlyfans.com${path}`, {
             method: "POST",
@@ -2082,7 +2098,7 @@ export async function broadcastOnlineFansView(
   } catch {
     return emptyOnlineBroadcast("No se pudo leer.");
   }
-  const fresh = await withAccountApi(account.id, () => fetchSignedOnlineFans(state, { fetch: sessions.netFetch(account.id, "api2-lectura"), now: () => Date.now(), rules }));
+  const fresh = await withAccountApiUi(account.id, () => fetchSignedOnlineFans(state, { fetch: sessions.netFetch(account.id, "api2-lectura"), now: () => Date.now(), rules }));
   if (fresh.fans.length === 0 && fresh.reason && fresh.reason !== "Nadie en línea") {
     return emptyOnlineBroadcast(fresh.reason);
   }
@@ -2155,8 +2171,8 @@ export async function runFanChatMenuView(userId: string, input: { creatorId: str
     minGapMs: 1_500,
     accountId: account.id,
   };
-  if (request.action === "lists") return withAccountApi(account.id, () => fetchOfLists(state, deps));
-  const wrote = await withAccountApi(account.id, () => writeFanList({
+  if (request.action === "lists") return withAccountApiUi(account.id, () => fetchOfLists(state, deps));
+  const wrote = await withAccountApiUi(account.id, () => writeFanList({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),
@@ -2235,7 +2251,7 @@ export async function runChatMessageActionView(
   if (request.action === "report" && !stored.fromFan) {
     return { ok: false, reason: "Solo se puede reportar un mensaje del fan.", wrote: false, action: request.action };
   }
-  const wrote = await withAccountApi(account.id, () => writeMessageAction({
+  const wrote = await withAccountApiUi(account.id, () => writeMessageAction({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),
@@ -2306,7 +2322,7 @@ export async function listMessageReportReasonsView(
   } catch {
     return { ok: false, reason: "La sesión de OnlyFans no está lista.", reasons: [] };
   }
-  const listed = await withAccountApi(account.id, () => readReportReasons({
+  const listed = await withAccountApiUi(account.id, () => readReportReasons({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),
@@ -2365,7 +2381,7 @@ async function refreshNoticeTab(input: { creatorId: string; tab: NotificationTab
     minGapMs: 1_500,
     accountId: account.id,
   };
-  const page = await withAccountApi(account.id, () => fetchNotificationList(state, deps, listType));
+  const page = await withAccountApiUi(account.id, () => fetchNotificationList(state, deps, listType));
   if (page.retryAfterMs > 0) {
     noteAccountBlock(account.id, "429");
     return { ok: false, fresh: false };
@@ -2380,7 +2396,7 @@ async function refreshNoticeTab(input: { creatorId: string; tab: NotificationTab
     const auth = sessionForApi(state, Date.now());
     if (!("reason" in auth)) {
       const rules = await loadSignRules(deps.fetch, deps.now());
-      const listed = await withAccountApi(account.id, async () => {
+      const listed = await withAccountApiUi(account.id, async () => {
         await awaitAccountGap(account.id, deps.now, deps.sleep, 1_500);
         const response = await deps.fetch(`https://onlyfans.com${path}`, { headers: signedHeaders(rules, path, auth, deps.now()) });
         if (!response.ok) {
@@ -2737,7 +2753,7 @@ export async function deleteCreatorAccountView(
   }
   rememberAccountPause(account?.id ?? creatorId, creatorId, true);
   if (account) {
-    await withAccountApi(account.id, () => waitUntilAccountIdle(() => sessions.readsBusy(account.id)));
+    await withAccountApiUi(account.id, () => waitUntilAccountIdle(() => sessions.readsBusy(account.id)));
     const supervisor = getBrowserSupervisor();
     if (supervisor) await supervisor.yield(account.id);
   }
