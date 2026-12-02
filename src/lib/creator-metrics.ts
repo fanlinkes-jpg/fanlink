@@ -43,16 +43,19 @@ export function creatorReport(input: {
   const { start, end, previousStart } = bounds(input.now, input.period);
   const txs = input.transactions.filter((row) => inRange(row.occurredAt, start, end));
   const previousTxs = input.transactions.filter((row) => inRange(row.occurredAt, previousStart, start));
-  const grossCents = txs.length > 0 ? sum(txs, (row) => row.grossCents) : input.earningsSynced ? chartGross(input.earnings, start, end) : null;
+  // «0 $» solo si alguna vez se vio un gráfico (hay filas de gráfico guardadas). `earningsSynced` también lo pone una lectura con solo
+  // movimientos: sin filas de gráfico ni movimientos del periodo eso es «Sin datos», no 0 $.
+  const chartSeen = input.earningsSynced && input.earnings.length > 0;
+  const grossCents = txs.length > 0 ? sum(txs, (row) => row.grossCents) : chartSeen ? chartGross(input.earnings, start, end) : null;
   const previousGrossCents = previousTxs.length > 0
     ? sum(previousTxs, (row) => row.grossCents)
-    : input.earningsSynced
+    : chartSeen
       ? chartGross(input.earnings, previousStart, start)
       : null;
   const netCents = periodNet(txs);
   const previousNetCents = periodNet(previousTxs);
-  const byKind = txs.length > 0 ? kindBreakdown(txs) : [];
-  const series = txs.length > 0 ? seriesFrom(txs, start, end) : input.earningsSynced ? seriesFromEarnings(input.earnings, start, end) : [];
+  const byKind = txs.length > 0 ? kindBreakdown(txs) : chartSeen ? chartKindBreakdown(input.earnings, start, end) : [];
+  const series = txs.length > 0 ? seriesFrom(txs, start, end) : chartSeen ? seriesFromEarnings(input.earnings, start, end) : [];
   const activeFans = input.fansSynced ? input.fans.filter((fan) => fan.status === "active").length : null;
   const expiredFans = input.fansSynced ? input.fans.filter((fan) => fan.status === "expired").length : null;
   const newFans = input.fansSynced
@@ -194,6 +197,18 @@ function kindBreakdown(rows: MetricTx[]): Array<{ kind: string; grossCents: numb
   for (const row of rows) {
     if (!PART_KINDS.has(row.kind)) continue;
     map.set(row.kind, (map.get(row.kind) ?? 0) + row.grossCents);
+  }
+  return [...map.entries()].map(([kind, grossCents]) => ({ kind, grossCents })).sort((a, b) => b.grossCents - a.grossCents);
+}
+
+/** Desglose por tipo del gráfico (solo los tipos de las partes; `total` no es un tipo). Sin partes, vacío: no se inventa. */
+function chartKindBreakdown(rows: MetricEarning[], start: Date, end: Date): Array<{ kind: string; grossCents: number }> {
+  const first = madridDay(start.toISOString());
+  const last = madridDay(new Date(end.getTime() - 1).toISOString());
+  const map = new Map<string, number>();
+  for (const row of rows) {
+    if (!PART_KINDS.has(row.kind) || row.day < first || row.day > last) continue;
+    map.set(row.kind, (map.get(row.kind) ?? 0) + row.amountCents);
   }
   return [...map.entries()].map(([kind, grossCents]) => ({ kind, grossCents })).sort((a, b) => b.grossCents - a.grossCents);
 }

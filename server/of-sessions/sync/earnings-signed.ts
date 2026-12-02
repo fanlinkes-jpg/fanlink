@@ -93,12 +93,35 @@ export function safeKeys(body: unknown): string[] {
   return Object.keys(record).filter((key) => /^[A-Za-z0-9_]{1,24}$/.test(key)).slice(0, 12);
 }
 
+const POINT_DATE_KEYS = ["date", "day", "time", "period", "from", "timestamp", "startDate", "start", "label", "x"];
+
+/**
+ * Solo el FORMATO de la fecha del primer punto del gráfico, para el log: cada dígito pasa a «N» («NNNN-NN-NN»,
+ * «NNNN-NN-NNTNN:NN:NN.NNNZ») y un número es «epoch-ms» o «epoch-s». Nunca la fecha real ni importes.
+ */
+export function dateShapeOfBody(body: unknown): string | null {
+  const block = chartBlocks(body).find((item) => (item.chartAmount as unknown[]).length > 0);
+  const point = block ? (block.chartAmount as unknown[])[0] : null;
+  let value: unknown = null;
+  if (Array.isArray(point)) value = point[0];
+  else {
+    const record = recordOf(point);
+    if (record) value = POINT_DATE_KEYS.map((key) => record[key]).find((item) => item != null) ?? null;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) return value > 10_000_000_000 ? "epoch-ms" : "epoch-s";
+  if (typeof value !== "string") return null;
+  if (value.length > 40 || !/^[\d\-:TZ+. ]+$/.test(value)) return "otro";
+  return value.replace(/\d/g, "N");
+}
+
 export type SignedEarningsRead = {
   outcome: SectionOutcome;
   rows: EarningRow[];
   status: number | null;
   /** Claves de primer nivel de la respuesta (sin valores), solo para el log. */
   keys: string[];
+  /** Formato (no valor) de la fecha del primer punto, solo para el log. */
+  dateFormat: string | null;
   reason: string | null;
   /** OnlyFans pidió esperar (429): hay que pausar la cuenta. No se reintenta. */
   rateLimited: boolean;
@@ -122,14 +145,21 @@ export async function readSignedEarnings(input: {
 }): Promise<SignedEarningsRead> {
   const range = madridDayRange(input.now, input.days ?? DEFAULT_EARNINGS_DAYS);
   const path = earningsChartPath(range, { by: input.by ?? null, query: input.query });
-  const base = { rows: [] as EarningRow[], keys: [] as string[], range, path: EARNINGS_CHART_PATH, rateLimited: false };
+  const base = { rows: [] as EarningRow[], keys: [] as string[], dateFormat: null as string | null, range, path: EARNINGS_CHART_PATH, rateLimited: false };
+  // El tiempo máximo vive en el fetch (AbortSignal que se crea al salir la petición, ver el runtime), no aquí: así la espera en la
+  // cola de la cuenta no cuenta y no se tira un resultado de una petición que sí salió. `timeoutMs` solo si quien llama lo pide.
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<"timeout">((resolve) => {
-    timer = setTimeout(() => resolve("timeout"), input.timeoutMs ?? EARNINGS_GET_TIMEOUT_MS);
-  });
   let page: Awaited<ReturnType<OfGet>> | "timeout";
   try {
-    page = await Promise.race([input.get(path), timeout]);
+    const pending = input.get(path);
+    if (input.timeoutMs != null && input.timeoutMs > 0) {
+      const timeout = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), input.timeoutMs);
+      });
+      page = await Promise.race([pending, timeout]);
+    } else {
+      page = await pending;
+    }
   } catch {
     clearTimeout(timer);
     return { ...base, outcome: "pending", status: null, reason: "sin datos todavía (ingresos)" };
@@ -140,10 +170,11 @@ export async function readSignedEarnings(input: {
     return { ...base, outcome: "pending", status: page.status, rateLimited: page.status === 429, reason: "sin datos todavía (ingresos)" };
   }
   const keys = safeKeys(page.body);
+  const dateFormat = dateShapeOfBody(page.body);
   const rows = parseEarningsJson(page.body, input.now, { by: input.by ?? null }).filter((row) => row.day >= range.start && row.day <= range.end);
-  if (rows.length > 0) return { ...base, outcome: "ok", rows, status: 200, keys, reason: null };
-  if (isEmptyChart(page.body)) return { ...base, outcome: "empty", status: 200, keys, reason: null };
-  return { ...base, outcome: "changed", status: 200, keys, reason: "página cambiada (ingresos)" };
+  if (rows.length > 0) return { ...base, outcome: "ok", rows, status: 200, keys, dateFormat, reason: null };
+  if (isEmptyChart(page.body)) return { ...base, outcome: "empty", status: 200, keys, dateFormat, reason: null };
+  return { ...base, outcome: "changed", status: 200, keys, dateFormat, reason: "página cambiada (ingresos)" };
 }
 
 /** Quita de una razón solo la parte que habla de ingresos («sin datos todavía (ingresos). sin datos todavía (fans)»). */
@@ -153,6 +184,17 @@ export function reasonWithoutEarnings(reason: string | null): string | null {
   const rest = parts.filter((part) => !part.toLowerCase().includes("(ingresos)"));
   if (rest.length === parts.length) return reason;
   return rest.length > 0 ? rest.join(". ") : null;
+}
+
+function zeroTotalRows(range: { start: string; end: string }): EarningRow[] {
+  const rows: EarningRow[] = [];
+  const [y, m, d] = range.start.split("-").map(Number) as [number, number, number];
+  for (let offset = 0; offset < MAX_EARNINGS_DAYS; offset += 1) {
+    const day = new Date(Date.UTC(y, m - 1, d + offset)).toISOString().slice(0, 10);
+    if (day > range.end) break;
+    rows.push({ day, kind: "total", amountCents: 0, currency: "USD" });
+  }
+  return rows;
 }
 
 export type SaveSignedResult = { written: boolean; why: "ok" | "sin-escritura" | "creadora-borrada" };
@@ -172,7 +214,10 @@ export async function saveSignedEarnings(sql: ReadSql, creatorId: string, read: 
     if (deleted.length > 0) return { written: false, why: "creadora-borrada" } as const;
     const state = await tx.query<{ last_reason: string | null }>("select last_reason from of_sync_state where creator_id = $1 for update", [creatorId]);
     await tx.query("delete from of_earning where creator_id = $1 and day between $2::date and $3::date", [creatorId, read.range.start, read.range.end]);
-    for (const row of read.rows) {
+    // Gráfico reconocido y vacío = cero real: un total de 0 por día de la ventana. Así «0 $» (se vio el gráfico) se distingue de
+    // «Sin datos» (nunca se vio ningún gráfico) en el informe. Solo ventana; nada fuera de ella.
+    const rows = read.outcome === "empty" ? zeroTotalRows(read.range) : read.rows;
+    for (const row of rows) {
       await tx.query(
         `insert into of_earning (creator_id, day, kind, amount_cents, currency, synced_at, origin)
          values ($1, $2, $3, $4, $5, $6, $7)
@@ -201,13 +246,27 @@ export async function saveSignedEarnings(sql: ReadSql, creatorId: string, read: 
 /** Línea de log sin secretos: ruta (sin query), estado, forma (solo claves) y filas. */
 export function signedEarningsLogLine(creatorId: string, read: SignedEarningsRead, saved: SaveSignedResult | null): string {
   const keys = read.keys.length ? ` claves=${read.keys.join(",")}` : "";
+  const fecha = read.dateFormat ? ` fecha=${read.dateFormat}` : "";
   const wrote = saved ? ` escrito=${saved.written ? "sí" : `no(${saved.why})`}` : "";
-  return `[fanlink:ingresos-firmados] creator=${creatorId} ruta=${read.path} status=${read.status ?? "sin-respuesta"} resultado=${read.outcome} filas=${read.rows.length}${keys}${wrote}`;
+  return `[fanlink:ingresos-firmados] creator=${creatorId} ruta=${read.path} status=${read.status ?? "sin-respuesta"} resultado=${read.outcome} filas=${read.rows.length}${fecha}${keys}${wrote}`;
 }
 
-/** ¿Hay que pedir los ingresos firmados? Solo si la pasiva no los capturó y la lectura no está bloqueada ni pide login. */
-export function shouldReadSignedEarnings(read: { earningsCaptured: boolean; loginRequired?: boolean; alreadyRunning?: boolean }, env: NodeJS.ProcessEnv = process.env): boolean {
+/**
+ * Aviso para un 401/403 de la firmada. No marca la sesión ni pausa la cuenta (un 403 puede ser la ruta o la query, no la sesión) y
+ * no se reintenta: solo deja una línea clara en el log. Con otro estado devuelve null.
+ */
+export function signedEarningsWarning(creatorId: string, read: Pick<SignedEarningsRead, "status" | "path">): string | null {
+  if (read.status !== 401 && read.status !== 403) return null;
+  return `[fanlink:ingresos-firmados] AVISO creator=${creatorId} ruta=${read.path} status=${read.status}: OnlyFans rechazó la petición firmada de ingresos. No se toca la sesión ni se reintenta; si se repite, revisar Reconectar y la ruta (sin probar contra OnlyFans).`;
+}
+
+/**
+ * ¿Hay que pedir los ingresos firmados? Siempre que la lectura pasiva no trajo filas de gráfico (`earnings` vacío), aunque haya
+ * movimientos (payouts/transactions dan «ok» pero no son la serie diaria ni por tipo). No depende de `earningsCaptured`.
+ * No se pide con la lectura bloqueada, en curso o pidiendo login.
+ */
+export function shouldReadSignedEarnings(read: { earnings: readonly unknown[]; loginRequired?: boolean; alreadyRunning?: boolean }, env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.FANLINK_EARNINGS_SIGNED === "false") return false;
   if (read.alreadyRunning || read.loginRequired) return false;
-  return !read.earningsCaptured;
+  return read.earnings.length === 0;
 }
