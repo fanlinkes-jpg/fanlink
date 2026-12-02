@@ -211,13 +211,14 @@ export async function fetchGrowthCharts(
   deps: SignedChatDeps,
   start: string,
   end: string,
+  kind?: "trial" | "campaign",
 ): Promise<{ trials: GrowthChartSeries[]; campaigns: GrowthChartSeries[]; reason: string | null }> {
-  const trials = await ofJson(state, deps, trialsChartPath(start, end), "GET");
-  const campaigns = await ofJson(state, deps, campaignsChartPath(start, end), "GET");
-  const reason = trials.ok ? (campaigns.ok ? null : campaigns.reason) : trials.reason;
+  const trials = kind === "campaign" ? null : await ofJson(state, deps, trialsChartPath(start, end), "GET");
+  const campaigns = kind === "trial" ? null : await ofJson(state, deps, campaignsChartPath(start, end), "GET");
+  const reason = trials && !trials.ok ? trials.reason : campaigns && !campaigns.ok ? campaigns.reason : null;
   return {
-    trials: trials.ok ? parseChart(trials.body) : [],
-    campaigns: campaigns.ok ? parseChart(campaigns.body) : [],
+    trials: trials?.ok ? parseChart(trials.body) : [],
+    campaigns: campaigns?.ok ? parseChart(campaigns.body) : [],
     reason,
   };
 }
@@ -332,12 +333,13 @@ export async function fetchSharedWithMe(
   state: StorageStateFile,
   deps: SignedChatDeps,
   handle: string | null,
+  kind?: "trial" | "campaign",
 ): Promise<{ trials: GrowthLink[]; campaigns: GrowthLink[]; reason: string | null }> {
-  const trials = await ofJson(state, deps, "/api2/v2/trials/share-access?limit=100&offset=0&pagination=1", "GET");
-  const campaigns = await ofJson(state, deps, "/api2/v2/campaigns/share-access?limit=100&offset=0&pagination=1&with_deleted=1&sorting_deleted=1&stats=true", "GET");
+  const trials = kind === "campaign" ? null : await ofJson(state, deps, "/api2/v2/trials/share-access?limit=100&offset=0&pagination=1", "GET");
+  const campaigns = kind === "trial" ? null : await ofJson(state, deps, "/api2/v2/campaigns/share-access?limit=100&offset=0&pagination=1&with_deleted=1&sorting_deleted=1&stats=true", "GET");
   return {
-    trials: trials.ok ? parseTrialList(listFromBody(trials.body).rows, handle) : [],
-    campaigns: campaigns.ok ? parseCampaignList(listFromBody(campaigns.body).rows, handle) : [],
-    reason: trials.ok ? (campaigns.ok ? null : campaigns.reason) : trials.reason,
+    trials: trials?.ok ? parseTrialList(listFromBody(trials.body).rows, handle) : [],
+    campaigns: campaigns?.ok ? parseCampaignList(listFromBody(campaigns.body).rows, handle) : [],
+    reason: trials && !trials.ok ? trials.reason : campaigns && !campaigns.ok ? campaigns.reason : null,
   };
 }

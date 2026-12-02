@@ -178,8 +178,9 @@ export async function growthLinksView(
     const trials = wantTrials ? await fetchTrialLinks(session.state, session.deps, session.handle, metaGetter(meta, "trial")) : skipped;
     const campaigns = wantCampaigns ? await fetchTrackingLinks(session.state, session.deps, session.handle, metaGetter(meta, "campaign")) : skipped;
     const stats = wantTrials && trials.ok ? await fetchTrialStats(session.state, session.deps, range.start, range.end) : { ok: false, items: [], reason: trials.reason };
-    const charts = await fetchGrowthCharts(session.state, session.deps, range.start, range.end);
-    const shared = await fetchSharedWithMe(session.state, session.deps, session.handle);
+    const screen = input.kind === "trial" || input.kind === "campaign" ? input.kind : undefined;
+    const charts = await fetchGrowthCharts(session.state, session.deps, range.start, range.end, screen);
+    const shared = await fetchSharedWithMe(session.state, session.deps, session.handle, screen);
     return { trials, campaigns, stats, charts, shared };
   });
   let trialLinks = packed.trials.links.map((link) => applyMeta(link, meta.get(`trial:${link.id}`)));
@@ -187,11 +188,16 @@ export async function growthLinksView(
   const campaignLinks = packed.campaigns.links.map((link) => applyMeta(link, meta.get(`campaign:${link.id}`)));
   const links = [...trialLinks, ...campaignLinks];
   const reasons = [packed.trials.reason, packed.campaigns.reason].filter(Boolean);
+  const sharedWithMe = input.kind === "trial"
+    ? packed.shared.trials
+    : input.kind === "campaign"
+      ? packed.shared.campaigns
+      : [...packed.shared.trials, ...packed.shared.campaigns];
   return {
     ...empty,
     handle: session.handle,
     links: canSeeMoney ? links : links.map(hideMoney),
-    sharedWithMe: [...packed.shared.trials, ...packed.shared.campaigns],
+    sharedWithMe,
     charts: packed.charts,
     fetchedAt: new Date().toISOString(),
     reason: reasons[0] ?? packed.charts.reason ?? packed.shared.reason,

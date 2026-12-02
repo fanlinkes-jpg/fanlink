@@ -10,7 +10,9 @@ import {
   createTrialLinkOnOf,
   deactivateGrowthLinkOnOf,
   deactivatePath,
+  fetchGrowthCharts,
   fetchLinkClaimers,
+  fetchSharedWithMe,
   fetchTrackingLinks,
   fetchTrialLinks,
   parseCampaignList,
@@ -198,4 +200,23 @@ test("compartir un enlace usa share-access y también pasa por el candado", asyn
   assert.equal(shared.ok, true);
   assert.equal(open.calls[0]?.path, "/api2/v2/trials/share-access");
   assert.equal(open.calls[0]?.body, JSON.stringify({ trialId: 1, userId: 9 }));
+});
+
+test("cada pantalla pide solo su gráfico y sus compartidos; un fallo del otro tipo no avisa", async () => {
+  const open = harness((path) => {
+    if (path.includes("/campaigns/")) return { status: 500, body: { error: "fallo de campañas" } };
+    if (path.includes("/trials/chart")) return { status: 200, body: { data: { claims: { total: 2, chart: [] } } } };
+    if (path.includes("/trials/share-access")) return { status: 200, body: { list: [] } };
+    return { status: 200, body: { list: [] } };
+  });
+  const charts = await fetchGrowthCharts(state(), open.deps, "2026-11-01", "2026-11-30", "trial");
+  const shared = await fetchSharedWithMe(state(), open.deps, "ana", "trial");
+  assert.equal(charts.reason, null);
+  assert.equal(charts.campaigns.length, 0);
+  assert.equal(charts.trials[0]?.key, "claims");
+  assert.equal(shared.reason, null);
+  assert.equal(shared.campaigns.length, 0);
+  assert.equal(open.calls.some((call) => call.path.includes("/campaigns/")), false);
+  assert.equal(open.calls.some((call) => call.path.includes("/trials/chart")), true);
+  assert.equal(open.calls.some((call) => call.path.includes("/trials/share-access")), true);
 });
