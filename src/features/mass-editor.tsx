@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Field, Select } from "@/components/ui";
 import { SfwMedia } from "@/components/sfw-media";
+import { EnhancePanel, type EnhanceBase } from "@/features/enhance-panel";
 import { useSmartCreator } from "@/features/smart-lists-panel";
 import { vaultMediaSrc } from "@/lib/chat-media";
 import { listOnlineFans, queryVaultMirror } from "@/lib/of-sessions";
@@ -262,7 +263,7 @@ const EMOJIS = ["😘", "🔥", "💕", "😍", "🥵", "😈", "💦", "🍑", 
 
 /** Un mensaje: texto con {name} y emojis, medios y precio. Lo usan el masivo y los automáticos. */
 export function PieceEditor({
-  title, creatorId, vault, vaultState, piece, clusters, suggestions, showDelay, onChange, onRemove,
+  title, creatorId, vault, vaultState, piece, clusters, suggestions, showDelay, onChange, onRemove, enhance,
 }: {
   title: string;
   creatorId: string;
@@ -274,6 +275,8 @@ export function PieceEditor({
   showDelay: boolean;
   onChange: (piece: MassPiece) => void;
   onRemove?: () => void;
+  /** Contexto del segmento para «Mejorar con IA». Sin él, el editor no ofrece la IA. */
+  enhance?: EnhanceBase;
 }) {
   return (
     <div className="space-y-3 rounded-[12px] border border-line bg-bg/40 p-3">
@@ -289,6 +292,7 @@ export function PieceEditor({
           {onRemove ? <Button variant="ghost" onClick={onRemove}>Quitar</Button> : null}
         </div>
       </div>
+      {enhance ? <EnhancePanel creatorId={creatorId} piece={piece} base={enhance} onApply={(body) => onChange({ ...piece, body })} /> : null}
       <textarea value={piece.body} onChange={(event) => onChange({ ...piece, body: event.target.value })} rows={4} aria-label={`Texto ${title}`} placeholder="Escribe el mensaje…" className="w-full rounded-[10px] border border-line bg-white px-3 py-2 text-sm focus:border-primary focus:outline-none" />
       <div className="flex flex-wrap items-center gap-1">
         <button type="button" onClick={() => onChange({ ...piece, body: `${piece.body}{name}` })} className="rounded-md bg-primary/10 px-2 py-1 text-xs font-semibold text-primary">+ {"{name}"}</button>
@@ -429,6 +433,25 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
   const setPiece = (index: number, piece: MassPiece) => setWizard((current) => ({ ...current, messages: current.messages.map((item, i) => (i === index ? piece : item)) }));
   const priority = wizard.kind === "prioritario";
   const suggestions = Object.fromEntries((preview?.clusters ?? []).map((cluster) => [cluster.tier, cluster.suggestion ? { cents: cluster.suggestion.cents, sample: cluster.suggestion.sample } : null]));
+
+  /** Lo que la IA puede saber del segmento: nombres de listas y rangos. Nada de un fan concreto. */
+  function enhanceBase(index: number): EnhanceBase {
+    const usd = (range: MassRange) => (range.min == null && range.max == null ? null : { min: range.min == null ? null : range.min / 100, max: range.max == null ? null : range.max / 100 });
+    const a = wizard.audience;
+    return {
+      flow: wizard.kind,
+      trigger: null,
+      daysBefore: null,
+      pieceIndex: index,
+      pieceCount: wizard.messages.length,
+      include: a.all ? ["Todos los fans"] : a.include.map(listName),
+      exclude: a.exclude.map(listName),
+      spendUsd: usd(a.spendCents),
+      tipsUsd: usd(a.tipsCents),
+      online: priority ? a.online : null,
+      onlyActive: priority && a.onlyActive,
+    };
+  }
 
   function chooseKind(kind: MassKind) {
     if (kind === wizard.kind) return;
@@ -606,6 +629,7 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
                 suggestions={suggestions}
                 showDelay={index > 0}
                 onChange={(next) => setPiece(index, next)}
+                enhance={enhanceBase(index)}
                 onRemove={index > 0 ? () => setWizard({ ...wizard, messages: wizard.messages.filter((_, i) => i !== index) }) : undefined}
               />
             ))}
