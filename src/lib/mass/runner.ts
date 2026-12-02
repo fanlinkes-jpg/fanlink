@@ -1,15 +1,15 @@
 /**
  * Motor del envío masivo. Lo primero que hace es mirar la compuerta (massSendGate). Cerrada, no llama a `deliver`.
- * El transporte real hacia OnlyFans no está conectado: `unverifiedTransport` se niega siempre.
- * SIN PROBAR CONTRA ONLYFANS: no hay en el repo una ruta de masivo comprobada (ni la cola de OnlyFans ni el envío por fan
- * desde un masivo). Hasta que se compruebe y el dueño dé el OK, el motor solo puede devolver «bloqueado».
+ * El transporte, cuando la compuerta está abierta, lo inyecta el llamador (la misma ruta de mensaje 1:1 ya usada en el repo).
+ * `unverifiedTransport` se niega siempre y no abre red. Un fan solo pasa a «enviado» si el transporte confirma la entrega.
+ * 401/429 o un error de red paran el lote. SIN PROBAR CONTRA ONLYFANS como masivo.
  */
 import { massSendGate, type MassEnv } from "./gates.ts";
 import type { RecipientState, RunState } from "./wizard.ts";
 
 export type RunnerRecipient = { fanKey: string; state: RecipientState; priceCents: number | null };
 
-export type DeliverResult = { ok: true } | { ok: false; error: string };
+export type DeliverResult = { ok: true } | { ok: false; error: string; stop?: "401" | "429" | "red" };
 
 export type RunnerInput = {
   accountId: string;
@@ -24,7 +24,7 @@ export type RunnerInput = {
 
 export type RunnerResult =
   | { status: "bloqueado"; reason: string; attempted: 0 }
-  | { status: "pausado" | "terminado"; attempted: number; sent: number; failed: number };
+  | { status: "pausado" | "terminado" | "parado"; attempted: number; sent: number; failed: number; reason?: string };
 
 export const TRANSPORT_PENDIENTE = "SIN PROBAR CONTRA ONLYFANS: el transporte del masivo no está conectado.";
 
@@ -37,6 +37,7 @@ export async function runMassBatch(input: RunnerInput): Promise<RunnerResult> {
   const gate = massSendGate(input.accountId, input.env);
   if (!gate.open) return { status: "bloqueado", reason: gate.reason, attempted: 0 };
   if (input.deliver === unverifiedTransport) return { status: "bloqueado", reason: TRANSPORT_PENDIENTE, attempted: 0 };
+  if (input.runState === "cancelado") return { status: "bloqueado", reason: "El masivo está cancelado.", attempted: 0 };
   if (input.runState === "pausado") return { status: "pausado", attempted: 0, sent: 0, failed: 0 };
   let attempted = 0;
   let sent = 0;
@@ -52,6 +53,7 @@ export async function runMassBatch(input: RunnerInput): Promise<RunnerResult> {
     } else {
       failed += 1;
       await input.record(recipient.fanKey, "fallido", result.error.slice(0, 180));
+      if (result.stop) return { status: "parado", reason: result.error, attempted, sent, failed };
     }
   }
   return { status: "terminado", attempted, sent, failed };
