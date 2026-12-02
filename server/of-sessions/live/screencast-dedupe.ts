@@ -34,16 +34,22 @@ type Frame = { hash: string; data: string };
  * intermedio) también se repinta con el fotograma actual y vuelve a capturarse.
  *
  * Los ecos se aprenden en la primera captura tras pintar una pantalla nueva
- * («calibración»): ahí los hashes de la ventana, si acaba en el último pintado,
- * son sus A y B. Fuera de ventana, un fotograma que sea el último pintado o un
- * eco aprendido es un clon.
- * Un gesto del visor (`interrupt`) cierra la ventana al instante: no retiene fotogramas.
+ * («calibración»): solo si la ventana acaba en el último pintado y hay como
+ * mucho un hash distinto (el eco A típico). Si aparece un cambio que se
+ * revierte (A, X, B) no se aprende X: se entrega el estado actual para
+ * recapturar. Tras una calibración limpia se pide una captura de confirmación
+ * (`onCalibrated`) que sustituye la 2x sin pintar 1x: una captura más por
+ * pantalla nueva, sin bucle.
+ * Un gesto del visor (`interrupt`) cierra la ventana al instante. Si llega
+ * durante la captura, los fotogramas de esa captura (ecos) se descartan: no
+ * se pintan ni se pide otra.
  */
 export class ScreencastEcho {
   private lastPainted: string | null = null;
   private echoes = new Set<string>();
   private calibrating = true;
   private capturing = false;
+  private confirming = false;
   private epoch = 0;
   private startedEpoch = 0;
   private until = 0;
@@ -51,10 +57,12 @@ export class ScreencastEcho {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly graceMs: number;
   private readonly onChanged: (data: string, hash: string) => void;
+  private readonly onCalibrated: (() => void) | undefined;
   private readonly now: () => number;
 
-  constructor(onChanged: (data: string, hash: string) => void, graceMs = SCREENCAST_ECHO_GRACE_MS, now: () => number = Date.now) {
+  constructor(onChanged: (data: string, hash: string) => void, graceMs = SCREENCAST_ECHO_GRACE_MS, now: () => number = Date.now, onCalibrated?: () => void) {
     this.onChanged = onChanged;
+    this.onCalibrated = onCalibrated;
     this.graceMs = graceMs;
     this.now = now;
   }
@@ -81,8 +89,9 @@ export class ScreencastEcho {
     return this.known(hash) ? "ignorar" : "nuevo";
   }
 
-  captureStart(): void {
+  captureStart(confirm = false): void {
     this.capturing = true;
+    this.confirming = confirm;
     this.startedEpoch = this.epoch;
     this.window = [];
     if (this.timer) clearTimeout(this.timer);
@@ -103,8 +112,14 @@ export class ScreencastEcho {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.epoch += 1;
+    const duringCapture = this.capturing;
     this.capturing = false;
     this.until = 0;
+    if (duringCapture) {
+      // Los fotogramas de la captura en vuelo son ecos: pintarlos pediría otra captura.
+      this.window = [];
+      return;
+    }
     this.settle();
   }
 
@@ -114,12 +129,32 @@ export class ScreencastEcho {
     this.window = [];
     const last = frames.at(-1);
     if (!last) return;
-    if (this.calibrating && last.hash === this.lastPainted) {
-      this.echoes = new Set(frames.map((frame) => frame.hash));
-      this.calibrating = false;
+    if (last.hash === this.lastPainted) {
+      const unknown = new Set(frames.map((frame) => frame.hash).filter((hash) => !this.known(hash)));
+      if (unknown.size === 0) {
+        const wasCalibrating = this.calibrating;
+        this.calibrating = false;
+        this.confirming = false;
+        if (wasCalibrating) this.onCalibrated?.();
+        return;
+      }
+      // Calibración o confirmación: un solo hash nuevo es el eco A (o una variante JPEG).
+      // Más de uno (A y X) es un cambio que se revirtió: no aprender X.
+      // Ya calibrado, cualquier desconocido (el 777) es un cambio real aunque haya vuelto.
+      if ((this.calibrating || this.confirming) && unknown.size === 1) {
+        for (const frame of frames) this.echoes.add(frame.hash);
+        const wasCalibrating = this.calibrating;
+        this.calibrating = false;
+        this.confirming = false;
+        if (wasCalibrating) this.onCalibrated?.();
+        return;
+      }
+      this.confirming = false;
+      this.onChanged(last.data, last.hash);
       return;
     }
-    if (!this.calibrating && frames.every((frame) => this.known(frame.hash))) return;
+    if (!this.calibrating && !this.confirming && frames.every((frame) => this.known(frame.hash))) return;
+    this.confirming = false;
     this.painted(last.hash);
     this.calibrating = true;
     this.onChanged(last.data, last.hash);

@@ -405,25 +405,41 @@ export async function startLiveCast(input: {
   };
   // Con la pantalla quieta, una captura a 2x (sin tocar devicePixelRatio ni el viewport).
   // La captura emite fotogramas 1x de eco (A,B): ScreencastEcho los acusa sin pintar ni hacer touch().
-  const echo: ScreencastEcho = new ScreencastEcho((data) => {
-    lastFrame = Date.now();
-    paintFrame(Buffer.from(data, "base64"), viewport.width, viewport.height);
-    if (liveSharpEnabled()) sharp.touch();
-  });
-  const textFocused = (): Promise<boolean> =>
-    page.evaluate(() => {
-      const node = document.activeElement as HTMLElement | null;
-      if (!node) return false;
-      const tag = node.tagName;
-      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || node.isContentEditable;
-    }).catch(() => false);
+  const echo: ScreencastEcho = new ScreencastEcho(
+    (data) => {
+      lastFrame = Date.now();
+      paintFrame(Buffer.from(data, "base64"), viewport.width, viewport.height);
+      if (liveSharpEnabled()) sharp.touch();
+    },
+    undefined,
+    Date.now,
+    () => {
+      confirmNext = true;
+      if (liveSharpEnabled()) sharp.confirm();
+    },
+  );
+  let confirmNext = false;
+  const textFocused = async (): Promise<boolean> => {
+    for (const frame of page.frames()) {
+      const on = await frame.evaluate(() => {
+        const node = document.activeElement as HTMLElement | null;
+        if (!node) return false;
+        const tag = node.tagName;
+        return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || node.isContentEditable;
+      }).catch(() => false);
+      if (on) return true;
+    }
+    return false;
+  };
   const sharp = new SharpStill(
     async () => {
       if (!cdp || !liveSharpEnabled()) return null;
       // Con un campo de texto enfocado el cursor parpadea y cada parpadeo es un cambio real: la captura
       // nítida reabriría el bucle (8 capturas en 9 s medido en Mensajes). Ahí se queda en 1x.
       if (await textFocused()) return null;
-      echo.captureStart();
+      const confirm = confirmNext;
+      confirmNext = false;
+      echo.captureStart(confirm);
       try {
         const jpeg = await captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport, LIVE_SHARP_QUALITY);
         if (jpeg) input.onSharpCapture?.();
@@ -499,7 +515,8 @@ export async function startLiveCast(input: {
         // Un gesto no espera a la ventana de eco: se entrega lo retenido y los fotogramas siguientes fluyen.
         echo.interrupt();
         sharp.touch();
-        input.onInput?.();
+        // El movimiento del ratón no cuenta para input→fotograma: no cambia la pantalla.
+        if (command.type !== "mouse" || command.action !== "move") input.onInput?.();
       }
       const browsing = section === "notifications";
       if (challengeOpen || browsing) {
