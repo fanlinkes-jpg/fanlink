@@ -46,7 +46,7 @@ El orden de la tabla es el orden por defecto. La dueña puede ocultar, reordenar
 
 | Id | Qué muestra | Origen | Rol por defecto |
 | --- | --- | --- | --- |
-| `ingresos` | Bruto del rango | `creatorReport.grossCents`. La variación usa `changeRatio` solo si hay periodo anterior | Dueña |
+| `ingresos` | Bruto del rango | `agencyReport` / `creatorReport`. La variación usa `changeRatio` solo si el periodo anterior está completo. Si falta una cuenta en error, el hint dice **Parcial** | Dueña |
 | `suscripciones` | Bruto del tipo `subscription` | `syncedKindGross` | Dueña |
 | `ppv` | Bruto del tipo `message` | `syncedKindGross`. Es el PPV ya guardado, no un segundo cálculo | Dueña |
 | `tips` | Bruto del tipo `tip` | `syncedKindGross` | Dueña |
@@ -55,7 +55,9 @@ El orden de la tabla es el orden por defecto. La dueña puede ocultar, reordenar
 | `tendencia` | Serie del rango | `creatorReport.series`. Sin puntos: **Sin datos** | Dueña |
 | `alertas` | Avisos de las cuentas visibles | Alertas de `listDashboard`, recortadas al nombre o a la etiqueta de esas cuentas. Sin respuesta: **Sin datos**. Lista vacía: Sin alertas | Dueña y chatter |
 
-Si hay transacciones en el rango, el tipo sale de ellas. Si no hay transacciones y los estados sí se sincronizaron, el tipo sale de la fila diaria de ese `kind`. Cero guardado se muestra como `$0.00`. Ausencia de fila es **Sin datos**, no un cero.
+El bruto prefiere el gráfico de `of_earning` cuando hay filas con día en el rango: se usa el gráfico hasta su último día cubierto y, si los hay, los movimientos posteriores, sin contar dos veces. La cobertura no mira `earnings_synced_at` (la lectura pasiva también lo escribe). Si el gráfico solo trae el total, el desglose por tipo (`suscripciones`, PPV, tips) sale de los movimientos con tipo; si trae partes, mandan esas filas. Cero guardado se muestra como `$0.00`. Ausencia de fila y de movimientos es **Sin datos**, no un cero.
+
+En el total de la agencia se suma por creadora. Una cuenta activa y legible sin gráfico ni movimientos en el periodo deja la agencia en **Sin datos**. Las borradas, archivadas, en pausa (`account.paused` o la lista de pausas) o que no se pueden leer no bloquean; si una de estas últimas (error o sesión no disponible) no trae datos, la cifra se marca **Parcial**. La variación (`changeRatio`) solo se muestra si el periodo anterior está cubierto por completo (un gráfico de 30 días que no llega al inicio del mes anterior no publica el %).
 
 ### Creadoras, Fans, Chatters y Campañas
 

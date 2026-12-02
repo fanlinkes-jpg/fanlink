@@ -300,3 +300,86 @@ test("el resumen suma 10 $ de movimiento y 7 $ de gráfico de otra cuenta", () =
   });
   assert.equal(figures.cards.ingresos.value, "$17.00");
 });
+
+
+test("D5: en el resumen, si el gráfico solo trae total, tips salen de los movimientos", () => {
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  const figures = buildSummary({
+    role: "owner",
+    now,
+    period: "day",
+    reads: [
+      {
+        creatorId: "c",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: [{ day: "2026-12-02", kind: "total", amountCents: 900 }],
+        transactions: [{ occurredAt: "2026-12-02T10:00:00.000Z", grossCents: 900, netCents: 720, kind: "tip" }],
+        fans: [],
+      },
+    ],
+    alerts: [],
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.value, "$9.00");
+  assert.equal(figures.cards.tips.value, "$9.00");
+});
+
+test("D7: el hint de ingresos dice Parcial si una cuenta en error no trae datos", () => {
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  const figures = buildSummary({
+    role: "owner",
+    now,
+    period: "day",
+    reads: [
+      {
+        creatorId: "ok",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: [{ day: "2026-12-02", kind: "tip", amountCents: 700 }],
+        transactions: [],
+        fans: [],
+      },
+      {
+        creatorId: "caida",
+        earningsSyncedAt: null,
+        fansSyncedAt: null,
+        earnings: [],
+        transactions: [],
+        fans: [],
+        lastStatus: "error",
+      },
+    ],
+    alerts: [],
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.value, "$7.00");
+  assert.equal(figures.cards.ingresos.hint, "Parcial");
+});
+
+test("D9: sin mes anterior completo no se muestra la variación", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const figures = buildSummary({
+    role: "owner",
+    now,
+    period: "month",
+    reads: [
+      {
+        creatorId: "c",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: zeros,
+        transactions: [{ occurredAt: "2026-11-01T12:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }],
+        fans: [],
+      },
+    ],
+    alerts: [],
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.hint.includes("Variación"), false);
+});

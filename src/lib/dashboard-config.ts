@@ -433,7 +433,7 @@ export function buildSummary(input: {
   const ratio = owner ? changeRatio(report.grossCents, report.previousGrossCents) : null;
   return {
     cards: {
-      ingresos: moneyFigure(owner ? report.grossCents : null, ratio == null ? "" : `Variación ${pct(ratio)}`),
+      ingresos: moneyFigure(owner ? report.grossCents : null, incomeHint(owner && report.partial, ratio)),
       suscripciones: moneyFigure(kind("subscription"), ""),
       ppv: moneyFigure(kind("message"), ""),
       tips: moneyFigure(kind("tip"), ""),
@@ -478,7 +478,15 @@ export function isCardId(id: string): id is CardId {
   }
 }
 
+function incomeHint(partial: boolean, ratio: number | null): string {
+  const parts: string[] = [];
+  if (partial) parts.push("Parcial");
+  if (ratio != null) parts.push(`Variación ${pct(ratio)}`);
+  return parts.join(". ");
+}
+
 function moneyFigure(cents: number | null, hint: string): Figure {
+
   if (cents == null) return { value: SIN_DATOS, hint: "" };
   return { value: formatCents(cents), hint };
 }
