@@ -544,7 +544,7 @@ export function kickInboxWatch(): void {
       if (!account || !shouldReadApiList(account, false)) return false;
       const pause = accountPause(accountId);
       if (pause) return { ok: false, waitMs: Math.max(200, pause.until - Date.now()) };
-      const read = await sessions.readPacedChats(accountId, "all", openThreadKeys);
+      const read = await sessions.readPacedChats(accountId, "all", openThreadKeys, "ui");
       if (read.reason?.includes("espera el ritmo")) return true;
       return finishApiRead(account, read);
     },
@@ -1356,7 +1356,7 @@ export async function syncCreatorChatView(userId: string, creatorId: string): Pr
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === id);
   if (!account) throw new Error("No hay sesión guardada para sincronizar.");
   await assertCreatorNotPaused(id);
-  const read = await sessions.readCreatorChats(account.id);
+  const read = await sessions.readCreatorChats(account.id, "ui");
   if (read.loginRequired) await sessions.markLoginRequired(account.id);
   if (!read.alreadyRunning) {
     const sql = await getSql();
