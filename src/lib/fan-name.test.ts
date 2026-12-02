@@ -31,3 +31,22 @@ test("hasFanTokens detecta etiquetas sin rellenar", () => {
   assert.equal(hasFanTokens("Hola Willy"), false);
   assert.equal(hasFanTokens("{otro}"), false);
 });
+
+test("{name}: apodo de la ficha → primer nombre real de OnlyFans → «baby»", async () => {
+  const { fillMassName, isAutoOfName, massNameOf } = await import("./fan-name.ts");
+  // DATOS DE PRUEBA
+  assert.equal(massNameOf({ nickname: "Cariño", name: "John Smith" }), "Cariño");
+  assert.equal(massNameOf({ nickname: "John Smith", name: "John Smith" }), "John", "el apodo copiado del nombre no cuenta como apodo");
+  assert.equal(massNameOf({ nickname: null, name: "John Smith" }), "John");
+  assert.equal(massNameOf({ nickname: "  ", name: "Ana" }), "Ana");
+  assert.equal(massNameOf({ nickname: null, name: "u123456789" }), "baby");
+  assert.equal(massNameOf({ nickname: "u123456789", name: "u123456789" }), "baby");
+  assert.equal(massNameOf({ nickname: "u987", name: null }), "baby");
+  assert.equal(massNameOf({ nickname: null, name: null }), "baby");
+  assert.equal(massNameOf({ nickname: null, name: "" }), "baby");
+  assert.equal(isAutoOfName("U42"), true);
+  assert.equal(isAutoOfName("ulises"), false);
+  assert.equal(fillMassName("Hola {name}, ¿{name}?", { nickname: null, name: "Pepe Luis" }), "Hola Pepe, ¿Pepe?");
+  assert.equal(fillMassName("Hola {name}", { nickname: null, name: null }), "Hola baby");
+  assert.equal(fillMassName("Sin hueco", { nickname: null, name: null }), "Sin hueco");
+});
