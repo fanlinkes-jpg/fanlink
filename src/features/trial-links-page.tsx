@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   Copy, Info, Loader2, Plus, RefreshCw, Search, X,
@@ -11,17 +11,22 @@ import { useSmartCreator } from "@/features/smart-lists-panel";
 import { listCreatorSessions } from "@/lib/of-sessions";
 import {
   createGrowthLink, deactivateGrowthLink, loadGrowthLinkDetails, loadGrowthLinks, saveGrowthLinkMeta, shareGrowthLink,
-  type GrowthLink, type GrowthLinkDetailsView, type GrowthLinkKind, type GrowthLinksView,
+  type GrowthChartSeries, type GrowthLink, type GrowthLinkDetailsView, type GrowthLinkKind, type GrowthLinksView,
 } from "@/lib/trial-links-api";
 import {
   TRIAL_CLAIM_LIMITS, TRIAL_SUBSCRIBE_DAYS, filterLinks, formatDayMadrid, formatMoneyCents, linksToCsv,
   madridOffsetLabel, spendPerClaim, uniqueSources, uniqueTags,
 } from "@/lib/trial-links";
 import { friendlyError } from "@/lib/user-error";
+import { GROWTH_VIEWS, type GrowthColumnId } from "@/lib/growth-link-views";
 
 type TabId = "lista" | "dashboard" | "compartir";
 
 const today = () => new Date().toISOString().slice(0, 10);
+
+function earningsTip(showNet: boolean): string {
+  return showNet ? "Neto si OnlyFans o el libro de cobros lo han dado; si falta el neto se muestra el bruto o —." : "Bruto sincronizado. No se inventa un neto.";
+}
 
 function Tip({ text }: { text: string }) {
   return (
@@ -52,7 +57,9 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (val
   );
 }
 
-export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKind }) {
+/** Prueba gratuita (kind="trial") y seguimiento (kind="campaign") son dos pantallas distintas: título, columnas y datos propios. */
+export function TrialLinksPage({ kind = "trial" }: { kind?: GrowthLinkKind }) {
+  const config = GROWTH_VIEWS[kind];
   const { creators, creatorId, setCreatorId } = useSmartCreator();
   const [avatars, setAvatars] = useState<Record<string, string | null>>({});
   const [tab, setTab] = useState<TabId>("lista");
@@ -60,7 +67,6 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
-  const [kind, setKind] = useState<"all" | GrowthLinkKind>(focus === "all" ? "all" : focus);
   const [source, setSource] = useState("");
   const [tag, setTag] = useState("");
   const [showDisabled, setShowDisabled] = useState(false);
@@ -84,7 +90,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
     setBusy(true);
     setError(null);
     try {
-      const next = await loadGrowthLinks({ data: { creatorId, start: range?.from ?? null, end: range?.to ?? null } });
+      const next = await loadGrowthLinks({ data: { creatorId, kind, start: range?.from ?? null, end: range?.to ?? null } });
       setView(next);
       if (next.reason) setError(next.reason);
     } catch (err) {
@@ -93,7 +99,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
     } finally {
       setBusy(false);
     }
-  }, [creatorId, range]);
+  }, [creatorId, kind, range]);
 
   useEffect(() => {
     setView(null);
@@ -102,14 +108,14 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
     void load();
   }, [load]);
 
-  const links = view?.links ?? [];
+  const links = useMemo(() => (view?.links ?? []).filter((link) => link.kind === kind), [view, kind]);
   const visible = useMemo(
-    () => filterLinks(view?.links ?? [], {
+    () => filterLinks(links, {
       query, kind, source, tag, showDisabled,
       createdFrom: range?.from ?? null,
       createdTo: range?.to ?? null,
     }),
-    [view, query, kind, source, tag, showDisabled, range],
+    [links, query, kind, source, tag, showDisabled, range],
   );
   const sources = uniqueSources(links);
   const tags = uniqueTags(links);
@@ -171,7 +177,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `enlaces-prueba-${creatorId}.csv`;
+    a.download = `${config.csvName}-${creatorId}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     toast.success("CSV exportado");
@@ -191,7 +197,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
     <div className="space-y-4 p-4 md:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-display text-2xl font-semibold text-fg">Enlaces de prueba gratuita</h2>
+          <h2 className="font-display text-2xl font-semibold text-fg">{config.title}</h2>
           <p className="mt-1 flex items-center gap-1.5 text-sm text-muted">
             <span aria-hidden>🕒</span>
             {madridOffsetLabel()}
@@ -218,7 +224,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
 
       <div className="flex gap-2 rounded-xl border border-[#d9e4ff] bg-[#f3f7ff] px-3 py-2.5 text-sm text-[#1d2433]">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden />
-        <p>El gasto de cada fan se atribuye siempre al último enlace de prueba, enlace de seguimiento o campaña de promoción en el que hizo clic.</p>
+        <p>{config.intro} {config.unverified} El gasto de cada fan se atribuye siempre al último enlace de prueba, enlace de seguimiento o campaña de promoción en el que hizo clic.</p>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -237,11 +243,6 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" aria-hidden />
           <Field value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por nombre de enlace" className="pl-8" aria-label="Buscar por nombre de enlace" />
         </label>
-        <Select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} aria-label="Tipo de enlace">
-          <option value="all">Tipo: todos</option>
-          <option value="trial">Prueba gratuita</option>
-          <option value="campaign">Seguimiento</option>
-        </Select>
         <Select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Fuente">
           <option value="">Fuente</option>
           {sources.map((item) => <option key={item} value={item}>{item}</option>)}
@@ -267,7 +268,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
         <Toggle checked={showDisabled} onChange={setShowDisabled} label="Mostrar enlaces desactivados" />
         <Toggle checked={showNet} onChange={setShowNet} label="Mostrar ganancias netas" />
         <Button onClick={() => setCreateOpen(true)} className="ml-auto">
-          <Plus className="h-4 w-4" aria-hidden /> Crear enlace de prueba gratuita
+          <Plus className="h-4 w-4" aria-hidden /> {config.createLabel}
         </Button>
         <Button variant="ghost" onClick={exportCsv} disabled={!visible.length}>Exportar</Button>
         <Button variant="ghost" onClick={() => void load()} disabled={busy || !creatorId} title="Leer de OnlyFans ahora">
@@ -285,6 +286,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
 
       {tab === "lista" ? (
         <LinksTable
+          config={config}
           links={visible}
           busy={busy}
           money={money}
@@ -303,10 +305,11 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
           onDetails={(link) => void openDetails(link)}
         />
       ) : null}
-      {tab === "dashboard" ? <DashboardPanel view={view} /> : null}
+      {tab === "dashboard" ? <DashboardPanel view={view} kind={kind} /> : null}
       {tab === "compartir" ? (
         <SharePanel
           view={view}
+          kind={kind}
           creatorId={creatorId}
           busy={busy}
           onShare={async (link, user) => {
@@ -330,6 +333,7 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
 
       {createOpen ? (
         <CreateLinkModal
+          kind={kind}
           creatorId={creatorId}
           sendEnabled={view?.sendEnabled ?? false}
           sendReason={view?.sendReason ?? null}
@@ -360,8 +364,9 @@ export function TrialLinksPage({ focus = "all" }: { focus?: "all" | GrowthLinkKi
 }
 
 function LinksTable({
-  links, busy, money, showNet, selected, earningsOf, onToggle, onToggleAll, onCopy, onDeactivate, onDetails,
+  config, links, busy, money, showNet, selected, earningsOf, onToggle, onToggleAll, onCopy, onDeactivate, onDetails,
 }: {
+  config: (typeof GROWTH_VIEWS)[GrowthLinkKind];
   links: GrowthLink[];
   busy: boolean;
   money: boolean;
@@ -383,55 +388,64 @@ function LinksTable({
             <th className="w-10 px-3 py-3">
               <input type="checkbox" checked={allOn} onChange={(e) => onToggleAll(e.target.checked)} aria-label="Seleccionar todos" />
             </th>
-            <th className="px-3 py-3 font-medium">Enlace</th>
-            <th className="px-3 py-3 font-medium">Fecha creación</th>
-            <th className="px-3 py-3 font-medium">
-              <span className="inline-flex items-center gap-1">Reclamos <Tip text="Fans que han usado este enlace, según OnlyFans. En seguimiento equivale a las suscripciones atribuidas." /></span>
-            </th>
-            <th className="px-3 py-3 font-medium">
-              <span className="inline-flex items-center gap-1">Gasto/reclamo <Tip text="Ganancias del enlace divididas entre sus reclamos. Solo aparece cuando hay cifras reales." /></span>
-            </th>
-            <th className="px-3 py-3 font-medium">
-              <span className="inline-flex items-center gap-1">Coste promo <Tip text="Lo que te ha costado promocionar el enlace (lo guardas tú). OnlyFans no lo calcula." /></span>
-            </th>
-            <th className="px-3 py-3 font-medium">
-              <span className="inline-flex items-center gap-1">Ganancias <Tip text={showNet ? "Neto si OnlyFans o el libro de cobros lo han dado; si falta el neto se muestra el bruto o —." : "Bruto sincronizado. No se inventa un neto."} /></span>
-            </th>
-            <th className="px-3 py-3 font-medium">Acciones</th>
+            {config.columns.map((column) => (
+              <th key={column.id} className="px-3 py-3 font-medium" data-column={column.id}>
+                {column.tip || column.id === "ganancias" ? <span className="inline-flex items-center gap-1">{column.label} <Tip text={column.id === "ganancias" ? earningsTip(showNet) : column.tip ?? ""} /></span> : column.label}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
           {!links.length ? (
             <tr>
-              <td colSpan={8} className="px-3 py-16 text-center text-sm text-muted">{busy ? "Cargando enlaces de OnlyFans…" : "Sin datos"}</td>
+              <td colSpan={config.columns.length + 1} className="px-3 py-16 text-center text-sm text-muted">{busy ? "Cargando enlaces de OnlyFans…" : "Sin datos"}</td>
             </tr>
           ) : links.map((link) => {
             const earn = earningsOf(link);
+            const cell = (id: GrowthColumnId) => {
+              switch (id) {
+                case "enlace":
+                  return (
+                    <td className="px-3 py-3">
+                      <p className="font-medium text-fg">{link.name}</p>
+                      <p className="text-xs text-muted">{link.kind === "trial" ? "Prueba gratuita" : "Seguimiento"}{link.subscribeDays ? ` · ${link.subscribeDays} días` : ""}{link.isFinished ? " · Desactivado" : ""}</p>
+                      {link.url ? <p className="max-w-xs truncate text-xs text-primary">{link.url}</p> : <p className="text-xs text-muted">Sin URL</p>}
+                    </td>
+                  );
+                case "fecha":
+                  return <td className="px-3 py-3 tabular-nums text-muted">{formatDayMadrid(link.createdAt)}</td>;
+                case "reclamos":
+                  return <td className="px-3 py-3 tabular-nums">{link.claims == null ? "—" : link.claimLimit ? `${link.claims} / ${link.claimLimit}` : link.claims}</td>;
+                case "gastoReclamo":
+                  return <td className="px-3 py-3 tabular-nums">{formatMoneyCents(spendPerClaim(earn, link.claims), !money)}</td>;
+                case "costePromo":
+                  return <td className="px-3 py-3 tabular-nums">{formatMoneyCents(link.promoCostCents, !money)}</td>;
+                case "clics":
+                  return <td className="px-3 py-3 tabular-nums">{link.clicks == null ? "—" : link.clicks}</td>;
+                case "suscriptores":
+                  return <td className="px-3 py-3 tabular-nums">{link.subscribers == null ? "—" : link.subscribers}</td>;
+                case "ganancias":
+                  return <td className="px-3 py-3 tabular-nums font-medium">{formatMoneyCents(earn, !money)}</td>;
+                case "acciones":
+                  return (
+                    <td className="px-3 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => onCopy(link)} title="Copiar"><Copy className="h-3.5 w-3.5" /> Copiar</Button>
+                        <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => onDeactivate(link)} disabled={link.isFinished}>{link.isFinished ? "Desactivado" : "Desactivar"}</Button>
+                        <Button variant="soft" className="px-2 py-1 text-xs" onClick={() => onDetails(link)}>Detalles</Button>
+                      </div>
+                    </td>
+                  );
+              }
+            };
             return (
               <tr key={`${link.kind}:${link.id}`} className="border-t border-line align-top hover:bg-[#fafbff]">
                 <td className="px-3 py-3">
                   <input type="checkbox" checked={selected.has(`${link.kind}:${link.id}`)} onChange={(e) => onToggle(link, e.target.checked)} aria-label={`Seleccionar ${link.name}`} />
                 </td>
-                <td className="px-3 py-3">
-                  <p className="font-medium text-fg">{link.name}</p>
-                  <p className="text-xs text-muted">{link.kind === "trial" ? "Prueba gratuita" : "Seguimiento"}{link.subscribeDays ? ` · ${link.subscribeDays} días` : ""}{link.isFinished ? " · Desactivado" : ""}</p>
-                  {link.url ? <p className="max-w-xs truncate text-xs text-primary">{link.url}</p> : <p className="text-xs text-muted">Sin URL</p>}
-                </td>
-                <td className="px-3 py-3 tabular-nums text-muted">{formatDayMadrid(link.createdAt)}</td>
-                <td className="px-3 py-3 tabular-nums">
-                  {link.claims == null ? "—" : link.claimLimit ? `${link.claims} / ${link.claimLimit}` : link.claims}
-                  {link.clicks != null ? <p className="text-xs text-muted">{link.clicks} clics</p> : null}
-                </td>
-                <td className="px-3 py-3 tabular-nums">{formatMoneyCents(spendPerClaim(earn, link.claims), !money)}</td>
-                <td className="px-3 py-3 tabular-nums">{formatMoneyCents(link.promoCostCents, !money)}</td>
-                <td className="px-3 py-3 tabular-nums font-medium">{formatMoneyCents(earn, !money)}</td>
-                <td className="px-3 py-3">
-                  <div className="flex flex-wrap gap-1">
-                    <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => onCopy(link)} title="Copiar"><Copy className="h-3.5 w-3.5" /> Copiar</Button>
-                    <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => onDeactivate(link)} disabled={link.isFinished}>{link.isFinished ? "Desactivado" : "Desactivar"}</Button>
-                    <Button variant="soft" className="px-2 py-1 text-xs" onClick={() => onDetails(link)}>Detalles</Button>
-                  </div>
-                </td>
+                {config.columns.map((column) => (
+                  <Fragment key={column.id}>{cell(column.id)}</Fragment>
+                ))}
               </tr>
             );
           })}
@@ -441,18 +455,29 @@ function LinksTable({
   );
 }
 
-function DashboardPanel({ view }: { view: GrowthLinksView | null }) {
+function DashboardPanel({ view, kind }: { view: GrowthLinksView | null; kind: GrowthLinkKind }) {
   const trials = view?.charts.trials ?? [];
   const campaigns = view?.charts.campaigns ?? [];
-  const series = [...trials, ...campaigns];
+  const series = kind === "trial" ? trials : campaigns;
   if (!view) return <p className="rounded-xl border border-line bg-white px-4 py-16 text-center text-sm text-muted">Sin datos</p>;
-  const active = view.links.filter((l) => !l.isFinished).length;
+  const mine = view.links.filter((l) => l.kind === kind);
+  const active = mine.filter((l) => !l.isFinished).length;
+  const total = (list: GrowthChartSeries[], key: string) => {
+    const value = list.find((s) => s.key === key)?.total;
+    return value != null ? String(value) : "—";
+  };
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-3">
-        <StatCard label="Enlaces" value={String(view.links.length)} hint={`${active} activos`} />
-        <StatCard label="Reclamos (prueba)" value={trials.find((s) => s.key === "claims")?.total != null ? String(trials.find((s) => s.key === "claims")?.total) : "—"} hint="OnlyFans, rango elegido" />
-        <StatCard label="Clics (seguimiento)" value={campaigns.find((s) => s.key === "clicks")?.total != null ? String(campaigns.find((s) => s.key === "clicks")?.total) : "—"} hint="OnlyFans, rango elegido" />
+        <StatCard label="Enlaces" value={String(mine.length)} hint={`${active} activos`} />
+        {kind === "trial" ? (
+          <StatCard label="Reclamos (prueba)" value={total(trials, "claims")} hint="OnlyFans, rango elegido" />
+        ) : (
+          <>
+            <StatCard label="Clics (seguimiento)" value={total(campaigns, "clicks")} hint="OnlyFans, rango elegido. Sin probar contra OnlyFans" />
+            <StatCard label="Suscriptores (seguimiento)" value={total(campaigns, "claims")} hint="OnlyFans, rango elegido. Sin probar contra OnlyFans" />
+          </>
+        )}
       </div>
       {!series.some((item) => item.points.length) ? (
         <p className="rounded-xl border border-line bg-white px-4 py-16 text-center text-sm text-muted">Sin datos de gráfico en este rango.</p>
@@ -498,16 +523,17 @@ function Chart({ points }: { points: Array<{ date: string; value: number }> }) {
 }
 
 function SharePanel({
-  view, creatorId, busy, onShare,
+  view, kind, creatorId, busy, onShare,
 }: {
   view: GrowthLinksView | null;
+  kind: GrowthLinkKind;
   creatorId: string;
   busy: boolean;
   onShare: (link: GrowthLink, userId: string) => Promise<boolean>;
 }) {
   const [target, setTarget] = useState("");
   const [linkKey, setLinkKey] = useState("");
-  const links = view?.links.filter((l) => !l.isFinished) ?? [];
+  const links = view?.links.filter((l) => l.kind === kind && !l.isFinished) ?? [];
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
       <div className="rounded-xl border border-line bg-white p-4">
@@ -542,9 +568,9 @@ function SharePanel({
       </div>
       <aside className="rounded-xl border border-line bg-white p-4">
         <h3 className="font-display text-sm font-semibold">Compartidos conmigo</h3>
-        {view?.sharedWithMe.length ? (
+        {view?.sharedWithMe.some((link) => link.kind === kind) ? (
           <ul className="mt-3 space-y-2 text-sm">
-            {view.sharedWithMe.map((link) => (
+            {view.sharedWithMe.filter((link) => link.kind === kind).map((link) => (
               <li key={`me-${link.kind}:${link.id}`}>
                 <p className="font-medium">{link.name}</p>
                 <p className="text-xs text-muted">{link.kind === "trial" ? "Prueba" : "Seguimiento"}</p>
@@ -559,15 +585,15 @@ function SharePanel({
 }
 
 function CreateLinkModal({
-  creatorId, sendEnabled, sendReason, onClose, onCreated,
+  kind, creatorId, sendEnabled, sendReason, onClose, onCreated,
 }: {
+  kind: GrowthLinkKind;
   creatorId: string;
   sendEnabled: boolean;
   sendReason: string | null;
   onClose: () => void;
   onCreated: () => void;
 }) {
-  const [kind, setKind] = useState<GrowthLinkKind>("trial");
   const [name, setName] = useState("");
   const [days, setDays] = useState(7);
   const [limit, setLimit] = useState(0);
@@ -605,14 +631,10 @@ function CreateLinkModal({
       <form onSubmit={(e) => void submit(e)} className="w-full max-w-lg space-y-3 rounded-2xl border border-line bg-white p-5 shadow-card">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 id="create-link-title" className="font-display text-lg font-semibold">Crear enlace</h3>
+            <h3 id="create-link-title" className="font-display text-lg font-semibold">{GROWTH_VIEWS[kind].createLabel}</h3>
             <p className="text-sm text-muted">Se crea en OnlyFans con la sesión de esta creadora.</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Cerrar"><X className="h-4 w-4" /></button>
-        </div>
-        <div className="flex gap-1 rounded-[12px] bg-raised p-1">
-          <button type="button" onClick={() => setKind("trial")} className={`flex-1 rounded-[9px] px-3 py-2 text-sm font-semibold ${kind === "trial" ? "bg-white shadow-toggle" : "text-muted"}`}>Prueba gratuita</button>
-          <button type="button" onClick={() => setKind("campaign")} className={`flex-1 rounded-[9px] px-3 py-2 text-sm font-semibold ${kind === "campaign" ? "bg-white shadow-toggle" : "text-muted"}`}>Seguimiento</button>
         </div>
         <Field value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre del enlace" required maxLength={64} />
         {kind === "trial" ? (
@@ -645,7 +667,7 @@ function CreateLinkModal({
         {!sendEnabled ? <p className="rounded-lg bg-raised px-3 py-2 text-xs text-muted">{sendReason ?? "Envío real desactivado"}. El formulario queda listo; no se creará en OnlyFans hasta que se abra el candado.</p> : null}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onClose}>Cancelar</Button>
-          <Button type="submit" disabled={busy}>{busy ? "Creando…" : "Crear enlace"}</Button>
+          <Button type="submit" disabled={busy}>{busy ? "Creando…" : GROWTH_VIEWS[kind].createLabel}</Button>
         </div>
       </form>
     </div>
@@ -686,9 +708,19 @@ function DetailsDrawer({
           {link?.url ? <p className="break-all text-sm text-primary">{link.url}</p> : null}
           <dl className="grid grid-cols-2 gap-2 text-sm">
             <div><dt className="text-xs text-muted">Creado</dt><dd>{formatDayMadrid(link?.createdAt ?? null)}</dd></div>
-            <div><dt className="text-xs text-muted">Reclamos</dt><dd>{link?.claims ?? "—"}</dd></div>
-            <div><dt className="text-xs text-muted">Ganancias</dt><dd>{formatMoneyCents(earn ?? null, !money)}</dd></div>
-            <div><dt className="text-xs text-muted">Gasto/reclamo</dt><dd>{formatMoneyCents(spendPerClaim(earn ?? null, link?.claims ?? null), !money)}</dd></div>
+            {link?.kind === "campaign" ? (
+              <>
+                <div><dt className="text-xs text-muted">Clics</dt><dd>{link.clicks ?? "—"}</dd></div>
+                <div><dt className="text-xs text-muted">Suscriptores</dt><dd>{link.subscribers ?? "—"}</dd></div>
+                <div><dt className="text-xs text-muted">Ganancias</dt><dd>{formatMoneyCents(earn ?? null, !money)}</dd></div>
+              </>
+            ) : (
+              <>
+                <div><dt className="text-xs text-muted">Reclamos</dt><dd>{link?.claims ?? "—"}</dd></div>
+                <div><dt className="text-xs text-muted">Ganancias</dt><dd>{formatMoneyCents(earn ?? null, !money)}</dd></div>
+                <div><dt className="text-xs text-muted">Gasto/reclamo</dt><dd>{formatMoneyCents(spendPerClaim(earn ?? null, link?.claims ?? null), !money)}</dd></div>
+              </>
+            )}
           </dl>
           <form
             className="space-y-2 rounded-xl border border-line p-3"
@@ -704,7 +736,7 @@ function DetailsDrawer({
             <Button type="submit" variant="soft">Guardar</Button>
           </form>
           <div>
-            <h4 className="font-display text-sm font-semibold">Reclamos</h4>
+            <h4 className="font-display text-sm font-semibold">{link?.kind === "campaign" ? "Suscriptores" : "Reclamos"}</h4>
             {busy ? <p className="mt-3 text-sm text-muted">Leyendo reclamos de OnlyFans…</p> : null}
             {details.reason ? <p className="mt-2 text-sm text-danger">{details.reason}</p> : null}
             {!busy && !details.claimers.length ? <p className="mt-6 text-sm text-muted">Sin datos</p> : (

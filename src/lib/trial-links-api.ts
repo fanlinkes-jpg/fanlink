@@ -8,7 +8,7 @@ export type { GrowthChartSeries, GrowthClaimer, GrowthLink, GrowthLinkKind } fro
 
 export const loadGrowthLinks = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { creatorId: string; start?: string | null; end?: string | null }) => input)
+  .validator((input: { creatorId: string; kind?: GrowthLinkKind; start?: string | null; end?: string | null }) => input)
   .handler(async ({ context, data }): Promise<GrowthLinksView> => {
     const { growthLinksView } = await import("./trial-links-runtime.server");
     return growthLinksView(context.userId, data);

@@ -63,9 +63,9 @@ function FunctionBody({ tab }: { tab: FunctionTabId }) {
     case "promocion":
       return <ProfilePromotionsPage />;
     case "prueba":
-      return <TrialLinksPage />;
+      return <TrialLinksPage kind="trial" />;
     case "enlaces":
-      return <TrialLinksPage focus="campaign" />;
+      return <TrialLinksPage kind="campaign" />;
     default: {
       const exhaustive: never = tab;
       return exhaustive;
