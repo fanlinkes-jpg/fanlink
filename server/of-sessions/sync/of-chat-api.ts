@@ -5,7 +5,7 @@ import { mergeMessages, mergeThreads, parseChatList, parseChatMessages, parsePre
 import { chatSearchPath } from "../../../src/lib/chat-list-search.ts";
 import { olderChatMessagesPath } from "./history.ts";
 import { collectFanSpend } from "./fan-spend.ts";
-import { awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "./api-list-pace.ts";
+import { type AccountApiPriority, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiUi } from "./api-list-pace.ts";
 import { accountPause } from "./backoff.ts";
 import { pauseVaultRate, VAULT_RATE_CAP_MS } from "./vault-pace.ts";
 import { noteMissingUnread } from "./unread-chats.ts";
@@ -359,6 +359,8 @@ export async function fetchSignedVault(state: StorageStateFile, deps: {
   /** Misma cola que el chat: una petición firmada a la vez, con el hueco de la cuenta. */
   accountId?: string;
   sleep?: (ms: number) => Promise<void>;
+  /** "ui" solo si una persona espera la página (abrir la bóveda, una miniatura). Por defecto de fondo. */
+  priority?: AccountApiPriority;
 }, listId = "all", offset = 0, options?: VaultFetchOptions): Promise<SignedVaultRead> {
   const empty: SignedVaultRead = {
     payloads: [],
@@ -584,10 +586,12 @@ async function readVaultPath(deps: {
   accountId?: string;
   now: () => number;
   sleep?: (ms: number) => Promise<void>;
+  priority?: AccountApiPriority;
 }, load: () => Promise<JsonPage>): Promise<JsonPage> {
   if (!deps.accountId) return load();
   const accountId = deps.accountId;
-  return withAccountApi(accountId, async () => {
+  const queue = deps.priority === "ui" ? withAccountApiUi : withAccountApi;
+  return queue(accountId, async () => {
     const paused = accountPause(accountId, deps.now());
     if (paused && deps.sleep) {
       const wait = Math.min(Math.max(0, paused.until - deps.now()), VAULT_RATE_CAP_MS);
