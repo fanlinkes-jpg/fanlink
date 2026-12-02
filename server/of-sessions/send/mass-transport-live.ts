@@ -44,29 +44,69 @@ export function liveTransportRefusal(wizard: MassWizard): string | null {
 
 export type SlotResult<T> = { sent: true; value: T } | { sent: false; why: "pausa" | "parado" };
 
+/** Cada cuánto se llama a heartbeat durante una espera del cupo. El test lo mide. */
+export const LOCK_HEARTBEAT_MS = 1_000;
+
+/**
+ * Parte una espera en trozos de LOCK_HEARTBEAT_MS y llama a heartbeat al empezar, en cada trozo y al terminar.
+ * false: se perdió el candado (o heartbeat lo dice) y hay que parar antes del POST.
+ */
+export async function heartbeatDuringWait(
+  waitMs: number,
+  sleep: (ms: number) => Promise<void>,
+  heartbeat: () => Promise<boolean>,
+): Promise<boolean> {
+  if (!(await heartbeat())) return false;
+  let left = Math.max(0, waitMs);
+  while (left > 0) {
+    const step = Math.min(LOCK_HEARTBEAT_MS, left);
+    await sleep(step);
+    left -= step;
+    if (!(await heartbeat())) return false;
+  }
+  return true;
+}
+
 /**
  * Turno de un POST: cupo por minuto + hueco mínimo, lector de la cuenta, 1,5 s respecto a otras peticiones,
- * y las comprobaciones de última hora justo antes de `job`.
+ * heartbeat durante esas esperas, y las comprobaciones de última hora justo antes de `job`.
  */
-export function massPostSlot<T>(input: {
+export async function massPostSlot<T>(input: {
   accountId: string;
   perMinute: number;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   beforeSend: () => Promise<boolean>;
+  heartbeat?: () => Promise<boolean>;
   job: () => Promise<T>;
 }): Promise<SlotResult<T>> {
-  return sharedSendLimiter.run(
-    input.accountId,
-    () =>
-      withAccountApi(input.accountId, async (): Promise<SlotResult<T>> => {
-        await awaitAccountGap(input.accountId, input.now, input.sleep, MASS_ACCOUNT_GAP_MS);
-        if (accountPause(input.accountId, input.now()) || isPausedAccount(input.accountId)) return { sent: false, why: "pausa" };
-        if (await input.beforeSend()) return { sent: false, why: "parado" };
-        return { sent: true, value: await input.job() };
-      }, "background"),
-    { perMinute: input.perMinute, minGapMs: massSendGapMs(input.perMinute), now: input.now, sleep: input.sleep },
-  );
+  const heartbeat = input.heartbeat ?? (async () => true);
+  const sleep = (ms: number) => heartbeatDuringWait(ms, input.sleep, heartbeat).then((ok) => {
+    if (!ok) throw new LockLostDuringWait();
+  });
+  try {
+    return await sharedSendLimiter.run(
+      input.accountId,
+      () =>
+        withAccountApi(input.accountId, async (): Promise<SlotResult<T>> => {
+          await awaitAccountGap(input.accountId, input.now, sleep, MASS_ACCOUNT_GAP_MS);
+          if (!(await heartbeat())) return { sent: false, why: "parado" };
+          if (accountPause(input.accountId, input.now()) || isPausedAccount(input.accountId)) return { sent: false, why: "pausa" };
+          if (await input.beforeSend()) return { sent: false, why: "parado" };
+          return { sent: true, value: await input.job() };
+        }, "background"),
+      { perMinute: input.perMinute, minGapMs: massSendGapMs(input.perMinute), now: input.now, sleep },
+    );
+  } catch (error) {
+    if (error instanceof LockLostDuringWait) return { sent: false, why: "parado" };
+    throw error;
+  }
+}
+
+class LockLostDuringWait extends Error {
+  constructor() {
+    super("candado perdido durante la espera");
+  }
 }
 
 export async function bindLiveMassDeliver(input: {
@@ -116,6 +156,7 @@ export async function bindLiveMassDeliver(input: {
       now: () => Date.now(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       beforeSend: ctx.beforeSend,
+      heartbeat: ctx.heartbeat,
       job: () =>
         postMassMessage({
           path: built.path,

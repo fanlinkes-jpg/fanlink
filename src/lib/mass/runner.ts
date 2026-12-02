@@ -29,6 +29,11 @@ export type DeliverResult =
 export type DeliverContext = {
   /** El transporte lo llama justo antes del POST, tras esperar su turno. true: no enviar. */
   beforeSend: () => Promise<boolean>;
+  /**
+   * Hay que llamarlo durante las esperas del ritmo (no solo al terminarlas).
+   * false: se perdió el candado; no hacer el POST.
+   */
+  heartbeat: () => Promise<boolean>;
 };
 
 export type ClaimResult = "ok" | "ocupado" | "tope";
@@ -40,6 +45,8 @@ export type RunnerInput = {
   recipients: readonly RunnerRecipient[];
   /** Se vuelve a leer antes de reservar cada fan y justo antes de cada POST. */
   currentState: () => Promise<RunState> | RunState;
+  /** Renueva el candado. false: se perdió; no reservar ni enviar. */
+  holdLock?: () => Promise<boolean> | boolean;
   /** Reserva atómica: pendiente → enviando. «ocupado»: otro lanzamiento lo tiene; «tope»: se llegó al tope de la prueba. */
   claim: (fanKey: string) => Promise<ClaimResult> | ClaimResult;
   deliver: (recipient: RunnerRecipient, ctx: DeliverContext) => Promise<DeliverResult>;
@@ -60,6 +67,7 @@ export type RunnerResult =
 
 export const TRANSPORT_PENDIENTE = "SIN PROBAR CONTRA ONLYFANS: el transporte del masivo no está conectado.";
 export const CAP_REACHED = "Se llegó al tope de fans de la prueba en esta cuenta.";
+export const LOCK_LOST = "Este masivo ya se está enviando (otra pestaña o persona).";
 
 /** Transporte por defecto: se niega. No abre red. */
 export async function unverifiedTransport(): Promise<DeliverResult> {
@@ -75,18 +83,36 @@ export async function runMassBatch(input: RunnerInput): Promise<RunnerResult> {
   if (input.runState === "pausado") return { status: "pausado", ...tally };
   for (const recipient of input.recipients) {
     if (recipient.state !== "pendiente") continue;
+    if (!(await stillHolding(input))) return { status: "parado", reason: LOCK_LOST, ...tally };
     const before = await input.currentState();
     if (before === "pausado" || before === "cancelado") return { status: before, ...tally };
     const claimed = await input.claim(recipient.fanKey);
     if (claimed === "ocupado") continue;
     if (claimed === "tope") return { status: "parado", reason: CAP_REACHED, ...tally };
-    const halt: { by: "pausado" | "cancelado" | null } = { by: null };
-    const result = await safeDeliver(input, recipient, async () => {
-      const now = await input.currentState();
-      if (now === "pausado" || now === "cancelado") halt.by = now;
-      return halt.by != null;
+    const halt: { by: "pausado" | "cancelado" | "perdido" | null } = { by: null };
+    const result = await safeDeliver(input, recipient, {
+      beforeSend: async () => {
+        if (!(await stillHolding(input))) {
+          halt.by = "perdido";
+          return true;
+        }
+        const now = await input.currentState();
+        if (now === "pausado" || now === "cancelado") halt.by = now;
+        return halt.by != null;
+      },
+      heartbeat: async () => {
+        if (!(await stillHolding(input))) {
+          halt.by = "perdido";
+          return false;
+        }
+        return true;
+      },
     });
     const stoppedBy = halt.by;
+    if (stoppedBy === "perdido") {
+      await input.record(recipient.fanKey, "pendiente", LOCK_LOST, null);
+      return { status: "parado", reason: LOCK_LOST, ...tally };
+    }
     if (stoppedBy) {
       // Cancelado o pausado durante la espera del turno: no salió. Cancelado queda omitido; pausado, pendiente.
       await input.record(recipient.fanKey, stoppedBy === "cancelado" ? "omitido" : "pendiente", stoppedBy === "cancelado" ? "Cancelado" : null, null);
@@ -113,9 +139,14 @@ export async function runMassBatch(input: RunnerInput): Promise<RunnerResult> {
 }
 
 /** Si el transporte lanza, no sabemos si salió: «comprobar» y se para el lote. */
-async function safeDeliver(input: RunnerInput, recipient: RunnerRecipient, beforeSend: () => Promise<boolean>): Promise<DeliverResult> {
+async function stillHolding(input: RunnerInput): Promise<boolean> {
+  if (!input.holdLock) return true;
+  return input.holdLock();
+}
+
+async function safeDeliver(input: RunnerInput, recipient: RunnerRecipient, ctx: DeliverContext): Promise<DeliverResult> {
   try {
-    return await input.deliver(recipient, { beforeSend });
+    return await input.deliver(recipient, ctx);
   } catch {
     return { ok: false, error: "Hay que comprobar si salió", outcome: "comprobar", stop: "red" };
   }

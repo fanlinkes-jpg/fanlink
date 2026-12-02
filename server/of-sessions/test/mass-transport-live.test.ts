@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { emptyWizard } from "../../../src/lib/mass/wizard.ts";
-import { liveTransportRefusal, MASS_ACCOUNT_GAP_MS, massPostSlot, massSendGapMs } from "../send/mass-transport-live.ts";
+import { liveTransportRefusal, LOCK_HEARTBEAT_MS, MASS_ACCOUNT_GAP_MS, massPostSlot, massSendGapMs } from "../send/mass-transport-live.ts";
 import { clearAccountPauses, pauseAccountFor } from "../sync/backoff.ts";
 
 function clock(start = 1_000_000) {
@@ -65,4 +65,49 @@ test("el transporte se niega a lo que no sabe hacer: varios mensajes, medios, de
   assert.ok(liveTransportRefusal({ ...w, messages: [{ ...w.messages[0]!, vaultIds: ["v1"] }] }));
   assert.ok(liveTransportRefusal({ ...w, unsend: { enabled: true, hours: 1, minutes: 0 } }));
   assert.ok(liveTransportRefusal({ ...w, tagCreatorIds: ["c1"] }));
+});
+
+test("el latido del candado corre durante la espera del cupo, no solo al terminarla (medido con reloj de prueba)", async () => {
+  const c = clock();
+  const account = `cuenta-latido-${Date.now()}`;
+  const beats: number[] = [];
+  const heartbeat = async () => {
+    beats.push(c.now());
+    return true;
+  };
+  assert.equal((await massPostSlot({ accountId: account, perMinute: 4, now: c.now, sleep: c.sleep, beforeSend: async () => false, heartbeat, job: async () => undefined })).sent, true);
+  const startWait = c.now();
+  beats.length = 0;
+  let postedAt = 0;
+  const slot = await massPostSlot({
+    accountId: account, perMinute: 4, now: c.now, sleep: c.sleep,
+    beforeSend: async () => false,
+    heartbeat,
+    job: async () => { postedAt = c.now(); },
+  });
+  assert.equal(slot.sent, true);
+  const gap = massSendGapMs(4);
+  assert.ok(postedAt - startWait >= gap, `el POST salió a los ${postedAt - startWait} ms, el hueco es ${gap}`);
+  const mid = beats.filter((t) => t > startWait && t < postedAt);
+  assert.ok(mid.length >= 2, `latidos a mitad de la espera de ${gap} ms: ${mid.length} (${beats.join(",")}); POST=${postedAt} inicio=${startWait}`);
+  assert.equal(LOCK_HEARTBEAT_MS, 1_000);
+  // Los latidos intermedios no están pegados al final: al menos uno ocurre más de un trozo antes del POST.
+  assert.ok(mid.some((t) => postedAt - t >= LOCK_HEARTBEAT_MS), `latidos solo al final: ${mid.join(",")}`);
+});
+
+test("si el candado se pierde a mitad de la espera, el POST no sale (medido)", async () => {
+  const c = clock();
+  const account = `cuenta-perdido-${Date.now()}`;
+  assert.equal((await massPostSlot({ accountId: account, perMinute: 4, now: c.now, sleep: c.sleep, beforeSend: async () => false, job: async () => undefined })).sent, true);
+  const startWait = c.now();
+  let posts = 0;
+  const slot = await massPostSlot({
+    accountId: account, perMinute: 4, now: c.now, sleep: c.sleep,
+    beforeSend: async () => false,
+    heartbeat: async () => c.now() - startWait < 4_000,
+    job: async () => posts++,
+  });
+  assert.deepEqual(slot, { sent: false, why: "parado" });
+  assert.equal(posts, 0);
+  assert.ok(c.now() - startWait < massSendGapMs(4), `no paró hasta el final de la espera (${c.now() - startWait} ms)`);
 });

@@ -174,10 +174,8 @@ export async function runMassLaunch(
       env: input.env,
       runState: meta?.runState ?? "cancelado",
       recipients: rows.map((row) => ({ fanKey: row.fanKey, state: row.state, priceCents: row.priceCents })),
-      currentState: async () => {
-        await touchLaunchLock(sql, input.draftId, lockId);
-        return (await readDraftMeta(sql, input.draftId))?.runState ?? "cancelado";
-      },
+      currentState: async () => (await readDraftMeta(sql, input.draftId))?.runState ?? "cancelado",
+      holdLock: () => touchLaunchLock(sql, input.draftId, lockId),
       claim: (fanKey) => claimRecipient(sql, { draftId: input.draftId, creatorId: pre.creatorId, fanKey, lockId, maxFans: pre.maxFans }),
       deliver: bound.deliver,
       record: async (fanKey, state, error, messageId) => {
