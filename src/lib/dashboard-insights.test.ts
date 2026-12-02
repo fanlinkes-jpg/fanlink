@@ -151,3 +151,15 @@ test("una transacción de un canal no tira el gráfico de otro canal del mismo d
   }, CUT);
   assert.deepEqual(sales.map((sale) => [sale.channel, sale.gross]).sort(), [["messages", 2_000], ["subs", 1_000]]);
 });
+
+test("«Parcial»: una cuenta que falla y no trae nada del rango marca la facturación; con datos o sin fallo no", () => {
+  const base = fixture();
+  const ids = base.creators.map((creator) => creator.id);
+  const failing = ids[0]!;
+  const empty = { ...base, transactions: [], earnings: [], earningsSyncedCreatorIds: [], failingCreatorIds: [failing] };
+  assert.equal(summaryOf(empty, QUERY, CUT, NOW).partial, true);
+  assert.equal(summaryOf({ ...empty, failingCreatorIds: [] }, QUERY, CUT, NOW).partial, undefined);
+  // Si la cuenta que falla sí trae ventas en el rango, no es parcial.
+  const withData = summaryOf({ ...base, failingCreatorIds: base.transactions.map((tx) => tx.creatorId).slice(0, 1) }, QUERY, CUT, NOW);
+  assert.equal(withData.partial, undefined);
+});
