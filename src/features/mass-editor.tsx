@@ -169,7 +169,7 @@ export function MediaPicker({ creatorId, vault, state, piece, onChange }: { crea
       <Field value={q} onChange={(event) => setQ(event.target.value)} placeholder="Buscar en la bóveda" aria-label="Buscar en la bóveda" className="w-full" />
       {state === "cargando" ? <p className="text-xs text-muted">Cargando la bóveda…</p> : null}
       {state === "error" ? <p className="text-xs text-danger">No se ha podido leer la bóveda de esta creadora.</p> : null}
-      {state === "listo" && vault.length === 0 ? <p className="text-xs text-muted">La bóveda de esta creadora está vacía en el CRM.</p> : null}
+      {state === "listo" && vault.length === 0 ? <p className="text-xs text-muted">La bóveda de esta creadora está vacía.</p> : null}
       <div className="grid max-h-64 grid-cols-3 gap-2 overflow-auto sm:grid-cols-5 lg:grid-cols-6" aria-label="Bóveda">
         {shown.map((item) => {
           const on = piece.vaultIds.includes(item.id);
@@ -296,7 +296,7 @@ export function PieceEditor({
           <button key={emoji} type="button" aria-label={`Emoji ${emoji}`} onClick={() => onChange({ ...piece, body: `${piece.body}${emoji}` })} className="rounded-md px-1.5 py-1 text-base hover:bg-raised">{emoji}</button>
         ))}
       </div>
-      <p className="text-xs text-muted">{"{name}"}: el apodo de la ficha; si no hay, el primer nombre de OnlyFans; si no hay nombre o es el automático (u + números), «{NAME_FALLBACK}». Sin probar contra OnlyFans.</p>
+      <p className="text-xs text-muted">Escribe {"{name}"} y se pondrá el apodo del fan, o su nombre, o «{NAME_FALLBACK}» si no hay.</p>
       <div>
         <p className="mb-1 text-xs font-semibold text-muted">Medios de la bóveda</p>
         <MediaPicker creatorId={creatorId} vault={vault} state={vaultState} piece={piece} onChange={onChange} />
@@ -327,7 +327,7 @@ function RangeInput({ label, value, onChange, scale }: { label: string; value: M
   );
 }
 
-type ListOption = { id: MassListId; name: string; count: string; group: "OnlyFans" | "CRM" };
+type ListOption = { id: MassListId; name: string; count: string; group: "OnlyFans" | "Tus listas" };
 
 function KindCard({ kind, active, onClick }: { kind: MassKind; active: boolean; onClick: () => void }) {
   const detail = kind === "general"
@@ -415,7 +415,7 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
 
   const options: ListOption[] = useMemo(() => {
     const of = ofLists.map((item): ListOption => ({ id: `of:${item.key}`, name: OF_LIST_NAMES[item.key] ?? item.key, count: item.complete ? String(item.fans) : "Sin datos", group: "OnlyFans" }));
-    const crm = lists.map((list): ListOption => ({ id: `list:${list.id}`, name: list.name, count: list.count == null ? "Sin datos" : String(list.count), group: "CRM" }));
+    const crm = lists.map((list): ListOption => ({ id: `list:${list.id}`, name: list.name, count: list.count == null ? "Sin datos" : String(list.count), group: "Tus listas" }));
     const q = listQuery.trim().toLowerCase();
     return [...of, ...crm].filter((item) => !q || item.name.toLowerCase().includes(q));
   }, [lists, ofLists, listQuery]);
@@ -476,6 +476,21 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
     }
   }
 
+  function trySave() {
+    const all = validateStep(4, wizard, { now: new Date(), audience });
+    if (all.length) {
+      for (const next of [1, 2, 3, 4] as const) {
+        if (validateStep(next, wizard, { now: new Date(), audience }).length) {
+          setStep(next);
+          break;
+        }
+      }
+      toast.error("Falta algo para guardar. Mira lo marcado en rojo.");
+      return;
+    }
+    void save();
+  }
+
   const lost = lostOnGeneral(wizard);
 
   return (
@@ -483,7 +498,7 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-xl font-semibold">Nuevo masivo</h2>
-          <p className="text-xs text-muted">Se guarda como borrador o programado. El envío real a OnlyFans está bloqueado.</p>
+          <p className="text-xs text-muted">Puedes guardar en cualquier momento. En Revisar verás un resumen antes de dejarlo listo.</p>
         </div>
         <Button variant="ghost" onClick={() => onClose(null)}>Cerrar</Button>
       </div>
@@ -497,7 +512,7 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
       <ol className="flex flex-wrap gap-2 text-sm">
         {WIZARD_STEPS.map((item) => (
           <li key={item.step}>
-            <button type="button" onClick={() => item.step < step && setStep(item.step)} className={`rounded-full px-3 py-1.5 font-medium ${step === item.step ? "bg-primary text-white shadow-[0_6px_16px_-8px_rgba(59,108,255,0.9)]" : item.step < step ? "bg-primary/10 text-primary" : "bg-raised text-muted"}`}>
+            <button type="button" onClick={() => setStep(item.step)} className={`rounded-full px-3 py-1.5 font-medium ${step === item.step ? "bg-primary text-white shadow-[0_6px_16px_-8px_rgba(59,108,255,0.9)]" : item.step < step ? "bg-primary/10 text-primary" : "bg-raised text-muted hover:text-fg"}`}>
               {item.step} · {item.label}
             </button>
           </li>
@@ -505,7 +520,7 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
       </ol>
 
       {step === 1 ? (
-        <Section title="Enviar a" hint="Listas de OnlyFans (con su número de fans) y listas del CRM. Un fan sin el dato que pide un filtro queda fuera como «sin datos».">
+        <Section title="Enviar a" hint="Elige a quién se lo envías. Si un fan no tiene un dato del filtro, no entra.">
           <div className="space-y-3 text-sm">
             <div className="flex flex-wrap items-end gap-3">
               <label className="text-xs text-muted">
@@ -535,10 +550,10 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
               </table>
               {options.length === 0 ? <p className="px-3 py-3 text-xs text-muted">{listQuery ? "Ninguna lista con ese nombre." : "Cargando las listas de esta creadora…"}</p> : null}
             </div>
-            <p className="text-xs text-muted">Los números de las listas de OnlyFans salen de la última lectura completa; si no se leyó entera, «Sin datos». Sin probar contra OnlyFans.</p>
+            <p className="text-xs text-muted">Los números de cada lista salen de la última lectura. Si no está completa, verás «Sin datos».</p>
             <div className="flex flex-wrap gap-4">
               <RangeInput label="Gasto total ($)" value={wizard.audience.spendCents} onChange={(spendCents) => setA({ spendCents })} scale={100} />
-              <RangeInput label="Propinas ($, neto OF)" value={wizard.audience.tipsCents} onChange={(tipsCents) => setA({ tipsCents })} scale={100} />
+              <RangeInput label="Propinas ($)" value={wizard.audience.tipsCents} onChange={(tipsCents) => setA({ tipsCents })} scale={100} />
             </div>
             {priority ? (
               <div className="space-y-3 rounded-[12px] border border-primary/20 bg-primary/5 p-3">
@@ -638,26 +653,26 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
               </div>
               {wizard.schedule.mode === "fecha" ? (
                 <label className="text-xs text-muted">
-                  Fecha y hora (tu navegador)
+                  Fecha y hora
                   <input type="datetime-local" onChange={(event) => setWizard({ ...wizard, schedule: { mode: "fecha", at: event.target.value ? new Date(event.target.value).toISOString() : null } })} className="mt-1 block h-9 rounded-md border border-line px-2" />
                 </label>
               ) : null}
             </div>
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-2 rounded-[12px] border border-line p-3">
-                <Toggle checked={wizard.skipAfterAutoHours > 0} onChange={(on) => setWizard({ ...wizard, skipAfterAutoHours: on ? 6 : 0 })} label="No pisar a los automáticos" detail="Se salta a quien recibió un automático hace poco. Hoy no hay motor de automáticos, así que no salta a nadie." />
+                <Toggle checked={wizard.skipAfterAutoHours > 0} onChange={(on) => setWizard({ ...wizard, skipAfterAutoHours: on ? 6 : 0 })} label="No pisar a los automáticos" detail="No se lo mandas a quien acaba de recibir un automático." />
                 {wizard.skipAfterAutoHours > 0 ? (
                   <label className="flex items-center gap-2 text-xs text-muted">Horas<Field value={Number.isFinite(wizard.skipAfterAutoHours) ? String(wizard.skipAfterAutoHours) : ""} onChange={(event) => setWizard({ ...wizard, skipAfterAutoHours: intValue(event.target.value) })} inputMode="numeric" className="w-20" aria-label="Horas sin pisar automáticos" /></label>
                 ) : null}
               </div>
               <div className="rounded-[12px] border border-line p-3">
-                <Toggle checked={wizard.excludeBoughtPpv} onChange={(excludeBoughtPpv) => setWizard({ ...wizard, excludeBoughtPpv })} label="No volver a vender lo ya comprado" detail="Quita a quien ya compró alguno de estos PPV según el registro del CRM." />
+                <Toggle checked={wizard.excludeBoughtPpv} onChange={(excludeBoughtPpv) => setWizard({ ...wizard, excludeBoughtPpv })} label="No volver a vender lo ya comprado" detail="Quita a quien ya compró alguno de estos contenidos." />
               </div>
             </div>
             {priority ? (
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="space-y-2 rounded-[12px] border border-primary/20 bg-primary/5 p-3">
-                  <Toggle checked={wizard.unsend.enabled} onChange={(enabled) => setWizard({ ...wizard, unsend: { ...wizard.unsend, enabled } })} label="Desenvío automático" detail="Retira los mensajes gratis y los PPV sin comprar pasado este tiempo. Sin probar contra OnlyFans." />
+                  <Toggle checked={wizard.unsend.enabled} onChange={(enabled) => setWizard({ ...wizard, unsend: { ...wizard.unsend, enabled } })} label="Desenvío automático" detail="Retira los mensajes gratis y los que no se hayan comprado, pasado este tiempo." />
                   {wizard.unsend.enabled ? (
                     <div className="flex gap-2">
                       <label className="text-xs text-muted">Horas<Field value={Number.isFinite(wizard.unsend.hours) ? String(wizard.unsend.hours) : ""} onChange={(event) => setWizard({ ...wizard, unsend: { ...wizard.unsend, hours: intValue(event.target.value) } })} inputMode="numeric" className="mt-1 block w-20" aria-label="Horas del desenvío" /></label>
@@ -672,7 +687,7 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
                     {([
                       ["maxPerFan", "Máx. masivos"],
                       ["windowHours", "En (horas)"],
-                      ["cooldownHours", "Enfriamiento (h)"],
+                      ["cooldownHours", "Espera (horas)"],
                     ] as const).map(([key, label]) => (
                       <label key={key} className="text-xs text-muted">
                         {label}
@@ -680,7 +695,7 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
                       </label>
                     ))}
                   </div>
-                  <p className="text-xs text-muted">Solo cuenta los masivos que registra el CRM.</p>
+                  <p className="text-xs text-muted">Solo cuenta los masivos enviados desde aquí.</p>
                 </div>
               </div>
             ) : null}
@@ -698,8 +713,7 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
       <div className="flex flex-wrap gap-2">
         {step > 1 ? <Button variant="ghost" onClick={() => setStep((step - 1) as WizardStep)}>Atrás</Button> : null}
         {step < 4 ? <Button disabled={errors.length > 0} onClick={() => setStep((step + 1) as WizardStep)}>Siguiente</Button> : null}
-        {step === 4 ? <Button disabled={busy || errors.length > 0} onClick={() => void save()}>{wizard.schedule.mode === "fecha" ? "Guardar programado" : "Guardar borrador"}</Button> : null}
-        {step === 4 ? <Button variant="ghost" disabled title="Envío real desactivado">Envío real bloqueado</Button> : null}
+        <Button disabled={busy} onClick={() => void trySave()}>{wizard.schedule.mode === "fecha" ? "Guardar programado" : "Guardar borrador"}</Button>
       </div>
 
       {confirmGeneral ? (

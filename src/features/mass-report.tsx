@@ -41,17 +41,9 @@ const COLUMNS: Array<{ key: ReportSortKey; label: string }> = [
   { key: "mensaje", label: "Mensaje" },
   { key: "sendAt", label: "Fecha de envío" },
   { key: "sender", label: "Remitente" },
-  { key: "attachments", label: "Adjuntos" },
   { key: "status", label: "Estado" },
-  { key: "trigger", label: "Trigger" },
   { key: "price", label: "Precio" },
   { key: "enviados", label: "Enviados" },
-  { key: "comprados", label: "Comprados" },
-  { key: "ingresos", label: "Ingresos" },
-  { key: "sentTo", label: "Enviado a" },
-  { key: "startsAt", label: "Fecha inicio" },
-  { key: "endsAt", label: "Fecha fin" },
-  { key: "createdAt", label: "Fecha creación" },
 ];
 
 function fmt(iso: string | null): string {
@@ -67,7 +59,6 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
   const [sort, setSort] = useState<ReportSort>(DEFAULT_REPORT_SORT);
   const [page, setPage] = useState(1);
   const [openId, setOpenId] = useState<string | null>(focusId);
-  const [menuId, setMenuId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<MassReportRow | null>(null);
   const [copy, setCopy] = useState<{ creatorId: string; wizard: MassWizard } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -120,7 +111,7 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
     setBusy(true);
     try {
       await cancelMass({ data: { id: confirm.id } });
-      toast.success("Cancelado. La cola del CRM se ha parado. Lo ya enviado en OnlyFans no se deshace.");
+      toast.success("El envío se ha parado. Quienes ya lo recibieron siguen teniéndolo.");
       setConfirm(null);
       reload();
     } catch (err: unknown) {
@@ -134,7 +125,6 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
     setBusy(true);
     try {
       setCopy(await copyMassWizard({ data: { id: row.id } }));
-      setMenuId(null);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "No se ha podido duplicar");
     } finally {
@@ -161,7 +151,7 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
     <div className="space-y-4">
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight">Informe de masivos</h1>
-        <p className="text-sm text-muted">Prioritarios, generales y automáticos. El envío real sigue detrás de la compuerta. {OF_METRIC_NOTE}</p>
+        <p className="text-sm text-muted">Tus masivos y automáticos, en un vistazo. {OF_METRIC_NOTE}</p>
       </div>
 
       <div className="flex gap-6 border-b border-line text-sm" role="tablist">
@@ -172,14 +162,11 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
         ))}
       </div>
 
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
-        <Stat label="Enviados" value={formatMetric(summary.enviados)} hint="Según el CRM" />
-        <Stat label="Vistos" value={formatMetric(summary.vistos)} hint={summary.vistos == null ? SIN_DATOS : undefined} />
-        <Stat label="Comprados" value={formatMetric(summary.comprados)} hint={summary.comprados == null ? SIN_DATOS : undefined} />
-        <Stat label="Ingresos" value={formatMetric(summary.ingresosCents, "money")} hint={summary.ingresosCents == null ? SIN_DATOS : undefined} />
-        <Stat label="Tasa de apertura" value={formatMetric(summary.openRate, "pct")} />
-        <Stat label="Tasa de compra" value={formatMetric(summary.buyRate, "pct")} />
-        <Stat label="Ingresos por fan enviado" value={formatMetric(summary.revenuePerSent, "money")} />
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        <Stat label="Enviados" value={formatMetric(summary.enviados)} />
+        <Stat label="Vistos" value={formatMetric(summary.vistos)} hint={summary.vistos == null ? "Aún no disponible" : undefined} />
+        <Stat label="Comprados" value={formatMetric(summary.comprados)} hint={summary.comprados == null ? "Aún no disponible" : undefined} />
+        <Stat label="Ingresos" value={formatMetric(summary.ingresosCents, "money")} hint={summary.ingresosCents == null ? "Aún no disponible" : undefined} />
       </div>
 
       <div className="flex flex-wrap items-end gap-2 text-xs text-muted">
@@ -219,14 +206,14 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
             <input type="date" value={filter.to ?? ""} onChange={(event) => set({ to: event.target.value || null })} aria-label="Hasta" className="h-9 rounded-md border border-line px-2 text-sm" />
           </span>
         </label>
-        <Button variant="ghost" onClick={() => setFilter({ ...EMPTY_REPORT_FILTER, tab: filter.tab })}>Restablecer</Button>
-        <Button variant="soft" onClick={exportCsv}>Exportar CSV</Button>
+        <Button variant="ghost" onClick={() => setFilter({ ...EMPTY_REPORT_FILTER, tab: filter.tab })}>Quitar filtros</Button>
+        <Button variant="soft" onClick={exportCsv}>Descargar listado</Button>
       </div>
 
       {error ? <p className="text-sm text-danger">{error}</p> : null}
 
       <div className="overflow-x-auto rounded-[14px] border border-line bg-white shadow-[0_12px_32px_-26px_rgba(15,23,42,0.45)]">
-        <table className="w-full min-w-[1400px] text-left text-sm">
+        <table className="w-full text-left text-sm">
           <thead className="bg-raised text-xs text-muted">
             <tr>
               {COLUMNS.map((col) => (
@@ -236,7 +223,7 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
                   </button>
                 </th>
               ))}
-              <th className="px-3 py-2.5">Acciones</th>
+              <th className="sticky right-0 z-10 bg-raised px-3 py-2.5">Acciones</th>
             </tr>
           </thead>
           <tbody>
@@ -245,12 +232,10 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
                 key={row.id}
                 row={row}
                 open={openId === row.id}
-                menu={menuId === row.id}
                 creatorName={creatorName(row.creatorId)}
                 average={creatorAverage(rows, row.creatorId)}
                 onToggle={() => setOpenId(openId === row.id ? null : row.id)}
-                onMenu={() => setMenuId(menuId === row.id ? null : row.id)}
-                onCancel={() => { setMenuId(null); setConfirm(row); }}
+                onCancel={() => setConfirm(row)}
                 onDuplicate={() => void doDuplicate(row)}
               />
             ))}
@@ -260,16 +245,18 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
       </div>
 
       <div className="flex items-center justify-between text-sm text-muted">
-        <p>{paged.total} resultados · página {paged.page} de {paged.pages} · {REPORT_PAGE_SIZE} por página</p>
-        <div className="flex gap-2">
-          <Button variant="ghost" disabled={paged.page <= 1} onClick={() => setPage(paged.page - 1)}>Anterior</Button>
-          <Button variant="ghost" disabled={paged.page >= paged.pages} onClick={() => setPage(paged.page + 1)}>Siguiente</Button>
-        </div>
+        <p>{paged.total === 1 ? "1 resultado" : `${paged.total} resultados`}{paged.pages > 1 ? ` · página ${paged.page} de ${paged.pages}` : ""}</p>
+        {paged.pages > 1 ? (
+          <div className="flex gap-2">
+            <Button variant="ghost" disabled={paged.page <= 1} onClick={() => setPage(paged.page - 1)}>Anterior</Button>
+            <Button variant="ghost" disabled={paged.page >= paged.pages} onClick={() => setPage(paged.page + 1)}>Siguiente</Button>
+          </div>
+        ) : null}
       </div>
 
       {confirm ? (
         <Modal title="¿Cancelar este masivo?" onClose={() => setConfirm(null)}>
-          <p className="text-sm">Se para la cola de envío del CRM y los destinatarios pendientes quedan omitidos. Lo que ya hubiera salido en OnlyFans no se puede deshacer. Quedará registrado quién cancela y cuándo.</p>
+          <p className="text-sm">Se para el envío. Quienes aún no lo hayan recibido no lo recibirán. Si ya les llegó, no se puede quitar.</p>
           <div className="mt-4 flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setConfirm(null)}>Seguir</Button>
             <Button disabled={busy} onClick={() => void doCancel()}>Cancelar masivo</Button>
@@ -293,62 +280,51 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
 function ReportRow({
   row,
   open,
-  menu,
   creatorName,
   average,
   onToggle,
-  onMenu,
   onCancel,
   onDuplicate,
 }: {
   row: MassReportRow;
   open: boolean;
-  menu: boolean;
   creatorName: string;
   average: ReturnType<typeof creatorAverage>;
   onToggle: () => void;
-  onMenu: () => void;
   onCancel: () => void;
   onDuplicate: () => void;
 }) {
+  const sticky = `sticky right-0 z-10 px-3 py-2.5 ${open ? "bg-primary/5" : "bg-white"}`;
   return (
     <>
       <tr className={`border-t border-line ${open ? "bg-primary/5" : ""}`}>
-        <td className="max-w-[280px] px-3 py-2.5">
+        <td className="max-w-[320px] px-3 py-2.5">
           <button type="button" onClick={onToggle} className="text-left">
             <p className="font-medium">{row.name}</p>
             <p className="truncate text-xs text-muted">{row.body}</p>
-            <p className="text-xs text-muted">{row.kind === "automatico" ? "Automático" : MASS_KIND_LABELS[row.kind]}{row.messages.length > 1 ? ` · 📁 ${row.messages.length}` : ""} · {creatorName}</p>
+            <p className="text-xs text-muted">{row.kind === "automatico" ? "Automático" : MASS_KIND_LABELS[row.kind]}{row.messages.length > 1 ? ` · ${row.messages.length} mensajes` : ""}{row.attachments ? ` · ${row.attachments} medios` : ""} · {creatorName}</p>
           </button>
         </td>
         <td className="px-3 py-2.5 whitespace-nowrap">{fmt(row.sendAt)}</td>
         <td className="px-3 py-2.5">{row.senderName ?? SIN_DATOS}</td>
-        <td className="px-3 py-2.5">{row.attachments ? `📎 ${row.attachments}` : "—"}</td>
         <td className="px-3 py-2.5"><Badge tone={row.status === "cancelado" || row.status === "pausado" ? "danger" : row.status === "programado" ? "primary" : "muted"}>{statusLabel(row)}</Badge></td>
-        <td className="px-3 py-2.5">{row.trigger ?? "—"}</td>
         <td className="px-3 py-2.5">{priceLabel(row)}</td>
         <td className="px-3 py-2.5 tabular-nums">{row.enviados}</td>
-        <td className="px-3 py-2.5 text-muted">{row.comprados == null ? SIN_DATOS : row.comprados}</td>
-        <td className="px-3 py-2.5 text-muted">{row.ingresosCents == null ? SIN_DATOS : dollars(row.ingresosCents)}</td>
-        <td className="px-3 py-2.5">{row.sentTo}</td>
-        <td className="px-3 py-2.5 whitespace-nowrap">{fmt(row.startsAt)}</td>
-        <td className="px-3 py-2.5 whitespace-nowrap">{fmt(row.endsAt)}</td>
-        <td className="px-3 py-2.5 whitespace-nowrap">{fmt(row.createdAt)}</td>
-        <td className="relative px-3 py-2.5">
-          <Button variant="soft" aria-label="Acciones" onClick={onMenu}>…</Button>
-          {menu ? (
-            <div role="menu" className="absolute right-3 z-20 mt-1 w-44 rounded-[12px] border border-line bg-white p-1 shadow-lg">
-              {canCancelReportRow(row) ? <button type="button" role="menuitem" className="block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-raised" onClick={onCancel}>Cancelar</button> : null}
-              {canDuplicateReportRow(row) ? <button type="button" role="menuitem" className="block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-raised" onClick={onDuplicate}>Duplicar</button> : null}
-              {row.source === "automatico" ? <Link to="/funciones" search={{ tab: "masivos" }} hash="" className="block rounded-md px-3 py-2 text-sm hover:bg-raised" onClick={onMenu}>Abrir automáticos</Link> : null}
-              {!canCancelReportRow(row) && !canDuplicateReportRow(row) && row.source !== "automatico" ? <p className="px-3 py-2 text-xs text-muted">Sin acciones</p> : null}
-            </div>
-          ) : null}
+        <td className={sticky}>
+          <div className="flex flex-wrap justify-end gap-1" onClick={(event) => event.stopPropagation()}>
+            {canCancelReportRow(row) ? <Button variant="soft" onClick={onCancel}>Cancelar</Button> : null}
+            {canDuplicateReportRow(row) ? <Button variant="soft" onClick={onDuplicate}>Duplicar</Button> : null}
+            {row.source === "automatico" ? (
+              <Link to="/funciones" search={{ tab: "masivos" }} hash="" className="inline-flex h-9 items-center rounded-md bg-raised px-3 text-sm font-medium text-primary hover:bg-raised/80">
+                Abrir automáticos
+              </Link>
+            ) : null}
+          </div>
         </td>
       </tr>
       {open ? (
         <tr className="border-t border-line bg-raised/40">
-          <td colSpan={15} className="px-4 py-3">
+          <td colSpan={7} className="px-4 py-3">
             <Detail row={row} average={average} />
           </td>
         </tr>
@@ -360,14 +336,21 @@ function ReportRow({
 function Detail({ row, average }: { row: MassReportRow; average: ReturnType<typeof creatorAverage> }) {
   return (
     <div className="space-y-3 text-sm">
+      <p className="text-xs text-muted">
+        Enviado a {row.sentTo}
+        {row.trigger ? ` · Se dispara: ${row.trigger}` : ""}
+        {row.startsAt ? ` · Empieza ${fmt(row.startsAt)}` : ""}
+        {row.endsAt ? ` · Termina ${fmt(row.endsAt)}` : ""}
+        {` · Creado ${fmt(row.createdAt)}`}
+      </p>
       <div>
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted">Mensajes de la colección</p>
+        <p className="text-xs font-semibold uppercase tracking-wide text-muted">Mensajes</p>
         <ol className="mt-1 space-y-1">
           {row.messages.map((piece, index) => (
             <li key={index} className="rounded-[10px] border border-line bg-white px-3 py-2">
-              <p className="font-medium">Mensaje {index + 1}{piece.delayMinutes ? ` · ${piece.delayMinutes} min después` : ""}</p>
+              <p className="text-xs font-medium text-muted">Mensaje {index + 1}{piece.delayMinutes ? ` · ${piece.delayMinutes} min después` : ""}</p>
               <p className="text-muted">{piece.body || "—"}</p>
-              <p className="text-xs text-muted">{piece.attachments ? `${piece.attachments} medios` : "Sin medios"} · Vistos {SIN_DATOS} · Comprados {SIN_DATOS} · Ingresos {SIN_DATOS}</p>
+              <p className="text-xs text-muted">{piece.attachments ? `${piece.attachments} medios` : "Sin medios"}</p>
             </li>
           ))}
         </ol>
@@ -375,20 +358,20 @@ function Detail({ row, average }: { row: MassReportRow; average: ReturnType<type
       <div className="grid gap-3 md:grid-cols-2">
         <div className="rounded-[10px] border border-line bg-white px-3 py-2">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">Quién lo vio / quién compró</p>
-          <p className="mt-1 text-muted">{SIN_DATOS}. {OF_METRIC_NOTE}</p>
-          <p className="mt-1 text-xs text-muted">Cuando OnlyFans lo ate a un masivo, cada fan tendrá enlace a su ficha.</p>
+          <p className="mt-1 text-muted">{OF_METRIC_NOTE}</p>
+          <p className="mt-1 text-xs text-muted">Cuando esté disponible, podrás abrir la ficha de cada fan.</p>
         </div>
         <div className="rounded-[10px] border border-line bg-white px-3 py-2">
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Comparación con la media de esta creadora ({average.n} masivos)</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Comparado con otros masivos de esta creadora ({average.n})</p>
           <ul className="mt-1 space-y-0.5 text-muted">
-            <li>Enviados de este masivo: <strong className="text-fg">{row.enviados}</strong> · media: {formatMetric(average.enviados)}</li>
-            <li>Vistos: {SIN_DATOS} · media: {formatMetric(average.vistos)}</li>
-            <li>Comprados: {SIN_DATOS} · media: {formatMetric(average.comprados)}</li>
-            <li>Ingresos: {SIN_DATOS} · media: {formatMetric(average.ingresosCents, "money")}</li>
+            <li>Enviados de este masivo: <strong className="text-fg">{row.enviados}</strong> · en otros: {formatMetric(average.enviados)}</li>
+            <li>Vistos: {SIN_DATOS} · en otros: {formatMetric(average.vistos)}</li>
+            <li>Comprados: {SIN_DATOS} · en otros: {formatMetric(average.comprados)}</li>
+            <li>Ingresos: {SIN_DATOS} · en otros: {formatMetric(average.ingresosCents, "money")}</li>
           </ul>
         </div>
       </div>
-      {row.status === "cancelado" ? <p className="text-xs text-muted">Cancelado{row.canceledBy ? ` por ${row.canceledBy}` : ""}{row.canceledAt ? ` · ${fmt(row.canceledAt)}` : ""}. Los pendientes quedaron omitidos en el CRM.</p> : null}
+      {row.status === "cancelado" ? <p className="text-xs text-muted">Cancelado{row.canceledBy ? ` por ${row.canceledBy}` : ""}{row.canceledAt ? ` · ${fmt(row.canceledAt)}` : ""}. Los que faltaban no se enviaron.</p> : null}
     </div>
   );
 }

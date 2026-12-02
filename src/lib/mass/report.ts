@@ -14,7 +14,7 @@ import {
 
 export const REPORT_PAGE_SIZE = 25;
 export const SIN_DATOS = "Sin datos";
-export const OF_METRIC_NOTE = "OnlyFans no ata hoy vistos, compras ni ingresos a un masivo del CRM. Sin probar contra OnlyFans.";
+export const OF_METRIC_NOTE = "Aún no podemos ver quién lo abrió, quién lo compró ni los ingresos.";
 
 export const OF_LIST_NAMES: Record<string, string> = {
   fans: "Fans",
@@ -319,7 +319,7 @@ export function reportCsv(rows: readonly MassReportRow[]): string {
     "Estado",
     "Cancelado por",
     "Fecha cancelación",
-    "Trigger",
+    "Disparador",
     "Precio",
     "Enviados",
     "Vistos",

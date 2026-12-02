@@ -194,7 +194,7 @@ export function screenBlurb(screen: ScreenId): string {
     case "mensajes":
       return "Todas las conversaciones: quién envía cada mensaje, a quién y cuánto tarda en responder.";
     case "masivos":
-      return "Informe de masivos: generales, prioritarios y automáticos. Vistos, comprados e ingresos salen «Sin datos» si OnlyFans no los ata al masivo.";
+      return "Tus masivos y automáticos, con envíos a mano. Cancelar o duplicar sin dar rodeos.";
     default: {
       const exhaustive: never = screen;
       return exhaustive;
