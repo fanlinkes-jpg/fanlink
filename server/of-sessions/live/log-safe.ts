@@ -6,12 +6,38 @@ export function logMark(value: string): string {
 }
 
 const URL_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
-const SECRET_PAIR = /\b(token|ticket|cookie|sess|session|authorization|bearer|password|secret|signature|policy|key)\b\s*[=:]\s*\S+/gi;
+/** Cabeceras que llevan credenciales: se omite toda la línea (Cookie lleva varios pares: auth_id, sess, fp…). */
+const SECRET_HEADER_LINE = /\b(set-cookie|cookie|authorization|proxy-authorization)\b[ \t]*[:=][^\n]*/gi;
+const BEARER = /\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]+/gi;
+/** Nombre secreto con o sin prefijo y sufijo (access_token, x-bc, auth_id, user_session…): se omite el valor, por corto que sea. */
+const SECRET_PAIR = /[A-Za-z0-9_.-]*(?:token|ticket|cookie|sess|session|authorization|bearer|password|passwd|pwd|secret|signature|policy|key|auth[_-]?id|x[_-]?bc|xbc|csrf|sign|fp)[A-Za-z0-9_.-]*[ \t]*[=:][ \t]*(?:"[^"]*"|'[^']*'|[^\s,;&)]+)/gi;
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
 const LONG_TOKEN = /[A-Za-z0-9_\-+/=.~]{24,}/g;
+/** Segmentos de ruta que son del propio OnlyFans o del CRM; cualquier otro (username, id, nombre) sale como «:x». */
+const PATH_WORDS = /^(api2?|v\d+|my|chats?|users?|subscriptions?|subscribers?|subscribes|lists?|vault|media|notifications?|messages?|posts?|payouts?|payments?|login|me|init|settings|statistics|earnings|promotions?|trials?|queue|stats?|live-view|login-view|vault-media|vault-query|info|read|unread|search|online|active|expired|all)$/i;
+const PATH_TEXT = /(?<![\w:/.-])\/(?:[A-Za-z0-9_.~%@+-]+\/?)+/g;
 
-/** Texto libre para el log (mensajes de error): sin URLs, sin pares clave=valor secretos y sin cadenas largas tipo token. */
+function pathShape(path: string): string {
+  return path
+    .split("/")
+    .map((segment) => (segment === "" || PATH_WORDS.test(segment) ? segment : ":x"))
+    .join("/");
+}
+
+/**
+ * Texto libre para el log (mensajes de error): sin URLs, sin cabeceras con credenciales, sin pares nombre=valor secretos
+ * (aunque el valor sea corto), sin Bearer/Basic, sin emails, con las rutas reducidas a sus palabras conocidas
+ * (username e ids salen como «:x») y sin cadenas largas tipo token.
+ */
 export function logSafeText(text: string): string {
-  return text.replace(URL_TEXT, "<url>").replace(SECRET_PAIR, "$1=[omitido]").replace(LONG_TOKEN, "<id>");
+  return text
+    .replace(URL_TEXT, "<url>")
+    .replace(SECRET_HEADER_LINE, "$1: [omitido]")
+    .replace(BEARER, "$1 [omitido]")
+    .replace(SECRET_PAIR, (match) => `${match.split(/[=:]/)[0]!.trim()}=[omitido]`)
+    .replace(EMAIL, "<email>")
+    .replace(PATH_TEXT, pathShape)
+    .replace(LONG_TOKEN, "<id>");
 }
 
 /** Mensaje de un error para el log: sin URLs, sin pares secretos y sin cadenas largas, y cortado a `max`. */
