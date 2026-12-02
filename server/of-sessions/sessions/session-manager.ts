@@ -61,7 +61,7 @@ import { hasLiveCookies } from "./site.ts";
 import { collectCreatorRead, type CollectedRead } from "../sync/collect.ts";
 import type { TxCursor } from "../sync/parse.ts";
 import { accountPause, noteAccountBlock, pauseWaitReason } from "../sync/backoff.ts";
-import { chatPaceOf, planChatPull, rememberChatPace, withAccountApiUi } from "../sync/api-list-pace.ts";
+import { type AccountApiPriority, chatPaceOf, planChatPull, rememberChatPace, withAccountApi, withAccountApiUi } from "../sync/api-list-pace.ts";
 import { fetchSignedChats, fetchSignedUsersMe, type SignedChatOptions } from "../sync/of-chat-api.ts";
 import { applySignedRead, identityPatchFromRead, sessionRejectionConfirmed, signedReadsBlocked, successfulLoginPatch, SESSION_EXPIRED_LABEL, type SessionConfirmProbe } from "../sync/session-link.ts";
 import { collectChats, type CollectedChats } from "../sync/collect-chats.ts";
@@ -480,7 +480,8 @@ export class SessionManager {
     return liveHoldsAccount(accountId) || this.reading.has(accountId);
   }
 
-  readCreatorChats(accountId: string): Promise<CollectedChats> {
+  /** De fondo por defecto (bucles, primera lectura). Solo una persona esperando, como «Sincronizar» a mano, pide "ui". */
+  readCreatorChats(accountId: string, priority: AccountApiPriority = "background"): Promise<CollectedChats> {
     const busy: CollectedChats = {
       threads: [],
       messages: [],
@@ -490,7 +491,7 @@ export class SessionManager {
     };
     if (liveHoldsAccount(accountId) || this.reading.size > 0) return Promise.resolve(busy);
     this.reading.add(accountId);
-    const job = this.readTail.then(() => this.readChatsNow(accountId)).finally(() => {
+    const job = this.readTail.then(() => this.readChatsNow(accountId, priority)).finally(() => {
       this.reading.delete(accountId);
     });
     this.readTail = job.then(
@@ -884,17 +885,18 @@ export class SessionManager {
    * La misma cola que la bandeja y el bucle de lista: un lector, el ritmo
    * y la pausa del 400. No abre Chromium.
    */
-  readPacedChats(accountId: string, part: "all" | "list", openThreadKeys: string[] = []): Promise<CollectedChats> {
-    return this.readThroughPace(accountId, part, openThreadKeys, false);
+  readPacedChats(accountId: string, part: "all" | "list", openThreadKeys: string[] = [], priority: AccountApiPriority = "background"): Promise<CollectedChats> {
+    return this.readThroughPace(accountId, part, openThreadKeys, false, priority);
   }
 
-  private readChatsNow(accountId: string): Promise<CollectedChats> {
-    return this.readThroughPace(accountId, "all", [], true);
+  private readChatsNow(accountId: string, priority: AccountApiPriority): Promise<CollectedChats> {
+    return this.readThroughPace(accountId, "all", [], true, priority);
   }
 
-  private readThroughPace(accountId: string, part: "all" | "list", openThreadKeys: string[], openBrowser: boolean): Promise<CollectedChats> {
+  private readThroughPace(accountId: string, part: "all" | "list", openThreadKeys: string[], openBrowser: boolean, priority: AccountApiPriority): Promise<CollectedChats> {
     const empty: CollectedChats = { threads: [], messages: [], reason: null, jsonPaths: [] };
-    return withAccountApiUi(accountId, async () => {
+    const queue = priority === "ui" ? withAccountApiUi : withAccountApi;
+    return queue(accountId, async () => {
       const account = await this.options.store.get(accountId);
       if (account.identityState === "mismatch") {
         return { ...empty, reason: "Lecturas bloqueadas: la sesión guardada es de otra cuenta." };

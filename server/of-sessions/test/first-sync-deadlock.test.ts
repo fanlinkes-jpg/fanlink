@@ -10,7 +10,7 @@ import type { StorageStateFile } from "../sessions/storage-state.ts";
 import { clearAccountChatPace, withAccountApi } from "../sync/api-list-pace.ts";
 import { clearAccountPauses } from "../sync/backoff.ts";
 import { clearFanSpendCache } from "../sync/fan-spend.ts";
-import { clearIdleRefresh } from "../sync/idle-refresh.ts";
+import { clearIdleRefresh, lastChatterActivity } from "../sync/idle-refresh.ts";
 import { clearSignRulesCache } from "../sync/of-sign.ts";
 import { removeDir, tempDataDir, TEST_SESSION_KEY, testConfig, testDisplay } from "./helpers.ts";
 
@@ -112,6 +112,22 @@ test("kickFirstSync no vuelve a meter la lectura de chats dentro de withAccountA
   const body = source.slice(start, end);
   assert.equal(/withAccountApi(Ui)?\(/.test(body), false);
   assert.ok(body.includes("sessions.readCreatorChats(accountId)"));
+});
+
+test("las lecturas de los bucles son de fondo y no marcan actividad; la bandeja abierta y «Sincronizar» a mano sí", async () => {
+  await withRuntime(async (created, accountId) => {
+    await created.sessions.readCreatorChats(accountId);
+    await created.sessions.readPacedChats(accountId, "list");
+    // Segunda lista pedida enseguida: «la lista firmada espera el ritmo». Tampoco marca actividad.
+    const waiting = await created.sessions.readPacedChats(accountId, "list");
+    assert.match(waiting.reason ?? "", /espera el ritmo/);
+    assert.equal(lastChatterActivity(accountId), null);
+    await created.sessions.readPacedChats(accountId, "all", ["1"], "ui");
+    assert.notEqual(lastChatterActivity(accountId), null);
+    clearIdleRefresh();
+    await created.sessions.readCreatorChats(accountId, "ui");
+    assert.notEqual(lastChatterActivity(accountId), null);
+  });
 });
 
 function thread(id: string) {
