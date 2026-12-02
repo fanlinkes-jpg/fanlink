@@ -3,7 +3,7 @@ import { useCurrentUser } from "@/lib/auth/use-current-user";
 import { useCrm } from "@/lib/crm";
 import { adoptStaffDisplayName, loadWorkspace, saveWorkspace, snapshot, type SharedSlice } from "@/lib/workspace";
 import { createWorkspaceSaver, registerWorkspaceReload } from "@/lib/workspace-sync";
-import { friendlyError, isTransientError } from "@/lib/user-error";
+import { friendlyError, isTransientError, workspacePollMs } from "@/lib/user-error";
 
 const LEGACY_KEY = "fanlink-management-v2";
 
@@ -54,6 +54,8 @@ export function SessionSync() {
     let ready = false;
     // El aviso de «servidor no responde» lo pone este sondeo y lo quita él mismo al reconectar.
     let connectivityNotice = false;
+    let pullFailures = 0;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const saver = createWorkspaceSaver({
       save: (input) => saveWorkspace({ data: { state: input.state as SharedSlice, expectedVersion: input.expectedVersion } }),
@@ -86,6 +88,7 @@ export function SessionSync() {
         remote = await loadWorkspace();
       } catch (error) {
         if (!stop) {
+          pullFailures += 1;
           const offline = isTransientError(error);
           connectivityNotice = true;
           const current = useCrm.getState().teamAccess;
@@ -109,6 +112,7 @@ export function SessionSync() {
         return;
       }
       if (stop) return;
+      pullFailures = 0;
       useCrm.setState({ teamAccess: remote.access });
       if (connectivityNotice) {
         connectivityNotice = false;
@@ -147,7 +151,16 @@ export function SessionSync() {
       ready = true;
     }
 
-    void pull();
+    const schedulePull = () => {
+      pollTimer = setTimeout(() => {
+        void pull().finally(() => {
+          if (!stop) schedulePull();
+        });
+      }, workspacePollMs(pullFailures));
+    };
+    void pull().finally(() => {
+      if (!stop) schedulePull();
+    });
     registerWorkspaceReload(pull);
     const unsub = useCrm.subscribe(() => {
       if (!ready || applying) return;
@@ -157,12 +170,11 @@ export function SessionSync() {
         saver.push(snapshot(useCrm.getState()));
       }, 700);
     });
-    const poll = setInterval(() => void pull(), 4000);
     return () => {
       stop = true;
       registerWorkspaceReload(null);
       unsub();
-      clearInterval(poll);
+      if (pollTimer) clearTimeout(pollTimer);
       clearTimeout(timer);
     };
   }, []);

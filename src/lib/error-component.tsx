@@ -1,20 +1,25 @@
 import { useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
-import { useEffect } from "react";
-import { isTransientError } from "./user-error.ts";
-
-const RETRY_MS = 3000;
+import { useEffect, useRef } from "react";
+import { ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS, isTransientError, logSafeError, MAX_ERROR_RETRIES, retryDelayMs } from "./user-error.ts";
 
 /** Pantalla de error: en español y sin texto técnico. Si es un reinicio del servidor, reintenta sola. */
 export function AppErrorComponent({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
   const restarting = isTransientError(error);
+  const attempts = useRef(0);
+  useEffect(() => {
+    console.error("[fanlink]", logSafeError(error));
+  }, [error]);
   useEffect(() => {
     if (!restarting) return;
+    if (attempts.current >= MAX_ERROR_RETRIES) return;
+    const delay = retryDelayMs(attempts.current, ERROR_RETRY_BASE_MS, ERROR_RETRY_CAP_MS);
     const timer = setTimeout(() => {
+      attempts.current += 1;
       reset();
       void router.invalidate();
-    }, RETRY_MS);
+    }, delay);
     return () => clearTimeout(timer);
   }, [restarting, reset, router]);
   return (
@@ -38,6 +43,7 @@ export function AppErrorComponent({ error, reset }: ErrorComponentProps) {
           type="button"
           className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white dark:bg-zinc-50 dark:text-zinc-900"
           onClick={() => {
+            attempts.current = 0;
             reset();
             void router.invalidate();
           }}
