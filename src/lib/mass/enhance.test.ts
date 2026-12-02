@@ -334,6 +334,14 @@ test("[simulada] scrub: colapsar espacios no convierte frases en dominios", () =
     "casa. club privado",
     "polka dot com fortable",
     "punto com de reunión",
+    "la tele . me encanta",
+    "insta . me gusta",
+    "tu ig . me sigue",
+    "kind of . info",
+    "miweb . app",
+    "tienda . shop",
+    "portfolio . bio",
+    "justforfans . app",
   ]) {
     const out = scrubText(text);
     assert.equal(out.scrubbed, false, `${text} -> ${out.text}`);
@@ -347,7 +355,16 @@ test("[simulada] scrub: con espacio, TLD de marca o inequívoco sí se corta; «
   assert.equal(scrubText("mira telegram . me").text, "mira [omitido]");
   assert.equal(scrubText("mira onlyfans punto com adiós").text, "mira [omitido] adiós");
   assert.equal(scrubText("eso es punto com").text, "eso es [omitido]");
-  assert.equal(scrubText("eso es dot com.").text, "eso es [omitido]");
+  assert.equal(scrubText("eso es dot com.").text, "eso es [omitido].");
+  assert.equal(scrubText("miweb punto com barra laura").text, "[omitido]");
+  assert.equal(scrubText("mira miweb punto com aqui").text, "mira [omitido] aqui");
+  assert.equal(scrubText("eso es punto com, ¿vale?").text, "eso es [omitido], ¿vale?");
+  assert.equal(scrubText("mira t . me/laura adiós").text, "mira [omitido] adiós");
+  for (const text of ["miweb(.)app", "miweb[.]app", "tienda(.)shop", "portfolio[.]bio", "justforfans(.)app"]) {
+    const out = scrubText(`mira ${text} adiós`);
+    assert.equal(out.scrubbed, true, text);
+    assert.equal(out.text, "mira [omitido] adiós", `${text} -> ${out.text}`);
+  }
 });
 
 test("[simulada] scrub: NFKC y espacios solo detectan; el resto del texto original no se reescribe", () => {
