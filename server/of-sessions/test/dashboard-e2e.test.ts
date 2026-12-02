@@ -87,7 +87,10 @@ test("Dashboard: Admin ve todo con el dinero de la agencia; el Chatter solo lo s
           await page.getByTestId("message-dashboard").waitFor({ timeout: 30_000 });
           assert.match(await page.getByTestId("message-dashboard-notice").innerText(), /mensajes directos/i);
           await page.getByTestId("message-filters").waitFor();
-          const menu = await page.locator("body").innerText();
+          // Los apartados viven en el submenú Dashboard del menú lateral (ya no hay columna «Informes»).
+          const openMenu = page.getByRole("button", { name: "Ampliar menú" });
+          if (await openMenu.count()) await openMenu.click({ force: true });
+          const menu = await page.getByTestId("app-sidebar").innerText();
           for (const label of ["Resumen", "Creadoras", "Chatters", "Fans", "Campañas", "Message dashboard"]) assert.ok(menu.includes(label), label);
           assert.equal(menu.includes("Rendimiento"), false);
           await page.evaluate(() => { window.location.hash = "creadoras"; });
