@@ -356,3 +356,66 @@ test("un gráfico viejo no cuenta como visto hoy: la agencia sigue en Sin datos"
   });
   assert.equal(view.dayGrossCents, null);
 });
+
+
+test("C8b: una creadora desactivada (account.paused=true, sin entrada en pauses) no deja la agencia en Sin datos", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const view = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts: [
+      { id: "a-jose", creatorId: "jose", label: "J", status: "active", connection: "live" },
+      { id: "a-p", creatorId: "desact", label: "D", status: "active", connection: "live", paused: true },
+    ],
+    reads: [
+      { creatorId: "jose", earningsSyncedAt: now.toISOString(), earnings: zeros, transactions: [], fansSyncedAt: null, lastStatus: "ok", lastReason: null, fans: [] },
+      { creatorId: "desact", earningsSyncedAt: null, earnings: [], transactions: [], fansSyncedAt: null, lastStatus: "idle", lastReason: null, fans: [] },
+    ],
+    pauses: [],
+    now,
+  });
+  assert.equal(view.dayGrossCents, 0);
+  assert.equal(view.dayGrossPartial, false);
+});
+
+test("D7: cuenta en error sin datos avisa Parcial junto a la cifra de la agencia", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const view = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts: [
+      { id: "a", creatorId: "ok", label: "O", status: "active", connection: "live" },
+      { id: "b", creatorId: "caida", label: "X", status: "active", connection: "live" },
+    ],
+    reads: [
+      {
+        creatorId: "ok",
+        earningsSyncedAt: now.toISOString(),
+        earnings: [{ day: "2026-12-02", kind: "tip", amountCents: 700 }],
+        transactions: [],
+        fansSyncedAt: null,
+        lastStatus: "ok",
+        lastReason: null,
+        fans: [],
+      },
+      {
+        creatorId: "caida",
+        earningsSyncedAt: null,
+        earnings: [],
+        transactions: [],
+        fansSyncedAt: null,
+        lastStatus: "error",
+        lastReason: null,
+        fans: [],
+      },
+    ],
+    pauses: [],
+    now,
+  });
+  assert.equal(view.dayGrossCents, 700);
+  assert.equal(view.dayGrossPartial, true);
+  assert.equal(view.alerts.some((alert) => alert.text === "Cifra parcial: falta alguna cuenta"), true);
+});

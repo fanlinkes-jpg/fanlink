@@ -315,6 +315,8 @@ export type DashboardView = {
   role: "owner" | "member";
   dayGrossCents: number | null;
   monthGrossCents: number | null;
+  dayGrossPartial: boolean;
+  monthGrossPartial: boolean;
   activeFans: number | null;
   alerts: Array<{ kind: "session" | "sync" | "whale" | "drop" | "proxy"; text: string }>;
 };

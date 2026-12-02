@@ -27,7 +27,7 @@ export type DashboardCreatorRead = {
 /** La vista que arma listDashboardView. Una cuenta fuera de las asignadas no entra. */
 export function dashboardViewFor(input: {
   access: { role: "owner" | "member"; creatorIds: string[]; perms?: readonly string[]; roles?: readonly string[]; level?: string | null };
-  accounts: Array<{ id: string; creatorId: string | null; label: string; status: string; connection: string; lastError?: string | null }>;
+  accounts: Array<{ id: string; creatorId: string | null; label: string; status: string; connection: string; lastError?: string | null; paused?: boolean }>;
   reads: DashboardCreatorRead[];
   pauses: Array<{ accountId: string; reason: string }>;
   now: Date;
@@ -37,6 +37,9 @@ export function dashboardViewFor(input: {
   role: "owner" | "member";
   dayGrossCents: number | null;
   monthGrossCents: number | null;
+  /** La cifra no incluye alguna cuenta en error o no disponible. */
+  dayGrossPartial: boolean;
+  monthGrossPartial: boolean;
   activeFans: number | null;
   alerts: DashboardAlert[];
 } {
@@ -56,7 +59,7 @@ export function dashboardViewFor(input: {
           earningsSyncedAt: row.earningsSyncedAt,
           lastStatus: row.lastStatus,
           archived: archived.has(row.creatorId),
-          paused: Boolean(account && (pausedAccountIds.has(account.id) || account.status === "pausa")),
+          paused: Boolean(account && (pausedAccountIds.has(account.id) || account.paused === true || account.status === "pausa")),
           unavailable: account?.connection === "login_required" || account?.status === "expired",
         };
       })
@@ -90,13 +93,7 @@ export function dashboardViewFor(input: {
         return [{ name: account.label }];
       })
     : [];
-  return {
-    role: input.access.role,
-    dayGrossCents: owner ? day.grossCents : null,
-    monthGrossCents: owner ? month.grossCents : null,
-    // El chatter ve el recuento. Los euros y el resto de agregados quedan en la dueña.
-    activeFans: month.activeFans,
-    alerts: dashboardAlerts({
+  const alerts = dashboardAlerts({
       includeSessionAlerts: canManageOfSessions(input.access),
       sessions: visible.map((account) => ({ name: account.label, status: account.status, connection: account.connection, lastError: account.lastError })),
       syncs: visible.flatMap((account) => {
@@ -110,7 +107,18 @@ export function dashboardViewFor(input: {
         const account = visible.find((item) => item.id === pause.accountId);
         return account ? [{ name: account.label, reason: pause.reason }] : [];
       }),
-    }),
+    });
+  const partial = owner && (day.partial || month.partial);
+  if (partial) alerts.unshift({ kind: "sync", text: "Cifra parcial: falta alguna cuenta" });
+  return {
+    role: input.access.role,
+    dayGrossCents: owner ? day.grossCents : null,
+    monthGrossCents: owner ? month.grossCents : null,
+    dayGrossPartial: owner && day.partial,
+    monthGrossPartial: owner && month.partial,
+    // El chatter ve el recuento. Los euros y el resto de agregados quedan en la dueña.
+    activeFans: month.activeFans,
+    alerts,
   };
 }
 

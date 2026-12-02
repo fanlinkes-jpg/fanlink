@@ -20,7 +20,7 @@ import {
   deleteCreatorRows,
   setCreatorStatusInWorkspace,
 } from "../../server/of-sessions/store/account-lifecycle.ts";
-import { CreatorPausedError, isPausedCreator, rememberAccountPause, setPausedCreators } from "../../server/of-sessions/store/creator-pause.ts";
+import { CreatorPausedError, isPausedAccount, isPausedCreator, rememberAccountPause, setPausedCreators } from "../../server/of-sessions/store/creator-pause.ts";
 import { ensureStaff } from "@/lib/workspace-store";
 import { beginCreatorLogin } from "../../server/of-sessions/connect.ts";
 import { readWhenFree, waitUntilAccountIdle } from "../../server/of-sessions/sync/read-queue.ts";
@@ -1562,6 +1562,8 @@ export async function listDashboardView(userId: string): Promise<{
   role: "owner" | "member";
   dayGrossCents: number | null;
   monthGrossCents: number | null;
+  dayGrossPartial: boolean;
+  monthGrossPartial: boolean;
   activeFans: number | null;
   alerts: Array<{ kind: "session" | "sync" | "whale" | "drop" | "proxy"; text: string }>;
 }> {
@@ -1574,7 +1576,10 @@ export async function listDashboardView(userId: string): Promise<{
   const reads = clipReadsToDeletedAt(await listCreatorReads(sql, ids), until);
   return dashboardViewFor({
     access,
-    accounts,
+    accounts: accounts.map((account) => ({
+      ...account,
+      paused: isPausedAccount(account.id) || isPausedCreator(account.creatorId),
+    })),
     reads,
     pauses: listAccountPauses(),
     now: new Date(),
