@@ -6,6 +6,8 @@ import { clearIdleRefresh, lastChatterActivity, runIdleRefreshTick } from "../sy
 import { idleListGet, refreshIdleSpend } from "../sync/idle-refresh-run.ts";
 import { timedServerFn } from "../sync/server-fn-log.ts";
 import type { ReadSql } from "../sync/store.ts";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 
 test("withAccountApi es de fondo por defecto (no marca actividad); solo withAccountApiUi marca que un humano espera", async () => {
   clearIdleRefresh();
@@ -168,4 +170,35 @@ test("un 400 de una lista o de un fan es el fallo de esa lectura: no pausa la cu
   const sql = { query: async (text: string) => (text.startsWith("select") ? [{ fan_key: "101" }] : []) } as unknown as ReadSql;
   await refreshIdleSpend({ ...handlers, accountId: "acc-p9b", creatorId: "c9", sql, now: 1_700_000_000_000, cap: 5, request: async () => ({ ok: false, status: 400, body: null, retryAfterMs: 0, sessionRejected: false }) });
   assert.deepEqual(events, []);
+});
+
+test("si la cuenta se pausa mientras el gasto espera la cola, el GET no sale", async () => {
+  clearAccountChatPace();
+  const accountId = "acc-spend-cola";
+  let releaseHeld!: () => void;
+  const held = withAccountApi(accountId, () => new Promise<void>((resolve) => { releaseHeld = resolve; }));
+  let paused = false;
+  let calls = 0;
+  const queued = withAccountApi(accountId, async () => {
+    if (paused) return "pausa";
+    calls += 1;
+    return "pedido";
+  }, "background");
+  paused = true;
+  releaseHeld();
+  await held;
+  assert.equal(await queued, "pausa");
+  assert.equal(calls, 0);
+});
+
+test("idleRefreshSpend vuelve a mirar paused() dentro del callback de la cola", async () => {
+  const source = await readFile(path.join(import.meta.dirname, "../../../src/lib/of-sessions-runtime.server.ts"), "utf8");
+  const start = source.indexOf("async function idleRefreshSpend(");
+  const end = source.indexOf("async function idleRefreshLists(");
+  assert.ok(start > 0 && end > start);
+  const body = source.slice(start, end);
+  const queueAt = body.indexOf("withAccountApi(accountId,");
+  const pauseAt = body.indexOf("accountPause(accountId)", queueAt);
+  const getAt = body.indexOf("get(path)", pauseAt);
+  assert.ok(queueAt > 0 && pauseAt > queueAt && getAt > pauseAt, "paused() se mira dentro de withAccountApi, antes del GET");
 });
