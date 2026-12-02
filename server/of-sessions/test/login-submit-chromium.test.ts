@@ -14,13 +14,26 @@ import { armLoginDiagnostics } from "../sessions/login-diag.ts";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** Espera hasta que se cumpla la condición (robusto frente a carga) y devuelve el último valor. */
+async function until<T>(read: () => Promise<T> | T, ok: (value: T) => boolean, timeoutMs = 4_000): Promise<T> {
+  const started = Date.now();
+  let value = await read();
+  while (!ok(value) && Date.now() - started < timeoutMs) {
+    await sleep(25);
+    value = await read();
+  }
+  return value;
+}
+
 const HTML = `<html><body style="margin:0"><form id=f onsubmit="return false">
 <input id=em style="position:absolute;left:10px;top:10px;width:300px;height:30px">
 <input id=pw type=password style="position:absolute;left:10px;top:50px;width:300px;height:30px">
 <button id=go type=button style="position:absolute;left:10px;top:100px;width:200px;height:60px">Login</button></form>
 <script>
-window.__posts=0; window.__keyups=0; window.__mouseups=0;
+window.__posts=0; window.__attempts=0; window.__keyups=0; window.__mouseups=0;
 async function post(){
+  window.__attempts++;
+  if (window.__noPost) return;
   window.__posts++;
   if (window.__captchaUrl) fetch(window.__captchaUrl,{method:'POST',body:'t'}).catch(()=>{});
   const wait=Number(window.__prePostDelay||0);
@@ -145,6 +158,12 @@ async function setup(accountId: string, mode: () => Mode, opts: SetupOpts = {}) 
       await page.goto("https://onlyfans.com/");
     },
     posts: () => page.evaluate(() => (window as unknown as { __posts: number }).__posts),
+    attempts: () => page.evaluate(() => (window as unknown as { __attempts: number }).__attempts),
+    active: () => page.evaluate(() => document.activeElement?.id ?? ""),
+    iframeClicks: async () => {
+      const frame = page.frames().find((item) => item.url().includes("recaptcha"));
+      return frame ? frame.evaluate(() => (window as unknown as { __ifrClicks: number }).__ifrClicks) : -1;
+    },
     close: () => context.close(),
   };
 }
@@ -254,11 +273,11 @@ test("Chromium real: clics en dos campos con 100 ms de pausa no se pierden (el c
   try {
     const socket = await t.open();
     t.click(socket, 100, 25);
+    // Se espera a que el primer clic haya enfocado el correo (bajo carga puede tardar) y luego 100 ms.
+    assert.equal(await until(t.active, (id) => id === "em"), "em", "el primer clic llegó al campo del correo");
     await sleep(100);
     t.click(socket, 100, 65);
-    await sleep(500);
-    const active = await t.getPage().evaluate(() => document.activeElement?.id);
-    assert.equal(active, "pw", "el segundo clic llegó al campo de la contraseña");
+    assert.equal(await until(t.active, (id) => id === "pw"), "pw", "el segundo clic llegó al campo de la contraseña");
     assert.equal(t.server.posts, 0);
     assert.equal(t.logs.filter((line) => line.includes("ignorado=si")).length, 0);
   } finally {
@@ -321,11 +340,9 @@ test("Chromium real: tope inyectado avisa y no suelta el POST vivo; el clic no d
     assert.equal(t.guard.blocked(), true);
     const afterPost = Date.now();
     const hasWarn = () => t.logs.some((line) => line.includes("aviso=sigue-en-vuelo>30s"));
-    while (!hasWarn() && Date.now() - afterPost < 800) {
-      t.guard.blocked();
-      await sleep(20);
-    }
-    assert.equal(hasWarn(), true);
+    // Sin llamar a blocked(): el aviso sale por su temporizador propio.
+    while (!hasWarn() && Date.now() - afterPost < 1_000) await sleep(20);
+    assert.equal(hasWarn(), true, "el aviso sale sin que nadie llame a blocked()");
     assert.equal(t.guard.blocked(), true, "el aviso no suelta el POST en vuelo");
     t.click(socket);
     await sleep(200);
@@ -381,6 +398,128 @@ test("Chromium real: clic en etiqueta o en el iframe del captcha no come el clic
     await sleep(400);
     const after = await frame!.evaluate(() => (window as unknown as { __ifrClicks: number }).__ifrClicks);
     assert.equal(after - before >= 1, true, "tras el 400, el clic llega al iframe del captcha");
+  } finally {
+    await t.close();
+  }
+});
+
+const setFlags = (t: { getPage: () => Page }, flags: Record<string, unknown>) =>
+  t.getPage().evaluate((values) => Object.assign(window, values), flags);
+
+test("Chromium real: Login sin POST no impide clics en los campos (0,7, 1,5 y 3,3 s) ni en el iframe; solo el botón espera", async () => {
+  const t = await setup("acc-ventana-campos", () => ({ kind: "status", status: 200, delay: 10 }), { html: HTML_WIDGETS });
+  try {
+    await setFlags(t, { __noPost: true });
+    const socket = await t.open();
+    const frameReady = await until(() => t.iframeClicks(), (n) => n >= 0);
+    assert.equal(frameReady >= 0, true, "el iframe del captcha está cargado");
+    const t0 = Date.now();
+    t.click(socket); // Login sin POST: arma la ventana de 3 s
+    assert.equal(await until(t.attempts, (n) => n === 1), 1);
+
+    await sleep(Math.max(0, 700 - (Date.now() - t0)));
+    t.click(socket, 100, 25);
+    assert.equal(await until(t.active, (id) => id === "em"), "em", "a 0,7 s el clic en el correo pasa");
+
+    await sleep(Math.max(0, 1_500 - (Date.now() - t0)));
+    t.click(socket, 100, 65);
+    assert.equal(await until(t.active, (id) => id === "pw"), "pw", "a 1,5 s el clic en la contraseña pasa");
+
+    const ifr = await t.iframeClicks();
+    t.click(socket, 80, 250);
+    assert.equal(await until(() => t.iframeClicks(), (n) => n > ifr), ifr + 1, "dentro de la ventana el clic llega al iframe del captcha");
+
+    t.click(socket); // otro Login dentro de la ventana: se ignora
+    await sleep(250);
+    assert.equal(await t.attempts(), 1, "el segundo Login dentro de la ventana se ignora");
+    assert.equal(t.logs.filter((line) => line.includes("input=mouse action=down") && line.includes("ignorado=si")).length, 1);
+
+    await sleep(Math.max(0, 3_300 - (Date.now() - t0)));
+    t.click(socket, 100, 25);
+    assert.equal(await until(t.active, (id) => id === "em"), "em", "a 3,3 s el clic en el correo pasa");
+    t.click(socket);
+    assert.equal(await until(t.attempts, (n) => n === 2), 2, "pasada la ventana, Login pasa otra vez");
+  } finally {
+    await t.close();
+  }
+});
+
+test("Chromium real: Login pulsado cada 2 s sin POST: un clic ignorado no alarga la ventana (pasan el 1.º y el 3.º)", async () => {
+  const t = await setup("acc-cada-2s", () => ({ kind: "status", status: 200, delay: 10 }));
+  try {
+    await setFlags(t, { __noPost: true });
+    const socket = await t.open();
+    const t0 = Date.now();
+    for (let i = 0; i < 4; i += 1) {
+      await sleep(Math.max(0, i * 2_000 - (Date.now() - t0)));
+      t.click(socket);
+    }
+    await sleep(300);
+    const ignored = t.logs.filter((line) => line.includes("input=mouse action=down") && line.includes("ignorado=si")).length;
+    assert.equal(await t.attempts(), 2, "clics a 0, 2, 4 y 6 s: pasan el de 0 s y el de 4 s");
+    assert.equal(ignored, 2);
+  } finally {
+    await t.close();
+  }
+});
+
+test("Chromium real: captcha tardío con la ventana caducada no bloquea ningún clic", async () => {
+  const t = await setup("acc-captcha-tardio", () => ({ kind: "status", status: 200, delay: 10 }), {
+    pendingMs: 300,
+    hangCaptcha: true,
+  });
+  try {
+    await setFlags(t, { __noPost: true });
+    const socket = await t.open();
+    t.click(socket); // Login sin POST
+    assert.equal(await until(t.attempts, (n) => n === 1), 1);
+    await sleep(700); // la ventana de 300 ms ya caducó
+    await t.getPage().evaluate(() => {
+      void fetch("https://www.google.com/recaptcha/api2/reload", { method: "POST", body: "t" }).catch(() => undefined);
+    });
+    await sleep(300);
+    assert.equal(t.guard.blocked(), false, "un captcha que empieza con la ventana caducada no bloquea");
+    await setFlags(t, { __noPost: false });
+    t.click(socket);
+    assert.equal(await until(t.posts, (n) => n === 1), 1, "Login pasa pese al captcha colgado");
+  } finally {
+    await t.close();
+  }
+});
+
+test("Chromium real: captcha colgado dentro de la ventana bloquea solo Login/Enter hasta el tope; campos e iframe pasan", async () => {
+  const t = await setup("acc-captcha-colgado", () => ({ kind: "status", status: 200, delay: 10 }), {
+    pendingMs: 200,
+    maxRequestMs: 1_800,
+    hangCaptcha: true,
+    html: HTML_WIDGETS,
+  });
+  try {
+    await setFlags(t, { __prePostDelay: 60_000, __captchaUrl: "https://www.google.com/recaptcha/api2/reload" });
+    const socket = await t.open();
+    await until(() => t.iframeClicks(), (n) => n >= 0);
+    t.click(socket);
+    assert.equal(await until(t.posts, (n) => n === 1), 1);
+    await sleep(500); // ventana de 200 ms caducada, captcha colgado en vuelo
+    assert.equal(t.guard.blocked(), true, "el captcha colgado iniciado en la ventana mantiene el bloqueo");
+
+    t.click(socket, 100, 25);
+    assert.equal(await until(t.active, (id) => id === "em"), "em", "el campo recibe el clic");
+    const ifr = await t.iframeClicks();
+    t.click(socket, 80, 250);
+    assert.equal(await until(() => t.iframeClicks(), (n) => n > ifr), ifr + 1, "el iframe recibe el clic");
+
+    t.click(socket);
+    await sleep(250);
+    assert.equal(await t.posts(), 1, "Login se ignora mientras el captcha cuelga");
+    t.enter(socket);
+    await sleep(250);
+    assert.equal(await t.posts(), 1, "Enter también");
+
+    await until(() => t.guard.blocked(), (b) => !b, 3_000);
+    assert.equal(t.guard.blocked(), false, "el tope de 1,8 s suelta el captcha colgado");
+    t.click(socket);
+    assert.equal(await until(t.posts, (n) => n === 2), 2, "tras el tope Login pasa otra vez");
   } finally {
     await t.close();
   }
