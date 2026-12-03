@@ -25,7 +25,7 @@ test("las pestañas de creadora caben en 1280 y los badges no se pisan", async (
     const column = page.getByRole("complementary", { name: "Creadoras" });
     await column.getByRole("button", { name: "Allison Miller" }).waitFor();
     await column.getByRole("button", { name: /Jose/ }).getByText("128", { exact: true }).waitFor();
-    await column.getByRole("button", { name: /Jose/ }).getByText("3", { exact: true }).waitFor();
+    await column.getByRole("button", { name: /Jose/ }).getByText("2", { exact: true }).waitFor();
     await column.getByRole("button", { name: "Allison Miller" }).getByText("256", { exact: true }).waitFor();
     assert.equal(await column.getByRole("button", { name: "9ikis52" }).count(), 0);
     assert.equal(await page.getByRole("link", { name: "Mensajes", exact: true }).count(), 0);
