@@ -80,3 +80,42 @@ test("CDF-51: withDirectoryNames no pisa nombres que ya vienen", async () => {
   assert.equal(filled.find((t) => t.fanKey === "1")?.fanName, "Uno");
   assert.equal(filled.find((t) => t.fanKey === "2")?.fanName, "Ya");
 });
+
+test("la búsqueda de la lupa sigue por offset mientras OnlyFans dice que hay más", async () => {
+  const offsets: string[] = [];
+  const read = await fetchSignedChatSearch(state(), {
+    rules,
+    now: () => 1_700_000_000_000,
+    fetch: (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.includes("/users/list")) return json({});
+      const offset = url.searchParams.get("offset") ?? "";
+      offsets.push(offset);
+      const start = Number(offset);
+      const list = Array.from({ length: 10 }, (_, i) => bare(String(100 + start + i)));
+      return json({ list, hasMore: start < 20 });
+    }) as typeof fetch,
+  }, { query: "ana" });
+  assert.deepEqual(offsets, ["0", "10", "20"]);
+  assert.equal(read.threads.length, 30);
+  assert.equal(read.hasMore, false);
+});
+
+test("la búsqueda se corta a las cinco páginas de diez y avisa que hay más", async () => {
+  const offsets: string[] = [];
+  const read = await fetchSignedChatSearch(state(), {
+    rules,
+    now: () => 1_700_000_000_000,
+    fetch: (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      const offset = url.searchParams.get("offset") ?? "";
+      offsets.push(offset);
+      const start = Number(offset);
+      const list = Array.from({ length: 10 }, (_, i) => bare(String(200 + start + i)));
+      return json({ list, hasMore: true });
+    }) as typeof fetch,
+  }, { query: "ana" });
+  assert.deepEqual(offsets, ["0", "10", "20", "30", "40"]);
+  assert.equal(read.threads.length, 50);
+  assert.equal(read.hasMore, true);
+});
