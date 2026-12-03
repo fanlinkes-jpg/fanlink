@@ -79,6 +79,7 @@ import { type VaultFile } from "../../server/of-sessions/sync/vault-listen.ts";
 import { readChatVaultView as readVaultPage, vaultReadAccessError, type VaultPageResult, type VaultReadDeps, type VaultReadPurpose } from "../../server/of-sessions/sync/vault-read.ts";
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
+import { refreshOpenThread } from "../../server/of-sessions/sync/open-thread-refresh.ts";
 import { deliverPpvPost, ppvDryRun, SEND_POST_TIMEOUT_MS } from "../../server/of-sessions/send/ppv-api.ts";
 import { readSessionMediaBytes as readUnsentMediaBytes } from "../../server/of-sessions/sync/media-bytes.ts";
 import { keepUnsentThumbs } from "../../server/of-sessions/sync/unsend-media.ts";
@@ -2663,6 +2664,59 @@ export async function readThreadHistoryView(userId: string, input: { creatorId: 
     return { done: false, messages: [] };
   }
   return listThreadHistory(await getSql(), input.creatorId, input.threadKey);
+}
+
+const openThreadRefreshAt = new Map<string, number>();
+
+/**
+ * Al abrir un hilo: GET firmado de la página MÁS RECIENTE de esa conversación
+ * (sin cursor) y upsert en la base. Trae lo que llegó por OnlyFans, Infloww o
+ * automáticos aunque la escucha en vivo no tuviera ese hilo. No toca el
+ * histórico antiguo, no borra y no envía. Pasa por el ritmo de la cuenta.
+ */
+export async function refreshOpenThreadView(userId: string, input: { creatorId: string; threadKey: string }): Promise<{ ok: boolean; saved: number; retryAfterMs: number }> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  assertCreatorAccess(access, input.creatorId);
+  const threadKey = input.threadKey.trim().slice(0, 40);
+  if (!threadKey) return { ok: false, saved: 0, retryAfterMs: 0 };
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
+  if (!account || account.identityState === "mismatch" || signedReadsBlocked(account)) return { ok: false, saved: 0, retryAfterMs: 0 };
+  await assertCreatorNotPaused(input.creatorId);
+  const pause = accountPause(account.id);
+  if (pause) return { ok: false, saved: 0, retryAfterMs: Math.max(200, pause.until - Date.now()) };
+  const sql = await getSql();
+  const epoch = sessions.sessionGeneration(account.id);
+  const got = await refreshOpenThread({ creatorId: input.creatorId, threadKey }, {
+    now: () => Date.now(),
+    lastAt: openThreadRefreshAt,
+    fetchRecent: async () => {
+      const state = await sessions.readStorageState(account.id);
+      return withAccountApi(account.id, () => fetchOlderChatPage(state, {
+        fetch: sessions.netFetch(account.id, "api2-lectura"),
+        now: () => Date.now(),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        minGapMs: REQUEST_GAP_MS,
+        accountId: account.id,
+      }, {
+        threadKey,
+        // Igual que la escucha en vivo: el hilo de OnlyFans es el id del fan.
+        fanKey: threadKey,
+        accountUserId: account.identityUserId ?? "",
+        oldestMessageId: null,
+      }), "ui");
+    },
+    save: async (messages) => {
+      await saveChatRead(sql, input.creatorId, { threads: [], messages, reason: null, jsonPaths: [] });
+    },
+    onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
+  });
+  if (got.status === "wait") noteAccountBlock(account.id, "429");
+  console.info(`[fanlink:chat] hilo abierto creator=${input.creatorId} estado=${got.status} guardados=${got.saved}`);
+  return { ok: got.status === "saved" || got.status === "empty" || got.status === "recent", saved: got.saved, retryAfterMs: got.retryAfterMs };
 }
 
 export async function loadMoreChatsView(userId: string, input: { creatorId: string }): Promise<{ ok: boolean; added?: number; done?: boolean; reason?: string | null }> {
