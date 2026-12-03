@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { menuPlacement } from "@/lib/fixed-menu";
+import { menuPlacement, type MenuPlacementAlign } from "@/lib/fixed-menu";
 
 export function FixedMenu({
   open,
@@ -8,19 +8,23 @@ export function FixedMenu({
   anchor,
   children,
   className,
+  look,
   label,
   testId,
+  align = "right",
 }: {
   open: boolean;
   onClose: () => void;
   anchor: HTMLElement | null;
   children: ReactNode;
   className?: string;
+  look?: string;
   label?: string;
   testId?: string;
+  align?: MenuPlacementAlign;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const [pos, setPos] = useState<{ top: number; left: number; openUp: boolean } | null>(null);
 
   const place = () => {
     const node = menuRef.current;
@@ -29,8 +33,11 @@ export function FixedMenu({
       anchor.getBoundingClientRect(),
       { width: node.offsetWidth, height: node.offsetHeight },
       { width: window.innerWidth, height: window.innerHeight },
+      4,
+      8,
+      align,
     );
-    setPos({ top: next.top, left: next.left });
+    setPos({ top: next.top, left: next.left, openUp: next.openUp });
   };
 
   useLayoutEffect(() => {
@@ -39,7 +46,7 @@ export function FixedMenu({
       return;
     }
     place();
-  }, [open, anchor]);
+  }, [open, anchor, align]);
 
   useEffect(() => {
     if (!open) return;
@@ -64,9 +71,11 @@ export function FixedMenu({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [open, anchor, onClose]);
+  }, [open, anchor, onClose, align]);
 
   if (!open || typeof document === "undefined") return null;
+
+  const surface = look ?? `rounded-md border border-line bg-surface p-1 text-sm text-fg shadow-[0_8px_28px_rgba(15,23,42,0.18)] ${className ?? "w-56"}`;
 
   return createPortal(
     <div
@@ -75,7 +84,8 @@ export function FixedMenu({
       aria-label={label}
       data-testid={testId ?? "fixed-menu"}
       data-menu-portal
-      className={`fixed z-[80] rounded-md border border-line bg-surface p-1 text-sm text-fg shadow-[0_8px_28px_rgba(15,23,42,0.18)] ${className ?? "w-56"}`}
+      data-open-up={pos?.openUp ? "1" : "0"}
+      className={`fixed z-[80] ${surface}`}
       style={{ top: pos?.top ?? -9999, left: pos?.left ?? -9999 }}
     >
       {children}

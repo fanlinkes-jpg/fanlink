@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { ChevronDown, Eye, Info, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Trash2, UserPlus, X } from "lucide-react";
 import { Badge, Button, Field, Panel, Select } from "@/components/ui";
 import { useCrm } from "@/lib/crm";
+import { readInboxCreator, resolveInboxCreator, writeInboxCreator } from "@/lib/inbox-scope";
 import { OF_LIST_LABELS } from "@/lib/fan-lists";
 import { rememberOpenThread } from "@/lib/open-thread";
 import { rememberMassPreset } from "@/lib/mass-preset";
@@ -22,15 +23,19 @@ const money = (cents: number | null) => (cents == null ? "Sin datos" : `$${(cent
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("es-ES") : "Sin datos");
 const stamp = (iso: string | null) => (iso ? new Date(iso).toLocaleString("es-ES", { dateStyle: "short", timeStyle: "short" }) : "sin calcular");
 
+/** Creadora de Mensajes inteligentes: la misma de la columna izquierda, no un desplegable propio. */
 export function useSmartCreator() {
-  const creators = useCrm((s) => s.creators);
+  const creators = useCrm((s) => s.creators).filter((creator) => creator.id && creator.id !== "all");
   const sharedId = useCrm((s) => s.creatorId);
-  const initial = sharedId && sharedId !== "all" ? sharedId : creators.find((creator) => creator.id !== "all")?.id ?? "";
-  const [creatorId, setCreatorId] = useState(initial);
-  useEffect(() => {
-    if (!creatorId && initial) setCreatorId(initial);
-  }, [creatorId, initial]);
-  return { creators: creators.filter((creator) => creator.id !== "all"), creatorId, setCreatorId };
+  const setCreator = useCrm((s) => s.setCreator);
+  const remembered = typeof window === "undefined" ? null : readInboxCreator(window.localStorage);
+  const creatorId = resolveInboxCreator({ requested: sharedId, creators, remembered }) ?? "";
+  const setCreatorId = useCallback((id: string) => {
+    if (!id || id === "all") return;
+    writeInboxCreator(typeof window === "undefined" ? null : window.localStorage, id);
+    setCreator(id);
+  }, [setCreator]);
+  return { creators, creatorId, setCreatorId };
 }
 
 type Draft = {
@@ -67,7 +72,7 @@ function headline(list: FanListCard): { text: string; unsure: boolean } {
 /** Listas de fans por creadora: base ya creadas (con cifras editables) y propias. Nunca mezcla creadoras. */
 export function SmartListsPanel() {
   const navigate = useNavigate();
-  const { creators, creatorId, setCreatorId } = useSmartCreator();
+  const { creators, creatorId } = useSmartCreator();
   const [view, setView] = useState<FanListsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -195,14 +200,9 @@ export function SmartListsPanel() {
         }
       >
         <div className="flex flex-wrap items-end gap-3 text-sm">
-          <label className="text-xs text-muted">
-            Creadora
-            <Select value={creatorId} onChange={(event) => setCreatorId(event.target.value)} className="mt-1 block" aria-label="Creadora">
-              {creators.map((creator) => (
-                <option key={creator.id} value={creator.id}>{creator.name}</option>
-              ))}
-            </Select>
-          </label>
+          <p className="text-sm text-muted">
+            Creadora: <span className="font-semibold text-fg">{creators.find((creator) => creator.id === creatorId)?.name || "—"}</span>
+          </p>
           {busy ? <span className="flex items-center gap-1 text-xs text-muted"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />Cargando…</span> : null}
         </div>
         <p className="mt-2 text-xs text-muted">

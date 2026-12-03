@@ -31,7 +31,7 @@ function intValue(raw: string): number {
 
 /** Pestaña de automáticos: las 7 plantillas y el editor. Se guardan; no hay motor que los dispare todavía. */
 export function AutoMessagesTab() {
-  const { creators, creatorId, setCreatorId } = useSmartCreator();
+  const { creators, creatorId } = useSmartCreator();
   const [rows, setRows] = useState<AutoRow[]>([]);
   const [editing, setEditing] = useState<AutoMessage | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,12 +66,9 @@ export function AutoMessagesTab() {
         <div>
           <p className="text-sm text-muted">Mensajes que saldrían solos cuando pasa algo con el fan. En esta fase solo se guardan: no hay motor que los dispare.</p>
         </div>
-        <label className="text-xs text-muted">
-          Creadora
-          <Select value={creatorId} onChange={(event) => setCreatorId(event.target.value)} className="mt-1 block" aria-label="Creadora">
-            {creators.map((creator) => <option key={creator.id} value={creator.id}>{creator.name}</option>)}
-          </Select>
-        </label>
+        <p className="text-sm text-muted">
+          Creadora: <span className="font-semibold text-fg">{creators.find((creator) => creator.id === creatorId)?.name || "—"}</span>
+        </p>
       </div>
       {error ? <p className="text-sm text-danger">{error}</p> : null}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

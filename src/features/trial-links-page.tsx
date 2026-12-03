@@ -60,7 +60,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (val
 /** Prueba gratuita (kind="trial") y seguimiento (kind="campaign") son dos pantallas distintas: título, columnas y datos propios. */
 export function TrialLinksPage({ kind = "trial" }: { kind?: GrowthLinkKind }) {
   const config = GROWTH_VIEWS[kind];
-  const { creators, creatorId, setCreatorId } = useSmartCreator();
+  const { creators, creatorId } = useSmartCreator();
   const [avatars, setAvatars] = useState<Record<string, string | null>>({});
   const [tab, setTab] = useState<TabId>("lista");
   const [view, setView] = useState<GrowthLinksView | null>(null);
@@ -228,17 +228,10 @@ export function TrialLinksPage({ kind = "trial" }: { kind?: GrowthLinkKind }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <label className="inline-flex h-9 items-center gap-2 rounded-md border border-line-strong bg-white px-2 text-sm">
+        <div className="inline-flex h-9 items-center gap-2 rounded-md border border-line-strong bg-white px-2 text-sm">
           <CreatorMark name={creator?.name ?? "Creadora"} hue={creator?.hue ?? 210} avatarUrl={creator?.photoUrl || avatars[creatorId]} size="sm" />
-          <select
-            aria-label="Creadora"
-            value={creatorId}
-            onChange={(e) => setCreatorId(e.target.value)}
-            className="max-w-[160px] bg-transparent text-sm outline-none"
-          >
-            {creators.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-        </label>
+          <span className="max-w-[160px] truncate font-medium">{creator?.name || "—"}</span>
+        </div>
         <label className="relative min-w-[220px] flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" aria-hidden />
           <Field value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por nombre de enlace" className="pl-8" aria-label="Buscar por nombre de enlace" />
