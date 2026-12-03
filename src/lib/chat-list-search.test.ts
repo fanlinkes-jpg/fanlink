@@ -56,3 +56,16 @@ test("une resultados remotos de esa creadora y no mezcla cuentas", () => {
   const all = [...remote];
   assert.deepEqual(mergeChatSearchHits(local, remote, all, "jose").map((row) => row.threadKey), ["1", "9"]);
 });
+
+test("CDF-51: un hit de OnlyFans fuera de la bandeja cargada entra con build", () => {
+  const local = [{ creatorId: "jose", threadKey: "1", fanName: "Ana" }];
+  const remote = [
+    { creatorId: "jose", threadKey: "1", fanName: "Ana" },
+    { creatorId: "jose", threadKey: "777", fanName: "Antiguo" },
+    { creatorId: "otra", threadKey: "888", fanName: "Ajena" },
+  ];
+  const merged = mergeChatSearchHits(local, remote, local, "jose", () => true, (hit) => ({ creatorId: hit.creatorId, threadKey: hit.threadKey, fanName: hit.fanName }));
+  assert.deepEqual(merged.map((row) => row.threadKey), ["1", "777"]);
+  // Sin build se mantiene el comportamiento anterior: el antiguo se descarta.
+  assert.deepEqual(mergeChatSearchHits(local, remote, local, "jose").map((row) => row.threadKey), ["1"]);
+});
