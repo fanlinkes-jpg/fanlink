@@ -88,7 +88,7 @@ import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
 import { idleListGet, idleRefreshEnv, refreshIdleSpend, refreshIdleVault } from "../../server/of-sessions/sync/idle-refresh-run.ts";
 import { claimFirstSync, releaseFirstSync, shouldKickCreatorRead } from "./first-sync.ts";
-import { bindSignedViews, listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
+import { bindSignedViews, listOnlineFansView, loadMoreChatsSignedView, markChatOpenedView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
 
 export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView };
 export { timedServerFn };
@@ -2595,7 +2595,13 @@ export async function readThreadHistoryView(userId: string, input: { creatorId: 
   return listThreadHistory(await getSql(), input.creatorId, input.threadKey);
 }
 
-export async function loadMoreChatsView(userId: string, input: { creatorId: string }): Promise<{ ok: boolean }> {
+export async function loadMoreChatsView(userId: string, input: { creatorId: string }): Promise<{ ok: boolean; added?: number; done?: boolean; reason?: string | null }> {
+  // CDF-51: el scroll pide la página siguiente a la API firmada. Con FANLINK_CHAT_SCROLL_BROWSER=1
+  // vuelve la captura antigua desde el navegador.
+  if (process.env.FANLINK_CHAT_SCROLL_BROWSER !== "1") {
+    await assertCreatorNotPaused(input.creatorId);
+    return loadMoreChatsSignedView(userId, input);
+  }
   const access = await accessFor(userId);
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
