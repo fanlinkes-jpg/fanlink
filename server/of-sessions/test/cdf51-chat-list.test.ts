@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { StorageStateFile } from "../sessions/storage-state.ts";
+import { chatListPagePath, fetchSignedChatListPage, fetchSignedChatSearch } from "../sync/of-chat-api.ts";
+import { withDirectoryNames } from "../sync/history-scroll.ts";
+import type { SignRules } from "../sync/of-sign.ts";
+import { parseChatList } from "../sync/chats.ts";
+
+const rules: SignRules = {
+  staticParam: "param",
+  format: "1:{}:{:x}:2",
+  checksumIndexes: [0, 1],
+  checksumConstants: [50, 50],
+  checksumConstant: 10,
+  appToken: "token",
+  removeHeaders: ["user-id"],
+};
+
+function state(): StorageStateFile {
+  const cookie = (name: string, value: string) => ({ name, value, domain: ".onlyfans.com", path: "/", expires: -1, httpOnly: true, secure: true, sameSite: "Lax" as const });
+  return {
+    cookies: [cookie("auth_id", "42"), cookie("sess", "ok")],
+    origins: [{ origin: "https://onlyfans.com", localStorage: [{ name: "bcTokenSha", value: "huella" }] }],
+  };
+}
+
+function json(body: unknown): Response {
+  return {
+    status: 200,
+    ok: true,
+    headers: { get: () => null, getSetCookie: () => [] },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+const bare = (id: string) => ({ id: Number(id), withUser: { id: Number(id) }, lastMessage: { id: Number(id) * 10, text: "hola", createdAt: "2026-12-02T10:00:00.000Z", fromUser: { id: Number(id) } }, unreadMessagesCount: 0 });
+
+test("CDF-51: el scroll pide la página por offset con skip_users=none y sin tope", async () => {
+  assert.equal(chatListPagePath(120), "/api2/v2/chats?limit=20&offset=120&skip_users=none&order=recent");
+  const urls: string[] = [];
+  const read = await fetchSignedChatListPage(state(), {
+    rules,
+    now: () => 1_700_000_000_000,
+    fetch: (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return json({ list: Array.from({ length: 20 }, (_, i) => bare(String(500 + i))), hasMore: true });
+    }) as typeof fetch,
+  }, { offset: 60 });
+  assert.equal(new URL(urls[0]!).searchParams.get("offset"), "60");
+  assert.equal(read.threads.length, 20);
+  assert.equal(read.hasMore, true);
+  assert.equal(read.nextOffset, 80);
+});
+
+test("CDF-51: la búsqueda completa nombres con /users/list si llegan sin user", async () => {
+  const urls: string[] = [];
+  let gaps = 0;
+  const read = await fetchSignedChatSearch(state(), {
+    rules,
+    now: () => 1_700_000_000_000,
+    usersGap: async () => { gaps += 1; },
+    fetch: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes("/users/list")) return json({ "777": { id: 777, name: "Reyes", username: "u506182296" } });
+      return json({ list: [bare("777")], hasMore: false });
+    }) as typeof fetch,
+  }, { query: "reyes" });
+  assert.equal(gaps, 1);
+  assert.equal(urls.some((url) => url.includes("/users/list")), true);
+  const row = read.threads.find((thread) => thread.fanKey === "777");
+  assert.equal(row?.fanName, "Reyes");
+  assert.equal(row?.fanHandle, "u506182296");
+});
+
+test("CDF-51: withDirectoryNames no pisa nombres que ya vienen", async () => {
+  const threads = parseChatList({ list: [bare("1"), { ...bare("2"), withUser: { id: 2, name: "Ya", username: "ya" } }] }, "42");
+  const filled = await withDirectoryNames(threads, [JSON.stringify({ "1": { id: 1, name: "Uno", username: "uno" }, "2": { id: 2, name: "Otro", username: "otro" } })], 0);
+  assert.equal(filled.find((t) => t.fanKey === "1")?.fanName, "Uno");
+  assert.equal(filled.find((t) => t.fanKey === "2")?.fanName, "Ya");
+});
