@@ -9,8 +9,16 @@ import {
   deskCommand,
   draftAfterKey,
   draftAfterPaste,
+  liveChallengeControl,
   liveControlAllowed,
+  liveCastStall,
   liveFps,
+  livePageMetrics,
+  liveViewportMode,
+  liveQuality,
+  liveCastQuality,
+  liveCastFps,
+  liveSharpEnabled,
   liveLog,
   liveOriginAllowed,
   liveOutgoingSocketBlocked,
@@ -30,11 +38,44 @@ import {
 
 const account = { creatorId: "9ikis52", accountId: "acc", handle: "bigpoppa1111", userId: "42", label: "Prueba" };
 
-test("la vista en directo sigue apagada sin el flag o fuera de la allowlist", () => {
-  assert.equal(liveViewGate(undefined, "9ikis52", account).allowed, false);
-  assert.equal(liveViewGate("true", "", account).allowed, false);
-  assert.equal(liveViewGate("true", "otra", account).allowed, false);
-  assert.equal(liveViewGate("true", "@bigpoppa1111", account).allowed, true);
+test("el viewport fijo es 1440x900 y el modo panel sigue al visor con los límites de antes", () => {
+  for (const [w, h] of [[900, 600], [746, 851], [10, 10], [2560, 1600]] as const) {
+    const metrics = livePageMetrics(w, h, "fixed");
+    assert.equal(metrics.width, 1440);
+    assert.equal(metrics.height, 900);
+    assert.equal(metrics.deviceScaleFactor, 1);
+    assert.equal(metrics.screenWidth, 1920);
+    assert.equal(metrics.screenHeight, 1080);
+  }
+  assert.deepEqual([livePageMetrics().width, livePageMetrics().height], [1440, 900]);
+  const follow = livePageMetrics(775, 885);
+  assert.deepEqual([follow.width, follow.height], [775, 885]);
+  assert.deepEqual([livePageMetrics(10, 10).width, livePageMetrics(10, 10).height], [320, 240]);
+  assert.deepEqual([livePageMetrics(9000, 9000).width, livePageMetrics(9000, 9000).height], [2560, 1600]);
+  // `screen` es el de la huella en los dos modos.
+  for (const metrics of [follow, livePageMetrics(775, 885, "fixed")]) {
+    assert.equal(metrics.screenWidth, 1920);
+    assert.equal(metrics.screenHeight, 1080);
+    assert.equal(metrics.mobile, false);
+  }
+  const resize = deskCommand({ type: "resize", width: 775, height: 885 }, { width: 1440, height: 900 });
+  assert.equal(resize?.method, "resize");
+  assert.deepEqual([resize?.params.width, resize?.params.height], [775, 885]);
+  assert.equal(liveViewportMode({ challenge: false, login: false }), "panel");
+  assert.equal(liveViewportMode({ challenge: true, login: false }), "fixed");
+  assert.equal(liveViewportMode({ challenge: false, login: true }), "fixed");
+  assert.equal(liveCastStall(1000, 0), "espera");
+  assert.equal(liveCastStall(8000, 0), "reinicio");
+  assert.equal(liveCastStall(8000, 1), "relanzo");
+  // Página quieta tras ver imagen: no se reinicia el screencast.
+  assert.equal(liveCastStall(60_000, 0, true), "espera");
+});
+
+test("la vista en directo solo pide el flag y una sesión guardada", () => {
+  assert.equal(liveViewGate(undefined, true).allowed, false);
+  assert.equal(liveViewGate("true", false).allowed, false);
+  assert.equal(liveViewGate("true", false).reason, "Esta cuenta no tiene sesión guardada.");
+  assert.equal(liveViewGate("true", true).allowed, true);
 });
 
 test("la pestaña no sale de OnlyFans ni de su CDN", () => {
@@ -42,7 +83,10 @@ test("la pestaña no sale de OnlyFans ni de su CDN", () => {
   assert.equal(liveRequestAllowed("https://cdn2.onlyfans.com/v.mp4"), true);
   assert.equal(liveRequestAllowed("https://static2.onlyfans.com/theme/onlyfans/spa/app.js"), true);
   assert.equal(liveRequestAllowed("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/scripts/jsd/main.js"), true);
-  assert.equal(liveRequestAllowed("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/scripts/jsd/main.js", "POST"), false);
+  assert.equal(liveRequestAllowed("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/scripts/jsd/main.js", "POST"), true);
+  assert.equal(liveRequestAllowed("https://www.cloudflare.com/login", "POST"), false);
+  assert.equal(liveRequestAllowed("https://evil.cloudflare.com/cdn-cgi/challenge", "POST"), false);
+  assert.equal(liveRequestAllowed("https://onlyfans.com/cdn-cgi/challenge-platform/h/b/flow", "POST"), true);
   assert.equal(liveRequestAllowed("https://example.com/"), false);
   assert.equal(liveRequestAllowed("https://onlyfans.com.evil/x"), false);
   assert.equal(liveRequestAllowed("about:blank"), true);
@@ -69,6 +113,12 @@ test("sin FANLINK_ENABLE_SEND no hay teclado, Enter ni archivos", () => {
   assert.equal(deskCommand({ type: "key", key: "Enter", code: "Enter", down: true }, viewport, false), null);
   assert.equal(deskCommand({ type: "text", text: "hola" }, viewport, false), null);
   assert.equal(deskCommand({ type: "mouse", action: "move", x: 1, y: 1, canvasWidth: 10, canvasHeight: 10 }, viewport, false)?.method, "Input.dispatchMouseEvent");
+  assert.equal(liveChallengeControl(true, "control", "mouse"), true);
+  assert.equal(liveChallengeControl(true, "control", "key"), true);
+  assert.equal(liveChallengeControl(true, "control", "text"), true);
+  assert.equal(liveChallengeControl(true, "control", "file"), false);
+  assert.equal(liveChallengeControl(true, "view", "mouse"), false);
+  assert.equal(liveChallengeControl(false, "control", "key"), false);
   assert.equal(liveControlAllowed(false, "control", "key"), false);
   assert.equal(liveControlAllowed(false, "control", "text"), false);
   assert.equal(liveControlAllowed(false, "control", "file"), false);
@@ -146,7 +196,14 @@ test("el ratón del canvas cae en el viewport y Enter no es texto", () => {
   assert.equal(paste?.method, "Input.insertText");
   const line = liveLog("control", { accountId: "acc", userId: "ana", fps: 4 });
   assert.equal(line.includes("hola"), false);
-  assert.match(line, /\[fanlink:live\] control cuenta=acc control=ana fps=4/);
+  assert.match(line, /\[fanlink:live\] control cuenta=acc control=[0-9a-f]{8} fps=4/);
+  assert.equal(line.includes("ana"), false, "el identificador de quien controla no sale en claro");
+  assert.equal(liveLog("control", { accountId: "acc", userId: "ana" }), liveLog("control", { accountId: "acc", userId: "ana" }), "la marca es estable");
+  assert.notEqual(liveLog("control", { accountId: "acc", userId: "ana" }), liveLog("control", { accountId: "acc", userId: "bea" }));
+  const secret = "3f9c1d2e-7a4b-4c8e-9f10-aabbccddeeff";
+  const noisy = liveLog("error", { accountId: "acc", userId: secret, detail: `fallo en https://onlyfans.com/x?token=abc123 ticket=${secret} sess=zzz ${"A".repeat(40)}` });
+  for (const leak of [secret, "abc123", "zzz", "https://", "A".repeat(40)]) assert.equal(noisy.includes(leak), false, `no debe salir ${leak.slice(0, 8)}`);
+  assert.match(noisy, /fallo en <url>/);
 });
 
 test("el evento del cliente tiene esquema, tope y límite por segundo", () => {
@@ -171,8 +228,10 @@ test("ceder el control no echa a quien mira y cada hilo va aparte", () => {
   assert.notEqual(liveRoomKey("acc", "7"), liveRoomKey("acc", "8"));
   assert.equal(liveViewerAccepted(3), true);
   assert.equal(liveViewerAccepted(4), false);
-  assert.equal(liveFps("100"), 4);
+  assert.equal(liveFps("100"), 16);
   assert.equal(liveFps("8"), 8);
+  assert.equal(liveFps("24"), 24);
+  assert.equal(liveFps(undefined), 16);
 });
 
 test("el socket exige el origen de la app y no lleva el ticket en la URL", () => {
@@ -326,3 +385,30 @@ function socketSends(source: string): { (url: string, data: string): void; sent:
   send.sent = sent;
   return send;
 }
+
+test("la calidad por defecto es 80, fija, y FANLINK_LIVE_QUALITY la baja o sube", () => {
+  assert.equal(liveQuality(undefined), 80);
+  assert.equal(liveQuality(""), 80);
+  assert.equal(liveQuality("abc"), 80);
+  assert.equal(liveQuality("95"), 80);
+  assert.equal(liveQuality("40"), 40);
+  assert.equal(liveQuality("92"), 92);
+  // No depende del movimiento: no hay que reiniciar el screencast para cambiarla.
+  assert.equal(liveCastQuality(40), 40);
+  assert.equal(liveCastQuality(80), 80);
+  assert.equal(liveCastQuality(200), 92);
+  assert.equal(liveCastFps(16, false), 16);
+  assert.equal(liveCastFps(16, true), 30);
+});
+
+test("la captura nítida 2x va encendida por defecto y FANLINK_LIVE_SHARP=false la apaga", () => {
+  assert.equal(liveSharpEnabled(undefined), true);
+  assert.equal(liveSharpEnabled(""), true);
+  assert.equal(liveSharpEnabled("true"), true);
+  assert.equal(liveSharpEnabled("1"), true);
+  assert.equal(liveSharpEnabled("false"), false);
+  assert.equal(liveSharpEnabled("0"), false);
+  assert.equal(liveSharpEnabled("off"), false);
+  assert.equal(liveSharpEnabled("no"), false);
+  assert.equal(liveSharpEnabled(" FALSE "), false);
+});

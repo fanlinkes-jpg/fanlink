@@ -1,6 +1,8 @@
 node_modules
 .DS_Store
-.env
+.env*
+!deploy/env.example
 data/
 logs/
 .vercel/
+.output

@@ -23,28 +23,37 @@ export function accountOnAllowlist(raw: string | undefined, account: SendAccount
   return tokens.some((token) => values.includes(token));
 }
 
+/** El envío real solo sale si FANLINK_ENABLE_SEND vale true (mayúsculas y espacios no cuentan). Si falta, queda apagado. */
+export function sendFlagEnabled(flag: string | undefined): boolean {
+  return (flag ?? "").trim().toLowerCase() === "true";
+}
+
 /**
- * El envío real solo sale si el flag está encendido y la cuenta está en la lista.
- * El resto se queda apagado aunque la petición llegue al servidor.
+ * Envío 1:1, PPV y acciones del menú: solo si FANLINK_ENABLE_SEND=true.
+ * Si la variable falta, está vacía o no vale true, no se escribe en OnlyFans.
+ * La allowlist de cuentas de prueba ya no limita estas escrituras.
+ * Los masivos siguen detrás de massSendGate (FANLINK_ENABLE_MASS_SEND y FANLINK_MASS_TEST_ACCOUNTS).
  */
 export function chatSendGate(
   flag: string | undefined,
-  allowlist: string | undefined,
-  account: SendAccount,
+  _allowlist?: string,
+  _account?: SendAccount,
 ): { allowed: boolean; reason: string } {
-  if (flag !== "true") return { allowed: false, reason: "Envío real desactivado" };
-  if (allowTokens(allowlist).length === 0) return { allowed: false, reason: "Envío real desactivado" };
-  if (!accountOnAllowlist(allowlist, account)) return { allowed: false, reason: "Esta cuenta no puede enviar." };
+  if (!sendFlagEnabled(flag)) return { allowed: false, reason: "Envío real desactivado" };
   return { allowed: true, reason: "" };
 }
 
-/** Mismo criterio que el envío: flag encendido y la cuenta en la allowlist. */
+/**
+ * Marcar notificaciones como leídas en OnlyFans sigue siendo opt-in
+ * (FANLINK_NOTIF_MARK_READ=true). Ya no exige la allowlist de cuentas de prueba.
+ */
 export function notificationMarkReadGate(
   flag: string | undefined,
-  allowlist: string | undefined,
-  account: SendAccount,
+  _allowlist?: string,
+  _account?: SendAccount,
 ): { allowed: boolean; reason: string } {
-  return chatSendGate(flag, allowlist, account);
+  if (!sendFlagEnabled(flag)) return { allowed: false, reason: "Envío real desactivado" };
+  return { allowed: true, reason: "" };
 }
 
 export function sendPerMinute(raw: string | undefined): number {
@@ -96,10 +105,18 @@ export function createSendLimiter() {
     run<T>(
       accountId: string,
       job: () => Promise<T>,
-      pace: { perMinute: number; now: () => number; sleep: (ms: number) => Promise<void>; minGapMs?: number },
+      pace: {
+        perMinute: number;
+        now: () => number;
+        sleep: (ms: number) => Promise<void>;
+        minGapMs?: number;
+        /** Si está, mientras espera al turno anterior de la cuenta duerme en trozos (para el latido del candado). */
+        queueTickMs?: number;
+      },
     ): Promise<T> {
       const previous = tails.get(accountId) ?? Promise.resolve();
-      const next = previous.then(async () => {
+      const next = (async () => {
+        await waitForPrevious(previous, pace);
         const now = pace.now();
         const decision = sendPace(recent.get(accountId) ?? [], now, pace.perMinute);
         const last = decision.recent.at(-1);
@@ -109,11 +126,39 @@ export function createSendLimiter() {
         const at = pace.now();
         recent.set(accountId, [...decision.recent, at].filter((stamp) => at - stamp < 60_000));
         return job();
-      });
+      })();
       tails.set(accountId, next.then(() => undefined, () => undefined));
       return next;
     },
   };
+}
+
+/**
+ * Espera a que acabe el turno anterior de esta cuenta.
+ * Con queueTickMs, va durmiendo en trozos para que el masivo pueda latir el candado durante esa cola.
+ */
+async function waitForPrevious(
+  previous: Promise<unknown>,
+  pace: { sleep: (ms: number) => Promise<void>; queueTickMs?: number },
+): Promise<void> {
+  const tick = pace.queueTickMs;
+  if (tick == null || tick <= 0) {
+    await previous;
+    return;
+  }
+  let settled = false;
+  const done = Promise.resolve(previous).then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  await Promise.resolve();
+  while (!settled) {
+    await Promise.race([done, pace.sleep(tick)]);
+  }
 }
 
 /** El chat suelto y el lote de fans en línea gastan el mismo cupo por minuto. */

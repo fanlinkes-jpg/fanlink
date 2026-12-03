@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { countFanlinkUnread, listNotificationRows, markNotificationPage, markNotificationsSeen, notificationPageFor, saveNotificationRead } from "../sync/notification-store.ts";
+import { notificationSyncState, countFanlinkUnread, listNotificationRows, markNotificationPage, markNotificationsSeen, notificationPageFor, saveNotificationRead } from "../sync/notification-store.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -150,7 +150,7 @@ test("el total de Fanlink no es la página y una lista caída no es 0", async ()
       status: 200,
       motivo: "ok",
       reason: null,
-      counts: null,
+      counts: { all: 3, subscriptions: 0, purchases: 0, tips: 0, tags: 0, comments: 0, mentions: 0, likes: 3, promotions: 0, onlyfans: 0 },
       items: [1, 2, 3].map((n) => ({
         key: `n${n}`,
         kind: "like" as const,
@@ -215,6 +215,7 @@ test("una 0046 ya aplicada recibe el enlace del comentario y el insert sigue", a
     await pg.exec(oldCard);
     await pg.exec(await readFile(path.join(root, "migrations/0048_notification_post.sql"), "utf8"));
     await pg.exec(await readFile(path.join(root, "migrations/0048_notification_post.sql"), "utf8"));
+    await pg.exec(await readFile(path.join(root, "migrations/0055_notification_of_type.sql"), "utf8"));
     const sql = {
       query: async <T>(text: string, params: unknown[] = []) => (await pg.query<T>(text, params)).rows,
     };
@@ -302,7 +303,7 @@ test("la ficha guarda listas y renovación y deja null lo que no vino", async ()
 test("las migraciones de notificaciones se aplican dos veces", async () => {
   const pg = new PGlite();
   try {
-    for (const name of ["0034_notifications.sql", "0035_notification_first_seen.sql", "0036_notification_key_text.sql", "0047_notification_counts.sql", "0046_notification_fan_card.sql", "0048_notification_post.sql"]) {
+    for (const name of ["0034_notifications.sql", "0035_notification_first_seen.sql", "0036_notification_key_text.sql", "0047_notification_counts.sql", "0046_notification_fan_card.sql", "0048_notification_post.sql", "0055_notification_of_type.sql"]) {
       const sql = await readFile(path.join(root, "migrations", name), "utf8");
       await pg.exec(sql);
       await pg.exec(sql);
@@ -529,6 +530,94 @@ test("un aviso sin fecha caduca desde la primera vez que se vio", async () => {
   }
 });
 
+test("0058 une u7022542 y 129795686060 en sus dos variantes", async () => {
+  const pg = new PGlite();
+  for (const name of ["0034_notifications.sql", "0046_notification_fan_card.sql", "0047_notification_counts.sql", "0048_notification_post.sql", "0055_notification_of_type.sql", "0057_notification_message_ref.sql"]) {
+    await pg.exec(await readFile(path.join(root, "migrations", name), "utf8"));
+  }
+  await pg.exec(`
+    insert into of_notification (creator_id, notification_key, kind, body, synced_at, origin, of_type)
+    values
+      ('allison', 'u7022542', 'tip', 'base', now(), 'onlyfans', null),
+      ('allison', E'u7022542\\x1ftip', 'tip', 'copia', now(), 'onlyfans', 'tip'),
+      ('allison', '129795686060', 'comment', 'base', now(), 'onlyfans', null),
+      ('allison', E'129795686060\\x1fcommented', 'comment', 'copia', now(), 'onlyfans', 'commented');
+    insert into of_notification_seen (creator_id, notification_key, user_id, seen_at)
+    values ('allison', E'u7022542\\x1ftip', 'ana', now());
+  `);
+  const file = await readFile(path.join(root, "migrations/0058_notification_tab_keys.sql"), "utf8");
+  await pg.exec(file);
+  await pg.exec(file);
+  const rows = await pg.query<{ notification_key: string; of_type: string | null }>(
+    "select notification_key, of_type from of_notification where creator_id = 'allison' order by notification_key",
+  );
+  assert.deepEqual(rows.rows.map((row) => row.notification_key), ["129795686060", "u7022542"]);
+  assert.equal(rows.rows.find((row) => row.notification_key === "u7022542")?.of_type, "tip");
+  assert.equal(rows.rows.find((row) => row.notification_key === "129795686060")?.of_type, "commented");
+  const seen = await pg.query<{ notification_key: string }>("select notification_key from of_notification_seen where creator_id = 'allison'");
+  assert.equal(seen.rows[0]?.notification_key, "u7022542");
+  await pg.close();
+});
+
+test("las propinas de Allison salen aunque haya más de 50 avisos más nuevos", async () => {
+  const { pg, sql } = await database();
+  try {
+    const likes = Array.from({ length: 60 }, (_, index) => ({
+      key: `like-${index}`,
+      kind: "like" as const,
+      body: "like",
+      fanKey: "7",
+      fanName: "Ana",
+      threadKey: null,
+      amountCents: null,
+      occurredAt: new Date(Date.UTC(2026, 10, 20, 0, index)).toISOString(),
+      pending: false,
+      ofType: null,
+    }));
+    const tips = Array.from({ length: 10 }, (_, index) => ({
+      key: `tip-${index}`,
+      kind: "tip" as const,
+      body: `propina ${index}`,
+      fanKey: "7",
+      fanName: "Ana",
+      threadKey: null,
+      amountCents: 500,
+      occurredAt: new Date(Date.UTC(2026, 9, index + 1, 12, 0)).toISOString(),
+      pending: false,
+      ofType: "tip",
+    }));
+    await saveNotificationRead(sql, "allison", { captured: true, reason: null, items: [...likes, ...tips] });
+    const page = await listNotificationRows(sql, "allison", "ana", { tab: "tips", role: "owner" });
+    assert.equal(page.rows.length, 10);
+    assert.equal(page.rows.every((row) => row.kind === "tip"), true);
+    const everything = await listNotificationRows(sql, "allison", "ana", { tab: "all", role: "owner", limit: 50 });
+    assert.equal(everything.rows.some((row) => row.kind === "tip"), false);
+    assert.equal(everything.nextCursor != null, true);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("0060 borra solo los avisos de pantalla", async () => {
+  const pg = new PGlite();
+  await pg.exec(await readFile(path.join(root, "migrations/0034_notifications.sql"), "utf8"));
+  await pg.exec(`
+    insert into of_notification (creator_id, notification_key, kind, synced_at, origin) values
+      ('jose', 'pantalla:10', 'tip', now(), 'onlyfans'),
+      ('jose', '129795686060', 'tip', now(), 'onlyfans');
+    insert into of_notification_seen (creator_id, notification_key, user_id, seen_at)
+    values ('jose', 'pantalla:10', 'ana', now());
+  `);
+  const file = await readFile(path.join(root, "migrations/0060_drop_screen_notifications.sql"), "utf8");
+  await pg.exec(file);
+  await pg.exec(file);
+  const rows = await pg.query<{ notification_key: string }>("select notification_key from of_notification where creator_id = 'jose'");
+  assert.deepEqual(rows.rows.map((row) => row.notification_key), ["129795686060"]);
+  const seen = await pg.query("select notification_key from of_notification_seen where creator_id = 'jose'");
+  assert.equal(seen.rows.length, 0);
+  await pg.close();
+});
+
 async function migrated() {
   const pg = new PGlite();
   await pg.exec(await readFile(path.join(root, "migrations/0034_notifications.sql"), "utf8"));
@@ -562,8 +651,53 @@ async function database() {
   await pg.exec(await readFile(path.join(root, "migrations/0047_notification_counts.sql"), "utf8"));
   await pg.exec(await readFile(path.join(root, "migrations/0046_notification_fan_card.sql"), "utf8"));
   await pg.exec(await readFile(path.join(root, "migrations/0048_notification_post.sql"), "utf8"));
+  await pg.exec(await readFile(path.join(root, "migrations/0055_notification_of_type.sql"), "utf8"));
   const sql = {
     query: async <T>(text: string, params: unknown[] = []) => (await pg.query<T>(text, params)).rows,
   };
   return { pg, sql };
 }
+
+
+test("el total y los chats de OnlyFans se guardan, se mezclan sin perder claves y mandan sobre la BD local", async () => {
+  const { pg, sql } = await database();
+  try {
+    const all = { all: 10, subscriptions: 0, purchases: 0, tips: 0, tags: 9, comments: 0, mentions: 0, likes: 0, promotions: 1, onlyfans: 0 };
+    await saveNotificationRead(sql, "3zk7kbr", {
+      captured: true,
+      reason: null,
+      counts: all,
+      chatUnread: 6,
+      items: [item("local-1", "like", "2026-11-05T10:00:00.000Z"), item("local-2", "tip", "2026-11-05T11:00:00.000Z")],
+    });
+    const first = await notificationSyncState(sql, "3zk7kbr");
+    assert.equal(first.counts?.all, 10);
+    assert.equal(first.counts?.tags, 9);
+    assert.equal(first.counts?.promotions, 1);
+    assert.equal(first.chatUnread, 6);
+    // Dos avisos locales sin leer no cambian el badge: manda el 10 de OnlyFans.
+    const access = { userId: "dueña", role: "owner" as const, creatorIds: ["3zk7kbr"] };
+    const page = await notificationPageFor(sql, access, "3zk7kbr", null);
+    assert.equal(page.fanlinkUnread, 10);
+    assert.equal(page.counts?.tags, 9);
+    // Una lectura que solo trae el total y no trae chats ni el resto no borra lo anterior.
+    await saveNotificationRead(sql, "3zk7kbr", {
+      captured: true,
+      reason: null,
+      counts: { all: 9, subscriptions: null, purchases: null, tips: null, tags: null, comments: null, mentions: null, likes: null, promotions: null, onlyfans: null },
+      items: [],
+    });
+    const second = await notificationSyncState(sql, "3zk7kbr");
+    assert.equal(second.counts?.all, 9);
+    assert.equal(second.counts?.tags, 9);
+    assert.equal(second.counts?.promotions, 1);
+    assert.equal(second.chatUnread, 6);
+    // Un 0 de OnlyFans sí pisa.
+    await saveNotificationRead(sql, "3zk7kbr", { captured: true, reason: null, counts: { ...all, all: 0, tags: 0 }, chatUnread: 0, items: [] });
+    const third = await notificationSyncState(sql, "3zk7kbr");
+    assert.equal(third.counts?.tags, 0);
+    assert.equal(third.chatUnread, 0);
+  } finally {
+    await pg.close();
+  }
+});

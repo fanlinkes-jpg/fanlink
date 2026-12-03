@@ -3,12 +3,16 @@ import { chatSendGate, publicSendReason, type SendAccount } from "./gate.ts";
 import { deliverChatSend, sendLimitFromEnv } from "./deliver.ts";
 import { claimSend, releaseSendClaim, sendClaimKey } from "./claim.ts";
 import type { VaultSendPiece } from "./vault-piece.ts";
+import { PPV_NEEDS_MEDIA } from "../../../src/lib/composer-tools.ts";
 import type { ReadSql } from "../sync/store.ts";
 import {
   discardOutboundError,
   expireStuckPending,
   insertOutboundOnce,
+  rememberDedupeKey,
+  sentMessageForDedupe,
   markOutboundAwaiting,
+  markOutboundDryRun,
   markOutboundError,
   markOutboundSent,
   pulseOutboundLease,
@@ -70,7 +74,7 @@ export function parseClientId(value: unknown): string | null {
 export function sealedOutbound(row: Pick<OutboundClaimRow, "status" | "errorReason" | "ofMessageKey" | "matchedMessageKey">): boolean {
   if (row.status === "sent" || row.status === "discarded") return true;
   if (row.ofMessageKey || row.matchedMessageKey) return true;
-  if (row.errorReason === "Pendiente de confirmar") return true;
+  if (row.errorReason === "Pendiente de confirmar" || row.errorReason === "Envío en seco") return true;
   return false;
 }
 
@@ -87,6 +91,9 @@ export type SendChatHooks = {
   } | null;
   env: NodeJS.ProcessEnv;
   open: () => Promise<{ messageId: string | null; reason: string | null; awaitingId?: boolean; attachedIds?: string[] }>;
+  postPpv?: (input: { fanId: string; text: string; priceCents: number | null; mediaIds: string[]; previewIds: string[]; replyToMessageId?: string | null }) => Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }>;
+  /** Texto (y respuesta citada) por la API firmada, el mismo cliente que el masivo en línea. */
+  postSigned?: (input: { fanId: string; text: string; priceCents: number | null; replyToMessageId: string }) => Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }>;
   /** Lo rellena el envío real, solo con ids ya comprobados, justo antes de abrir OnlyFans. */
   vaultPieces?: VaultSendPiece[];
 };
@@ -98,8 +105,10 @@ type SendInput = {
   body: string;
   priceCents: number | null;
   vaultItemIds?: string[];
+  previewIds?: string[];
   tagHandle?: string | null;
   clientId?: string | null;
+  replyToMessageId?: string | null;
 };
 
 export async function sendChatMessageView(
@@ -116,6 +125,10 @@ export async function sendChatMessageView(
   const typedBody = input.body.replace(/\s+/g, " ").trim();
   if (!typedBody) throw new WorkspaceAccessError("Escribe un mensaje.");
   if (!input.threadKey) return { sent: false, reason: "Sin hilo", messageId: null };
+  // Antes de tocar la base: una cuenta no asignada no se escribe ni se reintenta.
+  if (!creatorIdsForChats(access, [input.creatorId]).includes(input.creatorId)) {
+    return { sent: false, reason: "Sin datos", messageId: null };
+  }
   const sql = prepared.sql;
   await expireStuckPending(sql);
   const replay = await replayOf(sql, clientId, access.userId, input.creatorId, input.threadKey);
@@ -130,7 +143,7 @@ export async function sendChatMessageView(
   }
   if (clientVaultTitle(input)) return { sent: false, reason: "NO VENDER", messageId: null };
   if (!prepared.account) return { sent: false, reason: "Envío real desactivado", messageId: null };
-  if (!creatorIdsForChats(access, [...access.creatorIds]).includes(creatorId)) {
+  if (!creatorIdsForChats(access, [creatorId]).includes(creatorId)) {
     return { sent: false, reason: "Sin datos", messageId: null };
   }
   if (prepared.account.identityState === "mismatch") {
@@ -149,8 +162,12 @@ export async function sendChatMessageView(
   const vaultItemIds = replay
     ? await listOutboundMediaIds(sql, replay.id)
     : (input.vaultItemIds ?? []).map((item) => item.trim()).filter(Boolean);
-  const planned = await prepareVaultSend(sql, creatorId, vaultItemIds);
+  const previewIds = (input.previewIds ?? []).map((item) => item.trim()).filter((item) => vaultItemIds.includes(item));
+  const planned = await prepareVaultSend(sql, creatorId, vaultItemIds, previewIds);
   if (!planned.ok) return { sent: false, reason: planned.reason, messageId: null };
+  if (!replay && priceCents != null && priceCents > 0 && planned.pieces.length === 0) {
+    return { sent: false, reason: PPV_NEEDS_MEDIA, messageId: null };
+  }
   const id = clientId ?? crypto.randomUUID();
   const claimKey = sendClaimKey({
     authorId: access.userId,
@@ -193,6 +210,13 @@ export async function sendChatMessageView(
       }
       if (vaultItemIds.length > 0) await recordOutboundMedia(sql, id, creatorId, vaultItemIds);
     }
+    await rememberDedupeKey(sql, id, claimKey);
+    const already = await sentMessageForDedupe(sql, creatorId, claimKey);
+    if (already && already !== id) {
+      await markOutboundSent(sql, id, already);
+      await releaseSendClaim(sql, claimKey, id);
+      return { sent: true, reason: null, messageId: already };
+    }
     stopLease = startLease(sql, id, claimKey);
     const result = await deliverChatSend({
       flag: prepared.env.FANLINK_ENABLE_SEND,
@@ -204,11 +228,49 @@ export async function sendChatMessageView(
       sales: planned.sales,
       outboundMedia: vaultItemIds.length > 0 ? { sql, outboundId: id } : null,
       open: async () => {
+        const replyToMessageId = typeof input.replyToMessageId === "string" && /^\d{1,18}$/.test(input.replyToMessageId)
+          ? input.replyToMessageId
+          : null;
+        if (priceCents != null && priceCents > 0 && planned.pieces.length === 0) {
+          return { messageId: null, reason: PPV_NEEDS_MEDIA };
+        }
+        if (planned.pieces.length > 0 && prepared.postPpv) {
+          const posted = await prepared.postPpv({
+            fanId: fanKey ?? threadKey,
+            text: body,
+            priceCents,
+            mediaIds: planned.pieces.map((piece) => piece.id),
+            previewIds: planned.pieces.filter((piece) => piece.free === true).map((piece) => piece.id),
+            replyToMessageId,
+          });
+          if (posted.dryRun) return { messageId: null, reason: posted.reason ?? "Envío en seco" };
+          return {
+            messageId: posted.messageId,
+            reason: posted.reason,
+            awaitingId: posted.reason === "Pendiente de confirmar",
+            attachedIds: posted.messageId ? planned.pieces.map((piece) => piece.id) : [],
+          };
+        }
+        if (replyToMessageId && prepared.postSigned) {
+          const posted = await prepared.postSigned({
+            fanId: fanKey ?? threadKey,
+            text: body,
+            priceCents,
+            replyToMessageId,
+          });
+          if (posted.dryRun) return { messageId: null, reason: posted.reason ?? "Envío en seco" };
+          return { messageId: posted.messageId, reason: posted.reason, awaitingId: posted.reason === "Pendiente de confirmar" };
+        }
         browserOpened = true;
         return prepared.open();
       },
     });
     if (result.opened) browserOpened = true;
+    if (result.reason === "Envío en seco") {
+      await markOutboundDryRun(sql, id);
+      await releaseSendClaim(sql, claimKey, id);
+      return { sent: false, reason: "Envío en seco", messageId: null };
+    }
     if (result.sent && result.messageId) {
       await markOutboundSent(sql, id, result.messageId);
       confirmedId = result.messageId;

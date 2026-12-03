@@ -2,15 +2,14 @@ import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AppShell } from "@/components/app-shell";
 import { useCrm } from "@/lib/crm";
+import { canManageOfSessions } from "@/lib/access-policy";
+import { ConnectCreatorFlow } from "@/features/connect-creator-flow";
 import {
   SESSION_STATUS_LABEL,
   sessionActionLabel,
   type SessionStatus,
 } from "@/lib/of-sessions";
-import {
-  sessionErrorText,
-  useCreatorSessions,
-} from "@/lib/use-creator-sessions";
+import { useCreatorSessions } from "@/lib/use-creator-sessions";
 
 export const Route = createFileRoute("/conectar")({
   validateSearch: (search: Record<string, unknown>): { creadora?: string } => {
@@ -31,40 +30,30 @@ function ConnectPage() {
   const creators = useCrm((s) => s.creators);
   const sessions = useCreatorSessions();
   const creator = creators.find((item) => item.id === creadora);
-  const [opening, setOpening] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [viewing, setViewing] = useState(false);
 
+  const teamAccess = useCrm((s) => s.teamAccess);
   const live = creator ? sessions.byCreator.get(creator.id) : undefined;
   const status: SessionStatus = live?.status ?? "pending_login";
-  const busy = opening || Boolean(live?.loginInProgress);
+  const showView = viewing;
 
-  async function openWindow() {
-    if (!creator || creator.platform !== "OnlyFans") return;
-    setOpening(true);
-    setLocalError(null);
-    try {
-      await sessions.connect({
-        creatorId: creator.id,
-        label: creator.name.trim().slice(0, 80) || "Creadora",
-        platform: "OnlyFans",
-      });
-    } catch (error) {
-      setLocalError(sessionErrorText(error));
-    } finally {
-      setOpening(false);
-    }
+  if (!canManageOfSessions(teamAccess)) {
+    return (
+      <div className="grid min-h-full place-items-center bg-bg p-6 text-fg">
+        <p className="max-w-md text-sm text-muted">Solo la dueña o un admin pueden conectar OnlyFans.</p>
+      </div>
+    );
   }
 
   return (
-    <div className="grid min-h-full place-items-center bg-[#f4f6f8] p-6 text-[#1c2333]">
-      <div className="w-full max-w-md rounded-2xl border border-[#e6e8ee] bg-white p-6">
+    <div className="grid min-h-full place-items-center bg-bg p-6 text-fg">
+      <div className={`w-full max-w-md rounded-lg border border-line bg-surface p-6 shadow-[0_20px_40px_-28px_rgba(15,23,42,0.25)]`}>
         <p className="font-display text-2xl font-semibold">Conectar OnlyFans</p>
-        <p className="mt-2 text-sm text-[#6d7585]">
-          La dueña entra en una ventana de Chromium en el equipo donde corre
-          Fanlink. El captcha y el doble factor se resuelven ahí. Esta pantalla
-          no pide ni guarda la contraseña.
+        <p className="mt-2 text-sm text-muted">
+          Inicia sesión en OnlyFans aquí mismo, con el captcha y el doble factor
+          si te los pide. Fanlink no guarda tu contraseña.
         </p>
-        <p className="mt-2 text-sm text-[#6d7585]">
+        <p className="mt-2 text-sm text-muted">
           Entrar en Fanlink es la sesión del equipo. No tiene nada que ver con
           la cuenta de OnlyFans.
         </p>
@@ -79,8 +68,8 @@ function ConnectPage() {
 
         {creator && creator.platform !== "OnlyFans" && (
           <p className="mt-5 text-sm text-[#8a5a12]">
-            {creator.name} está en {creator.platform}. La ventana de Chromium
-            solo conecta OnlyFans.
+            {creator.name} está en {creator.platform}. Aquí solo se conecta
+            OnlyFans.
           </p>
         )}
 
@@ -88,7 +77,7 @@ function ConnectPage() {
           <div className="mt-5 space-y-3">
             <p className="text-sm">
               <span className="font-medium">{creator.name}</span>
-              <span className="text-[#6d7585]"> · {creator.handle}</span>
+              <span className="text-muted"> · {creator.handle}</span>
             </p>
             <p>
               {live || (sessions.ready && !sessions.error) ? (
@@ -102,44 +91,44 @@ function ConnectPage() {
                   Sin datos de sesión
                 </span>
               ) : (
-                <span className="text-xs text-[#6d7585]">
+                <span className="text-xs text-muted">
                   Cargando el estado…
                 </span>
               )}
             </p>
+            {showView && (
+              <ConnectCreatorFlow
+                mode="reconnect"
+                creator={creator}
+                onClose={() => {
+                  setViewing(false);
+                  void sessions.refresh?.();
+                }}
+              />
+            )}
             <button
               type="button"
-              onClick={() => void openWindow()}
-              disabled={busy}
-              className="w-full rounded-xl bg-[#ff7a2f] px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60"
+              onClick={() => setViewing(true)}
+              disabled={showView}
+              className="w-full rounded-xl bg-[#3b6cff] px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60"
             >
-              {busy
-                ? "Abriendo la ventana…"
-                : sessionActionLabel(status) === "Reconectar"
-                  ? "Reconectar"
-                  : "Abrir ventana de OnlyFans"}
+              {sessionActionLabel(status) === "Reconectar" ? "Reconectar" : "Conectar OnlyFans"}
             </button>
-            {busy && (
-              <p className="text-sm text-[#6d7585]">
-                Mira el escritorio del servidor. Cuando la página llegue al
-                feed, esta ficha pasará a activa y las cookies quedarán
-                cifradas.
-              </p>
-            )}
-            {live?.lastError && !busy && (
+            {live?.lastError && !live.loginInProgress && (
               <p className="text-sm text-[#8a5a12]">{live.lastError}</p>
             )}
           </div>
         )}
 
-        {(localError || sessions.error) && (
+        {sessions.error && (
           <p className="mt-3 text-sm text-[#8a5a12]">
-            {localError || sessions.error}
+            {sessions.error}
           </p>
         )}
 
         <Link
-          to="/creadoras"
+          to="/administrar"
+          search={{ tab: "creadoras" }}
           className="mt-4 inline-block text-sm text-[#3b6cff]"
         >
           Volver a creadoras
@@ -164,9 +153,9 @@ function CreatorPicker({
   );
   if (onlyFans.length === 0) {
     return (
-      <p className="mt-5 text-sm text-[#6d7585]">
+      <p className="mt-5 text-sm text-muted">
         Añade una creadora de OnlyFans en Administrar creadoras y vuelve para
-        abrir la ventana.
+        conectarla.
       </p>
     );
   }
@@ -177,10 +166,10 @@ function CreatorPicker({
           <Link
             to="/conectar"
             search={{ creadora: creator.id }}
-            className="flex items-center justify-between rounded-xl border border-[#e6e8ee] px-3 py-2 text-sm hover:bg-[#f4f6f8]"
+            className="flex items-center justify-between rounded-xl border border-line px-3 py-2 text-sm hover:bg-bg"
           >
             <span>{creator.name}</span>
-            <span className="text-[#6d7585]">{creator.handle}</span>
+            <span className="text-muted">{creator.handle}</span>
           </Link>
         </li>
       ))}

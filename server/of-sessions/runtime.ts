@@ -10,6 +10,7 @@ import { preparePrivateDir } from "./sessions/private-dir.ts";
 import { SessionManager } from "./sessions/session-manager.ts";
 import type { SiteAdapter } from "./sessions/site.ts";
 import { AccountStore } from "./store/account-store.ts";
+import { reconcileProxyReservations } from "./proxy-pool.ts";
 import type { AccountRepository } from "./store/repository.ts";
 
 export interface CreateRuntimeOptions {
@@ -19,6 +20,7 @@ export interface CreateRuntimeOptions {
   displayEnv?: DisplayEnv;
   now?: () => Date;
   afterLoginPageOpen?: (page: Page, accountId: string) => Promise<void> | void;
+  onSessionStored?: (accountId: string) => void;
   logger?: { info(message: string): void; warn(message: string): void };
   store?: AccountRepository;
   fetch?: typeof fetch;
@@ -37,6 +39,12 @@ export async function createSessionRuntime(options: CreateRuntimeOptions) {
       options.now,
     );
   await store.init();
+  const accounts = await store.list();
+  await reconcileProxyReservations({
+    dataDir: options.config.dataDir,
+    key: options.config.sessionKey,
+    knownAccountIds: accounts.map((account) => account.id),
+  });
   const sessions = new SessionManager({
     config: options.config,
     store,
@@ -45,6 +53,7 @@ export async function createSessionRuntime(options: CreateRuntimeOptions) {
     displayEnv: options.displayEnv ?? currentDisplayEnv(),
     now: options.now,
     afterLoginPageOpen: options.afterLoginPageOpen,
+    onSessionStored: options.onSessionStored,
     logger: options.logger,
     fetch: options.fetch,
     sleep: options.sleep,

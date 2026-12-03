@@ -22,9 +22,10 @@ export async function passNotificationAccounts<T extends ApiListAccount>(input: 
 }): Promise<void> {
   const log = input.log ?? ((line: string) => console.info(line));
   for (const account of input.accounts) {
+    const paused = accountPause(account.id, input.now()) != null || account.paused === true;
     if (shouldReadApiList(account, false)) input.noted.delete(account.id);
-    if (!shouldReadApiList(account, accountPause(account.id, input.now()) != null)) {
-      if (accountPause(account.id, input.now())) continue;
+    if (!shouldReadApiList(account, paused)) {
+      if (paused) continue;
       if (input.noted.has(account.id)) continue;
       input.noted.add(account.id);
       const why = account.sessionRejected
@@ -56,6 +57,6 @@ export async function passNotificationAccounts<T extends ApiListAccount>(input: 
       if (read.signatureRejected) input.onBlock(account.id, "400");
       else if (read.retryAfterMs > 0) input.onBlock(account.id, "429");
       await input.finish(account, read);
-    });
+    }, "background");
   }
 }

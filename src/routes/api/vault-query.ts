@@ -1,13 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { authConfigured, DEV_USER_ID, requireUserId, UnauthorizedError } from "@/lib/auth/verify.server";
 import { getSql } from "@/lib/db";
+import { netFetchOf } from "../../../server/of-sessions/net/account-net.ts";
 import { getOfSessionManager } from "@/lib/of-sessions-runtime.server";
 import { ensureStaff } from "@/lib/workspace-store";
+import { creatorAllowed } from "../../../server/of-sessions/sync/vault-query.ts";
 import { handleVaultQuery } from "../../../server/of-sessions/http/vault-http.ts";
-import { accountCreatorIds } from "../../../server/of-sessions/http/vault-accounts.ts";
+import { scopedCreatorIds } from "../../../server/of-sessions/http/vault-accounts.ts";
 import { fetchSignedVault } from "../../../server/of-sessions/sync/of-chat-api.ts";
 import { persistVaultRead } from "../../../server/of-sessions/sync/vault-store.ts";
 import { rememberVaultThumbs } from "../../../server/of-sessions/sync/vault-thumbs.ts";
+import { vaultTailBusy } from "../../../server/of-sessions/sync/vault-pace.ts";
+import { errorCode, vaultAccountProblem, vaultDiag } from "../../../server/of-sessions/sync/vault-diag.ts";
+import { continueVaultSlowly, walkVault } from "../../../server/of-sessions/sync/vault-walk.ts";
 import { openProfileThumbs } from "../../../server/of-sessions/sync/vault-owner.ts";
 
 export const Route = createFileRoute("/api/vault-query")({
@@ -18,9 +23,9 @@ export const Route = createFileRoute("/api/vault-query")({
           const userId = await requireUserId();
           const sql = await getSql();
           const access = await ensureStaff(sql, userId, !authConfigured && userId === DEV_USER_ID);
-          const creatorIds = await accountCreatorIds(sql);
+          const creatorIds = await scopedCreatorIds(sql, access);
           const raw = await request.text();
-          await refreshVault(sql, raw);
+          if (creatorAllowed({ userId: access.userId, role: access.role, perms: access.perms, creatorIds }, bodyCreatorId(raw))) await refreshVault(sql, raw);
           return handleVaultQuery(new Request(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: raw }), {
             session: async () => ({ userId: access.userId, role: access.role, perms: access.perms, creatorIds }),
             sql,
@@ -34,6 +39,15 @@ export const Route = createFileRoute("/api/vault-query")({
   },
 });
 
+function bodyCreatorId(raw: string): string {
+  try {
+    const body = JSON.parse(raw) as { creatorId?: unknown };
+    return typeof body.creatorId === "string" ? body.creatorId : "";
+  } catch {
+    return "";
+  }
+}
+
 async function refreshVault(sql: Awaited<ReturnType<typeof getSql>>, raw: string): Promise<void> {
   let creatorId = "";
   try {
@@ -43,16 +57,57 @@ async function refreshVault(sql: Awaited<ReturnType<typeof getSql>>, raw: string
     return;
   }
   if (!creatorId) return;
+  if (vaultTailBusy(creatorId)) {
+    vaultDiag(`api sin-refresco creator=${creatorId} motivo=lectura-en-curso`);
+    return;
+  }
   try {
     const sessions = await getOfSessionManager();
-    const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId && item.status === "active" && item.hasStorageState);
-    if (!account) return;
+    const listed = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+    const problem = vaultAccountProblem(listed);
+    if (!listed || problem) {
+      // Sin esto, la carpeta enseña «No se ha podido actualizar» sin rastro en el log.
+      vaultDiag(`api sin-refresco creator=${creatorId} motivo=${problem ?? "sin-cuenta"}`);
+      return;
+    }
+    const account = listed;
     const state = await sessions.readStorageState(account.id);
-    const read = await fetchSignedVault(state, { fetch, now: () => Date.now() });
-    console.info(`[fanlink:vault] creator=${creatorId} status=${read.status ?? "sin"}`);
-    if (read.sessionRejected || read.signatureRejected || read.retryAfterMs > 0) return;
-    const saved = await persistVaultRead(sql, creatorId, read.payloads, { listId: "all", offset: 0 });
-    console.info(`[fanlink:vault] api medios=${saved.length} fotos=${saved.filter((item) => item.preview).length}`);
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    // Por el proxy de la cuenta, como su Chrome. Si el proxy falla no se usa la IP del servidor.
+    const fetch = netFetchOf(sessions, account.id, "boveda");
+    const walked = await walkVault({
+      creatorId,
+      accountId: account.id,
+      state,
+      fetch,
+      now: () => Date.now(),
+      sql,
+      sleep,
+      singlePage: true,
+      follow: false,
+      background: false,
+    });
+    if (walked.hasMore && walked.retryAfterMs === 0 && walked.status !== 429) {
+      continueVaultSlowly({
+        creatorId,
+        accountId: account.id,
+        listId: "all",
+        offset: walked.nextOffset,
+        state,
+        fetch,
+        now: () => Date.now(),
+        sql,
+        sleep,
+        follow: false,
+      });
+    }
+    console.info(`[fanlink:vault] creator=${creatorId} status=${walked.status ?? "sin"}`);
+    if (walked.sessionRejected || walked.signatureRejected || walked.retryAfterMs > 0) {
+      vaultDiag(`api sin-refresco creator=${creatorId} status=${walked.status ?? "sin"} sesion=${walked.sessionRejected ? "rechazada" : "ok"} firma=${walked.signatureRejected ? "rechazada" : "ok"} espera=${walked.retryAfterMs}`);
+      return;
+    }
+    const saved = walked.thumbItems.length > 0 ? walked.thumbItems : walked.items;
+    console.info(`[fanlink:vault] api medios=${walked.items.length} fotos=${walked.items.filter((item) => item.preview).length}`);
     if (saved.length === 0) return;
     await rememberVaultThumbs({
       creatorId,
@@ -61,7 +116,7 @@ async function refreshVault(sql: Awaited<ReturnType<typeof getSql>>, raw: string
       fetch,
       now: Date.now(),
       refreshPage: async () => {
-        const again = await fetchSignedVault(state, { fetch, now: () => Date.now() });
+        const again = await fetchSignedVault(state, { fetch, now: () => Date.now(), accountId: account.id, sleep, priority: "ui" }, "all", 0, { includeLists: false });
         if (again.sessionRejected || again.signatureRejected || again.retryAfterMs > 0) return saved;
         const next = await persistVaultRead(sql, creatorId, again.payloads, { listId: "all", offset: 0 });
         return next.length > 0 ? next : saved;
@@ -70,6 +125,6 @@ async function refreshVault(sql: Awaited<ReturnType<typeof getSql>>, raw: string
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "no se pudo leer la bóveda";
-    console.info(`[fanlink:vault] api ${message.replace(/https?:\/\/\S+/gi, "").slice(0, 120)}`);
+    console.info(`[fanlink:vault] api error=${errorCode(error)} ${message.replace(/https?:\/\/\S+/gi, "").slice(0, 120)}`);
   }
 }

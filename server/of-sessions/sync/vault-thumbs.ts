@@ -1,6 +1,6 @@
-import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
+import { awaitNativeUserAgent, effectiveUserAgent } from "../sessions/native-identity.ts";
 import { mediaHostAllowed, nextMediaUrl } from "./history.ts";
-import { getVaultThumb, putVaultThumb, type MediaBytes } from "./media-bytes.ts";
+import { getVaultThumb, CDN_FETCH_MODE, mediaHeaderAttempts, noteVaultThumb, noteVaultThumbRecovered, putVaultThumb, type MediaBytes } from "./media-bytes.ts";
 import { sessionForApi } from "./of-chat-api.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 
@@ -13,7 +13,7 @@ export type ThumbBrowser = {
   release(): Promise<void>;
 };
 
-export type ThumbItem = { id: string; preview: string | null };
+export type ThumbItem = { id: string; preview: string | null; fullUrl?: string | null; clipUrl?: string | null };
 
 const refreshInflight = new Map<string, Promise<readonly ThumbItem[]>>();
 
@@ -51,14 +51,17 @@ export async function reloadVaultPreview(input: {
   now?: number;
   loadPage: (listId: string, offset: number) => Promise<readonly ThumbItem[]>;
   savePreview?: (url: string) => Promise<void>;
+  /** `full` relee el mp4. `preview` relee la miniatura. */
+  pick?: "preview" | "full";
 }): Promise<string | null> {
   const listId = input.listId.trim().slice(0, 80) || "all";
   const offset = normalizeVaultOffset(input.offset);
   const now = input.now ?? Date.now();
   const items = await shareRefresh(vaultThumbPageKey(input.creatorId, listId, offset), () => input.loadPage(listId, offset));
-  const preview = items.find((item) => item.id === input.mediaId)?.preview ?? null;
+  const item = items.find((row) => row.id === input.mediaId);
+  const preview = input.pick === "full" ? (item?.fullUrl ?? item?.clipUrl ?? null) : (item?.preview ?? null);
   if (!preview || !mediaHostAllowed(preview) || signedUrlExpired(preview, now)) return null;
-  await input.savePreview?.(preview);
+  if (input.pick !== "full") await input.savePreview?.(preview);
   return preview;
 }
 
@@ -68,7 +71,8 @@ export function sessionThumbHeaders(state: StorageStateFile, nowMs: number): Rec
   return {
     accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     referer: "https://onlyfans.com/",
-    "user-agent": BROWSER_FINGERPRINT.userAgent,
+    origin: "https://onlyfans.com",
+    "user-agent": effectiveUserAgent(),
     cookie: auth.cookie,
   };
 }
@@ -89,9 +93,8 @@ export function signedUrlExpired(raw: string, nowMs: number): boolean {
   }
 }
 
-export function logThumbStatus(status: number): void {
-  if (status <= 0) return;
-  console.info(`[fanlink:vault] miniatura status=${status}`);
+export function logThumbStatus(status: number, intento?: string): void {
+  noteVaultThumb(status, intento);
 }
 
 /**
@@ -120,6 +123,7 @@ export async function loadFreshPreview(input: {
   const first = await readImage(input, url);
   if (first !== "rejected") return first;
   if (!reloaded) {
+    console.info("[fanlink:vault] miniatura refresco=vault-media");
     const next = await reloadUsable(input.reload, url, now);
     if (next) {
       url = next;
@@ -142,7 +146,6 @@ async function readImage(
     logThumbStatus(read.status);
     return null;
   }
-  logThumbStatus(read.status);
   return "rejected";
 }
 
@@ -165,7 +168,7 @@ async function borrowOnce(
       putVaultThumb(input.creatorId, input.mediaId, got.body, got.contentType);
       return { status: got.status || 200, body: got.body, contentType: got.contentType, contentLength: got.body.byteLength };
     }
-    logThumbStatus(got.status);
+    logThumbStatus(got.status, "perfil");
     return null;
   } finally {
     await browser.release();
@@ -201,14 +204,13 @@ export async function preloadVaultThumbs(input: {
       failed.push({ id: item.id, url, expired: true });
       continue;
     }
-    const hit = await fetchThumb(input.fetch, url, input.headers);
+    const hit = await fetchThumb(input.fetch, url, input.headers, input.creatorId);
     if (hit.body) {
       putVaultThumb(input.creatorId, item.id, hit.body, hit.contentType);
       stored += 1;
       continue;
     }
     if (hit.status === 403 || hit.status === 410) {
-      note(hit.status);
       failed.push({ id: item.id, url, expired: false });
       continue;
     }
@@ -218,6 +220,7 @@ export async function preloadVaultThumbs(input: {
 
   let refreshed: readonly ThumbItem[] = [];
   try {
+    console.info("[fanlink:vault] miniatura refresco=vault-media");
     refreshed = await input.refreshPage();
   } catch {
     refreshed = [];
@@ -232,13 +235,13 @@ export async function preloadVaultThumbs(input: {
       continue;
     }
     if (next === item.url) continue;
-    const hit = await fetchThumb(input.fetch, next, input.headers);
+    const hit = await fetchThumb(input.fetch, next, input.headers, input.creatorId);
     if (hit.body) {
       putVaultThumb(input.creatorId, item.id, hit.body, hit.contentType);
       stored += 1;
       continue;
     }
-    note(hit.status);
+    if (hit.status !== 403 && hit.status !== 410) note(hit.status);
     if ((hit.status === 403 || hit.status === 410) && !signedUrlExpired(next, input.now)) {
       forBrowser.push({ id: item.id, url: next });
     }
@@ -271,6 +274,12 @@ export async function rememberVaultThumbs(input: {
   refreshPage: () => Promise<readonly ThumbItem[]>;
   openBrowser?: () => Promise<ThumbBrowser | null>;
 }): Promise<void> {
+  try {
+    await awaitNativeUserAgent();
+  } catch {
+    console.info(`[fanlink:vault] miniaturas creator=${input.creatorId} motivo=ua-nativo-sin-leer`);
+    return;
+  }
   const headers = sessionThumbHeaders(input.state, input.now);
   if (!headers) return;
   try {
@@ -301,7 +310,7 @@ function usablePreview(url: string | null, now: number): string | null {
 }
 
 function storeImage(creatorId: string, mediaId: string, media: MediaBytes | null): MediaBytes | null {
-  if (!media?.body || !imageBytes(media.body, media.contentType)) return null;
+  if (!media?.body || media.status !== 200 || !imageBytes(media.body, media.contentType)) return null;
   putVaultThumb(creatorId, mediaId, media.body, media.contentType);
   return media;
 }
@@ -315,11 +324,33 @@ async function fetchThumb(
   fetchImpl: typeof fetch,
   target: string,
   headers: Record<string, string>,
+  creatorId: string,
 ): Promise<{ status: number; body: Uint8Array | null; contentType: string }> {
   if (!mediaHostAllowed(target)) return { status: 0, body: null, contentType: "" };
+  let last = { status: 0, body: null as Uint8Array | null, contentType: "" };
+  const attempts = mediaHeaderAttempts(headers);
+  for (let index = 0; index < attempts.length; index += 1) {
+    const attempt = attempts[index] ?? headers;
+    last = await fetchThumbOnce(fetchImpl, target, attempt);
+    const intento = attempt.cookie ? "sesion" : "sin-cookie";
+    if (last.body) {
+      if (index > 0) noteVaultThumbRecovered(creatorId, last.status);
+      return last;
+    }
+    if (last.status === 403 || last.status === 410) noteVaultThumb(last.status, intento);
+    else return last;
+  }
+  return last;
+}
+
+async function fetchThumbOnce(
+  fetchImpl: typeof fetch,
+  target: string,
+  headers: Record<string, string>,
+): Promise<{ status: number; body: Uint8Array | null; contentType: string }> {
   let response: Response;
   try {
-    response = await fetchImpl(target, { headers, redirect: "manual", signal: AbortSignal.timeout(8_000) });
+    response = await fetchImpl(target, { headers, redirect: "manual", mode: CDN_FETCH_MODE, signal: AbortSignal.timeout(8_000) });
   } catch {
     return { status: 0, body: null, contentType: "" };
   }
@@ -328,12 +359,12 @@ async function fetchThumb(
     await response.body?.cancel().catch(() => undefined);
     if (!next) return { status: response.status, body: null, contentType: "" };
     try {
-      response = await fetchImpl(next, { headers, redirect: "manual", signal: AbortSignal.timeout(8_000) });
+      response = await fetchImpl(next, { headers, redirect: "manual", mode: CDN_FETCH_MODE, signal: AbortSignal.timeout(8_000) });
     } catch {
       return { status: 0, body: null, contentType: "" };
     }
   }
-  if (!response.ok) {
+  if (response.status !== 200) {
     const status = response.status;
     await response.body?.cancel().catch(() => undefined);
     return { status, body: null, contentType: "" };
@@ -350,6 +381,22 @@ function unixSeconds(raw: string): number | null {
   const seconds = raw.length >= 13 ? Math.floor(value / 1000) : value;
   if (seconds < 1_000_000_000 || seconds > 4_000_000_000) return null;
   return seconds;
+}
+
+/**
+ * Solo para el log: si la Policy de CloudFront ata la URL a una IP (AWS:SourceIp).
+ * Una URL firmada desde el Mac (base migrada) daría 403 desde el servidor.
+ * Nunca se escribe la IP ni la URL.
+ */
+export function signedUrlIpBound(raw: string): "si" | "no" | "sin-policy" {
+  try {
+    const policy = new URL(raw).searchParams.get("Policy");
+    if (!policy) return "sin-policy";
+    const json = Buffer.from(policy.replace(/-/g, "+").replace(/_/g, "/").replace(/~/g, "="), "base64").toString("utf8");
+    return json.includes("AWS:SourceIp") ? "si" : "no";
+  } catch {
+    return "sin-policy";
+  }
 }
 
 function policyEpoch(policy: string): number | null {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ReadSql } from "../sync/store.ts";
+import { withSqlTransaction, type ReadSql } from "../sync/store.ts";
 import { recordOutboundMedia } from "../sync/vault-store.ts";
 
 export const ONLINE_DEDUPE_MS = 30 * 60 * 1000;
@@ -51,8 +51,7 @@ export async function claimOnlineOutbound(sql: ReadSql, input: {
   const cutoff = new Date(input.nowMs - ONLINE_DEDUPE_MS).toISOString();
   const createdAt = new Date(input.nowMs).toISOString();
   const lockKey = `${input.creatorId}\n${input.fanKey}\n${dedupeKey}`;
-  await sql.query("begin");
-  try {
+  return withSqlTransaction(sql, async (sql) => {
     await sql.query("select pg_advisory_xact_lock(hashtext($1)::bigint)", [lockKey]);
     await sql.query("select pg_advisory_xact_lock(hashtext($1)::bigint)", [`id\n${id}`]);
     if (input.afterLock) await input.afterLock();
@@ -104,12 +103,8 @@ export async function claimOnlineOutbound(sql: ReadSql, input: {
         .map((mediaId) => String(mediaId));
       if (mediaIds.length > 0) await recordOutboundMedia(sql, claimedId, input.creatorId, mediaIds);
     }
-    await sql.query("commit");
     return { state, id: claimedId };
-  } catch (error) {
-    await sql.query("rollback");
-    throw error;
-  }
+  });
 }
 
 /** Marca los `sending` viejos. No cambia el estado y no reenvía. */

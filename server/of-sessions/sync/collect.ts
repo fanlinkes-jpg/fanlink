@@ -5,11 +5,13 @@ import type { SiteAdapter } from "../sessions/site.ts";
 import {
   classifyJsonPath,
   outcomeFromParsed,
+  earningsOutcomeFor,
   parseEarningsDom,
   parseEarningsJson,
   parseFansDom,
   parseFansJson,
   parseTransactions,
+  parsePerformerTop,
   preferOutcome,
   mergeEarnings,
   mergeFans,
@@ -23,7 +25,9 @@ import {
   type TransactionRow,
 } from "./parse.ts";
 import { logUnparsed, shapeSummary } from "./shape.ts";
+import { statPath } from "./stats-capture.ts";
 import { fanPageUrls, logApiResponse, logSection, sectionWaitMs, settleUntil, TRANSACTIONS_GRACE_MS } from "./wait-for-data.ts";
+import { newArmedPage } from "../sessions/page-fingerprint.ts";
 
 export { takeContiguousTransactions };
 
@@ -38,6 +42,10 @@ export type CollectedRead = {
   fansCaptured: boolean;
   loginRequired?: boolean;
   alreadyRunning?: boolean;
+  /** «Top X %» de OnlyFans leído de `/users/me` (performerTop). Null si no vino. */
+  ofRanking?: number | null;
+  /** JSON de api2 que pidieron las pantallas de Estadísticas (sin cabeceras ni cookies). */
+  stats?: Array<{ url: string; json: unknown }>;
 };
 
 /**
@@ -48,11 +56,12 @@ export type CollectedRead = {
 export async function collectCreatorRead(
   context: BrowserContext,
   site: SiteAdapter,
-  options: { paceMs: number; waitMs: number; includeEarnings: boolean; now?: Date; sinceTx?: TxCursor | null },
+  options: { paceMs: number; waitMs: number; includeEarnings: boolean; now?: Date; sinceTx?: TxCursor | null; statsPages?: readonly string[] },
 ): Promise<CollectedRead> {
   const now = options.now ?? new Date();
-  const notes = {
+  const notes: ReadNotes = {
     paths: [] as string[],
+    apiSeen: [] as string[],
     earnings: [] as EarningRow[],
     fans: [] as FanRow[],
     transactions: [] as TransactionRow[],
@@ -76,9 +85,12 @@ export async function collectCreatorRead(
   };
   context.on("response", onResponse);
   try {
-    const page = await context.newPage();
+    const page = await newArmedPage(context);
     if (site.id === "onlyfans") {
       await warmOnlyFans(page, site, options, notes, pending);
+      if (options.includeEarnings && notes.sawLoggedIn && !notes.loginRequired && (options.statsPages?.length ?? 0) > 0) {
+        await openStatsPages(page, site, options, notes, pending, options.statsPages ?? []);
+      }
     } else {
       if (options.includeEarnings && site.earningsUrl) {
         await openPage(
@@ -95,7 +107,7 @@ export async function collectCreatorRead(
       }
       await openFanPages(page, site, options, notes, pending);
     }
-    const markers = await page.evaluate(readSyncMarkers).catch(() => null);
+    const markers = await markersAfterDrain(() => page.evaluate(readSyncMarkers), pending);
     if (options.includeEarnings && notes.earnings.length === 0 && markers) {
       notes.earnings = parseEarningsDom(markers.earnings, now);
       if (notes.earnings.length > 0) notes.earningsOutcome = preferOutcome(notes.earningsOutcome, "ok");
@@ -122,6 +134,10 @@ export async function collectCreatorRead(
         });
     logUnparsed("lectura", "ingresos", notes.earningsOutcome, notes.earningsShape);
     logUnparsed("lectura", "fans", notes.fansOutcome, notes.fansShape);
+    const unreadable = (outcome: SectionOutcome) => outcome === "pending" || outcome === "changed";
+    if (unreadable(notes.fansOutcome) || (options.includeEarnings && unreadable(notes.earningsOutcome))) {
+      console.info(`[fanlink:lectura] rutas api2 vistas (${notes.apiSeen.length}): ${notes.apiSeen.join(" ") || "ninguna"}`);
+    }
     if (reason) {
       console.info(`[fanlink:lectura] ${reason}${notes.paths.length ? ` | json: ${notes.paths.join(", ")}` : ""}`);
     }
@@ -144,6 +160,8 @@ export async function collectCreatorRead(
       earningsCaptured: notes.earningsOutcome === "ok" || notes.earningsOutcome === "empty",
       fansCaptured: notes.fansOutcome === "ok" || notes.fansOutcome === "empty",
       loginRequired,
+      ofRanking: notes.ofRanking ?? null,
+      stats: notes.stats,
     };
   } finally {
     context.off("response", onResponse);
@@ -202,6 +220,8 @@ function pageLoginReason(earnings: boolean, fans: boolean): string {
 
 type ReadNotes = {
   paths: string[];
+  /** Rutas api2 vistas, sin query y con los ids numéricos como :n. Solo sirve para el log de diagnóstico. */
+  apiSeen: string[];
   earnings: EarningRow[];
   fans: FanRow[];
   transactions: TransactionRow[];
@@ -218,7 +238,38 @@ type ReadNotes = {
   earningsSeenAt: number | null;
   earningsShape: string | null;
   fansShape: string | null;
+  ofRanking?: number | null;
+  /** Solo mientras se abren las pantallas de Estadísticas. */
+  statsOpen?: boolean;
+  stats?: Array<{ url: string; json: unknown }>;
 };
+
+/**
+ * Pantallas de Estadísticas, una detrás de otra, con pausa y desplazamiento como una persona.
+ * Solo se guarda lo que la pantalla pide; si una URL lleva al login, se para.
+ */
+async function openStatsPages(
+  page: Page,
+  site: SiteAdapter,
+  options: { paceMs: number; waitMs: number },
+  notes: ReadNotes,
+  pending: Promise<void>[],
+  urls: readonly string[],
+): Promise<void> {
+  notes.statsOpen = true;
+  notes.stats = notes.stats ?? [];
+  try {
+    for (const url of urls) {
+      await delay(Math.max(options.paceMs, 1_500));
+      const before = notes.stats.length;
+      const redirected = await openPage(page, url, options, notes, pending, true, site, () => false, 12_000, false);
+      console.info(`[fanlink:estadisticas] pantalla=${new URL(url).pathname} respuestas=${notes.stats.length - before}${redirected ? " login=sí" : ""}`);
+      if (redirected) break;
+    }
+  } finally {
+    notes.statsOpen = false;
+  }
+}
 
 function earningsSettled(notes: ReadNotes, siteId: string): boolean {
   if (notes.earnings.length === 0 && notes.transactions.length === 0) return false;
@@ -236,6 +287,7 @@ async function openFanPages(
   pending: Promise<void>[],
 ): Promise<void> {
   const urls = fanPageUrls(site.id, site.subscribersUrl);
+  let fansRedirect = false;
   for (let index = 0; index < urls.length; index += 1) {
     if (notes.fansOutcome === "ok" || notes.fansOutcome === "empty") break;
     const url = urls[index] ?? "";
@@ -252,10 +304,10 @@ async function openFanPages(
       () => notes.fans.length > 0,
       slice,
     );
-    notes.fansRedirect = redirected;
+    fansRedirect = redirected;
     logSection("lectura", "fans", page.url(), notes.fansDataUrl, notes.fans.length);
-    if (redirected) break;
   }
+  notes.fansRedirect = fansRedirect && notes.fansOutcome !== "ok" && notes.fansOutcome !== "empty";
 }
 
 async function loginVisible(page: Page, site: SiteAdapter): Promise<boolean> {
@@ -275,10 +327,11 @@ async function openPage(
   site: SiteAdapter,
   ready: () => boolean,
   budgetMs?: number,
+  sessionRedirect = true,
 ): Promise<boolean> {
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
   if (await loginVisible(page, site)) {
-    notes.redirected = true;
+    if (sessionRedirect) notes.redirected = true;
     return true;
   }
   await settleUntil({
@@ -294,7 +347,7 @@ async function openPage(
     drain: () => drain(pending),
   });
   const redirected = await loginVisible(page, site);
-  if (redirected) notes.redirected = true;
+  if (redirected && sessionRedirect) notes.redirected = true;
   if (scroll && !redirected && (notes.fansOutcome === "ok" || notes.fansOutcome === "empty")) {
     if (notes.fansOutcome === "empty" || notes.fans.length === 0) {
       notes.fanScrollStable = true;
@@ -318,6 +371,22 @@ async function openPage(
   return redirected;
 }
 
+
+/** Un users/me de invitado no desloguea una sesión ya confirmada (una página posterior no basta para caducarla). */
+export function applyUsersMe(notes: { sawLoggedIn: boolean; loginRequired: boolean }, keepsSession: boolean): void {
+  if (keepsSession) {
+    notes.sawLoggedIn = true;
+    notes.loginRequired = false;
+    return;
+  }
+  if (!notes.sawLoggedIn) notes.loginRequired = true;
+}
+
+/** Un reto de login solo marca la sesión si aún no se confirmó el usuario. */
+export function applyLoginChallenge(notes: { sawLoggedIn: boolean; loginRequired: boolean }): void {
+  if (!notes.sawLoggedIn) notes.loginRequired = true;
+}
+
 async function observe(
   response: { url(): string; status(): number; headers(): Record<string, string>; text(): Promise<string> },
   notes: ReadNotes,
@@ -327,7 +396,8 @@ async function observe(
   try {
     url = response.url();
     logApiResponse("lectura", url, response.status());
-    if (isLoginChallengeUrl(url)) notes.loginRequired = true;
+    noteApiPath(notes, url);
+    if (isLoginChallengeUrl(url)) applyLoginChallenge(notes);
     const kind = classifyJsonPath(url);
     const type = (response.headers()["content-type"] ?? "").toLowerCase();
     const path = jsonUrlWithoutSecrets(url);
@@ -338,16 +408,23 @@ async function observe(
     if (usersMe && (!type || type.includes("json") || type.includes("text"))) {
       const rawUser = await response.text();
       if (rawUser.length <= 1_500_000) {
-        const verdict = usersMeVerdict(JSON.parse(rawUser) as unknown);
-        if (usersMeKeepsSession(verdict)) {
-          notes.sawLoggedIn = true;
-          notes.loginRequired = false;
-        } else {
-          notes.sawLoggedIn = false;
-          notes.loginRequired = true;
-        }
+        const parsedUser = JSON.parse(rawUser) as unknown;
+        const verdict = usersMeVerdict(parsedUser);
+        const top = parsePerformerTop(parsedUser);
+        if (top != null) notes.ofRanking = top;
+        applyUsersMe(notes, usersMeKeepsSession(verdict));
       }
       return;
+    }
+    if (notes.statsOpen && notes.stats && notes.stats.length < 120 && statPath(url) && response.status() === 200 && (!type || type.includes("json"))) {
+      const raw = await response.text().catch(() => "");
+      if (raw && raw.length <= 2_000_000) {
+        try {
+          notes.stats.push({ url, json: JSON.parse(raw) as unknown });
+        } catch {
+          // No es JSON: se ignora.
+        }
+      }
     }
     if (kind === "other") return;
     const safe = jsonUrlWithoutSecrets(url);
@@ -362,15 +439,18 @@ async function observe(
     }
     const parsed = JSON.parse(raw) as unknown;
     if (kind === "earnings") {
-      const rows = parseEarningsJson(parsed, now);
+      // Solo el gráfico (/earnings/chart o /statements/chart) produce filas de of_earning.
+      // Un cuerpo de movimientos, aunque traiga date+amount, no se guarda como «total».
+      const rows = chartEarningsFromResponse(url, parsed, now);
       const txs = parseTransactions(parsed, now);
       if (rows.length && notes.earningsSeenAt == null) notes.earningsSeenAt = Date.now();
       notes.earnings = mergeEarnings([...notes.earnings, ...rows]);
       notes.transactions = mergeTransactions([...notes.transactions, ...txs]);
-      rememberSection(notes, kind, safe, outcomeFromParsed(rows.length + txs.length, parsed), parsed);
+      rememberSection(notes, kind, safe, earningsOutcomeFor(safe, rows.length + txs.length, parsed), parsed);
       return;
     }
-    const fans = parseFansJson(parsed, now);
+    // Los suscriptores que son creadoras (isPerformer) siguen siendo fans: Jose solo tiene así. Igual que en las listas (of-user-lists.ts).
+    const fans = fansFromSubscribersJson(parsed, now);
     notes.fans = mergeFans([...notes.fans, ...fans]);
     rememberSection(notes, kind, safe, outcomeFromParsed(fans.length, parsed), parsed);
   } catch {
@@ -378,6 +458,49 @@ async function observe(
     const kind = classifyJsonPath(url);
     if (kind === "other") return;
     rememberSection(notes, kind, jsonUrlWithoutSecrets(url), "changed", null);
+  }
+}
+
+/** Fans de una respuesta de suscriptores de la página. Una suscriptora que es creadora (isPerformer) cuenta como fan; isAuth no. */
+export function fansFromSubscribersJson(parsed: unknown, now: Date): FanRow[] {
+  return parseFansJson(parsed, now, { keepPerformers: true });
+}
+
+
+/** Ruta de gráfico de ingresos que ya reconoce el código: /earnings/chart o /statements/chart. */
+export function isEarningsChartUrl(url: string): boolean {
+  try {
+    const path = new URL(url).pathname.toLowerCase();
+    return path.includes("/earnings/chart") || path.includes("/statements/chart");
+  } catch {
+    return false;
+  }
+}
+
+/** Filas de of_earning de una respuesta. Fuera de una URL de gráfico, nunca: los movimientos no cuentan como gráfico. */
+export function chartEarningsFromResponse(url: string, parsed: unknown, now: Date): EarningRow[] {
+  if (!isEarningsChartUrl(url)) return [];
+  return parseEarningsJson(parsed, now, { by: earningsByParam(url) });
+}
+
+/** El parámetro `by` de la petición del gráfico (total, subscribes, tips…). Es el tipo del gráfico, no un dato sensible. */
+function noteApiPath(notes: ReadNotes, url: string): void {
+  try {
+    const path = new URL(url).pathname.toLowerCase();
+    if (!path.includes("/api2/")) return;
+    const norm = path.replace(/\d{3,}/g, ":n");
+    if (!notes.apiSeen.includes(norm) && notes.apiSeen.length < 40) notes.apiSeen.push(norm);
+  } catch {
+    // sin URL válida no hay nada que anotar
+  }
+}
+
+function earningsByParam(url: string): string | null {
+  try {
+    const value = new URL(url).searchParams.get("by");
+    return value && /^[a-z_]{1,24}$/i.test(value) ? value : null;
+  } catch {
+    return null;
   }
 }
 
@@ -428,6 +551,17 @@ export function readSyncMarkers(): {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Lee los marcadores del DOM y vacía las respuestas que siguen en vuelo ANTES y DESPUÉS: lo que llega mientras se lee la página
+ * (o justo tras la última página de fans) también cuenta para ingresos/fans antes de calcular el motivo.
+ */
+export async function markersAfterDrain<T>(read: () => Promise<T>, pending: Promise<void>[]): Promise<T | null> {
+  await drain(pending);
+  const markers = await read().catch(() => null);
+  await drain(pending);
+  return markers;
 }
 
 async function drain(pending: Promise<void>[]): Promise<void> {

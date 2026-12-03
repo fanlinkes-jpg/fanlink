@@ -31,6 +31,9 @@ export type Creator = {
   nick?: string;
   tag?: string;
   staff?: string[];
+  gender?: string;
+  notes?: string;
+  photoUrl?: string;
 };
 
 export type Fan = {
@@ -246,7 +249,11 @@ type CrmState = DataSlice & {
   togglePerm: (employeeId: string, perm: Perm) => void;
   cycleShift: (employeeId: string, day: number) => void;
   addEmployee: (name: string, role: Role) => void;
-  addCreator: (input: { name: string; nick: string; handle: string; platform: Platform; city: string; tag: string }) => void;
+  /** Mete en la consola de turnos a las personas reales del servidor que aún no están. */
+  ensureEmployees: (people: Array<{ id: string; name: string; role: Role }>) => void;
+  addCreator: (input: { name: string; nick: string; handle: string; platform: Platform; city: string; tag: string; gender?: string; photoUrl?: string }) => string;
+  updateCreator: (id: string, patch: Partial<Pick<Creator, "name" | "nick" | "handle" | "platform" | "city" | "tag" | "status" | "gender" | "notes" | "photoUrl">>) => void;
+  removeCreator: (id: string) => void;
   addStopWord: (word: string) => void;
   removeStopWord: (word: string) => void;
   setCopilot: (on: boolean) => void;
@@ -265,6 +272,9 @@ type CrmState = DataSlice & {
     creatorIds: string[];
     displayName: string;
     devMode: boolean;
+    level?: string;
+    roles?: string[];
+    status?: "active" | "disabled";
   } | null;
 };
 
@@ -371,6 +381,24 @@ export function suggestReplies(fan: Fan | undefined, copilot: boolean) {
     "Tengo un set que encaja con lo que ya te gustó. ¿Te lo dejo?",
     "Puedo ajustarte el precio del set corto si quieres probar esta línea.",
   ];
+}
+
+
+function cleanCreatorPatch(patch: Partial<Pick<Creator, "name" | "nick" | "handle" | "platform" | "city" | "tag" | "status" | "gender" | "notes" | "photoUrl">>): typeof patch {
+  const next = { ...patch };
+  if (typeof next.name === "string") next.name = next.name.trim() || "Creadora";
+  if (typeof next.nick === "string") next.nick = next.nick.trim();
+  if (typeof next.handle === "string") {
+    const handle = next.handle.trim();
+    next.handle = handle ? (handle.startsWith("@") ? handle : `@${handle}`) : handle;
+  }
+  if (typeof next.city === "string") next.city = next.city.trim();
+  if (typeof next.tag === "string") next.tag = next.tag.trim();
+  if (typeof next.gender === "string") next.gender = next.gender.trim();
+  if (typeof next.notes === "string") next.notes = next.notes.trim();
+  if (typeof next.photoUrl === "string") next.photoUrl = next.photoUrl.trim();
+  if (next.status != null && next.status !== "activa" && next.status !== "pausa") delete next.status;
+  return next;
 }
 
 export const useCrm = create<CrmState>()((set, get) => ({
@@ -575,6 +603,25 @@ export const useCrm = create<CrmState>()((set, get) => ({
             return { ...e, shifts };
           }),
         })),
+      ensureEmployees: (people) =>
+        set((s) => {
+          const missing = people.filter((person) => !s.employees.some((e) => e.id === person.id));
+          if (missing.length === 0) return s;
+          return {
+            employees: [
+              ...s.employees,
+              ...missing.map((person) => ({
+                id: person.id,
+                name: person.name,
+                role: person.role,
+                replyMin: null,
+                online: false,
+                perms: [] as Perm[],
+                shifts: ["libre", "libre", "libre", "libre", "libre", "libre", "libre"] as Employee["shifts"],
+              })),
+            ],
+          };
+        }),
       addEmployee: (name, role) =>
         set((s) => ({
           employees: [
@@ -590,15 +637,19 @@ export const useCrm = create<CrmState>()((set, get) => ({
             },
           ],
         })),
-      addCreator: ({ name, nick, handle, platform, city, tag }) =>
+      addCreator: ({ name, nick, handle, platform, city, tag, gender, photoUrl }) => {
+        const id = uid();
         set((s) => ({
           creators: [
             ...s.creators,
             {
-              id: uid(),
+              id,
+              ...(gender ? { gender } : {}),
+              ...(photoUrl ? { photoUrl } : {}),
               name: name.trim() || "Creadora",
               nick: nick.trim() || name.trim() || "Creadora",
-              handle: handle.startsWith("@") ? handle : `@${handle || "nueva"}`,
+              // Sin @ no se inventa ninguno: el real llega con el username de OnlyFans al conectar.
+              handle: handle.trim() === "" ? "" : handle.startsWith("@") ? handle : `@${handle}`,
               platform,
               city: city.trim() || "España",
               tag: tag.trim() || "general",
@@ -608,10 +659,20 @@ export const useCrm = create<CrmState>()((set, get) => ({
               split: 25,
               status: "activa",
               hue: Math.floor(Math.random() * 360),
-              proxy: "IP dedicada · pendiente",
+              proxy: "",
               staff: [],
             },
           ],
+        }));
+        return id;
+      },
+      updateCreator: (id, patch) =>
+        set((s) => ({
+          creators: s.creators.map((item) => (item.id === id ? { ...item, ...cleanCreatorPatch(patch) } : item)),
+        })),
+      removeCreator: (id) =>
+        set((s) => ({
+          creators: s.creators.filter((item) => item.id !== id),
         })),
       addStopWord: (word) =>
         set((s) => {

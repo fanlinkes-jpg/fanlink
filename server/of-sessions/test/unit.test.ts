@@ -348,7 +348,7 @@ test("conectar pide una ventana visible y liga la creadora", async () => {
           label: "Alba",
           platform: "Fansly",
         }),
-      /solo conecta cuentas de OnlyFans/,
+      /solo se conectan cuentas de OnlyFans/,
     );
   } finally {
     await created.close();
@@ -409,15 +409,28 @@ test("la interfaz no pide la contraseña ni cicla un estado falso", async () => 
     path.join(root, "src/routes/conectar.tsx"),
     "utf8",
   );
-  const creadoras = await readFile(
+  const control = await readFile(
     path.join(root, "src/features/control-pages.tsx"),
+    "utf8",
+  );
+  const creadoras = await readFile(
+    path.join(root, "src/features/creators-page.tsx"),
+    "utf8",
+  );
+  const board = await readFile(
+    path.join(root, "src/lib/creator-board.ts"),
     "utf8",
   );
   const api = await readFile(path.join(root, "src/lib/of-sessions.ts"), "utf8");
   assert.equal(conectar.includes('type="password"'), false);
   assert.equal(conectar.includes("cycleSession"), false);
+  assert.equal(control.includes("cycleSession"), false);
   assert.equal(creadoras.includes("cycleSession"), false);
   assert.match(api, /authMiddleware/);
-  assert.match(conectar, /no pide ni guarda la contraseña/);
+  assert.match(conectar, /Fanlink no guarda tu contraseña/);
+  // El login embebido solo envía ratón y teclado a la pestaña del servidor: no hay campo de contraseña de OnlyFans.
+  const loginView = await readFile(path.join(root, "src/features/login-view.tsx"), "utf8");
+  assert.equal(loginView.includes('type="password"'), false);
   assert.match(creadoras, /Pendiente de login/);
+  assert.match(board, /Pendiente de login/);
 });

@@ -9,7 +9,7 @@
  * error. No se copian otros campos.
  */
 
-export type EarningKind = "total" | "subscription" | "tip" | "message" | "post";
+export type EarningKind = "total" | "subscription" | "tip" | "message" | "post" | "stream" | "referral";
 
 export type EarningRow = {
   day: string;
@@ -76,8 +76,8 @@ const KIND_KEYS: Record<string, EarningKind> = {
   posts: "post",
 };
 
-const DATE_KEYS = ["date", "day", "time", "period", "from", "timestamp"];
-const LIST_KEYS = ["list", "earnings", "rows", "items", "data", "chart", "subscribers", "users"];
+const DATE_KEYS = ["date", "day", "time", "period", "from", "timestamp", "startDate", "start", "label", "x"];
+const LIST_KEYS = ["list", "earnings", "rows", "items", "data", "chart", "subscribers", "users", "response", "payload", "result", "points", "values", "series", "days", "graph", "entries", "records"];
 const SECRET = /password|token|cookie|secret|sess|authorization|csrf/i;
 
 export type SectionOutcome = "ok" | "empty" | "changed" | "pending";
@@ -106,6 +106,7 @@ const EMPTY_LIST_KEYS = [
   "history",
   "operations",
   "earnings",
+  "chartAmount",
 ];
 
 /** Lista presente y sin filas. Un objeto sin esas claves no cuenta como vacío. */
@@ -122,6 +123,16 @@ export function outcomeFromParsed(rowCount: number, payload: unknown): SectionOu
   if (rowCount > 0) return "ok";
   if (isRecognizedEmpty(payload)) return "empty";
   return "changed";
+}
+
+/**
+ * Resultado de una respuesta de ingresos. Una lista de movimientos vacía no prueba que no haya ingresos:
+ * solo el gráfico (`/chart`) vacío es un cero real. Sin gráfico visto sigue «sin datos todavía», no un $0.
+ */
+export function earningsOutcomeFor(path: string | null, rowCount: number, payload: unknown): SectionOutcome {
+  const base = outcomeFromParsed(rowCount, payload);
+  if (base === "empty" && !/\/chart/i.test(path ?? "")) return "pending";
+  return base;
 }
 
 export function sectionFailure(label: string, outcome: SectionOutcome): string | null {
@@ -192,21 +203,62 @@ const TX_KINDS: Record<string, TxKind> = {
   ref: "referral",
 };
 
+/**
+ * Tipo del movimiento: el campo `type`/`kind`/`source` si es de los conocidos; si no, el texto de `type` o
+ * `description` («Payment for message from …», «Tip from …», «Subscription …»). Sin pista clara no se adivina.
+ */
+function txKindOf(record: Record<string, unknown>): TxKind | null {
+  const raw = String(record.type ?? record.kind ?? record.source ?? "").toLowerCase().trim();
+  const exact = TX_KINDS[raw] ?? TX_KINDS[raw.replace(/[\s-]+/g, "_")];
+  if (exact) return exact;
+  const text = `${raw} ${typeof record.description === "string" ? record.description.toLowerCase() : ""}`;
+  if (/renew|recurr/.test(text)) return "renewal";
+  if (/subscri/.test(text)) return "subscription";
+  if (/\btips?\b|tipped/.test(text)) return "tip";
+  if (/message|chat|ppv/.test(text)) return "message";
+  if (/\bposts?\b|media/.test(text)) return "post";
+  if (/stream|live/.test(text)) return "stream";
+  if (/referr/.test(text)) return "referral";
+  return null;
+}
+
 export function parseTransactions(value: unknown, now = new Date()): TransactionRow[] {
   const rows: TransactionRow[] = [];
   walkTransactions(value, rows, 0, now);
   return dedupeTransactions(rows);
 }
 
-export function parseEarningsJson(value: unknown, now = new Date()): EarningRow[] {
+export function parseEarningsJson(value: unknown, now = new Date(), hint: EarningsHint = {}): EarningRow[] {
   const rows: EarningRow[] = [];
-  walkEarnings(value, "USD", rows, 0);
-  return dedupeEarnings(rows.filter((row) => dayOk(row.day, now)));
+  walkEarnings(value, "USD", rows, 0, chartKindOf(hint.by));
+  return dedupeEarnings(withoutDoubleTips(rows).filter((row) => dayOk(row.day, now)));
 }
 
-export function parseFansJson(value: unknown, now = new Date()): FanRow[] {
+/** Clave del bloque del gráfico de la que salió cada fila (solo para los tips). */
+const rowBlock = new WeakMap<EarningRow, string>();
+
+/**
+ * La variante agregada trae `tips` (el total de propinas) y, a veces, su desglose `tips_post`, `tips_profile`, `tips_chat`.
+ * Todos son el tipo «tip» y se sumarían el mismo día: las propinas saldrían dobles. Si viene el bloque `tips`/`tip`, mandan
+ * ellos y el desglose se descarta; si solo vienen las partes, se suman (son partes de un mismo total). Sin probar contra OnlyFans.
+ */
+function withoutDoubleTips(rows: EarningRow[]): EarningRow[] {
+  const blocks = rows.map((row) => rowBlock.get(row));
+  const hasTotalTips = blocks.some((block) => block === "tips" || block === "tip");
+  if (!hasTotalTips) return rows;
+  return rows.filter((_, index) => !blocks[index]?.startsWith("tips_"));
+}
+
+/**
+ * `keepPerformers`: en las listas de suscriptores un fan que también es creadora sigue siendo un suscriptor y cuenta
+ * (OnlyFans la incluye en su total). En Seguidos las filas `isPerformer` son otras creadoras y se siguen descartando.
+ * `isAuth` (la propia cuenta) siempre queda fuera.
+ */
+export type FanParseOptions = { keepPerformers?: boolean };
+
+export function parseFansJson(value: unknown, now = new Date(), opts: FanParseOptions = {}): FanRow[] {
   const rows: FanRow[] = [];
-  walkFans(value, rows, 0, now);
+  walkFans(value, rows, 0, now, opts);
   return dedupeFans(rows).slice(0, 5000);
 }
 
@@ -302,18 +354,97 @@ export function chartEarnings(rows: EarningRow[]): Array<{ day: string; amountCe
     .map(([day, slot]) => ({ day, amountCents: slot.parts > 0 ? slot.parts : slot.total }));
 }
 
-function walkEarnings(value: unknown, currency: string, rows: EarningRow[], depth: number): void {
-  if (!value || typeof value !== "object" || depth > 4 || rows.length > 500) return;
+/**
+ * Gráfico de ingresos de OnlyFans (`GET /api2/v2/earnings/chart?by=…`, forma publicada):
+ * `{ chartAmount: [{ date, count }], chartCount: [{ date, count }], total, gross, delta }`.
+ * `chartAmount[].count` son dólares del día; `chartCount` es un número de operaciones y no se suma como dinero.
+ * La variante agregada trae un bloque así por tipo: `{ total: {…}, subscribes: {…}, tips: {…}, chat_messages: {…}, post: {…}, stream: {…} }`.
+ * El tipo sale del parámetro `by` de la petición o de la clave que envuelve el bloque.
+ */
+export type EarningsHint = { by?: string | null };
+
+const CHART_TYPES: Record<string, EarningKind> = {
+  total: "total",
+  subscribes: "subscription",
+  subscriptions: "subscription",
+  subscription: "subscription",
+  tips: "tip",
+  tip: "tip",
+  tips_post: "tip",
+  tips_profile: "tip",
+  tips_chat: "tip",
+  chat_messages: "message",
+  messages: "message",
+  message: "message",
+  post: "post",
+  posts: "post",
+  stream: "stream",
+  streams: "stream",
+  ref: "referral",
+  referral: "referral",
+  referrals: "referral",
+};
+
+export function chartKindOf(by: string | null | undefined): EarningKind | null {
+  if (!by) return null;
+  return CHART_TYPES[by.trim().toLowerCase()] ?? null;
+}
+
+function chartRows(record: Record<string, unknown>, kind: EarningKind, currency: string, rows: EarningRow[]): boolean {
+  const chart = record.chartAmount;
+  if (!Array.isArray(chart)) return false;
+  const points: Array<{ day: string; cents: number }> = [];
+  for (const item of chart.slice(0, 400)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const point = item as Record<string, unknown>;
+    const day = DATE_KEYS.map((key) => chartDayOf(point[key])).find((value) => value != null) ?? null;
+    const amount = cents(point.count ?? point.amount ?? point.value);
+    if (day && amount != null) points.push({ day, cents: amount });
+  }
+  // OnlyFans manda `total` (neto) y `gross` del periodo. Si la suma del gráfico es el neto, se lleva a bruto con esa razón;
+  // si ya es el bruto, la razón es 1. Sin `gross` se guarda tal cual.
+  const sum = points.reduce((total, point) => total + point.cents, 0);
+  const gross = cents(record.gross);
+  const factor = gross != null && gross > 0 && sum > 0 ? gross / sum : 1;
+  for (const point of points) rows.push({ day: point.day, kind, amountCents: Math.round(point.cents * factor), currency });
+  return true;
+}
+
+function walkEarnings(value: unknown, currency: string, rows: EarningRow[], depth: number, kind: EarningKind | null = null): void {
+  if (!value || typeof value !== "object" || depth > 6 || rows.length > 2000) return;
   if (Array.isArray(value)) {
-    for (const item of value.slice(0, 120)) walkEarnings(item, currency, rows, depth + 1);
+    if (value.length === 2 && dayOf(value[0]) && cents(value[1]) != null) {
+      walkEarnings({ date: value[0], total: value[1] }, currency, rows, depth + 1, kind);
+      return;
+    }
+    for (const item of value.slice(0, 120)) walkEarnings(item, currency, rows, depth + 1, kind);
     return;
   }
   const record = value as Record<string, unknown>;
   const nextCurrency = clean(record.currency, 8)?.toUpperCase() ?? currency;
+  if (chartRows(record, kind ?? "total", nextCurrency, rows)) return;
   pushEarningPoint(record, nextCurrency, rows);
   for (const [key, child] of Object.entries(record)) {
-    if (SECRET.test(key) || !LIST_KEYS.includes(key)) continue;
-    walkEarnings(child, nextCurrency, rows, depth + 1);
+    if (SECRET.test(key)) continue;
+    const typed = CHART_TYPES[key.toLowerCase()];
+    if (typed && child && typeof child === "object") {
+      const before = rows.length;
+      walkEarnings(child, nextCurrency, rows, depth + 1, typed);
+      const block = key.toLowerCase();
+      if (typed === "tip") for (let index = before; index < rows.length; index += 1) rowBlock.set(rows[index]!, block);
+      continue;
+    }
+    if (LIST_KEYS.includes(key)) {
+      walkEarnings(child, nextCurrency, rows, depth + 1, kind);
+      continue;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(key)) {
+      if (child && typeof child === "object" && !Array.isArray(child)) {
+        walkEarnings({ date: key, ...(child as Record<string, unknown>) }, nextCurrency, rows, depth + 1, kind);
+      } else if (typeof child === "number" || typeof child === "string") {
+        walkEarnings({ date: key, total: child }, nextCurrency, rows, depth + 1, kind);
+      }
+    }
   }
 }
 
@@ -322,11 +453,11 @@ const KIND_PRIORITY: Array<{ kind: EarningKind; keys: string[] }> = [
   { kind: "tip", keys: ["tips", "tip"] },
   { kind: "message", keys: ["messages", "message", "chat_messages", "chat", "ppv"] },
   { kind: "post", keys: ["posts", "post"] },
-  { kind: "total", keys: ["total", "gross", "amount", "earnings"] },
+  { kind: "total", keys: ["total", "gross", "amount", "earnings", "sum", "value", "summ", "income", "totalAmount", "totalSumm", "chartAmount", "net"] },
 ];
 
 function pushEarningPoint(record: Record<string, unknown>, currency: string, rows: EarningRow[]): void {
-  const day = DATE_KEYS.map((key) => dayOf(record[key])).find((value) => value != null) ?? null;
+  const day = DATE_KEYS.map((key) => chartDayOf(record[key])).find((value) => value != null) ?? null;
   if (!day) return;
   for (const group of KIND_PRIORITY) {
     for (const key of group.keys) {
@@ -339,12 +470,12 @@ function pushEarningPoint(record: Record<string, unknown>, currency: string, row
   }
 }
 
-function walkFans(value: unknown, rows: FanRow[], depth: number, now: Date): void {
+function walkFans(value: unknown, rows: FanRow[], depth: number, now: Date, opts: FanParseOptions): void {
   if (!value || typeof value !== "object" || depth > 4 || rows.length > 5000) return;
   if (Array.isArray(value)) {
     for (const item of value.slice(0, 5000)) {
       if (item && typeof item === "object" && !Array.isArray(item)) {
-        const row = fanFrom(item as Record<string, unknown>, now);
+        const row = fanFrom(item as Record<string, unknown>, now, opts);
         if (row) rows.push(row);
       }
     }
@@ -353,17 +484,58 @@ function walkFans(value: unknown, rows: FanRow[], depth: number, now: Date): voi
   const record = value as Record<string, unknown>;
   for (const [key, child] of Object.entries(record)) {
     if (SECRET.test(key)) continue;
-    if (LIST_KEYS.includes(key) || key === "list") walkFans(child, rows, depth + 1, now);
+    if (LIST_KEYS.includes(key) || key === "list") walkFans(child, rows, depth + 1, now, opts);
   }
 }
 
-function fanFrom(record: Record<string, unknown>, now: Date): FanRow | null {
+const FAN_DATA_KEYS = new Set(["subscribedOnData", "subscribedByData"]);
+
+function hasFanIdentity(record: Record<string, unknown>): boolean {
+  return Boolean(clean(record.username, 80) ?? clean(record.handle, 80) ?? clean(record.name, 80) ?? clean(record.displayName, 80) ?? numericId(record.id) ?? numericId(record.userId));
+}
+
+/**
+ * Una fila envuelta: la persona va dentro de un objeto hijo y fuera quedan solo los datos de la suscripción.
+ * Se desenvuelve solo si la fila de fuera no tiene username ni nombre y UN hijo (no subscribedOn/ByData) sí trae identidad.
+ * No se adivinan nombres de clave: sirve la que sea. Los datos de suscripción de fuera se conservan.
+ */
+export function unwrapFanRecord(record: Record<string, unknown>): Record<string, unknown> {
+  if (clean(record.username, 80) ?? clean(record.handle, 80) ?? clean(record.name, 80) ?? clean(record.displayName, 80)) return record;
+  const children = Object.entries(record).filter(([key, child]) => !FAN_DATA_KEYS.has(key) && !SECRET.test(key) && nestedRecord(child) != null && hasFanIdentity(nestedRecord(child)!));
+  if (children.length !== 1) return record;
+  const [wrapperKey, inner] = children[0]!;
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key !== wrapperKey && (FAN_DATA_KEYS.has(key) || /^(subscribed|expire|isAuth)/i.test(key))) rest[key] = value;
+  }
+  // Un null o undefined de la fila interior (p. ej. subscribedOnData: null) no pisa el dato de fuera.
+  const merged: Record<string, unknown> = { ...rest };
+  for (const [key, value] of Object.entries(nestedRecord(inner) as Record<string, unknown>)) {
+    if ((value === null || value === undefined) && merged[key] != null) continue;
+    merged[key] = value;
+  }
+  return merged;
+}
+
+/** Nombre de la clave que envuelve a la persona, si la hay. Solo para el log (la clave, nunca un valor). */
+export function fanWrapperKey(record: Record<string, unknown>): string | null {
+  if (unwrapFanRecord(record) === record) return null;
+  return Object.entries(record).find(([key, child]) => !FAN_DATA_KEYS.has(key) && !SECRET.test(key) && nestedRecord(child) != null && hasFanIdentity(nestedRecord(child)!))?.[0] ?? null;
+}
+
+/** La propia cuenta (`isAuth`): true, "true" o 1. Otros valores no cuentan. */
+export function isAuthFlag(value: unknown): boolean {
+  return value === true || value === 1 || (typeof value === "string" && /^(true|1)$/i.test(value.trim()));
+}
+
+function fanFrom(rawRecord: Record<string, unknown>, now: Date, opts: FanParseOptions = {}): FanRow | null {
+  const record = unwrapFanRecord(rawRecord);
   const nested = nestedRecord(record.subscribedOnData) ?? nestedRecord(record.subscribedByData);
   const handle = clean(record.username, 80) ?? clean(record.handle, 80) ?? clean(nested?.username, 80);
   const displayName = clean(record.name, 80) ?? clean(record.displayName, 80);
   const ofUserId = numericId(record.id) ?? numericId(record.userId);
   if (!handle && !displayName && !ofUserId) return null;
-  if (record.isAuth === true || record.isPerformer === true) return null;
+  if (isAuthFlag(record.isAuth) || (record.isPerformer === true && !opts.keepPerformers)) return null;
   const subscribedAt =
     iso(record.subscribedAt) ??
     iso(record.subscribeAt) ??
@@ -387,7 +559,7 @@ function fanFrom(record: Record<string, unknown>, now: Date): FanRow | null {
     subscribedAt,
     status,
     spentCents: spent,
-    renewAuto: boolOrNull(nested?.autoRenew ?? nested?.renewedAuto ?? nested?.isAutoRenew ?? record.autoRenew),
+    renewAuto: boolOrNull(nested?.autoRenew ?? nested?.renewedAuto ?? nested?.isAutoRenew ?? nested?.subscribedOnAutoprolong ?? nested?.subscribedByAutoprolong ?? nested?.autoprolong ?? record.autoRenew ?? record.subscribedOnAutoprolong ?? record.subscribedByAutoprolong),
     expiresAt:
       iso(record.expiredAt) ??
       iso(record.expireDate) ??
@@ -418,7 +590,7 @@ function walkTransactions(value: unknown, rows: TransactionRow[], depth: number,
 
 function transactionFrom(record: Record<string, unknown>, now: Date): TransactionRow | null {
   const txKey = numericId(record.id) ?? clean(record.id, 80);
-  const kind = TX_KINDS[String(record.type ?? record.kind ?? record.source ?? "").toLowerCase()];
+  const kind = txKindOf(record);
   const gross = cents(record.amount ?? record.gross ?? record.total ?? record.value);
   const occurredAt = isoStamp(record.createdAt ?? record.created_at ?? record.date ?? record.time);
   if (!txKey || !kind || gross == null || !occurredAt || !dayOk(occurredAt.slice(0, 10), now)) return null;
@@ -541,8 +713,29 @@ function nestedRecord(value: unknown): Record<string, unknown> | null {
 
 function cents(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) return Math.round(value * 100);
-  if (typeof value === "string" && /^\d+(\.\d{1,2})?$/.test(value.trim())) return Math.round(Number(value) * 100);
+  if (typeof value === "string") {
+    const text = value.trim().replace(/^[€$]/, "").replace(/,/g, "").trim();
+    if (/^\d+(\.\d{1,2})?$/.test(text)) return Math.round(Number(text) * 100);
+  }
   return null;
+}
+
+const MADRID_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Madrid", year: "numeric", month: "2-digit", day: "2-digit" });
+
+/**
+ * Día natural de Madrid de una fecha de GRÁFICO de ingresos. Un instante (número, o texto con hora y zona: `…Z`, `+01:00`)
+ * pasa a Madrid: `2026-12-01T23:00:00Z` es el día 2. Un `AAAA-MM-DD` suelto, o con hora pero sin zona, se queda como viene.
+ * El resto del parser (fans, caducidades) sigue con `dayOf`. Formato real de OnlyFans: sin probar.
+ */
+function chartDayOf(value: unknown): string | null {
+  let at: Date | null = null;
+  if (typeof value === "number" && Number.isFinite(value) && value > 1_000_000_000) {
+    at = new Date(value > 10_000_000_000 ? value : value * 1000);
+  } else if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?\s*(Z|[+-]\d{2}(:?\d{2})?)$/i.test(value.trim())) {
+    at = new Date(value.trim().replace(" ", "T"));
+  }
+  if (at && !Number.isNaN(at.getTime())) return MADRID_DAY.format(at);
+  return dayOf(value);
 }
 
 function dayOf(value: unknown): string | null {
@@ -583,4 +776,19 @@ function clean(value: unknown, max: number): string | null {
 
 function withPaths(reason: string, _paths: string[]): string {
   return reason.slice(0, 180);
+}
+
+
+/**
+ * Ranking de la creadora en OnlyFans («top X %»): `performerTop` del JSON de la cuenta (`/users/me`), que la
+ * propia web pide al cargar. Número en %, p. ej. 3.5 = top 3,5 %. Null si no viene o no es válido.
+ */
+export function parsePerformerTop(value: unknown): number | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const user = record.user && typeof record.user === "object" && !Array.isArray(record.user) ? (record.user as Record<string, unknown>) : null;
+  const raw = record.performerTop ?? user?.performerTop;
+  const number = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.replace(/[^0-9.,]/g, "").replace(",", ".")) : NaN;
+  if (!Number.isFinite(number) || number <= 0 || number > 100) return null;
+  return Math.round(number * 100) / 100;
 }

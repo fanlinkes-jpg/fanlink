@@ -9,6 +9,36 @@ export type InboxThread = {
   lastMessageAt: string | null;
 };
 
+/**
+ * Si el hilo elegido ya no está (cambió la creadora), pasa al primero de la lista nueva.
+ * Sin hilos, no queda ninguno seleccionado.
+ */
+export function nextInboxSelection(input: {
+  selectedId: string | null;
+  threadIds: readonly string[];
+  firstId: string | null;
+}): string | null {
+  if (input.selectedId && input.threadIds.includes(input.selectedId)) return input.selectedId;
+  return input.firstId;
+}
+
+/**
+ * Orden fijo de la bandeja: los chats fijados arriba (el último fijado primero) y el resto
+ * con el mensaje más reciente arriba.
+ */
+export function inboxByRecent<T extends { lastMessageAt: string | null }>(threads: readonly T[], pinnedAt?: (thread: T) => string | null): T[] {
+  const recent = (left: T, right: T) => (right.lastMessageAt ?? "").localeCompare(left.lastMessageAt ?? "");
+  if (!pinnedAt) return [...threads].sort(recent);
+  return [...threads].sort((left, right) => {
+    const a = pinnedAt(left);
+    const b = pinnedAt(right);
+    if (a && b) return b.localeCompare(a) || recent(left, right);
+    if (a) return -1;
+    if (b) return 1;
+    return recent(left, right);
+  });
+}
+
 export function arrowIgnored(target: EventTarget | null): boolean {
   if (!target || typeof target !== "object") return false;
   const node = target as { tagName?: string; isContentEditable?: boolean; closest?: (selector: string) => unknown };
@@ -39,6 +69,8 @@ export function useInboxSelection<T extends InboxThread>(input: {
   showHidden: boolean;
   onMark: (thread: T) => void;
   seenMs?: number;
+  /** Hora en que se fijó el chat. Los fijados van arriba. */
+  pinnedAt?: (thread: T) => string | null;
 }): {
   selected: T | null;
   visible: T[];
@@ -47,11 +79,12 @@ export function useInboxSelection<T extends InboxThread>(input: {
 } {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const pinned = useRef(false);
+  const explicitId = useRef<string | null>(null);
   const marked = useRef<{ id: string; unread: number | null } | null>(null);
   const onMark = useRef(input.onMark);
   onMark.current = input.onMark;
   const seenMs = input.seenMs ?? MARK_SEEN_MS;
-  const sorted = [...input.threads].sort((left, right) => (right.lastMessageAt ?? "").localeCompare(left.lastMessageAt ?? ""));
+  const sorted = inboxByRecent(input.threads, input.pinnedAt);
   const visible = sorted.filter((thread) => {
     const selected = thread.id === selectedId;
     if (!input.matches(thread) && !selected) return false;
@@ -71,17 +104,22 @@ export function useInboxSelection<T extends InboxThread>(input: {
 
   const threadIds = input.threads.map((thread) => thread.id).join("\0");
   useEffect(() => {
-    if (!selectedId) return;
-    if (input.threads.some((thread) => thread.id === selectedId)) return;
+    const next = nextInboxSelection({
+      selectedId,
+      threadIds: threadIds ? threadIds.split("\0") : [],
+      firstId,
+    });
+    if (next === selectedId) return;
     pinned.current = true;
-    setSelectedId(null);
-  }, [selectedId, threadIds]);
+    setSelectedId(next);
+  }, [selectedId, threadIds, firstId]);
 
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   useEffect(() => {
     const current = selectedRef.current;
     if (!current || current.unread === 0) return;
+    if (explicitId.current !== current.id) return;
     const seen = marked.current;
     if (seen && seen.id === current.id && !unreadGrew(seen.unread, current.unread)) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -108,6 +146,7 @@ export function useInboxSelection<T extends InboxThread>(input: {
 
   const choose = useCallback((thread: { id: string }) => {
     pinned.current = true;
+    explicitId.current = thread.id;
     setSelectedId(thread.id);
   }, []);
 
@@ -120,6 +159,7 @@ export function useInboxSelection<T extends InboxThread>(input: {
     if (!next) return;
     event.preventDefault();
     pinned.current = true;
+    explicitId.current = next.id;
     setSelectedId(next.id);
   }, [selectedId]);
 

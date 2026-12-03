@@ -46,7 +46,7 @@ El orden de la tabla es el orden por defecto. La dueña puede ocultar, reordenar
 
 | Id | Qué muestra | Origen | Rol por defecto |
 | --- | --- | --- | --- |
-| `ingresos` | Bruto del rango | `creatorReport.grossCents`. La variación usa `changeRatio` solo si hay periodo anterior | Dueña |
+| `ingresos` | Bruto del rango | `agencyReport` / `creatorReport`. La variación usa `changeRatio` solo si el periodo anterior está completo. Si falta una cuenta en error, el hint dice **Parcial** | Dueña |
 | `suscripciones` | Bruto del tipo `subscription` | `syncedKindGross` | Dueña |
 | `ppv` | Bruto del tipo `message` | `syncedKindGross`. Es el PPV ya guardado, no un segundo cálculo | Dueña |
 | `tips` | Bruto del tipo `tip` | `syncedKindGross` | Dueña |
@@ -55,7 +55,11 @@ El orden de la tabla es el orden por defecto. La dueña puede ocultar, reordenar
 | `tendencia` | Serie del rango | `creatorReport.series`. Sin puntos: **Sin datos** | Dueña |
 | `alertas` | Avisos de las cuentas visibles | Alertas de `listDashboard`, recortadas al nombre o a la etiqueta de esas cuentas. Sin respuesta: **Sin datos**. Lista vacía: Sin alertas | Dueña y chatter |
 
-Si hay transacciones en el rango, el tipo sale de ellas. Si no hay transacciones y los estados sí se sincronizaron, el tipo sale de la fila diaria de ese `kind`. Cero guardado se muestra como `$0.00`. Ausencia de fila es **Sin datos**, no un cero.
+El bruto prefiere el gráfico de `of_earning` cuando hay filas con día en el rango: se usa el gráfico hasta su último día cubierto y, si los hay, los movimientos posteriores, sin contar dos veces. La cobertura (qué días hay) no mira `earnings_synced_at`, pero el último día del gráfico solo vale hasta la hora a la que se guardó su fila (`of_earning.synced_at`): los movimientos desde esa hora se suman, de modo que «hoy» no se congela y no se cuenta dos veces. Sin hora guardada, el día entero. En la lectura pasiva, solo las respuestas de `/earnings/chart` (o `/statements/chart`) se guardan como filas de `of_earning`; un cuerpo de movimientos, aunque traiga `date` y `amount`, no genera un «total» de gráfico. Al guardar, una captura pasiva reemplaza solo los días y los tipos que trae: un gráfico de propinas (`by=tips`) no borra el total (ni otros tipos) de esos días, por ejemplo el que dejó la lectura firmada. Si el gráfico solo trae el total, el desglose por tipo (`suscripciones`, PPV, tips) sale de los movimientos con tipo, y solo se muestra si esos tipos suman el total del periodo; si no cuadran, no hay desglose (**Sin datos**). Si trae partes, mandan esas filas. Cero guardado se muestra como `$0.00`. Ausencia de fila y de movimientos es **Sin datos**, no un cero.
+
+En el total de la agencia se suma por creadora. Una cuenta activa y legible sin gráfico ni movimientos en el periodo deja la agencia en **Sin datos**. Las borradas, archivadas, en pausa (`account.paused` o la lista de pausas) o que no se pueden leer no bloquean; si una cuenta en error, con la sesión no disponible o en espera por límite (entrada en la lista de pausas de `backoff.ts`, p. ej. un 429 o la firma rechazada, sin pausa manual) no trae datos, la cifra se marca **Parcial**. La pausa manual (cuenta o creadora desactivada) no cuenta como fallo. La variación (`changeRatio`) solo se muestra si el periodo anterior está cubierto por completo (un gráfico de 30 días que no llega al inicio del mes anterior no publica el %). Sin gráfico del periodo anterior no cuenta como completo, aunque haya movimientos anteriores a su inicio: con solo movimientos no se pueden descartar huecos de lectura. Tras el último día del gráfico se suman los movimientos estrictamente posteriores a la hora de guardado del gráfico (`of_earning.synced_at`); uno con la misma hora exacta no se suma, para no contarlo dos veces.
+
+**Qué pantallas lo muestran.** Analítica (`agencyReport` vía `scopedReport`, con **Parcial** en «Bruto») y Dashboard → «Facturación total» (`getDashboardInsights`; **Parcial** si una cuenta que falla no trae nada del rango, con las mismas exclusiones de archivadas y pausadas). Esa tubería ya fusiona movimientos y gráfico por día (`salesOf`), así que no tiene la congelación de «hoy». `buildSummary` y `listDashboard` / `dashboardViewFor` (salvo las alertas del panel) no tienen hoy consumidor en las pantallas; solo los usan los tests.
 
 ### Creadoras, Fans, Chatters y Campañas
 
@@ -114,7 +118,7 @@ Un chatter ve las notificaciones de las cuentas que tiene asignadas, y en el ser
 
 Marcar como leída es de cada persona, no de la cuenta: si un chatter la marca, la dueña sigue viéndola nueva. El listado va de 50 en 50, y el recorte por rol se hace en la consulta, antes del límite. Lo que tiene fecha y pasa de 90 días se borra en la siguiente escucha. Un aviso sin fecha cuenta esos 90 días desde la primera vez que se vio. Si el filtro de fechas deja fuera avisos sin fecha, salen aparte con el aviso «Sin fecha».
 
-La clave de un aviso sin id es la fecha, el tipo, el fan y el hilo. No lleva el texto: si OnlyFans lo retoca, no sale un duplicado. Dos avisos distintos con la misma fecha, tipo, fan e hilo se quedan en uno. Sin id y sin fecha no hay clave. Si la clave pasa de 120 caracteres, el resto es un SHA-256 recortado. Esa huella sale de `createHash('sha256')` de Node `>=22.3`; la campana no la calcula. `0036_notification_key_text.sql` reescribe las claves antiguas que sí llevaban el hash y borra el duplicado. Un aviso de agencia o desconocido no pasa después a un tipo que vea el chatter.
+La clave de un aviso sin id es la fecha, el tipo, el fan y el hilo. No lleva el texto: si OnlyFans lo retoca, no sale un duplicado. Dos avisos distintos con la misma fecha, tipo, fan e hilo se quedan en uno. Sin id y sin fecha no hay clave. Si la clave pasa de 120 caracteres, el resto es un SHA-256 recortado. Esa huella sale de `createHash('sha256')` de Node `>=22.13`; la campana no la calcula. `0036_notification_key_text.sql` reescribe las claves antiguas que sí llevaban el hash y borra el duplicado. Un aviso de agencia o desconocido no pasa después a un tipo que vea el chatter.
 
 ### Escucha
 

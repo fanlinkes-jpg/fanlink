@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { chmod, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { statsPagesFromEnv } from "../sync/stats-capture.ts";
+import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import type { DisplayEnv, FanlinkConfig } from "../config.ts";
@@ -34,34 +34,51 @@ import {
   SessionPendingError,
 } from "../types.ts";
 import {
+  browserChannel,
   explainLaunchError,
   type BrowserFactory,
-  type ManagedBrowser,
 } from "./browser-factory.ts";
 import { assertLoginDisplay } from "./display.ts";
+import { profileHasClearanceName } from "../live/clearance-file.ts";
+import { liveLaunchMode, liveVisibility } from "../live/headless.ts";
+import { chooseLiveChrome, liveChromeOrigin, rememberLiveChrome, type LiveChromeChoice } from "../live/chrome.ts";
+import { hideLiveProcess, liveContextOpen, setLiveProcessHide, tuckLiveWindow } from "../live/window.ts";
+import { waitForProfileLock } from "./profile-lock.ts";
 import { openWorkPage } from "./work-page.ts";
 import { closeIfIdle } from "../live/pages.ts";
-import { readAccountProxy } from "../proxy.ts";
-import { ProfileOwner } from "./profile-owner.ts";
+import { createAccountNet, diskProxyLookup, PROXY_FAILED_LABEL, type AccountNet, type NetKind, type ProxyLookup } from "../net/account-net.ts";
+import { ProfileOwner, type ProfileLease } from "./profile-owner.ts";
+import { syncBrowserCookies } from "./cookie-sync.ts";
+import { armPageFingerprint, newArmedPage } from "./page-fingerprint.ts";
+import { armLoginDiagnostics, logLoginEnvironment } from "./login-diag.ts";
+import { proxyPort } from "../proxy.ts";
+import { nativeIdentityEnabled } from "./native-identity.ts";
+import { LIVE_CHROME_FAILED_LABEL, PROXY_REQUIRED_LABEL, SUPERVISOR_STOPPED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
+import { isPausedAccount, isPausedCreator, pausedFetch, resolveCreatorFetch } from "../store/creator-pause.ts";
 import { preparePrivateDir } from "./private-dir.ts";
 import type { SiteAdapter } from "./site.ts";
 import { hasLiveCookies } from "./site.ts";
 import { collectCreatorRead, type CollectedRead } from "../sync/collect.ts";
 import type { TxCursor } from "../sync/parse.ts";
 import { accountPause, noteAccountBlock, pauseWaitReason } from "../sync/backoff.ts";
-import { chatPaceOf, planChatPull, rememberChatPace, withAccountApi } from "../sync/api-list-pace.ts";
+import { type AccountApiPriority, chatPaceOf, planChatPull, rememberChatPace, withAccountApi, withAccountApiUi } from "../sync/api-list-pace.ts";
 import { fetchSignedChats, fetchSignedUsersMe, type SignedChatOptions } from "../sync/of-chat-api.ts";
-import { applySignedRead, sessionRejectionConfirmed, signedReadsBlocked, successfulLoginPatch, SESSION_EXPIRED_LABEL, type SessionConfirmProbe } from "../sync/session-link.ts";
+import { applySignedRead, identityPatchFromRead, sessionRejectionConfirmed, signedReadsBlocked, successfulLoginPatch, SESSION_EXPIRED_LABEL, type SessionConfirmProbe } from "../sync/session-link.ts";
 import { collectChats, type CollectedChats } from "../sync/collect-chats.ts";
+import { writeCreatorAvatar } from "../sync/creator-avatar-cache.ts";
 import { dispatchNotificationMark, fetchSignedNotifications, type CollectedNotifications, type MarkNotificationsResult } from "../sync/of-notifications-api.ts";
 import { notificationMarkReadGate } from "../send/gate.ts";
 import { fetchSignedOnlineFans, readOnlineSubscribers, type OnlineFan, type OnlineRead } from "../sync/online-fans.ts";
 import {
   judgeStorageState,
   parseStorageState,
+  shouldPersistStorageState,
   type StorageCookie,
   type StorageStateFile,
 } from "./storage-state.ts";
+
+/** Tras guardar una sesión nueva, ninguna lectura la marca caída durante este tiempo. */
+export const FRESH_SESSION_GRACE_MS = 90_000;
 
 export interface SessionFetchResult {
   status: number;
@@ -86,6 +103,8 @@ export interface SessionManagerOptions {
    */
   afterLoginPageOpen?: (page: Page, accountId: string) => Promise<void> | void;
   logger?: { info(message: string): void; warn(message: string): void };
+  /** Tras guardar la sesión. No debe esperar el perfil: el login ya lo soltó. */
+  onSessionStored?: (accountId: string) => void;
 }
 
 const silentLogger = { info() {}, warn() {} };
@@ -94,8 +113,10 @@ const CONFIRM_BACKOFF_MS = 30_000;
 export class SessionManager {
   private readonly loginTasks = new Map<string, Promise<void>>();
   private readonly openContexts = new Set<BrowserContext>();
+  private readonly closeReasons = new WeakMap<BrowserContext, string>();
+  /** La vista nativa no reescribe la sesión cifrada si OnlyFans pide login. */
+  private readonly liveContexts = new WeakSet<BrowserContext>();
   private readonly profiles: ProfileOwner;
-  private background: ManagedBrowser | null = null;
   private readTail: Promise<void> = Promise.resolve();
   private readonly reading = new Set<string>();
   private readonly watches = new Set<string>();
@@ -103,17 +124,27 @@ export class SessionManager {
   private readonly sessionEpoch = new Map<string, number>();
   /** Un 401 sin confirmar no vuelve a pedir users/me hasta esta marca. */
   private readonly confirmNotBefore = new Map<string, number>();
+  private readonly loginPages = new Map<string, Page>();
+  /** Cuándo se guardó la última sesión de cada cuenta (Reconectar). */
+  private readonly sessionStoredAt = new Map<string, number>();
+  private readonly loginCancelled = new Set<string>();
   private closed = false;
   private started = false;
   private readonly options: SessionManagerOptions;
+  private readonly proxyLookup: (accountId: string) => Promise<ProxyLookup>;
+  private readonly net: AccountNet;
 
   constructor(options: SessionManagerOptions) {
     this.options = options;
+    this.proxyLookup = diskProxyLookup(options.config.dataDir, options.config.sessionKey);
+    this.net = createAccountNet({ lookup: (accountId) => this.proxyLookup(accountId) });
     this.profiles = new ProfileOwner({
       openShared: (accountId) => this.newRestoredContext(accountId),
       openExclusive: (accountId) => this.launchLoginContext(accountId),
+      openVisible: (accountId) => this.newLiveContext(accountId),
       persist: (accountId, context) => this.rememberProfile(accountId, context),
-      closeContext: (context) => this.forgetContext(context),
+      closeContext: (context, reason) => this.forgetContext(context, reason),
+      hurry: (context) => this.hurrySharedRead(context),
       isStopped: () => this.closed,
     });
   }
@@ -144,6 +175,7 @@ export class SessionManager {
 
   async addAccount(label: string, creatorId?: string | null): Promise<Account> {
     const account = await this.options.store.create(label, creatorId);
+    console.info(`[fanlink:sync] creator=${account.creatorId ?? "-"} estado=sin-sesion`);
     this.startLogin(account.id);
     return this.options.store.get(account.id);
   }
@@ -155,10 +187,31 @@ export class SessionManager {
   async ensureAccount(label: string, creatorId: string): Promise<Account> {
     const linked = parseCreatorId(creatorId);
     const existing = await this.options.store.findByCreator(linked);
-    if (!existing) return this.options.store.create(label, linked);
+    if (!existing) {
+      const created = await this.options.store.create(label, linked);
+      console.info(`[fanlink:sync] creator=${created.creatorId ?? linked} estado=sin-sesion`);
+      return created;
+    }
     if (existing.label !== label)
       return this.options.store.update(existing.id, { label });
     return existing;
+  }
+
+  /** Quita la cuenta del almacén en memoria y de accounts.json. Idempotente. */
+  async dropAccount(accountId: string): Promise<boolean> {
+    return this.options.store.delete(accountId);
+  }
+
+  /**
+   * Devuelve una cuenta que se había quitado con dropAccount (si el borrado SQL falló).
+   * Usa adopt del almacén espejo; si no está, no se puede recuperar por aquí.
+   */
+  async restoreAccount(account: Account): Promise<Account> {
+    const store = this.options.store as AccountRepository & { adopt?: (item: Account) => Promise<Account> };
+    if (typeof store.adopt !== "function") {
+      throw new Error("No se puede devolver la cuenta al almacén.");
+    }
+    return store.adopt(account);
   }
 
   /**
@@ -315,6 +368,15 @@ export class SessionManager {
   }
 
   /**
+   * Vista nativa. Espera a que las lecturas suelten el perfil, lo cierra y
+   * abre ese mismo directorio. Mientras la vista vive, las lecturas no lo piden.
+   */
+  async borrowLiveProfile(accountId: string): Promise<{ context: BrowserContext; release: () => Promise<void> }> {
+    await this.assertUsable(accountId);
+    return this.profiles.leaseVisible(accountId);
+  }
+
+  /**
    * Una cuenta cada vez. No sincroniza si la identidad no coincide.
    * `includeEarnings` lo decide el servidor: un chatter no abre la página de ingresos.
    */
@@ -323,7 +385,35 @@ export class SessionManager {
   }
 
   /** La cookie sigue en disco, pero OnlyFans ha pedido login. */
-  async markLoginRequired(accountId: string): Promise<Account> {
+  /**
+   * Marcar caída solo con la sesión vigente y un 401 confirmado. Una lectura
+   * que vio el login (web, sesión anterior, carrera con Reconectar) no basta:
+   * - en los 90 s tras guardar una sesión nueva no se marca;
+   * - si la API firmada con la sesión guardada ahora la acepta, no se marca.
+   */
+  async markLoginRequired(accountId: string, options: { readEpoch?: number } = {}): Promise<Account> {
+    const current = this.sessionGeneration(accountId);
+    if (options.readEpoch != null && options.readEpoch !== current) {
+      console.info(`[fanlink:sesion] cuenta=${accountId} no-marco-caida motivo=lectura-de-otra-sesion`);
+      return this.options.store.get(accountId);
+    }
+    const storedAt = this.sessionStoredAt.get(accountId) ?? 0;
+    if (this.now().getTime() - storedAt < FRESH_SESSION_GRACE_MS) {
+      console.info(`[fanlink:sesion] cuenta=${accountId} no-marco-caida motivo=sesion-recien-guardada`);
+      return this.options.store.get(accountId);
+    }
+    const hasFile = await this.localVerdict(accountId).catch(() => "missing" as const);
+    if (hasFile === "valid") {
+      const dead = await this.confirmSessionRejected(accountId, current).catch(() => false);
+      if (!dead) {
+        console.info(`[fanlink:sesion] cuenta=${accountId} no-marco-caida motivo=api-no-confirma`);
+        return this.options.store.get(accountId);
+      }
+    }
+    return this.forceLoginRequired(accountId);
+  }
+
+  private async forceLoginRequired(accountId: string): Promise<Account> {
     const now = this.now().toISOString();
     return this.options.store.update(accountId, {
       status: "expired",
@@ -385,7 +475,13 @@ export class SessionManager {
     return job;
   }
 
-  readCreatorChats(accountId: string): Promise<CollectedChats> {
+  /** true si una lectura de chats o datos de esta cuenta daría «sincronización en curso» ahora mismo. */
+  readsBusy(accountId: string): boolean {
+    return liveHoldsAccount(accountId) || this.reading.has(accountId);
+  }
+
+  /** De fondo por defecto (bucles, primera lectura). Solo una persona esperando, como «Sincronizar» a mano, pide "ui". */
+  readCreatorChats(accountId: string, priority: AccountApiPriority = "background"): Promise<CollectedChats> {
     const busy: CollectedChats = {
       threads: [],
       messages: [],
@@ -395,7 +491,7 @@ export class SessionManager {
     };
     if (liveHoldsAccount(accountId) || this.reading.size > 0) return Promise.resolve(busy);
     this.reading.add(accountId);
-    const job = this.readTail.then(() => this.readChatsNow(accountId)).finally(() => {
+    const job = this.readTail.then(() => this.readChatsNow(accountId, priority)).finally(() => {
       this.reading.delete(accountId);
     });
     this.readTail = job.then(
@@ -433,7 +529,7 @@ export class SessionManager {
       }
       const state = await this.readStorageState(accountId);
       const read = await fetchSignedNotifications(state, {
-        fetch: this.options.fetch ?? fetch,
+        fetch: this.netFetch(accountId, "avisos"),
         now: () => this.now().getTime(),
         sleep: this.options.sleep ?? ((ms) => delay(ms)),
         minGapMs: 300,
@@ -444,6 +540,12 @@ export class SessionManager {
       }
       if (read.signatureRejected) {
         await this.noteSignatureRejected(accountId).catch(() => undefined);
+      }
+      // El username de users/me, que esta lectura ya pidió. Rellena el @ de una sesión que aún no lo tenía.
+      const identityPatch = this.sessionGeneration(accountId) === epoch ? identityPatchFromRead(account, read.identity, this.now().toISOString()) : null;
+      if (identityPatch) await this.options.store.update(accountId, identityPatch).catch(() => undefined);
+      if (read.avatarUrl) {
+        await writeCreatorAvatar(this.options.config.dataDir, accountId, read.avatarUrl, this.now().getTime()).catch(() => undefined);
       }
       return read;
     } catch (error) {
@@ -477,7 +579,7 @@ export class SessionManager {
       label: account.label,
     });
     if (!gate.allowed) return quiet;
-    return withAccountApi(accountId, async () => {
+    return withAccountApiUi(accountId, async () => {
       const state = await this.readStorageState(accountId);
       return dispatchNotificationMark({
         flag: process.env.FANLINK_NOTIF_MARK_READ,
@@ -491,7 +593,7 @@ export class SessionManager {
         },
         state,
         deps: {
-          fetch: this.options.fetch ?? fetch,
+          fetch: this.netFetch(accountId, "avisos"),
           now: () => this.now().getTime(),
           sleep: this.options.sleep ?? ((ms) => delay(ms)),
           minGapMs: 300,
@@ -546,8 +648,8 @@ export class SessionManager {
     }
     if (this.options.site.id === "onlyfans" && !options?.read) {
       try {
-        const signed = await withAccountApi(accountId, async () => fetchSignedOnlineFans(await this.readStorageState(accountId), {
-          fetch: options?.fetch ?? this.options.fetch ?? fetch,
+        const signed = await withAccountApiUi(accountId, async () => fetchSignedOnlineFans(await this.readStorageState(accountId), {
+          fetch: options?.fetch ?? this.netFetch(accountId, "api2-lectura"),
           now: () => this.now().getTime(),
         }));
         if (signed.status === 429 || (signed.retryAfterMs ?? 0) > 0) {
@@ -568,7 +670,7 @@ export class SessionManager {
     const controller = new AbortController();
     const job = this.runQueued(accountId, async (context) => {
       if (controller.signal.aborted) return { fans: [] as OnlineFan[], reason: "No se pudo leer.", status: null };
-      const page = await context.newPage();
+      const page = await newArmedPage(context);
       const closePage = () => {
         void page.close().catch(() => undefined);
       };
@@ -619,7 +721,7 @@ export class SessionManager {
     try {
       const state = await this.readStorageState(accountId);
       const read = await fetchSignedChats(state, {
-        fetch: this.options.fetch ?? fetch,
+        fetch: this.netFetch(accountId, "api2-lectura"),
         now: () => this.now().getTime(),
         sleep: this.options.sleep ?? ((ms) => delay(ms)),
         minGapMs: 300,
@@ -689,6 +791,10 @@ export class SessionManager {
    */
   async recordSignedRead(accountId: string, httpStatus: number, reason?: string | null, readEpoch?: number): Promise<Account> {
     const account = await this.options.store.get(accountId);
+    if (httpStatus === 401 && this.now().getTime() - (this.sessionStoredAt.get(accountId) ?? 0) < FRESH_SESSION_GRACE_MS) {
+      console.info(`[fanlink:sesion] cuenta=${accountId} no-marco-caida motivo=sesion-recien-guardada ruta=firmada`);
+      return account;
+    }
     const patch = applySignedRead(account, httpStatus, {
       loginAlreadyOpen: this.loginTasks.has(accountId),
       reason,
@@ -721,6 +827,35 @@ export class SessionManager {
     return updated.sessionRejected === true;
   }
 
+  /**
+   * Supervisor: una señal de la web (401 en la pestaña, página de login) no
+   * basta para dar la cuenta por caída. Se confirma con la API firmada y la
+   * sesión cifrada, la misma ruta que las lecturas que daban 200.
+   */
+  async confirmLoginRequired(accountId: string): Promise<boolean> {
+    return this.confirmSessionRejected(accountId, this.sessionGeneration(accountId));
+  }
+
+  /**
+   * Una cuenta marcada caída por una señal de la web vuelve a activa si la API
+   * firmada acepta la sesión guardada. Con 401 o invitado sigue caída.
+   */
+  async reviveIfApiAccepts(accountId: string): Promise<"revivida" | "caida" | "sin-dato"> {
+    let state;
+    try {
+      state = await this.readStorageState(accountId);
+    } catch {
+      return "sin-dato";
+    }
+    const me = await fetchSignedUsersMe(state, { fetch: this.netFetch(accountId, "api2-lectura"), now: () => this.now().getTime() }).catch(() => ({ status: null, guest: false }));
+    if (me.status === 200 && !me.guest) {
+      await this.options.store.update(accountId, { ...successfulLoginPatch(), lastCheckedAt: this.now().toISOString() });
+      return "revivida";
+    }
+    if (me.status === 401 || me.guest) return "caida";
+    return "sin-dato";
+  }
+
   private async confirmSessionRejected(accountId: string, epoch: number): Promise<boolean> {
     if (this.sessionGeneration(accountId) !== epoch) return false;
     let state;
@@ -729,7 +864,7 @@ export class SessionManager {
     } catch {
       return false;
     }
-    const deps = { fetch: this.options.fetch ?? fetch, now: () => this.now().getTime() };
+    const deps = { fetch: this.netFetch(accountId, "api2-lectura"), now: () => this.now().getTime() };
     const probes: SessionConfirmProbe[] = [];
     const usersMe = await fetchSignedUsersMe(state, deps);
     probes.push({ route: "users-me", status: usersMe.status ?? 0, guest: usersMe.guest });
@@ -750,17 +885,18 @@ export class SessionManager {
    * La misma cola que la bandeja y el bucle de lista: un lector, el ritmo
    * y la pausa del 400. No abre Chromium.
    */
-  readPacedChats(accountId: string, part: "all" | "list", openThreadKeys: string[] = []): Promise<CollectedChats> {
-    return this.readThroughPace(accountId, part, openThreadKeys, false);
+  readPacedChats(accountId: string, part: "all" | "list", openThreadKeys: string[] = [], priority: AccountApiPriority = "background"): Promise<CollectedChats> {
+    return this.readThroughPace(accountId, part, openThreadKeys, false, priority);
   }
 
-  private readChatsNow(accountId: string): Promise<CollectedChats> {
-    return this.readThroughPace(accountId, "all", [], true);
+  private readChatsNow(accountId: string, priority: AccountApiPriority): Promise<CollectedChats> {
+    return this.readThroughPace(accountId, "all", [], true, priority);
   }
 
-  private readThroughPace(accountId: string, part: "all" | "list", openThreadKeys: string[], openBrowser: boolean): Promise<CollectedChats> {
+  private readThroughPace(accountId: string, part: "all" | "list", openThreadKeys: string[], openBrowser: boolean, priority: AccountApiPriority): Promise<CollectedChats> {
     const empty: CollectedChats = { threads: [], messages: [], reason: null, jsonPaths: [] };
-    return withAccountApi(accountId, async () => {
+    const queue = priority === "ui" ? withAccountApiUi : withAccountApi;
+    return queue(accountId, async () => {
       const account = await this.options.store.get(accountId);
       if (account.identityState === "mismatch") {
         return { ...empty, reason: "Lecturas bloqueadas: la sesión guardada es de otra cuenta." };
@@ -826,6 +962,7 @@ export class SessionManager {
           includeEarnings,
           now: this.now(),
           sinceTx,
+          statsPages: statsPagesFromEnv(process.env.FANLINK_OF_STATS_PAGES),
         }),
       );
     } catch (error) {
@@ -886,6 +1023,71 @@ export class SessionManager {
     }
   }
 
+  /**
+   * fetch de la cuenta para hablar con OnlyFans (api2, CDN, bóveda, avisos): sale por el
+   * mismo proxy que su Chrome. Si el proxy falla devuelve error; nunca usa la IP del servidor.
+   */
+  netFetch(accountId: string, kind: NetKind): typeof fetch {
+    if (isPausedAccount(accountId)) return pausedFetch();
+    if (this.options.fetch) return this.options.fetch;
+    return this.net.fetchFor(accountId, kind);
+  }
+
+  /** Igual que `netFetch`, buscando la cuenta por creadora. Con el supervisor, sin cuenta no sale directa. */
+  async netFetchForCreator(creatorId: string, kind: NetKind): Promise<typeof fetch> {
+    const account = (await this.listAccounts()).find((item) => item.creatorId === creatorId);
+    const paused = isPausedCreator(creatorId) || Boolean(account && isPausedAccount(account.id));
+    if (paused) return pausedFetch();
+    return resolveCreatorFetch({
+      account,
+      supervisor: supervisorEnabled(),
+      paused: false,
+      fetchFor: (accountId) => (this.options.fetch ? this.options.fetch : this.net.fetchFor(accountId, kind)),
+      directFor: () => (this.options.fetch ? this.options.fetch : this.net.directFor("sin-cuenta", kind)),
+    });
+  }
+
+  /** El supervisor pide dentro de Chrome: sale por el proxy del navegador. Solo se registra. */
+  async noteBrowserRoute(accountId: string, kind: NetKind): Promise<void> {
+    const found = await this.proxyLookup(accountId).catch(() => ({ kind: "broken" }) as const);
+    this.net.noteRoute(accountId, kind, found.kind === "none" ? "directa" : "proxy");
+  }
+
+  /** Un fichero de proxy ilegible cuenta como proxy: así nunca se trata la cuenta como directa. */
+  async hasAccountProxy(accountId: string): Promise<boolean> {
+    return (await this.proxyLookup(accountId)).kind !== "none";
+  }
+
+  async markProxyMissing(accountId: string): Promise<void> {
+    await this.options.store.update(accountId, { lastError: PROXY_REQUIRED_LABEL });
+  }
+
+  async clearProxyMissing(accountId: string): Promise<void> {
+    const account = await this.options.store.get(accountId);
+    if (!account || account.lastError !== PROXY_REQUIRED_LABEL) return;
+    await this.options.store.update(accountId, { lastError: null });
+  }
+
+  /** El supervisor agotó los reintentos: queda en el estado de la cuenta (panel) hasta reconectar. */
+  async markSupervisorStopped(accountId: string): Promise<void> {
+    await this.options.store.update(accountId, { lastError: SUPERVISOR_STOPPED_LABEL });
+  }
+
+  async clearSupervisorStopped(accountId: string): Promise<void> {
+    const account = await this.options.store.get(accountId);
+    if (!account || account.lastError !== SUPERVISOR_STOPPED_LABEL) return;
+    await this.options.store.update(accountId, { lastError: null });
+  }
+
+  async leaseAlwaysOn(accountId: string): Promise<ProfileLease> {
+    return this.profiles.leaseAlwaysOn(accountId);
+  }
+
+  setYieldHandler(handler: ((accountId: string) => void | Promise<void>) | null): void {
+    this.profiles.setYieldHandler(handler);
+  }
+
+  /** Cierra los Chromium abiertos. No borra perfiles, sesiones cifradas ni proxies. */
   async close(): Promise<void> {
     this.closed = true;
     this.profiles.stop();
@@ -896,10 +1098,7 @@ export class SessionManager {
       contexts.map((context) => context.close().catch(() => undefined)),
     );
     await Promise.allSettled([...this.loginTasks.values()]);
-    if (this.background) {
-      await this.background.close().catch(() => undefined);
-      this.background = null;
-    }
+    await this.net.close().catch(() => undefined);
   }
 
   private async reconcileOnStartup(accountId: string): Promise<void> {
@@ -973,6 +1172,25 @@ export class SessionManager {
     }
   }
 
+  /** Pestaña de login de Reconectar, para la vista embebida en la ficha Conectar del CRM. */
+  loginPageFor(accountId: string): Page | null {
+    const page = this.loginPages.get(accountId) ?? null;
+    return page && !page.isClosed() ? page : null;
+  }
+
+  loginRunning(accountId: string): boolean {
+    return this.loginTasks.has(accountId);
+  }
+
+  /** Cancelar en la ficha: cierra solo el Chrome del login; no toca sesiones guardadas. */
+  async cancelLogin(accountId: string): Promise<boolean> {
+    const page = this.loginPages.get(accountId);
+    if (!page) return false;
+    this.loginCancelled.add(accountId);
+    await page.context().close().catch(() => undefined);
+    return true;
+  }
+
   private startLogin(accountId: string): Promise<void> {
     const existing = this.loginTasks.get(accountId);
     if (existing) return existing;
@@ -985,6 +1203,7 @@ export class SessionManager {
 
   private async runLogin(accountId: string): Promise<void> {
     let leased: { context: BrowserContext; release: () => Promise<void> } | null = null;
+    let stored = false;
     this.rotateSessionEpoch(accountId);
     try {
       if (this.closed) return;
@@ -1008,8 +1227,11 @@ export class SessionManager {
         await this.options.store.update(accountId, { loginInProgress: false });
         return;
       }
-      const page = context.pages()[0] ?? (await context.newPage());
+      const page = context.pages()[0] ?? (await newArmedPage(context));
+      this.loginPages.set(accountId, page);
+      armLoginDiagnostics(context, accountId, console.info, () => this.loginPageFor(accountId));
       let sawLoggedInUser = false;
+      let loginIdentity: ReadIdentity | null = null;
       const loginPending: Promise<void>[] = [];
       context.on("response", (response) => {
         loginPending.push(
@@ -1018,6 +1240,7 @@ export class SessionManager {
             try {
               const verdict = usersMeVerdict(JSON.parse(await response.text()) as unknown);
               sawLoggedInUser = usersMeKeepsSession(verdict);
+              if (verdict.kind === "logged_in") loginIdentity = verdict.identity;
             } catch {
               // Una respuesta que no es el usuario actual no decide el login.
             }
@@ -1029,6 +1252,8 @@ export class SessionManager {
         timeout: this.options.config.probeTimeoutMs,
       });
       this.log.info(`login window opened account=${accountId}`);
+      const assigned = await this.accountProxy(accountId).catch(() => null);
+      await logLoginEnvironment(page, accountId, proxyPort(assigned));
       if (this.options.afterLoginPageOpen) {
         await this.options.afterLoginPageOpen(page, accountId);
       }
@@ -1036,6 +1261,7 @@ export class SessionManager {
       await dashboard
         .waitForLoadState("load", { timeout: 15_000 })
         .catch(() => undefined);
+      await drain(loginPending);
       const storagePath = this.storagePath(accountId);
       await preparePrivateDir(path.dirname(storagePath));
       const exportedState = parseStorageState(await context.storageState());
@@ -1043,8 +1269,15 @@ export class SessionManager {
       this.rotateSessionEpoch(accountId);
       await this.options.store.update(accountId, {
         ...successfulLoginPatch(),
+        // El @ real de OnlyFans (users/me de este login). Sin él, el CRM no pone ninguno.
+        ...(identityPatchFromRead({ identityHandle: null, identityUserId: null }, loginIdentity, this.now().toISOString(), true) ?? {}),
         lastCheckedAt: this.now().toISOString(),
       });
+      stored = true;
+      this.sessionStoredAt.set(accountId, this.now().getTime());
+      this.confirmNotBefore.delete(accountId);
+      const saved = await this.options.store.get(accountId);
+      console.info(`[fanlink:sync] creator=${saved.creatorId ?? "-"} estado=sesion-guardada`);
       this.log.info(`session stored account=${accountId}`);
     } catch (error) {
       const explained = explainLaunchError(error);
@@ -1054,14 +1287,18 @@ export class SessionManager {
       );
       const rejected =
         Boolean(account?.sessionRejected) || verdict === "expired";
+      const cancelled = this.loginCancelled.has(accountId);
       await this.options.store.update(accountId, {
         status: rejected ? "expired" : "pending_login",
         loginInProgress: false,
-        lastError: publicErrorMessage(explained, messages.loginClosed),
+        lastError: cancelled ? null : publicErrorMessage(explained, messages.loginClosed),
       });
-      this.log.warn(`login failed account=${accountId}`);
+      this.log.warn(`login ${cancelled ? "cancelled" : "failed"} account=${accountId}`);
     } finally {
+      this.loginPages.delete(accountId);
+      this.loginCancelled.delete(accountId);
       await leased?.release().catch(() => undefined);
+      if (stored) this.options.onSessionStored?.(accountId);
     }
   }
 
@@ -1352,38 +1589,133 @@ export class SessionManager {
    */
   private async newRestoredContext(accountId: string): Promise<BrowserContext> {
     const profile = this.profileDir(accountId);
+    const headless = this.options.config.headlessWork;
+    const proxy = await this.launchProxy(accountId);
+    const recreated = await this.ensureProfileFromSession(accountId, profile, "lectura");
+    console.info(`[fanlink:navegador] perfil=${accountId} headless=${String(headless)} proxy=${proxy ? "si" : "no"}`);
+    let context: BrowserContext;
+    try {
+      context = await this.options.browsers.launchPersistentContext(profile, {
+        headless,
+        proxy,
+      });
+    } catch (error) {
+      if (recreated) await this.dropRecreatedProfile(accountId, profile);
+      throw error;
+    }
+    this.openContexts.add(context);
+    await armPageFingerprint(context);
+    try {
+      await this.seedPersistentProfile(context, accountId);
+    } catch (error) {
+      await this.forgetContext(context);
+      if (recreated) await this.dropRecreatedProfile(accountId, profile);
+      throw error;
+    }
+    return context;
+  }
+
+  /**
+   * Sin `data/profiles/<cuenta>` pero con sesión cifrada: se crea el perfil
+   * persistente (misma fábrica, misma huella) y luego se siembra. Nunca un
+   * contexto efímero. La sesión se descifra antes de crear el directorio: si no
+   * se puede, el error queda en la cuenta y no se abre un perfil en blanco.
+   * IndexedDB no se restaura (no está en la sesión cifrada) y Chrome genera
+   * semillas nuevas en `Local State` (client_id, low_entropy_source3).
+   */
+  private async ensureProfileFromSession(accountId: string, profile: string, use: "lectura" | "vista"): Promise<boolean> {
+    try {
+      if ((await stat(profile)).isDirectory()) return false;
+    } catch {
+      // No existe: se recrea desde la sesión.
+    }
+    try {
+      const encrypted = await readFile(this.storagePath(accountId));
+      parseStorageState(JSON.parse(decryptBytes(encrypted, this.requireSessionKey()).toString("utf8")) as unknown);
+    } catch (error) {
+      const message = error instanceof SessionCryptoError ? error.message : messages.profileRecreateFailed;
+      console.info(`[fanlink:navegador] cuenta=${accountId} perfil=ausente sesion=ilegible uso=${use} accion=no-abre`);
+      await this.options.store.update(accountId, { lastError: message }).catch(() => undefined);
+      throw error instanceof SessionCryptoError ? error : new Error(messages.profileRecreateFailed);
+    }
+    await preparePrivateDir(profile);
+    console.info(`[fanlink:navegador] cuenta=${accountId} perfil=recreado-desde-sesion uso=${use} indexeddb=no-restaurado`);
+    return true;
+  }
+
+  /** Solo el directorio que acaba de crear `ensureProfileFromSession` en esta llamada. */
+  private async dropRecreatedProfile(accountId: string, profile: string): Promise<void> {
+    await rm(profile, { recursive: true, force: true }).catch(() => undefined);
+    console.info(`[fanlink:navegador] cuenta=${accountId} perfil=recreado-descartado motivo=no-abre`);
+  }
+
+  /**
+   * Vista nativa: el mismo perfil, proxy, UA, locale y timezone que Conectar.
+   * En un Mac la ventana queda fuera de la pantalla. No usa headlessWork.
+   */
+  private async newLiveContext(accountId: string): Promise<BrowserContext> {
+    const profile = this.profileDir(accountId);
+    const asked = liveLaunchMode(process.env, this.options.displayEnv);
+    const fromSession = await this.hasClearanceCookie(accountId);
+    const fromProfile = await profileHasClearanceName(profile).catch(() => false);
+    const seen = await this.liveAlreadySeen(accountId);
+    const choice = liveVisibility(asked);
+    const mode = choice.visibility === "headless" ? "headless" : "window";
+    const clearanceFrom = fromSession ? "sesion" : fromProfile ? "perfil" : "no";
+    if (mode !== "headless") assertLoginDisplay(false, this.options.displayEnv);
     let profileExists = false;
     try {
       profileExists = (await stat(profile)).isDirectory();
     } catch {
       profileExists = false;
     }
-    if (profileExists) {
-      const headless = this.options.config.headlessWork;
-      const proxy = await this.accountProxy(accountId);
-      console.info(`[fanlink:navegador] perfil=${accountId} headless=${String(headless)} proxy=${proxy ? "si" : "no"}`);
-      const context = await this.options.browsers.launchPersistentContext(profile, {
-        headless,
-        proxy,
-      });
-      this.openContexts.add(context);
-      try {
-        await this.seedPersistentProfile(context, accountId);
-      } catch (error) {
-        await this.forgetContext(context);
-        throw error;
-      }
-      return context;
+    const headlessNote = choice.visibility === "headless" ? "si" : "no";
+    const because = choice.visibility === "minimized" ? " porque=headless-new-dispara-el-reto" : "";
+    console.info(`[fanlink:navegador] vista=live pide perfil=${accountId} modo=${choice.visibility} motivo=${choice.reason} cf_clearance=${clearanceFrom} ya-vista=${seen ? "si" : "no"} directorio=${profileExists ? "si" : "no"} headless=${headlessNote}${because}`);
+    const lock = await waitForProfileLock(profile);
+    if (lock === "ajeno") {
+      console.info(`[fanlink:navegador] vista=live perfil=${accountId} lock=ajeno`);
+      throw new Error(messages.profileInUse);
     }
-    const browser = await this.backgroundBrowser();
-    const plainPath = await this.materializePlainStorage(accountId);
+    const proxy = await this.launchProxy(accountId);
+    const chrome = chooseLiveChrome(process.env);
+    rememberLiveChrome(chrome);
+    setLiveProcessHide(chrome.source === "testing");
+    const missing = chrome.missingPath ? " motivo=ruta-ausente" : "";
+    console.info(`[fanlink:navegador] vista=live lanza perfil=${accountId} modo=${choice.visibility} origen=${chrome.source} proxy=${proxy ? "si" : "no"}${missing}`);
+    const recreated = await this.ensureProfileFromSession(accountId, profile, "vista");
+    let context: BrowserContext;
     try {
-      const context = await browser.newContext({ storageState: plainPath, proxy: await this.accountProxy(accountId) });
-      this.openContexts.add(context);
-      return context;
-    } finally {
-      await rm(plainPath, { force: true });
+      context = await this.launchLiveBrowser(accountId, profile, mode, choice.visibility === "minimized", proxy, chrome);
+    } catch (error) {
+      if (recreated) await this.dropRecreatedProfile(accountId, profile);
+      throw error;
     }
+    this.openContexts.add(context);
+    await armPageFingerprint(context);
+    this.liveContexts.add(context);
+    const origen = liveChromeOrigin();
+    console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=${nativeIdentityEnabled() ? "no" : "si"} oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
+    if (choice.visibility === "minimized") {
+      const hidden = await this.minimizeLive(context);
+      const dock = origen === "testing" && hidden ? await hideLiveProcess(this.options.displayEnv.platform) : false;
+      const oculto = origen === "testing" ? (dock ? "osascript" : "no") : "cdp";
+      console.info(`[fanlink:navegador] vista=live minimizo perfil=${accountId} motivo=${choice.reason} ok=${hidden ? "si" : "no"} oculto=${oculto}`);
+    } else {
+      console.info(`[fanlink:navegador] vista=live ventana=si motivo=${choice.reason}`);
+    }
+    context.once("close", () => {
+      const reason = this.closeReasons.get(context) ?? "ajeno";
+      console.info(`[fanlink:navegador] vista=live perfil=${accountId} cerrado motivo=${reason}`);
+    });
+    try {
+      await this.seedPersistentProfile(context, accountId, false);
+    } catch (error) {
+      await this.forgetContext(context, "siembra");
+      if (recreated) await this.dropRecreatedProfile(accountId, profile);
+      throw error;
+    }
+    return context;
   }
 
   /**
@@ -1392,7 +1724,119 @@ export class SessionManager {
    * (reescrito al soltar el perfil). Si el perfil ya tiene esa cookie, no se
    * pisa con una copia más vieja.
    */
-  private async seedPersistentProfile(context: BrowserContext, accountId: string): Promise<void> {
+  private liveSeenPath(accountId: string): string {
+    return path.join(this.options.config.dataDir, "live-ready", accountId);
+  }
+
+  private async liveAlreadySeen(accountId: string): Promise<boolean> {
+    try {
+      return (await stat(this.liveSeenPath(accountId))).isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  private async markLiveSeen(accountId: string): Promise<void> {
+    const file = this.liveSeenPath(accountId);
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(file, "", { flag: "a", mode: 0o600 });
+    console.info(`[fanlink:navegador] vista=live lista=si`);
+  }
+
+  /**
+   * Con identidad nativa (Chrome estable del contenedor) no hay segundo intento
+   * con otras opciones: sería el mismo binario con otro log, o otro binario con
+   * otra huella. El error queda en el estado de la cuenta (panel) y sube.
+   * Sin identidad nativa (Mac) se mantiene el reintento sin ruta ni canal propios.
+   */
+  private async launchLiveBrowser(
+    accountId: string,
+    profile: string,
+    mode: "headless" | "window",
+    minimized: boolean,
+    proxy: Awaited<ReturnType<SessionManager["accountProxy"]>>,
+    chrome: LiveChromeChoice,
+  ): Promise<BrowserContext> {
+    const options = {
+      headless: false as const,
+      live: mode,
+      minimized,
+      proxy,
+      ...(chrome.executablePath ? { executablePath: chrome.executablePath } : {}),
+      ...(chrome.channel ? { channel: chrome.channel } : {}),
+    };
+    try {
+      const context = await this.options.browsers.launchPersistentContext(profile, options);
+      await this.clearLiveChromeFailed(accountId).catch(() => undefined);
+      return context;
+    } catch (error) {
+      if (nativeIdentityEnabled()) {
+        console.info(`[fanlink:navegador] vista=live perfil=${accountId} origen=${chrome.source} reintento=no motivo=identidad-nativa`);
+        await this.options.store.update(accountId, { lastError: LIVE_CHROME_FAILED_LABEL }).catch(() => undefined);
+        throw error;
+      }
+      if (chrome.source === "testing") throw error;
+      // La fábrica vuelve a poner FANLINK_BROWSER_CHANNEL si está definida: entonces es el mismo Chrome estable.
+      const retry: LiveChromeChoice = browserChannel() === "chrome"
+        ? { source: "estable", channel: "chrome", missingPath: false }
+        : { source: "testing", missingPath: false };
+      const dropped = chrome.executablePath ? " descarta=FANLINK_LIVE_VIEW_CHROME_PATH" : "";
+      console.info(`[fanlink:navegador] vista=live perfil=${accountId} reintento=si origen=${retry.source} antes=${chrome.source} motivo=no-arranca${dropped}`);
+      rememberLiveChrome(retry);
+      setLiveProcessHide(retry.source === "testing");
+      return this.options.browsers.launchPersistentContext(profile, {
+        headless: false,
+        live: mode,
+        minimized,
+        proxy,
+      });
+    }
+  }
+
+  private async clearLiveChromeFailed(accountId: string): Promise<void> {
+    const account = await this.options.store.get(accountId);
+    if (!account || account.lastError !== LIVE_CHROME_FAILED_LABEL) return;
+    await this.options.store.update(accountId, { lastError: null });
+  }
+
+  /** La vista pide el perfil: las pestañas de la lectura se cierran y sueltan el cerrojo. */
+  private async hurrySharedRead(context: BrowserContext): Promise<void> {
+    let pages: ReturnType<BrowserContext["pages"]> = [];
+    try {
+      pages = context.pages();
+    } catch {
+      return;
+    }
+    for (const page of pages) {
+      await page.close().catch(() => undefined);
+    }
+  }
+
+  private async minimizeLive(context: BrowserContext): Promise<boolean> {
+    const pages = context.pages().length > 0 ? context.pages() : [await newArmedPage(context)];
+    let ok = false;
+    for (const page of pages) {
+      const cdp = await context.newCDPSession(page);
+      try {
+        const state = await tuckLiveWindow((method, params) => cdp.send(method as "Browser.getWindowForTarget", params as never));
+        if (state !== "fail") ok = true;
+      } finally {
+        await cdp.detach().catch(() => undefined);
+      }
+    }
+    return ok;
+  }
+
+  private async hasClearanceCookie(accountId: string): Promise<boolean> {
+    try {
+      const state = await this.readStorageState(accountId);
+      return state.cookies.some((cookie) => cookie.name === "cf_clearance");
+    } catch {
+      return false;
+    }
+  }
+
+  private async seedPersistentProfile(context: BrowserContext, accountId: string, scripts = true): Promise<void> {
     const encrypted = await readFile(this.storagePath(accountId));
     const state = parseStorageState(
       JSON.parse(decryptBytes(encrypted, this.requireSessionKey()).toString("utf8")) as unknown,
@@ -1403,8 +1847,28 @@ export class SessionManager {
       if (!current) return true;
       return savedCookieIsFresher(cookie, current);
     });
-    if (missing.length > 0) await context.addCookies(missing);
+    if (missing.length > 0) {
+      await context.addCookies(missing);
+      console.info(`[fanlink:perfil] cuenta=${accountId} siembra cookies=${missing.length}`);
+    }
     if (state.origins.length === 0) return;
+    // La huella x-bc (bcTokenSha) va con la sesión: la web de OnlyFans la lee de
+    // localStorage. Si el perfil tiene otra (perfil copiado de otro equipo), la
+    // web pide /users/me con una x-bc ajena y recibe 401. Se impone la guardada,
+    // también en la ventana del supervisor.
+    const identity = state.origins
+      .map((item) => ({ origin: item.origin, entries: item.localStorage.filter((entry) => entry.name === "bcTokenSha") }))
+      .filter((item) => item.entries.length > 0);
+    if (identity.length > 0) {
+      await context.addInitScript((origins) => {
+        const match = origins.find((item) => item.origin === location.origin);
+        if (!match) return;
+        for (const entry of match.entries) {
+          if (localStorage.getItem(entry.name) !== entry.value) localStorage.setItem(entry.name, entry.value);
+        }
+      }, identity);
+    }
+    if (!scripts) return;
     await context.addInitScript((origins) => {
       const match = origins.find((item) => item.origin === location.origin);
       if (!match) return;
@@ -1414,40 +1878,67 @@ export class SessionManager {
     }, state.origins);
   }
 
-  /** Playwright lee un JSON en claro. Se descifra a un archivo temporal y se borra al cargar el contexto. */
-  private async materializePlainStorage(accountId: string): Promise<string> {
-    const sessionKey = this.requireSessionKey();
-    const encrypted = await readFile(this.storagePath(accountId));
-    const plain = decryptBytes(encrypted, sessionKey);
-    const tmp = path.join(
-      path.dirname(this.storagePath(accountId)),
-      `.${accountId}.${randomBytes(8).toString("hex")}.json`,
-    );
-    await writeFile(tmp, plain, { mode: 0o600 });
-    await chmod(tmp, 0o600);
-    return tmp;
-  }
-
   private requireSessionKey(): Buffer {
     const sessionKey = this.options.config.sessionKey;
     if (!sessionKey) throw new SessionCryptoError(messages.missingKey);
     return sessionKey;
   }
 
-  private async backgroundBrowser(): Promise<ManagedBrowser> {
-    if (!this.background) {
-      try {
-        this.background = await this.options.browsers.launch();
-      } catch (error) {
-        throw explainLaunchError(error);
-      }
-    }
-    return this.background;
-  }
-
   async readStorageState(accountId: string): Promise<StorageStateFile> {
     const raw = await readFile(this.storagePath(accountId));
-    return parseStorageState(JSON.parse(decryptBytes(raw, this.requireSessionKey()).toString("utf8")) as unknown);
+    const stored = parseStorageState(JSON.parse(decryptBytes(raw, this.requireSessionKey()).toString("utf8")) as unknown);
+    return this.syncFromBrowser(accountId, stored);
+  }
+
+  private readonly cookieSyncs = new Map<string, Promise<StorageStateFile>>();
+
+  /**
+   * Una sola fuente de sesión: si el Chrome de la cuenta está abierto, sus cookies
+   * (OnlyFans puede rotar `sess` con Set-Cookie en la pestaña) pasan al JSON cifrado
+   * antes de cada lectura api2. Solo nombres en el log, nunca valores.
+   */
+  private async syncFromBrowser(accountId: string, stored: StorageStateFile): Promise<StorageStateFile> {
+    const context = this.profiles.openContext(accountId);
+    if (!context) return stored;
+    const running = this.cookieSyncs.get(accountId);
+    if (running) return running.catch(() => stored);
+    const job = (async () => {
+      let live;
+      try {
+        live = await context.cookies("https://onlyfans.com");
+      } catch {
+        return stored;
+      }
+      const result = syncBrowserCookies(stored, live.map((cookie) => ({
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain,
+        path: cookie.path,
+        expires: cookie.expires,
+        httpOnly: cookie.httpOnly,
+        secure: cookie.secure,
+        sameSite: cookie.sameSite,
+      })), this.now().getTime());
+      if (result.kind === "igual") return stored;
+      if (result.kind !== "cambiadas") {
+        console.info(`[fanlink:sesion] cuenta=${accountId} cookies=no-sincronizo motivo=${result.kind}`);
+        return stored;
+      }
+      const key = this.options.config.sessionKey;
+      if (key) {
+        const storagePath = this.storagePath(accountId);
+        await preparePrivateDir(path.dirname(storagePath));
+        await writeEncryptedSession(storagePath, result.state, key);
+      }
+      console.info(`[fanlink:sesion] cuenta=${accountId} cookies=sincronizadas origen=navegador cambiadas=${result.names.join(",")}`);
+      return result.state;
+    })();
+    this.cookieSyncs.set(accountId, job);
+    try {
+      return await job;
+    } finally {
+      this.cookieSyncs.delete(accountId);
+    }
   }
 
   private async localVerdict(
@@ -1485,9 +1976,10 @@ export class SessionManager {
     await preparePrivateDir(profileDir);
     const context = await this.options.browsers.launchPersistentContext(profileDir, {
       headless: this.options.config.headlessLogin,
-      proxy: await this.accountProxy(accountId),
+      proxy: await this.launchProxy(accountId),
     });
     this.openContexts.add(context);
+      await armPageFingerprint(context);
     try {
       await chmod(profileDir, 0o700);
     } catch (error) {
@@ -1501,21 +1993,51 @@ export class SessionManager {
   private async rememberProfile(accountId: string, context: BrowserContext): Promise<void> {
     const sessionKey = this.options.config.sessionKey;
     if (!sessionKey) return;
+    const showsLogin = await this.contextShowsLogin(context);
+    if (this.liveContexts.has(context) && !showsLogin) await this.markLiveSeen(accountId).catch(() => undefined);
     let state: StorageStateFile;
     try {
       state = parseStorageState(await context.storageState());
     } catch (error) {
-      const kind = error instanceof Error ? error.name : "error";
-      console.warn(`[fanlink:perfil] cuenta=${accountId} tipo=${kind}`);
+      if (!liveContextOpen(context)) {
+        console.info(`[fanlink:perfil] cuenta=${accountId} motivo=navegador-cerrado`);
+        return;
+      }
       throw error;
     }
     if (state.cookies.length === 0 && state.origins.length === 0) return;
+    const verdict = judgeStorageState(
+      state,
+      this.options.site.requiredCookies,
+      this.options.site.hostname,
+      this.now().getTime(),
+    );
+    if (!shouldPersistStorageState({ showsLogin, verdict })) {
+      console.info(`[fanlink:navegador] sesion=no-guardo motivo=${showsLogin ? "login-visible" : `estado-${verdict}`} cuenta=${accountId}`);
+      return;
+    }
     const storagePath = this.storagePath(accountId);
     await preparePrivateDir(path.dirname(storagePath));
     await writeEncryptedSession(storagePath, state, sessionKey);
   }
 
-  private async forgetContext(context: BrowserContext): Promise<void> {
+  private async contextShowsLogin(context: BrowserContext): Promise<boolean> {
+    const selector = this.options.site.loggedOutSelector;
+    for (const page of context.pages()) {
+      try {
+        if (this.options.site.isLoginUrl(page.url())) return true;
+        if (!selector) continue;
+        if ((await page.locator(`${selector}:visible`).count()) > 0) return true;
+      } catch {
+        continue;
+      }
+    }
+    return false;
+  }
+
+  private async forgetContext(context: BrowserContext, reason = "soltar"): Promise<void> {
+    this.closeReasons.set(context, reason);
+    console.info(`[fanlink:navegador] cierro motivo=${reason}`);
     this.openContexts.delete(context);
     for (const page of context.pages()) {
       await page.close().catch(() => undefined);
@@ -1523,16 +2045,31 @@ export class SessionManager {
     await context.close().catch(() => undefined);
   }
 
+  /** Mismo lector que `netFetch`. Un fichero de proxy ilegible no abre Chrome sin proxy. */
   private async accountProxy(accountId: string) {
-    const key = this.options.config.sessionKey;
-    if (!key) return null;
-    const stored = await readAccountProxy(path.join(this.options.config.dataDir, "proxies", `${accountId}.bin`), key);
-    if (!stored) return null;
+    const found = await this.proxyLookup(accountId);
+    if (found.kind === "none") return null;
+    if (found.kind === "broken") {
+      console.info(`[fanlink:red] proxy=fallo cuenta=${accountId} tipo=navegador motivo=proxy-ilegible salida=ninguna`);
+      throw new Error(PROXY_FAILED_LABEL);
+    }
+    const stored = found.proxy;
     return {
       server: stored.server,
       ...(stored.username ? { username: stored.username } : {}),
       ...(stored.password ? { password: stored.password } : {}),
     };
+  }
+
+  /** Con el supervisor encendido el proxy es obligatorio: sin fichero no se lanza Chrome. */
+  private async launchProxy(accountId: string) {
+    const stored = await this.accountProxy(accountId);
+    if (stored) return stored;
+    if (supervisorEnabled()) {
+      await this.markProxyMissing(accountId);
+      throw new Error(PROXY_REQUIRED_LABEL);
+    }
+    return null;
   }
 
   private profileDir(accountId: string): string {

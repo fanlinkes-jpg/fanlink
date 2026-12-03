@@ -2,7 +2,11 @@ node_modules
 .git
 data
 .vercel
-.env
+**/.env*
+!deploy/env.example
+**/*.bak
 dist
 .output
 *.log
+**/*.log
+logs

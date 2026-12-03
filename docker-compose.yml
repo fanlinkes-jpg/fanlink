@@ -1,26 +1,131 @@
 services:
   postgres:
     image: postgres:16
+    restart: unless-stopped
+    init: true
+    # Sin env_file: Postgres solo usa POSTGRES_* de environment, no los secretos del .env.
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-fanlink}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-fanlink}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   app:
     build: .
+    restart: unless-stopped
+    init: true
+    mem_limit: 8g
+    # SIGTERM: la app cierra cada Chrome y guarda las sesiones antes de salir.
+    # Con 10 s (por defecto) Docker podía matar Chrome y salía «¿Restaurar páginas?».
+    stop_grace_period: 60s
+    env_file:
+      - .env
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
+    # Chromium en Docker necesita /dev/shm mayor de 64 MB. No se usa ipc: host.
+    shm_size: "2gb"
+    # Sandbox de Chrome sin --no-sandbox, sin privileged y sin CAP_SYS_ADMIN (DEPLOY.md 2c-bis).
+    # seccomp: el default de Docker + clone/unshare/setns para el user namespace de Chrome.
+    # apparmor: docker-default + userns (Ubuntu con apparmor_restrict_unprivileged_userns=1).
+    # El perfil AppArmor tiene que estar cargado en el host (apparmor_parser) o el contenedor no arranca.
+    # La ruta de seccomp es relativa: lanza docker compose desde la carpeta del repo.
+    security_opt:
+      - seccomp=./deploy/seccomp/chrome.json
+      - apparmor=fanlink-chrome
+    # 8g da margen a 3 Chrome headed + Node + Xvfb. init reapera zombies de Chrome.
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-fanlink}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-fanlink}
       FANLINK_SESSION_KEY: ${FANLINK_SESSION_KEY:?set FANLINK_SESSION_KEY}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:?set BETTER_AUTH_URL}
       VITE_AUTH_ENABLED: "true"
       HOST: 0.0.0.0
       PORT: 8080
+      DISPLAY: ":99"
+      # Chrome estable de la imagen, con su UA nativo. En el Mac no se define.
+      FANLINK_BROWSER_CHANNEL: ${FANLINK_BROWSER_CHANNEL:-chrome}
+      # Chrome 24/7 tras las migraciones. En el Mac no se define esta variable.
+      FANLINK_BROWSER_SUPERVISOR: ${FANLINK_BROWSER_SUPERVISOR:-true}
+      # Quita el --no-sandbox que Playwright pone por defecto. Necesita el security_opt de arriba.
+      # En el Mac no se define.
+      FANLINK_CHROME_SANDBOX: ${FANLINK_CHROME_SANDBOX:-true}
+      # Enlace «Abrir el escritorio del servidor» en Conectar (noVNC por túnel). Vacío = sin enlace.
+      # Vista en vivo y login embebido en el CRM (WebSocket /api/live-view y /api/login-view).
+      FANLINK_LIVE_VIEW_ENABLED: ${FANLINK_LIVE_VIEW_ENABLED:-true}
+      # Captura nítida 2x con la pantalla quieta. false (también 0, off, no) la apaga.
+      FANLINK_LIVE_SHARP: ${FANLINK_LIVE_SHARP:-true}
+      # Solo con sesiones hechas en este servidor: la pestaña del supervisor abre onlyfans.com (DEPLOY.md 2c-quater).
+      FANLINK_SUPERVISOR_OPEN_HOME: ${FANLINK_SUPERVISOR_OPEN_HOME:-false}
+      # Si falta, está vacía o no es exactamente "true", no se envía.
+      # El Dockerfile deja false. El .env del servidor debe tener FANLINK_ENABLE_SEND=true.
+      # En el Mac: export FANLINK_ENABLE_SEND=true en ~/fanlink-start.sh.
+      FANLINK_ENABLE_SEND: ${FANLINK_ENABLE_SEND:-false}
+      FANLINK_ENABLE_MASS_SEND: ${FANLINK_ENABLE_MASS_SEND:-false}
+    expose:
+      - "8080"
+      - "6080"
     ports:
-      - "8080:8080"
+      # noVNC solo en loopback del VPS (túnel SSH o Tailscale). No publicar 8080.
+      - "127.0.0.1:6080:6080"
     volumes:
       - fanlink-data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8080/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    # Sin env_file: Caddy solo necesita FANLINK_DOMAIN (va en environment), no los secretos de .env.
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      FANLINK_DOMAIN: ${FANLINK_DOMAIN:?set FANLINK_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # Opcional: docker compose --profile observability up -d
+  kuma:
+    image: louislam/uptime-kuma:1
+    restart: unless-stopped
+    profiles: ["observability"]
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - kuma-data:/app/data
+
 volumes:
   pgdata:
+  # Nombre fijo: sin él, el volumen es <carpeta o -p>_fanlink-data y lanzar el
+  # compose desde otra carpeta crea uno nuevo y vacío (sin perfiles, sesiones ni
+  # proxies). fanlink_fanlink-data es el que ya existe en /opt/fanlink.
+  # NO borrar: ni docker compose down -v, ni docker volume rm/prune, ni
+  # docker system prune --volumes (DEPLOY.md, «No borres el volumen de datos»).
   fanlink-data:
+    name: fanlink_fanlink-data
+  caddy-data:
+  caddy-config:
+  kuma-data:

@@ -5,6 +5,7 @@
  * envía solo con FANLINK_ENABLE_SEND=true y la cuenta en
  * FANLINK_SEND_ALLOW_ACCOUNTS. Los masivos siguen apagados.
  */
+import { liveViewDebug } from "../live/debug.ts";
 import { sectionFailure, type SectionOutcome } from "./parse.ts";
 import { higherUnread, unreadCountOf } from "./unread-chats.ts";
 
@@ -29,8 +30,13 @@ export type ChatThread = {
   messagesCents: number | null;
   avatarUrl: string | null;
   online: boolean | null;
+  /** `lastSeen` de api2. Null si el JSON no lo trae. */
+  lastSeenAt?: string | null;
   subPriceCents: number | null;
   subExpiresAt: string | null;
+  /** Inicio de la suscripción y duración en meses (`subscribeAt`, `duration`). */
+  subStartedAt?: string | null;
+  subMonths?: number | null;
   renewAuto: boolean | null;
   /** Nombres de listas de OnlyFans. Null si el JSON no las trae. */
   lists?: string[] | null;
@@ -58,6 +64,8 @@ export type ChatMessage = {
   mediaPreview?: string | null;
   media?: ChatMedia[] | null;
   liked?: boolean | null;
+  pinned?: boolean | null;
+  bookmarked?: boolean | null;
   replyBody?: string | null;
   eventKind?: "compra" | "propina" | null;
   eventCents?: number | null;
@@ -73,7 +81,12 @@ export type ChatMedia = {
   priceCents: number | null;
   paid: boolean | null;
   opened: boolean | null;
+  /** Cuentas etiquetadas en el mensaje (`releaseForms` de OnlyFans). Solo si el JSON las trae. */
+  tags?: ChatTag[];
 };
+
+/** Una cuenta etiquetada. OnlyFans las manda en `releaseForms[].name` y `releaseForms[].user.username`. */
+export type ChatTag = { name: string | null; username: string | null };
 
 export type FanMessageEvent = {
   id: string;
@@ -98,8 +111,11 @@ export type ChatUser = {
   messagesCents: number | null;
   avatarUrl: string | null;
   online: boolean | null;
+  lastSeenAt: string | null;
   subPriceCents: number | null;
   subExpiresAt: string | null;
+  subStartedAt?: string | null;
+  subMonths?: number | null;
   renewAuto: boolean | null;
 };
 
@@ -199,11 +215,51 @@ export function parseChatMessages(
   source: "page" | "socket" = "page",
 ): ChatMessage[] {
   const rows: ChatMessage[] = [];
+  let loggedPpv = false;
   walk(value, 0, (record) => {
+    if (!loggedPpv && liveViewDebug() && isPpvRecord(record)) {
+      loggedPpv = true;
+      console.info(ppvFieldTrace(record));
+    }
     const message = messageFrom(record, threadKey, fanKey, accountId, source);
     if (message) rows.push(message);
   });
   return mergeMessages([], rows);
+}
+
+/** Valores del primer PPV de la página. Sin texto, sin medios y sin secretos. */
+export function ppvFieldTrace(record: Record<string, unknown>): string {
+  const pick = (key: string): string => {
+    const value = record[key];
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (typeof value === "number" && Number.isFinite(value)) return String(Math.trunc(value));
+    if (typeof value === "string" && /^\d{1,18}$/.test(value.trim())) return value.trim();
+    return "ausente";
+  };
+  return `[fanlink:chat] ppv campos=isOpened=${pick("isOpened")},canPurchase=${pick("canPurchase")},purchased=${pick("purchased")},isFree=${pick("isFree")},isFromQueue=${pick("isFromQueue")},queueId=${pick("queueId")}`;
+}
+
+function isPpvRecord(record: Record<string, unknown>): boolean {
+  const price = priceCents(record.price ?? record.ppvPrice);
+  return price != null && price > 0;
+}
+
+/**
+ * La respuesta de POST /chats/{id}/messages es un objeto, no una lista.
+ * `walk` solo entra en listas, así que el id del envío se lee aquí.
+ */
+export function parseWrittenMessage(
+  value: unknown,
+  threadKey: string,
+  fanKey: string | null,
+  accountId: string | null = null,
+): ChatMessage[] {
+  const direct: ChatMessage[] = [];
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const message = messageFrom(value as Record<string, unknown>, threadKey, fanKey, accountId, "page");
+    if (message) direct.push(message);
+  }
+  return mergeMessages(direct, parseChatMessages(value, threadKey, fanKey, accountId));
 }
 
 export function applyAccountId(
@@ -244,8 +300,11 @@ function combineThread(left: ChatThread, right: ChatThread): ChatThread {
     messagesCents: newer.messagesCents ?? older.messagesCents,
     avatarUrl: newer.avatarUrl ?? older.avatarUrl,
     online: newer.online ?? older.online,
+    lastSeenAt: newer.lastSeenAt ?? older.lastSeenAt ?? null,
     subPriceCents: newer.subPriceCents ?? older.subPriceCents,
     subExpiresAt: newer.subExpiresAt ?? older.subExpiresAt,
+    subStartedAt: newer.subStartedAt ?? older.subStartedAt ?? null,
+    subMonths: newer.subMonths ?? older.subMonths ?? null,
     renewAuto: newer.renewAuto ?? older.renewAuto,
     lists: newer.lists ?? older.lists ?? null,
   };
@@ -299,8 +358,11 @@ export function mergeUsers(current: ChatUser[], incoming: ChatUser[]): ChatUser[
       messagesCents: row.messagesCents ?? prev.messagesCents,
       avatarUrl: row.avatarUrl ?? prev.avatarUrl,
       online: row.online ?? prev.online,
+      lastSeenAt: row.lastSeenAt ?? prev.lastSeenAt ?? null,
       subPriceCents: row.subPriceCents ?? prev.subPriceCents,
       subExpiresAt: row.subExpiresAt ?? prev.subExpiresAt,
+      subStartedAt: row.subStartedAt ?? prev.subStartedAt ?? null,
+      subMonths: row.subMonths ?? prev.subMonths ?? null,
       renewAuto: row.renewAuto ?? prev.renewAuto,
     } : row);
   }
@@ -322,9 +384,12 @@ export function applyUserDirectory(threads: ChatThread[], users: ChatUser[]): Ch
       postsCents: thread.postsCents ?? user.postsCents,
       messagesCents: thread.messagesCents ?? user.messagesCents,
       avatarUrl: thread.avatarUrl ?? user.avatarUrl,
-      online: thread.online ?? user.online,
+      online: user.online ?? thread.online,
+      lastSeenAt: user.lastSeenAt ?? thread.lastSeenAt ?? null,
       subPriceCents: thread.subPriceCents ?? user.subPriceCents,
       subExpiresAt: thread.subExpiresAt ?? user.subExpiresAt,
+      subStartedAt: thread.subStartedAt ?? user.subStartedAt ?? null,
+      subMonths: thread.subMonths ?? user.subMonths ?? null,
       renewAuto: thread.renewAuto ?? user.renewAuto,
     };
   });
@@ -409,6 +474,8 @@ function threadFrom(record: Record<string, unknown>, accountId: string | null): 
   if (!fanKey && !clean(record.id, 40) && !clean(record.threadId, 40) && !looksLikeThread) return null;
   const excerpt = excerptOf(visibleText(last?.text ?? last?.body ?? record.excerpt, 500));
   const spend = mergeSpend(readFanSpend(user), readFanSpend(chatSpend(record))) ?? emptySpend();
+  const listedOnline = spend.online ?? onlineFlag(record.isOnline) ?? onlineFlag(record.online);
+  const listedSeen = spend.lastSeenAt ?? iso(record.lastSeen ?? record.last_seen);
   const lastFromUserId = clean(nested(last?.fromUser)?.id, 40);
   return {
     threadKey,
@@ -421,6 +488,8 @@ function threadFrom(record: Record<string, unknown>, accountId: string | null): 
     lastFromUserId,
     lastFromFan: fromFanFlag(lastFromUserId, fanKey, accountId),
     ...spend,
+    online: listedOnline,
+    lastSeenAt: listedSeen,
     lists: readFanLists(user),
   };
 }
@@ -489,7 +558,7 @@ function messageFrom(
   accountId: string | null,
   source: "page" | "socket" = "page",
 ): ChatMessage | null {
-  const body = visibleText(record.text ?? record.body, 2000) ?? "";
+  const body = messageText(record.text ?? record.body, 2000) ?? "";
   const sentAt = iso(record.createdAt ?? record.created_at ?? record.at);
   const messageKey = clean(record.id, 40);
   const media = mediaItems(record);
@@ -518,10 +587,12 @@ function messageFrom(
     body,
     sentAt,
     priceCents: priceCents(record.price ?? record.ppvPrice),
-    purchased: purchasedFlag(record, priceCents(record.price ?? record.ppvPrice)),
+    purchased: purchasedFlag(record, priceCents(record.price ?? record.ppvPrice), ownMessage(record, accountId)),
     ...mediaFacts(record),
     media,
     liked: likedFlag(record),
+    pinned: booleanFlag(record, "isPinned"),
+    bookmarked: booleanFlag(record, "isAddedToBookmarks"),
     replyBody: replyText(record),
     eventKind: event?.kind ?? null,
     eventCents: event?.cents ?? null,
@@ -534,13 +605,28 @@ function priceCents(value: unknown): number | null {
   return null;
 }
 
-function purchasedFlag(record: Record<string, unknown>, price: number | null): boolean | null {
+/**
+ * En un mensaje propio, `canPurchase` y `purchased` hablan de quien mira.
+ * `isOpened` en true cuenta como pagado. En false no se niega la compra:
+ * Alz2000 tiene 12 PPV sin abrir y las compras están en avisos y movimientos.
+ */
+export function purchasedFlag(record: Record<string, unknown>, price: number | null, own = false): boolean | null {
+  if (own && price != null && price > 0) {
+    if (record.isOpened === true) return true;
+    return null;
+  }
   if (typeof record.purchased === "boolean") return record.purchased;
   if (typeof record.isPurchased === "boolean") return record.isPurchased;
   if (price == null || price <= 0) return null;
   if (typeof record.canPurchase === "boolean") return !record.canPurchase;
   if (typeof record.isOpened === "boolean") return record.isOpened;
   return null;
+}
+
+function ownMessage(record: Record<string, unknown>, accountId: string | null): boolean {
+  if (record.isMine === true || record.isFromMe === true || record.from === "team") return true;
+  const fromId = clean(nested(record.fromUser)?.id, 40);
+  return accountId != null && fromId === accountId;
 }
 
 function mediaFacts(record: Record<string, unknown>): { mediaCount: number | null; mediaSeconds: number | null; mediaPreview: string | null } {
@@ -559,7 +645,8 @@ export function mediaItems(record: Record<string, unknown>): ChatMedia[] {
   const raw = record.media ?? record.previews ?? record.attachments;
   if (!Array.isArray(raw)) return [];
   const messagePrice = priceCents(record.price ?? record.ppvPrice);
-  const messagePaid = purchasedFlag(record, messagePrice);
+  const messagePaid = purchasedFlag(record, messagePrice, record.isMine === true || record.isFromMe === true);
+  const tags = releaseTags(record);
   return raw.flatMap((item) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const row = item as Record<string, unknown>;
@@ -572,6 +659,7 @@ export function mediaItems(record: Record<string, unknown>): ChatMedia[] {
     const locked = typeof row.canView === "boolean" ? row.canView === false : typeof row.isLocked === "boolean" ? row.isLocked === true : null;
     const opened = typeof row.isOpened === "boolean" ? row.isOpened : null;
     return [{
+      ...(tags.length > 0 ? { tags } : {}),
       kind: mediaKind(row.type ?? row.mediaType),
       seconds,
       preview,
@@ -582,6 +670,28 @@ export function mediaItems(record: Record<string, unknown>): ChatMedia[] {
       opened,
     }];
   });
+}
+
+/** Etiquetas del mensaje: quién va etiquetado en el medio. OnlyFans las manda por mensaje, no por medio. */
+export function releaseTags(record: Record<string, unknown>): ChatTag[] {
+  const raw = record.releaseForms;
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const tags: ChatTag[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    const user = nested(row.user);
+    const name = clean(row.name, 60) ?? clean(user?.name, 60);
+    const username = clean(user?.username, 60)?.replace(/^@+/, "") ?? null;
+    if (!name && !username) continue;
+    const key = (username ?? name ?? "").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push({ name: name ?? null, username });
+    if (tags.length >= 8) break;
+  }
+  return tags;
 }
 
 function mediaKind(value: unknown): ChatMedia["kind"] {
@@ -595,6 +705,13 @@ function mediaKind(value: unknown): ChatMedia["kind"] {
 function likedFlag(record: Record<string, unknown>): boolean | null {
   if (typeof record.isLiked === "boolean") return record.isLiked;
   if (typeof record.isFavorite === "boolean") return record.isFavorite;
+  return null;
+}
+
+function booleanFlag(record: Record<string, unknown>, ...keys: string[]): boolean | null {
+  for (const key of keys) {
+    if (typeof record[key] === "boolean") return record[key] as boolean;
+  }
   return null;
 }
 
@@ -648,7 +765,7 @@ export function fromFanFlag(fromUserId: string | null, fanKey: string | null, ac
   return null;
 }
 
-function emptySpend(): Pick<ChatThread, "spentCents" | "subscribesCents" | "tipsCents" | "postsCents" | "messagesCents" | "avatarUrl" | "online" | "subPriceCents" | "subExpiresAt" | "renewAuto"> {
+function emptySpend(): Pick<ChatThread, "spentCents" | "subscribesCents" | "tipsCents" | "postsCents" | "messagesCents" | "avatarUrl" | "online" | "lastSeenAt" | "subPriceCents" | "subExpiresAt" | "subStartedAt" | "subMonths" | "renewAuto"> {
   return {
     spentCents: null,
     subscribesCents: null,
@@ -657,8 +774,11 @@ function emptySpend(): Pick<ChatThread, "spentCents" | "subscribesCents" | "tips
     messagesCents: null,
     avatarUrl: null,
     online: null,
+    lastSeenAt: null,
     subPriceCents: null,
     subExpiresAt: null,
+    subStartedAt: null,
+    subMonths: null,
     renewAuto: null,
   };
 }
@@ -688,15 +808,18 @@ function mergeSpend(
     messagesCents: left.messagesCents ?? right.messagesCents,
     avatarUrl: left.avatarUrl ?? right.avatarUrl,
     online: left.online ?? right.online,
+    lastSeenAt: left.lastSeenAt ?? right.lastSeenAt,
     subPriceCents: left.subPriceCents ?? right.subPriceCents,
     subExpiresAt: left.subExpiresAt ?? right.subExpiresAt,
+    subStartedAt: left.subStartedAt ?? right.subStartedAt ?? null,
+    subMonths: left.subMonths ?? right.subMonths ?? null,
     renewAuto: left.renewAuto ?? right.renewAuto,
   };
 }
 
 function readFanSpend(
   record: Record<string, unknown> | null,
-): Pick<ChatThread, "spentCents" | "subscribesCents" | "tipsCents" | "postsCents" | "messagesCents" | "avatarUrl" | "online" | "subPriceCents" | "subExpiresAt" | "renewAuto"> | null {
+): Pick<ChatThread, "spentCents" | "subscribesCents" | "tipsCents" | "postsCents" | "messagesCents" | "avatarUrl" | "online" | "lastSeenAt" | "subPriceCents" | "subExpiresAt" | "subStartedAt" | "subMonths" | "renewAuto"> | null {
   if (!record) return null;
   const nestedSpend = nested(record.subscribedOnData) ?? nested(record.subscribedByData);
   const source = nestedSpend ?? record;
@@ -707,14 +830,58 @@ function readFanSpend(
   const spentCents = money(source.totalSumm ?? source.spent ?? source.totalSpent);
   const avatarUrl = clean(record.avatar, 400);
   const online = onlineFlag(record.isOnline) ?? onlineFlag(record.online);
-  const subPriceCents = money(source.price ?? source.subscribePrice ?? source.regularPrice);
-  const subExpiresAt = iso(source.expiredAt ?? source.expireDate);
-  const renewRaw = source.autoRenew ?? source.renewedAuto ?? record.autoRenew;
+  const lastSeenAt = iso(record.lastSeen ?? record.last_seen ?? record.seenAt);
+  const sub = readSubscription(source);
+  const subPriceCents = sub.priceCents;
+  const subExpiresAt = sub.expiresAt;
+  const subStartedAt = sub.startedAt;
+  const subMonths = sub.months;
+  const renewRaw = source.autoRenew ?? source.renewedAuto ?? source.isAutoRenew ?? source.subscribedOnAutoprolong ?? source.subscribedByAutoprolong ?? source.autoprolong ?? record.autoRenew ?? record.subscribedOnAutoprolong ?? record.subscribedByAutoprolong;
   const renewAuto = renewRaw === true || renewRaw === false ? renewRaw : null;
-  const card = { spentCents, subscribesCents, tipsCents, postsCents, messagesCents, avatarUrl, online, subPriceCents, subExpiresAt, renewAuto };
+  const card = { spentCents, subscribesCents, tipsCents, postsCents, messagesCents, avatarUrl, online, lastSeenAt, subPriceCents, subExpiresAt, subStartedAt, subMonths, renewAuto };
   const parts = [subscribesCents, tipsCents, postsCents, messagesCents].filter((value) => value != null);
-  if (spentCents == null && parts.length === 0 && !avatarUrl && online == null && subPriceCents == null && !subExpiresAt && renewAuto == null) return null;
+  if (spentCents == null && parts.length === 0 && !avatarUrl && online == null && !lastSeenAt && subPriceCents == null && !subExpiresAt && !subStartedAt && renewAuto == null) return null;
   return card;
+}
+
+/**
+ * `price` viene a 0 cuando OnlyFans no lo rellena para este fan (Maik: Infloww dice $9.99).
+ * Se usa el primer importe positivo de los campos de precio, en el orden de las fuentes dadas.
+ * Si todos son 0, es gratis. Si ninguno viene, null.
+ */
+export function subscriptionPriceCents(...sources: Array<Record<string, unknown> | null | undefined>): number | null {
+  const found = sources.flatMap((source) => source
+    ? [source.price, source.subscribePrice, source.currentSubscribePrice, source.regularPrice].map(money)
+    : []);
+  const positive = found.find((value) => value != null && value > 0);
+  if (positive != null) return positive;
+  return found.find((value) => value != null) ?? null;
+}
+
+/**
+ * Suscripción del fan en `subscribedOnData`/`subscribedByData`: precio, inicio, meses y caducidad.
+ * Si trae la lista `subscribes`, la vigente (`isCurrent`, o la de inicio más reciente) completa lo que falte.
+ */
+export function readSubscription(source: Record<string, unknown>): {
+  priceCents: number | null;
+  startedAt: string | null;
+  months: number | null;
+  expiresAt: string | null;
+} {
+  const list = Array.isArray(source.subscribes)
+    ? source.subscribes.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item))
+    : [];
+  const current = list.find((item) => item.isCurrent === true)
+    ?? [...list].sort((left, right) => String(iso(right.startDate ?? right.date) ?? "").localeCompare(String(iso(left.startDate ?? left.date) ?? "")))[0]
+    ?? null;
+  const monthsRaw = source.duration ?? source.subscribedOnDuration ?? current?.duration;
+  const monthsMatch = typeof monthsRaw === "number" ? monthsRaw : typeof monthsRaw === "string" ? Number(/^\d+/.exec(monthsRaw.trim())?.[0]) : Number.NaN;
+  return {
+    priceCents: subscriptionPriceCents(source, current),
+    startedAt: iso(source.subscribeAt ?? source.subscribedAt ?? source.startDate ?? current?.startDate ?? current?.date),
+    months: Number.isFinite(monthsMatch) && monthsMatch > 0 && monthsMatch <= 120 ? Math.round(monthsMatch) : null,
+    expiresAt: iso(source.expiredAt ?? source.expireDate ?? current?.expireDate),
+  };
 }
 
 function onlineFlag(value: unknown): boolean | null {
@@ -797,6 +964,29 @@ function iso(value: unknown): string | null {
   return parsed.toISOString();
 }
 
+/** Texto del mensaje con los párrafos y saltos de línea de OnlyFans. Una línea por párrafo. */
+function messageText(value: unknown, max: number): string | null {
+  const raw = clean(value, max * 4);
+  if (!raw) return null;
+  const text = raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<\/div>/gi, "\n")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
+  if (!text) return null;
+  return text.slice(0, max);
+}
+
 function visibleText(value: unknown, max: number): string | null {
   const raw = clean(value, max * 4);
   if (!raw) return null;
@@ -847,6 +1037,7 @@ function userFrom(record: Record<string, unknown>, fallbackId: string | null): C
     username: handle(record.username ?? record.handle),
     name: clean(record.name ?? record.displayName, 80),
     ...spend,
+    lastSeenAt: spend.lastSeenAt ?? null,
   };
 }
 

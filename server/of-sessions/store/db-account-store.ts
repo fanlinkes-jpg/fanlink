@@ -135,6 +135,16 @@ export class DbAccountStore implements AccountRepository {
     });
   }
 
+  async delete(id: string): Promise<boolean> {
+    return this.enqueue(async () => {
+      const rows = await this.sql.query<{ id: string }>(
+        "delete from of_session_account where id = $1 returning id",
+        [id],
+      );
+      return rows.length > 0;
+    });
+  }
+
   async upsert(account: Account): Promise<void> {
     await this.enqueue(async () => {
       await this.upsertUnlocked(account);

@@ -38,6 +38,21 @@ test("el JSON de la bóveda de OnlyFans trae carpetas y medios", () => {
   assert.equal(parsedMedia.items.length, 2);
   assert.equal(parsedMedia.items[0]?.kind, "foto");
   assert.equal(parsedMedia.items[0]?.preview, "https://cdn2.onlyfans.com/files/a/thumb.jpg");
+  const square = parseVaultBundle({
+    list: [{
+      id: 1,
+      type: "video",
+      files: {
+        thumb: { url: "https://cdn2.onlyfans.com/files/a/strip.jpg" },
+        squarePreview: { url: "https://cdn2.onlyfans.com/files/a/square.jpg" },
+      },
+    }, {
+      id: 2,
+      type: "gif",
+    }],
+  });
+  assert.equal(square.items[0]?.preview, "https://cdn2.onlyfans.com/files/a/square.jpg");
+  assert.equal(square.items[1]?.kind, "gif");
   assert.equal(parsedMedia.items[1]?.kind, "video");
   assert.equal(parsedMedia.items[1]?.seconds, 12);
   const nested = parseVaultBundle({
@@ -77,7 +92,7 @@ test("la ficha enseña precio, fecha y porcentaje sin el campo priceCents", () =
     priceCents: 1799,
     salesCount: 1,
     sentCount: 3,
-  }, [], new Set(), new Set(), new Set(), [], [], null);
+  }, [], new Set(), new Set(), new Set(), [], []);
   assert.equal(card.offerLabel, "$17.99");
   assert.equal(card.buyLabel, "33%");
   assert.equal(card.dateLabel, "6 nov 26");

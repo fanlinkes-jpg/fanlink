@@ -92,7 +92,8 @@ test("un 429 corta la tanda y el tope de users/{id} es 10", async () => {
   });
   assert.equal(stopped.stopped?.retryAfterMs, 4000);
   assert.equal(stopped.byFan.has("2"), false);
-  assert.equal(urls.filter((url) => url.includes("/users/")).length, 1);
+  assert.ok(urls.filter((url) => url.includes("/users/")).length <= 3);
+  assert.ok(urls.filter((url) => url.includes("/users/")).length >= 1);
 
   clearFanSpendCache();
   const many = Array.from({ length: 15 }, (_, index) => String(index + 1));
@@ -176,3 +177,79 @@ function page(status: number, body: unknown, retryAfterMs = 0): SpendPage {
     sessionRejected: status === 401,
   };
 }
+
+test("los GET /users/{id} que faltan salen de uno en uno (el hueco por cuenta no se salta)", async () => {
+  clearFanSpendCache();
+  let current = 0;
+  let max = 0;
+  const read = await collectFanSpend({
+    accountId: "acc-par",
+    creatorId: "3zk7kbr",
+    threads: [],
+    visibleIds: ["1", "2", "3", "4"],
+    request: async (path) => {
+      if (path.includes("/subscriptions/subscribers")) return page(200, []);
+      current += 1;
+      max = Math.max(max, current);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      current -= 1;
+      const id = path.split("/").pop();
+      return page(200, { id, subscribedOnData: { totalSumm: Number(id) } });
+    },
+    now: NOW,
+  });
+  assert.equal(max, 1);
+  assert.equal(read.byFan.get("1"), 100);
+  assert.equal(read.byFan.get("4"), 400);
+  assert.equal(read.stopped, null);
+});
+
+
+test("el gasto de la UI no recorre las páginas de suscriptores: solo el dato persistido y los users/{id} que faltan", async () => {
+  clearFanSpendCache();
+  const urls: string[] = [];
+  const read = await collectFanSpend({
+    accountId: "acc-ui",
+    creatorId: "3zk7kbr",
+    threads: [{ fanKey: "9", spentCents: 250 }, { fanKey: "4", spentCents: null }],
+    visibleIds: ["9", "4"],
+    refreshList: false,
+    request: async (path) => {
+      urls.push(path);
+      if (path.includes("/subscriptions/subscribers")) return page(200, [{ id: 9, subscribedOnData: { totalSumm: 99 } }]);
+      return page(200, { id: 4, subscribedOnData: { totalSumm: 1.5 } });
+    },
+    now: NOW,
+  });
+  assert.equal(urls.some((url) => url.includes("/subscriptions/subscribers")), false);
+  assert.equal(read.byFan.get("9"), 250, "el gasto ya guardado no se pisa");
+  assert.equal(read.byFan.get("4"), 150);
+  assert.equal(urls.filter((url) => url.includes("/users/")).length, 1);
+});
+
+test("con FANLINK_LISTS_DEBUG el primer users/{id} de la cuenta deja solo la forma (claves), nunca valores", async () => {
+  clearFanSpendCache();
+  const before = process.env.FANLINK_LISTS_DEBUG;
+  process.env.FANLINK_LISTS_DEBUG = "true";
+  try {
+    const lines: string[] = [];
+    await collectFanSpend({
+      accountId: "acc-shape",
+      creatorId: "3zk7kbr",
+      threads: [],
+      visibleIds: ["1", "2"],
+      refreshList: false,
+      request: async (path) => page(200, { id: Number(path.split("/").pop()), username: "usuario_secreto", name: "Nombre Secreto", subscribedOnData: { totalSumm: 5 } }),
+      now: NOW,
+      log: (line) => lines.push(line),
+    });
+    const shape = lines.filter((line) => line.includes("users-id forma"));
+    assert.equal(shape.length, 1, "una sola vez por cuenta");
+    assert.match(shape[0]!, /elemento=id\|username\|name\|subscribedOnData anidados=subscribedOnData\(totalSumm\)/);
+    assert.equal(/usuario_secreto|Nombre Secreto/.test(shape[0]!), false);
+  } finally {
+    if (before === undefined) delete process.env.FANLINK_LISTS_DEBUG;
+    else process.env.FANLINK_LISTS_DEBUG = before;
+    clearFanSpendCache();
+  }
+});

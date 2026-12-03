@@ -1,9 +1,13 @@
 import { spendLogLine } from "../../../src/lib/row-spend.ts";
+import { mapLimited } from "./api-list-pace.ts";
+import { itemShape, listsDebugEnabled } from "./lists-debug.ts";
 
 /** La lista de suscriptores activos se refresca cada 10 minutos. */
 export const SUBSCRIBER_TTL_MS = 10 * 60_000;
 /** Un id sin totalSumm no se vuelve a pedir antes de 10 minutos. */
 export const SPEND_NULL_TTL_MS = 10 * 60_000;
+/** Los GET /users/{id} van de uno en uno: cada uno espera su hueco por cuenta y un 429/401 corta antes del siguiente. */
+export const USER_SPEND_CONCURRENCY = 1;
 /** Como mucho estos GET /users/{id} por pasada. */
 export const USER_SPEND_CAP = 10;
 const SUBSCRIBER_PAGE = 10;
@@ -25,6 +29,8 @@ type SubEntry = { at: number; byId: Map<string, number> };
 const subscribers = new Map<string, SubEntry>();
 const userKnown = new Map<string, { at: number; cents: number }>();
 const nullUntil = new Map<string, number>();
+/** Con FANLINK_LISTS_DEBUG, la forma (solo nombres de clave) del primer GET /users/{id} de cada cuenta: sirve para ver si OnlyFans trae un apodo. */
+const userShapeLogged = new Set<string>();
 /** Un 403, 404 o 5xx de suscriptores no se repite en cada ciclo de 15 s. */
 const subscriberHold = new Map<string, number>();
 
@@ -33,6 +39,7 @@ export function clearFanSpendCache(): void {
   userKnown.clear();
   nullUntil.clear();
   subscriberHold.clear();
+  userShapeLogged.clear();
 }
 
 export function pruneFanSpendCache(now: number): void {
@@ -95,6 +102,8 @@ export async function collectFanSpend(input: {
   request: (path: string) => Promise<SpendPage>;
   now: number;
   log?: (line: string) => void;
+  /** false: no recorre las páginas de suscriptores; solo dato persistido y GET /users/{id} de los que faltan. */
+  refreshList?: boolean;
 }): Promise<{ byFan: Map<string, number>; stopped: SpendStop | null }> {
   pruneFanSpendCache(input.now);
   const byFan = new Map<string, number>();
@@ -104,7 +113,7 @@ export async function collectFanSpend(input: {
     threadCount += 1;
     byFan.set(thread.fanKey, thread.spentCents);
   }
-  const stopped = await refreshSubscribers(input);
+  const stopped = input.refreshList === false ? null : await refreshSubscribers(input);
   const subs = subscribers.get(input.accountId)?.byId ?? new Map<string, number>();
   let subscriberCount = 0;
   for (const thread of input.threads) {
@@ -131,28 +140,35 @@ export async function collectFanSpend(input: {
     userCount += 1;
   }
   if (!stopped) {
-    for (const id of visibleMissing(input, byFan)) {
+    let halt: SpendStop | null = null;
+    const missing = visibleMissing(input, byFan).flatMap((id) => {
       const path = userSpendPath(id);
-      if (!path) continue;
+      return path ? [{ id, path }] : [];
+    });
+    await mapLimited(missing, async ({ id, path }) => {
+      if (halt) return;
       const page = await input.request(path);
+      if (halt) return;
       if (!page.ok) {
-        return logged(input, byFan, threadCount, subscriberCount, userCount, {
-          status: page.status,
-          retryAfterMs: page.retryAfterMs,
-          sessionRejected: page.sessionRejected,
-        });
+        halt = { status: page.status, retryAfterMs: page.retryAfterMs, sessionRejected: page.sessionRejected };
+        return;
+      }
+      if (!userShapeLogged.has(input.accountId) && listsDebugEnabled()) {
+        userShapeLogged.add(input.accountId);
+        (input.log ?? console.info)(`[fanlink:listas-of:debug] creator=${input.creatorId} users-id forma elemento=${itemShape([page.body])}`);
       }
       const cents = userSpendCents(page.body);
       const key = cacheKey(input.accountId, id);
       if (cents == null) {
         nullUntil.set(key, input.now + SPEND_NULL_TTL_MS);
-        continue;
+        return;
       }
       userKnown.set(key, { at: input.now, cents });
       nullUntil.delete(key);
       byFan.set(id, cents);
       userCount += 1;
-    }
+    }, USER_SPEND_CONCURRENCY);
+    if (halt) return logged(input, byFan, threadCount, subscriberCount, userCount, halt);
   }
   return logged(input, byFan, threadCount, subscriberCount, userCount, stopped);
 }

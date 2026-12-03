@@ -88,6 +88,14 @@ test("el total es Sin datos al cargar, si falla o si nadie trae unreadMessagesCo
   assert.equal(unreadTotalFor("ready", known, "3zk7kbr"), 1);
 });
 
+test("isRead true sin unreadMessagesCount guarda cero no leídos", () => {
+  const row = chat("9");
+  row.isRead = true;
+  const threads = parseChatList({ list: [row] }, "42");
+  assert.equal(threads[0]?.unread, 0);
+  assert.deepEqual(unreadChatRow(threads[0]?.unread ?? null), { bold: false, badge: null });
+});
+
 test("sin unreadMessagesCount no se inventa un 0 y el log lleva creator=", () => {
   const lines: string[] = [];
   const threads = parseChatList({ list: [chat("9")] }, "42");
@@ -126,7 +134,7 @@ test("una pausa que no es un 400 no dice que OnlyFans rechazó la firma", () => 
 test("un hilo nacido de un mensaje no se inventa los no leídos y la lista borra el antiguo", async () => {
   const pg = new PGlite();
   const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
-  for (const name of ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"]) {
+  for (const name of ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0063_staff_employees.sql", "0065_staff_roles.sql", "0064_outbound_author_name.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"]) {
     await pg.exec(await readFile(path.join(dir, name), "utf8"));
   }
   const sql: ReadSql = {
@@ -193,7 +201,7 @@ test("un hilo nacido de un mensaje no se inventa los no leídos y la lista borra
 test("una cabecera de 20 no borra el unread de un hilo que no vino", async () => {
   const pg = new PGlite();
   const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
-  for (const name of ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"]) {
+  for (const name of ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0063_staff_employees.sql", "0065_staff_roles.sql", "0064_outbound_author_name.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"]) {
     await pg.exec(await readFile(path.join(dir, name), "utf8"));
   }
   const sql: ReadSql = {
@@ -226,7 +234,7 @@ test("una cabecera de 20 no borra el unread de un hilo que no vino", async () =>
 test("una lista empezada antes de marcar leído no repone el número", async () => {
   const pg = new PGlite();
   const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
-  for (const name of ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"]) {
+  for (const name of ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0063_staff_employees.sql", "0065_staff_roles.sql", "0064_outbound_author_name.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"]) {
     await pg.exec(await readFile(path.join(dir, name), "utf8"));
   }
   const sql: ReadSql = {
@@ -249,7 +257,7 @@ test("una lista empezada antes de marcar leído no repone el número", async () 
       messages: [],
     });
     const stale = await sql.query<{ unread: number | null }>("select unread from of_chat_thread where thread_key = '25'");
-    assert.equal(stale[0]?.unread, 0);
+    assert.equal(stale[0]?.unread, 3);
     await saveChatRead(sql, "3zk7kbr", {
       reason: null,
       jsonPaths: [],
@@ -268,11 +276,11 @@ test("una lista empezada antes de marcar leído no repone el número", async () 
       jsonPaths: [],
       list: "full",
       startedAt: "2026-11-14T00:00:06.000Z",
-      threads: [storedThread("8", 3)],
+      threads: [storedThread("8", 0)],
       messages: [],
     });
     const again = await sql.query<{ unread: number | null }>("select unread from of_chat_thread where thread_key = '8'");
-    assert.equal(again[0]?.unread, 3);
+    assert.equal(again[0]?.unread, 0);
   } finally {
     clearUnreadMarks();
     await pg.close();

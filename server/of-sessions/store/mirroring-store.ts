@@ -40,6 +40,16 @@ export function createMirroringStore(
       await sync(db, account);
       return account;
     },
+    async delete(id: string) {
+      const removed = await file.delete(id);
+      await db.delete(id);
+      return removed;
+    },
+    async adopt(account: Account) {
+      const next = await file.adopt(account);
+      await sync(db, next);
+      return next;
+    },
   };
 }
 

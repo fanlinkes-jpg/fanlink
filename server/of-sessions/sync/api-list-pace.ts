@@ -1,3 +1,4 @@
+import { noteChatterActivity } from "./idle-refresh.ts";
 /** Primera página de cada hilo abierto. */
 export const OPEN_PULL_MS = 2_000;
 /** Primera página de la lista. */
@@ -5,7 +6,10 @@ export const LIST_HEAD_MS = 15_000;
 /** Lista completa, con el tope de páginas. */
 export const FULL_LIST_MS = 120_000;
 /** Mínimo entre dos peticiones de la misma cuenta. */
-export const REQUEST_GAP_MS = 300;
+/** Espacio entre dos GET de la misma cuenta: bóveda, avisos e histórico. */
+export const REQUEST_GAP_MS = 1_500;
+/** Lecturas firmadas a la vez por cuenta: no se encolan de una en una. */
+export const ACCOUNT_API_CONCURRENCY = 3;
 /**
  * Primera página de notificaciones. 45 s está entre 30 y 60:
  * no se pide más de una vez por ese tramo.
@@ -45,6 +49,7 @@ export function planChatPull(mark: ChatPace | undefined, now: number, part: "all
 }
 
 const tails = new Map<string, Promise<unknown>>();
+const inflight = new Map<string, number>();
 const paces = new Map<string, ChatPace>();
 const lastRequestAt = new Map<string, number>();
 
@@ -58,30 +63,171 @@ export function rememberChatPace(accountId: string, pace: ChatPace): void {
 
 /** Separa las peticiones de una cuenta aunque vengan de llamadas distintas. */
 export async function awaitAccountGap(accountId: string, now: () => number, sleep: (ms: number) => Promise<void>, gapMs = REQUEST_GAP_MS): Promise<void> {
+  const gap = Math.max(gapMs, REQUEST_GAP_MS);
+  const wall = now();
   const prev = lastRequestAt.get(accountId);
-  const current = now();
-  if (prev != null) {
-    const wait = gapMs - (current - prev);
-    if (wait > 0) await sleep(wait);
-  }
-  lastRequestAt.set(accountId, now());
+  const logicalNow = prev == null ? wall : Math.max(wall, prev);
+  const earliest = prev == null ? wall : prev + gap;
+  const slot = Math.max(logicalNow, earliest);
+  lastRequestAt.set(accountId, slot);
+  const wait = slot - logicalNow;
+  if (wait > 0) await sleep(wait);
 }
 
 export function clearAccountChatPace(): void {
   tails.clear();
+  inflight.clear();
+  pendingApi.clear();
   paces.clear();
   lastRequestAt.clear();
+  holdUntil.clear();
+  holdSince.clear();
+  for (const timer of holdTimers.values()) clearTimeout(timer);
+  holdTimers.clear();
+}
+
+/** Recorre `items` con como mucho `limit` tareas a la vez. */
+export async function mapLimited<T, R>(
+  items: readonly T[],
+  worker: (item: T, index: number) => Promise<R>,
+  limit = ACCOUNT_API_CONCURRENCY,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  if (items.length === 0) return out;
+  let next = 0;
+  async function run(): Promise<void> {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      out[index] = await worker(items[index]!, index);
+    }
+  }
+  const workers = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: workers }, () => run()));
+  return out;
+}
+
+/** La lectura en vivo ya ocupa la cuenta. El histórico no se encola delante. */
+export function accountApiBusy(accountId: string): boolean {
+  return (inflight.get(accountId) ?? 0) > 0;
+}
+
+/** Hay una petición de la UI esperando o en curso: el refresco de reposo debe ceder. */
+export function accountApiUrgentWaiting(accountId: string): boolean {
+  return (pendingApi.get(accountId) ?? []).some((job) => job.priority === "ui");
 }
 
 /** Una llamada firmada a la vez por cuenta. La lista y marcar leído pasan por aquí. */
-export function withAccountApi<T>(accountId: string, run: () => Promise<T>): Promise<T> {
-  return withAccountChatReader(accountId, run);
+export type AccountApiPriority = "ui" | "background";
+
+type AccountApiJob = {
+  priority: AccountApiPriority;
+  start: () => void;
+};
+
+const pendingApi = new Map<string, AccountApiJob[]>();
+
+/**
+ * Una lectura firmada a la vez por cuenta. Por defecto es de FONDO: no cuenta como actividad de un chatter y cede ante la UI.
+ * Solo lo que un humano está esperando va con `withAccountApiUi` (se cuela delante y marca actividad para el reposo).
+ */
+export function withAccountApi<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background"): Promise<T> {
+  return withAccountChatReader(accountId, run, priority);
 }
 
-/** Una lectura firmada a la vez por cuenta. La siguiente espera a la anterior. */
-export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>): Promise<T> {
-  const prev = tails.get(accountId) ?? Promise.resolve();
-  const next = prev.then(run, run);
-  tails.set(accountId, next.then(() => undefined, () => undefined));
-  return next;
+/** Una petición que un humano está esperando: pasa delante de las de fondo y marca actividad. */
+export function withAccountApiUi<T>(accountId: string, run: () => Promise<T>): Promise<T> {
+  return withAccountChatReader(accountId, run, "ui");
+}
+
+export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background"): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = (): void => {
+      inflight.set(accountId, (inflight.get(accountId) ?? 0) + 1);
+      const finish = (): void => {
+        const left = (inflight.get(accountId) ?? 1) - 1;
+        if (left <= 0) inflight.delete(accountId);
+        else inflight.set(accountId, left);
+        pumpAccountApi(accountId);
+      };
+      // La cuenta deja de estar ocupada antes de resolver: el histórico no ve un "busy" fantasma.
+      run().then(
+        (value) => { finish(); resolve(value); },
+        (error) => { finish(); reject(error); },
+      );
+    };
+    if (priority === "ui") noteChatterActivity(accountId);
+    const queue = pendingApi.get(accountId) ?? [];
+    queue.push({ priority, start });
+    pendingApi.set(accountId, queue);
+    pumpAccountApi(accountId);
+  });
+}
+
+/**
+ * CDF-49: mientras un chatter consulta la bóveda, la cuenta no arranca lecturas de fondo de la cola
+ * (recorrido de bóveda, listas, avisos de fondo...). Lo que espera una persona sigue pasando.
+ * La lectura de chats (fetchSignedChats) no usa esta cola: si el fan escribe, la conversación se sigue leyendo.
+ */
+export const VAULT_HOLD_MS = 6_000;
+const holdUntil = new Map<string, number>();
+const holdTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Tope seguido del freno: pasado, el fondo (también la lectura de chats de fondo) puede arrancar. */
+export const VAULT_HOLD_MAX_MS = 15_000;
+const holdSince = new Map<string, number>();
+
+export function holdAccountBackground(accountId: string, ms = VAULT_HOLD_MS, now = Date.now()): void {
+  const prevUntil = holdUntil.get(accountId) ?? 0;
+  if (prevUntil <= now) holdSince.delete(accountId);
+  const since = holdSince.get(accountId) ?? now;
+  holdSince.set(accountId, since);
+  const until = Math.max(prevUntil, Math.min(now + ms, since + VAULT_HOLD_MAX_MS));
+  holdUntil.set(accountId, until);
+  const prev = holdTimers.get(accountId);
+  if (prev) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    holdTimers.delete(accountId);
+    pumpAccountApi(accountId);
+  }, Math.max(0, until - now) + 5);
+  (timer as { unref?: () => void }).unref?.();
+  holdTimers.set(accountId, timer);
+}
+
+export function accountBackgroundHeld(accountId: string, now = Date.now()): boolean {
+  const until = holdUntil.get(accountId);
+  if (until == null) return false;
+  if (until <= now) {
+    holdUntil.delete(accountId);
+    return false;
+  }
+  return true;
+}
+
+/** Bóveda que un chatter está mirando: prioridad de persona y frena el fondo de esa cuenta un rato. */
+export function withAccountApiVault<T>(accountId: string, run: () => Promise<T>): Promise<T> {
+  holdAccountBackground(accountId);
+  return withAccountChatReader(accountId, async () => {
+    try {
+      return await run();
+    } finally {
+      // Mientras sigue pidiendo páginas, el freno se renueva.
+      holdAccountBackground(accountId);
+    }
+  }, "ui");
+}
+
+function pumpAccountApi(accountId: string): void {
+  if ((inflight.get(accountId) ?? 0) > 0) return;
+  const queue = pendingApi.get(accountId);
+  if (!queue?.length) {
+    pendingApi.delete(accountId);
+    return;
+  }
+  const index = queue.findIndex((job) => job.priority === "ui");
+  // Con la bóveda abierta solo arranca lo que espera una persona; el fondo espera al timer del freno.
+  if (index < 0 && accountBackgroundHeld(accountId)) return;
+  const job = index >= 0 ? queue.splice(index, 1)[0] : queue.shift();
+  if (!queue.length) pendingApi.delete(accountId);
+  job?.start();
 }

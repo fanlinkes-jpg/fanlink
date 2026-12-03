@@ -1,24 +1,50 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { initialOf } from "@/lib/initial";
+import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
+import { toast } from "sonner";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AtSign, Bell, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type } from "lucide-react";
-import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listCreatorChats, listOnlineFans, loadMoreChats, loadOlderMessages, markChatOpened, readChatVault, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runFanChatMenu, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
+import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil } from "lucide-react";
+import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
-import { unreadChatRow, unreadTotalFor } from "../../server/of-sessions/sync/unread-chats.ts";
+import { applyFlagOverrides, flagKey, patchedFlag } from "../../server/of-sessions/sync/fan-flags.ts";
+import { ChatGalleryPanel } from "@/features/chat-gallery-panel";
+import { ChatFindBar } from "@/features/chat-find-bar";
+import { ChatListSearch } from "@/features/chat-list-search";
+import { findMessages, highlightParts, stepMatch } from "@/lib/chat-find";
+import { canSearchChatsOnOnlyFans, filterChatFans, mergeChatSearchHits, searchResponseCurrent } from "@/lib/chat-list-search";
+import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
-import { listCreatorNotifications, markCreatorNotificationsRead, type NotificationListItem } from "@/lib/of-notifications";
-import { NOTIFICATION_TABS, TAB_LABEL, isOwnerOnlyKind, tabOf, type NotificationCounts, type NotificationKind, type NotificationTab } from "@/lib/notifications";
+import { ensureNoticeTab, listCreatorNotifications, markCreatorNotificationsRead, type NotificationListItem } from "@/lib/of-notifications";
+import { NOTIFICATION_TABS, TAB_LABEL, isOwnerOnlyKind, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, noticesForOfTab, notificationOpensChat, ofTabListNote, tabOf, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
 import { NotificationFanCard } from "@/features/notification-card";
+import { PurchaseMessageDialog } from "@/features/purchase-message-dialog";
+import { purchaseComposeDraft } from "@/lib/purchase-detail";
 import { useCrm, type VaultItem } from "@/lib/crm";
+import { canManageOfSessions } from "@/lib/access-policy";
+import { chatSyncLabel, headerSyncLabel, type ChatSyncInput } from "@/lib/chat-sync-label";
 import { sessionErrorText } from "@/lib/use-creator-sessions";
+import { inboxCreators, inboxThreadList, readInboxCreator, resolveInboxCreator, rowsForCreator, writeInboxCreator } from "@/lib/inbox-scope";
+import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
+import { useAutoTranslate, useComposerLanguage, useTranslateMode } from "@/lib/ui-prefs";
+import { ComposerTranslationPanel, MessageTranslateButton, TranslateNotice, TranslateSpinner } from "@/features/translate-ui";
+import { useFanLanguage, useTranslated, useTranslatorSupport } from "@/lib/use-translator";
+import { translateNotice } from "@/lib/translator";
+import { SfwMedia } from "@/components/sfw-media";
+import { fanListedOnline, fanShowsOnline, lastSeenLabel, showOnlineDot } from "@/lib/online-dot";
+import { acceptedVaultPieces, chatVaultCreator, chatVaultOnThreadChange, mergeVaultPage, vaultFolderOnAccountChange, vaultLoadAllowed, vaultReadApplies } from "@/lib/vault-load";
+import { VAULT_FOLDER_READ_ERROR } from "@/lib/vault-folder-label";
 import { clearOpenThread, peekOpenThread } from "@/lib/open-thread";
 import { useChatFanCards } from "@/lib/use-chat-fan-cards";
 import { chatFanCardFor, fanCardTransactions } from "@/lib/chat-fan-cards";
 import { FanInsights } from "@/features/fan-insights";
+import { mergePpvSources } from "@/lib/ppv-timeline";
 import { MessagePriceDialog } from "@/features/message-price-dialog";
-import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, mentionToken, paymentLabel, slashQuery, wrapSelection } from "@/lib/composer-tools";
-import { pendingForThread } from "@/lib/pending-thread";
+import { fillFanTokens, hasFanTokens } from "@/lib/fan-name";
+import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, mentionToken, ppvSendProblem, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "@/lib/composer-tools";
+import { REAL_SEND_OFF_REASON } from "@/lib/chat-send-session";
+import { confirmedMatches, pendingForThread, unmatchedPending } from "@/lib/pending-thread";
 import { chatSendSession } from "@/lib/chat-send-session";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
 import {
@@ -34,19 +60,17 @@ import { spendTone } from "@/lib/spend-tiers";
 import { rowSpendCents } from "@/lib/row-spend";
 import { FanSpendLabel } from "@/lib/fan-spend-label";
 import { useInboxSelection } from "@/lib/inbox-selection";
-import { ChatMediaPlayer } from "@/features/chat-media-player";
-import { VAULT_THUMB_MISSING, vaultMediaSrc } from "@/lib/chat-media";
+import { useStickToBottom } from "@/features/use-stick-to-bottom";
+import { MessageMedia, type MessageSlide } from "@/features/message-media";
+import { bubbleBlocks, bubbleText, mediaTags, pricePill, readState, tagLine } from "@/lib/chat-bubble";
+import { withDateSeparators } from "@/lib/chat-dates";
+import { MessageActionMenu, MessageReplyQuote, MessageReportDialog, MessageUnsendDialog, ReplyComposeBar } from "@/features/message-action-menu";
+import { replyBarTitle, replyQuoteText, type MessageMenuAction, type ReplyTarget } from "@/lib/message-actions";
+import { mergeHistoryMessages, rememberThreadMessages } from "@/lib/chat-history";
+import { vaultMediaSrc, vaultPieceName } from "@/lib/chat-media";
 import { VaultBrowser } from "@/features/vault-browser";
-
-function profileHref(handle: string | null): string | null {
-  const name = handle?.replace(/^@/, "").trim();
-  return name ? `https://onlyfans.com/${name}` : null;
-}
-
-function chatHref(fanKey: string | null): string | null {
-  const id = fanKey?.trim();
-  return id ? `https://onlyfans.com/my/chats/chat/${id}` : null;
-}
+import { VaultModalFrame } from "@/features/vault-modal-frame";
+import { VaultOfferThumb } from "@/features/vault-offer-thumb";
 
 function madridClock(value: string): string {
   const date = new Date(value);
@@ -56,16 +80,129 @@ function madridClock(value: string): string {
 
 type NoteRow = NotificationListItem & { creatorId: string };
 
-function noteMatches(kind: string, filter: NotificationTab): boolean {
-  if (isOwnerOnlyKind(kind as NotificationKind)) return false;
-  if (filter === "all") return true;
-  return tabOf(kind as NotificationKind) === filter;
+type SearchHitRow = CreatorChatList["threads"][number];
+
+/** Fila de bandeja para un hit de OnlyFans que no estaba cargado. Lo que la búsqueda no trae queda en null. */
+function threadFromSearchHit(hit: {
+  creatorId: string;
+  threadKey: string;
+  fanKey: string | null;
+  fanHandle: string | null;
+  fanName: string | null;
+  lastMessageAt: string | null;
+  excerpt: string | null;
+  unread: number | null;
+  avatarUrl: string | null;
+  online: boolean | null;
+  lastSeenAt: string | null;
+  spentCents: number | null;
+}): SearchHitRow {
+  return {
+    creatorId: hit.creatorId,
+    threadKey: hit.threadKey,
+    fanKey: hit.fanKey,
+    fanHandle: hit.fanHandle,
+    fanName: hit.fanName,
+    lastMessageAt: hit.lastMessageAt,
+    excerpt: hit.excerpt,
+    unread: hit.unread,
+    lastFromFan: null,
+    spentCents: hit.spentCents,
+    subscribesCents: null,
+    tipsCents: null,
+    postsCents: null,
+    messagesCents: null,
+    avatarUrl: hit.avatarUrl,
+    online: hit.online,
+    lastSeenAt: hit.lastSeenAt,
+    subPriceCents: null,
+    subExpiresAt: null,
+    renewAuto: null,
+    lists: null,
+  };
+}
+
+function panelNotes(rows: NoteRow[] | null, creatorId: string | null, tab: NotificationTab): NoteRow[] {
+  return noticesForOfTab(notesForCreator(rows ?? [], creatorId).filter((item) => !isOwnerOnlyKind(item.kind)), tab);
 }
 
 function noteBadge(counts: NotificationCounts | null, tab: NotificationTab): string {
-  if (!counts) return "";
-  const value = counts[tab];
-  return value == null ? " · Sin datos" : ` ${value}`;
+  const value = counts?.[tab];
+  return value == null || value <= 0 ? "" : ` ${value}`;
+}
+
+function NoteTabRow({
+  filter,
+  counts,
+  onSelect,
+}: {
+  filter: NotificationTab;
+  counts: NotificationCounts | null;
+  onSelect: (id: NotificationTab) => void;
+}) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measure = () => {
+    const node = scroller.current;
+    if (!node) return;
+    setEdges({
+      left: node.scrollLeft > 4,
+      right: node.scrollLeft + node.clientWidth < node.scrollWidth - 4,
+    });
+  };
+  useLayoutEffect(() => {
+    measure();
+  }, [counts]);
+  const nudge = (direction: -1 | 1) => {
+    scroller.current?.scrollBy({ left: direction * 180, behavior: "smooth" });
+  };
+  return (
+    <div className="relative">
+      {edges.left ? (
+        <>
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-white to-transparent" />
+          <button type="button" aria-label="Pestañas anteriores" className="absolute top-0 left-0 z-20 grid h-8 w-8 place-items-center text-[#3c4456]" onClick={() => nudge(-1)}>
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+        </>
+      ) : null}
+      <div ref={scroller} onScroll={measure} className="flex gap-2 overflow-x-auto px-10 pb-3 [scrollbar-width:none]">
+        {NOTIFICATION_TABS.map((id) => {
+          const on = filter === id;
+          return (
+            <button key={id} type="button" onClick={() => onSelect(id)} className={`shrink-0 rounded-full px-3 py-1.5 text-sm whitespace-nowrap ${on ? "bg-[#e7f3ff] text-[#1890d4]" : "bg-[#f2f3f5] text-[#3c4456]"}`}>
+              {TAB_LABEL[id]}{noteBadge(counts, id)}
+            </button>
+          );
+        })}
+      </div>
+      {edges.right ? (
+        <>
+          <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-white to-transparent" />
+          <button type="button" aria-label="Pestañas siguientes" className="absolute top-0 right-0 z-20 grid h-8 w-8 place-items-center text-[#3c4456]" onClick={() => nudge(1)}>
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** Confirmación antes de tocar algo en OnlyFans. `danger` pinta el botón en rojo (bloquear, restringir, denunciar). */
+function ConfirmModal({ title, text, confirm, danger, busy, error, onCancel, onConfirm }: { title: string; text: string; confirm: string; danger?: boolean; busy: boolean; error: string | null; onCancel: () => void; onConfirm: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl">
+        <h3 className="text-sm font-semibold text-[#1d2433]">{title}</h3>
+        <p className="mt-2 text-sm text-[#6d7585]">{text}</p>
+        {error ? <p className="mt-2 text-xs text-[#b42318]">{error}</p> : null}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" disabled={busy} className="rounded-lg px-3 py-1.5 text-sm text-[#6d7585] hover:bg-[#f1f4fa] disabled:opacity-50" onClick={onCancel}>Cancelar</button>
+          <button type="button" disabled={busy} className={`rounded-lg px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50 ${danger ? "bg-[#d92d20] hover:bg-[#b42318]" : "bg-[#3b6cff] hover:bg-[#2456c7]"}`} onClick={onConfirm}>{busy ? "Enviando…" : confirm}</button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function FanLink({ item, href, copied, onCopy }: { item: string; href: string | null; copied: boolean; onCopy: (href: string) => void }) {
@@ -96,11 +233,37 @@ function readChatMarks(): { hidden: string[]; muted: string[] } {
   }
 }
 
+function keepThread<T extends { messageKey: string; sentAt: string }>(
+  current: Record<string, { done: boolean; messages: T[] }>,
+  key: string,
+  incoming: readonly T[],
+  done: boolean | null,
+): Record<string, { done: boolean; messages: T[] }> {
+  const prev = current[key];
+  const remembered = rememberThreadMessages(prev?.messages ?? [], incoming);
+  const nextDone = done == null ? prev?.done === true : done;
+  if (prev && !remembered.changed && prev.done === nextDone) return current;
+  return { ...current, [key]: { done: nextDone, messages: remembered.messages } };
+}
+
 function threadMark(creatorId: string, threadKey: string): string {
   return `${creatorId}:${threadKey}`;
 }
 
-function ThreadMessage({ message }: { message: {
+function messageActionToast(action: MessageMenuAction): string {
+  if (action === "like") return "Me gusta enviado a OnlyFans.";
+  if (action === "unlike") return "Me gusta quitado en OnlyFans.";
+  if (action === "unsend") return "Mensaje anulado en OnlyFans.";
+  if (action === "pin") return "Mensaje anclado en OnlyFans.";
+  if (action === "unpin") return "Mensaje desanclado en OnlyFans.";
+  if (action === "bookmark") return "Marcador guardado en OnlyFans.";
+  if (action === "unbookmark") return "Marcador eliminado en OnlyFans.";
+  if (action === "hide") return "Mensaje ocultado en OnlyFans.";
+  if (action === "report") return "Reporte enviado a OnlyFans.";
+  return "Hecho.";
+}
+
+function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy, onMenuAction }: { watermark?: string | null; fanLanguage?: string | null; message: {
   creatorId: string;
   threadKey: string;
   messageKey: string;
@@ -109,43 +272,155 @@ function ThreadMessage({ message }: { message: {
   authorName: string | null;
   automatic: boolean | null;
   mediaCount: number | null;
-  media: Array<{ kind: "foto" | "video" | "audio" | null; locked?: boolean | null }> | null;
+  media: Array<{ kind: "foto" | "video" | "audio" | null; locked?: boolean | null; seconds?: number | null; tags?: Array<{ name: string | null; username: string | null }> | null }> | null;
   priceCents: number | null;
   purchased: boolean | null;
-} }) {
-  const slides = message.media ?? [];
-  const hasMedia = (message.mediaCount ?? 0) > 0 || slides.length > 0;
+  sentAt?: string;
+  seen?: boolean | null;
+  liked?: boolean | null;
+  pinned?: boolean | null;
+  bookmarked?: boolean | null;
+  unsended?: boolean | null;
+  unsendedByName?: string | null;
+  unsendedAt?: string | null;
+  replyBody?: string | null;
+  fanKey?: string | null;
+}; find?: { query: string; active: boolean; flash: boolean }; menuBusy?: boolean; onMenuAction?: (action: MessageMenuAction) => void }) {
+  const media = message.media ?? [];
+  const hasMedia = (message.mediaCount ?? 0) > 0 || media.length > 0;
   const messageLocked = message.purchased === true
     ? false
     : message.priceCents != null && message.priceCents > 0 && message.purchased === false;
   const slideLocked = (slide: { locked?: boolean | null }) => message.purchased === true ? false : messageLocked || slide.locked === true;
-  const openSlides = slides.length === 0
-    ? (hasMedia && !messageLocked ? [{ kind: "video" as const, index: 0 }] : [])
-    : slides.flatMap((slide, index) => (slideLocked(slide) ? [] : [{ kind: slide.kind, index }]));
-  const lockedCount = slides.length === 0
-    ? (hasMedia && messageLocked ? 1 : 0)
-    : slides.filter((slide) => slideLocked(slide)).length;
+  const slides: MessageSlide[] = media.length === 0
+    ? (hasMedia ? [{ index: 0, kind: "video", locked: messageLocked, seconds: null }] : [])
+    : media.map((slide, index) => ({ index, kind: slide.kind, locked: slideLocked(slide), seconds: slide.seconds ?? null }));
+  const layout = bubbleBlocks({
+    mediaCount: slides.length,
+    priceCents: message.priceCents,
+    body: message.body,
+  });
   const who = message.fromFan ? "" : message.authorName ? authorLabel(message.authorName, false) : authorLabel(null, message.automatic);
-  const pay = paymentLabel(message);
+  const pill = pricePill(message);
+  const tags = tagLine(mediaTags(message.media));
+  const text = bubbleText(message.body, slides.length > 0 || pill != null);
+  const when = message.sentAt ? madridClock(message.sentAt) : "";
+  const read = readState(message);
+  const marked = (value: string) => find && find.query
+    ? highlightParts(value, find.query).map((part, index) => part.hit ? <mark key={index} className="rounded bg-[#ffe58f] px-0.5">{part.text}</mark> : <span key={index}>{part.text}</span>)
+    : value;
+  const hasBubble = slides.length > 0 || message.body || pill != null;
+  // Con autor, la hora, el doble check y el nombre van debajo de la burbuja, como en Infloww.
+  const caption = !message.fromFan && Boolean(message.authorName?.trim());
+  const footer = pill != null || (!caption && Boolean(who || when || read != null));
+  const auto = useAutoTranslate();
+  const mode = useTranslateMode();
+  const target = useComposerLanguage();
+  const supported = useTranslatorSupport();
+  const [override, setOverride] = useState<"on" | "off" | null>(null);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const parts = [...(text.title ? [text.title] : []), ...text.paragraphs];
+  const translatable = message.fromFan && parts.length > 0;
+  const active = translatable && (override ? override === "on" : auto);
+  const translated = useTranslated({ texts: parts, enabled: active && supported, target, fallbackSource: fanLanguage });
+  const done = active && translated.state === "done" && !translated.same ? translated : null;
+  const replaced = done && mode === "replace" && !showOriginal;
+  const shown = replaced
+    ? { title: text.title ? done.texts[0] ?? null : null, paragraphs: done.texts.slice(text.title ? 1 : 0) }
+    : text;
   return (
-    <li className={message.fromFan ? "" : "text-right"}>
-      {(openSlides.length > 0 || message.body) ? (
-      <div className={`inline-block max-w-[70%] rounded-2xl px-3 py-2 text-left text-sm ${message.fromFan ? "bg-[#f4f6fb]" : "bg-[#e7f0ff]"}`}>
-        {openSlides.map((slide) => (
-          <ChatMediaPlayer key={`${message.messageKey}-${slide.index}`} creatorId={message.creatorId} threadKey={message.threadKey} messageKey={message.messageKey} index={slide.index} kind={slide.kind} />
-        ))}
-        {message.body ? <p>{message.body}</p> : null}
+    <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} ${message.unsended ? "opacity-60" : ""}`} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
+      <div className={`group relative inline-flex max-w-full items-start gap-1 ${message.fromFan ? "" : "flex-row-reverse"}`}>
+      {hasBubble ? (
+      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${message.unsended ? "italic text-[#6d7585]" : ""} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
+        {message.replyBody ? <MessageReplyQuote body={message.replyBody} /> : null}
+        {slides.length > 0 ? (
+          <MessageMedia
+            ids={{ creatorId: message.creatorId, threadKey: message.threadKey, messageKey: message.messageKey }}
+            slides={slides}
+            watermark={message.fromFan ? null : watermark ?? null}
+            tagged={tags != null}
+            priceLabel={pill ? `${pill.money} · ${pill.label}` : null}
+          />
+        ) : null}
+        {tags ? (
+          <p className="flex items-center gap-1.5 bg-[#d3e4ff]/70 px-4 py-1.5 text-xs text-[#2456c7]" title={tags}>
+            <AtSign className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span className="shrink-0 font-medium">Etiquetas</span>
+            <span className="truncate">· {tags}</span>
+          </p>
+        ) : null}
+        {text.title || text.paragraphs.length > 0 ? (
+          <div className="space-y-2 px-4 py-3">
+            {shown.title ? <p className="font-semibold tracking-[-0.01em] text-[#111827]">{marked(shown.title)}</p> : null}
+            {shown.paragraphs.map((paragraph, index) => <p key={index}>{marked(paragraph)}</p>)}
+            {translatable ? (
+              <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-[#6d7585]" data-translation={translated.state}>
+                {active && translated.state === "loading" ? <TranslateSpinner progress={translated.progress} /> : null}
+                {active && translated.state === "done" && translated.same ? <span>Ya está en {languageLabelOf(target)}</span> : null}
+                {active && !supported ? <span role="status" className="text-[#8a5a12]">{translateNotice("unsupported")}</span> : null}
+                {active && translated.state === "error" ? <TranslateNotice code={translated.code} source={translated.source} target={translated.target} /> : null}
+                {replaced ? <button type="button" className="text-[#2456c7] underline" onClick={() => setShowOriginal(true)}>Ver original</button> : null}
+                {done && mode === "replace" && showOriginal ? <button type="button" className="text-[#2456c7] underline" onClick={() => setShowOriginal(false)}>Ver traducción</button> : null}
+                <MessageTranslateButton active={active} onClick={() => { setShowOriginal(false); setOverride(active ? "off" : "on"); }} />
+              </div>
+            ) : null}
+            {done && mode === "below" ? (
+              <div className="space-y-1 border-l-2 border-[#9db8f5] pl-3 text-[14px] italic text-[#3c4a66]" data-translated="1">
+                <p className="text-[10px] font-medium not-italic uppercase tracking-wide text-[#8b909a]">{done.source.toUpperCase()} → {target.toUpperCase()}</p>
+                {done.texts.map((value, index) => <p key={index} className={text.title && index === 0 ? "font-semibold not-italic" : ""}>{value}</p>)}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        {footer ? (
+          <div className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 pb-2.5 text-[11px] text-[#7a8496] ${text.title || text.paragraphs.length > 0 ? "" : "pt-2.5"}`}>
+            {pill ? (
+              <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold ring-1 ring-inset ${pill.state === "pagado" ? "bg-[#e6f6ec] text-[#13693a] ring-[#bfe5cd]" : pill.state === "no pagado" ? "bg-[#fff3e0] text-[#9a5b00] ring-[#f6dcae]" : "bg-[#f1f3f7] text-[#6d7585] ring-[#e1e5ec]"}`}>
+                {pill.money}{" "}<span className="font-medium opacity-80">· {pill.label}</span>
+              </span>
+            ) : <span />}
+            {caption ? null : (
+              <span className="ml-auto inline-flex items-center gap-1.5">
+                {who ? <span>{who}</span> : null}
+                {who && when ? <span aria-hidden>·</span> : null}
+                {when ? <span>{when}</span> : null}
+                {read === "leido" ? <CheckCheck className="h-3.5 w-3.5 text-[#3b6cff]" aria-label="Leído" /> : read === "enviado" ? <Check className="h-3.5 w-3.5" aria-label="Enviado" /> : null}
+                {message.liked ? <span className="text-[#e11d48]" aria-label="Me gusta">♥</span> : null}
+              </span>
+            )}
+          </div>
+        ) : null}
       </div>
       ) : null}
-      {lockedCount > 0 ? (
-        <p className={`mt-1 flex items-center gap-1 text-[#8a96a3] ${message.fromFan ? "" : "justify-end"}`} aria-label="Medios bloqueados">
-          {Array.from({ length: lockedCount }, (_, index) => <Lock key={index} className="h-3.5 w-3.5" aria-hidden />)}
+      {onMenuAction ? (
+        <div className="mt-1 shrink-0">
+          <MessageActionMenu fromFan={message.fromFan} liked={message.liked ?? null} pinned={message.pinned ?? null} bookmarked={message.bookmarked ?? null} unsended={message.unsended ?? false} busy={menuBusy} onAction={onMenuAction} />
+        </div>
+      ) : null}
+      </div>
+      {caption ? (
+        <div data-testid="message-caption" className="ml-auto mt-1 flex max-w-[70%] items-center justify-end gap-1.5 px-1 text-[11px] leading-none text-[#7a8496]">
+          {when ? <span className="shrink-0">{when}</span> : null}
+          <CheckCheck className={`h-3.5 w-3.5 shrink-0 ${read === "leido" ? "text-[#3b6cff]" : "text-[#9aa3b2]"}`} aria-label={read === "leido" ? "Leído" : "Enviado"} />
+          {message.liked ? <span className="text-[#e11d48]" aria-label="Me gusta">♥</span> : null}
+          <span data-testid="message-author" title={who} className="min-w-0 max-w-[12rem] truncate font-medium text-[#1d9bf0]">{who}</span>
+        </div>
+      ) : null}
+      {message.unsended ? (
+        <p data-testid="message-unsended" className={`${message.fromFan ? "" : "ml-auto text-right"} mt-1 max-w-[70%] px-1 text-[12px] italic text-[#6d7585]`}>
+          Mensaje anulado por {message.unsendedByName?.trim() || "un empleado"}
         </p>
       ) : null}
-      {who || pay ? <p className="mt-1 text-[10px] text-[#6d7585]">{[who, pay].filter(Boolean).join(" · ")}</p> : null}
     </li>
   );
 }
+
+function languageLabelOf(code: string): string {
+  return COMPOSER_LABELS[code] ?? code.toUpperCase();
+}
+
+const COMPOSER_LABELS: Record<string, string> = { es: "español", en: "inglés", pt: "portugués", de: "alemán" };
 
 function OutboundBubbleView({
   job,
@@ -163,17 +438,17 @@ function OutboundBubbleView({
   const caption = bubbleCaption(job.state, job.reason);
   return (
     <li className="text-right">
-      <div className="inline-block max-w-[70%] rounded-2xl bg-[#e7f0ff] px-3 py-2 text-left text-sm">
-        {job.vault.length > 0 ? <p className="text-[10px] text-[#6d7585]">{job.vault.map((item) => item.name).join(", ")}</p> : null}
+      <div className="inline-block max-w-[70%] rounded-3xl bg-[#e3edff] px-4 py-2.5 text-left text-[15px] leading-relaxed shadow-[0_1px_2px_rgba(29,36,51,0.06)]">
+        {job.vault.length > 0 ? <VaultThumbRow creatorId={job.creatorId} pieces={job.vault} /> : null}
         {job.body ? <p>{job.body}</p> : null}
       </div>
       {job.priceLabel ? <p className="mt-1 text-[10px] text-[#6d7585]">Precio {job.priceLabel}</p> : null}
       {caption ? <p className="mt-1 text-[10px] text-[#8a5a12]">{caption}</p> : null}
       {job.state === "error" ? (
         <p className="mt-1 flex justify-end gap-2 text-[10px]">
-          <button type="button" className="text-[#2456c7]" onClick={onRetry}>Reintentar</button>
+          {job.reason === "Envío en seco" ? null : <button type="button" className="text-[#2456c7]" onClick={onRetry}>Reintentar</button>}
           <button type="button" className="text-[#2456c7]" onClick={onDiscard}>Descartar</button>
-          <button type="button" className="text-[#2456c7]" onClick={onRestore}>Recuperar</button>
+          {job.reason === "Envío en seco" ? null : <button type="button" className="text-[#2456c7]" onClick={onRestore}>Recuperar</button>}
         </p>
       ) : null}
       {job.state === "awaiting" && onReview ? (
@@ -196,7 +471,35 @@ export function RealChatsPage() {
   const teamAccess = useCrm((s) => s.teamAccess);
   const user = useCurrentUser();
   const [data, setData] = useState<CreatorChatList | null>(null);
+  const rememberedInbox = typeof window === "undefined" ? null : readInboxCreator(window.localStorage);
+  const inboxScope = inboxCreators(creators, data?.accounts ?? []);
+  const inboxCreator = resolveInboxCreator({
+    requested: creatorId,
+    creators: inboxScope,
+    remembered: rememberedInbox,
+  });
+  const noticeBadges = useCreatorNoticeBadges(creators.map((creator) => creator.id));
+  const noticeCount = inboxCreator ? noticeBadges[inboxCreator] ?? 0 : 0;
+  useEffect(() => {
+    if (!inboxCreator || inboxCreator === creatorId) return;
+    writeInboxCreator(window.localStorage, inboxCreator);
+    setCreator(inboxCreator);
+  }, [inboxCreator, creatorId, setCreator]);
   const [error, setError] = useState<string | null>(null);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [hiddenKeys, setHiddenKeys] = useState<Record<string, true>>({});
+  const [likedOverride, setLikedOverride] = useState<Record<string, boolean>>({});
+  const [pinnedOverride, setPinnedOverride] = useState<Record<string, boolean>>({});
+  const [bookmarkedOverride, setBookmarkedOverride] = useState<Record<string, boolean>>({});
+  const [unsendedOverride, setUnsendedOverride] = useState<Record<string, { name: string; at: string }>>({});
+  const [unsendTarget, setUnsendTarget] = useState<{ creatorId: string; threadKey: string; messageKey: string; fanKey?: string | null } | null>(null);
+  const [reportTarget, setReportTarget] = useState<{ creatorId: string; threadKey: string; messageKey: string; fanKey?: string | null; username: string } | null>(null);
+  const [reportReasons, setReportReasons] = useState<Array<{ id: string; label: string }>>([]);
+  const [reportReasonsError, setReportReasonsError] = useState<string | null>(null);
+  const [reportReasonsLoading, setReportReasonsLoading] = useState(false);
+
+  const [menuBusyKey, setMenuBusyKey] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [filter, setFilter] = useState<InboxPill>("todos");
   const [fetchedSpend, setFetchedSpend] = useState<Record<string, number | null>>({});
@@ -208,6 +511,24 @@ export function RealChatsPage() {
   const [onlineSend, setOnlineSend] = useState<{ enabled: boolean; reason: string | null }>({ enabled: false, reason: "Envío a todos desactivado" });
   const [onlineCap, setOnlineCap] = useState(100);
   const [insightsOpen, setInsightsOpen] = useState(false);
+  const [insightsTab, setInsightsTab] = useState<"Insights" | "Ventas" | "Notas">("Insights");
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [refreshSpin, setRefreshSpin] = useState(false);
+  const [flagOverrides, setFlagOverrides] = useState<Record<string, import("../../server/of-sessions/sync/fan-flags.ts").FanFlag>>({});
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [listQuery, setListQuery] = useState("");
+  const [ofHits, setOfHits] = useState<Array<{ creatorId: string; threadKey: string; fanKey: string | null; fanHandle: string | null; fanName: string | null; lastMessageAt: string | null; excerpt: string | null; unread: number | null; avatarUrl: string | null; online: boolean | null; lastSeenAt: string | null; spentCents: number | null }>>([]);
+  const [ofBusy, setOfBusy] = useState(false);
+  // CDF-51: cargando al bajar la lista y fin de lista por creadora (OnlyFans dijo hasMore=false).
+  const [listLoading, setListLoading] = useState(false);
+  const [listEnd, setListEnd] = useState<Record<string, true>>({});
+  const [ofNote, setOfNote] = useState<string | null>(null);
+  const ofTriedQuery = useRef("");
+  // Creadora y consulta de ahora mismo: la respuesta de una búsqueda vieja se compara con esto, no con lo que vio al salir.
+  const ofSearchLive = useRef<{ creator: string | null; query: string }>({ creator: null, query: "" });
+  const [findIndex, setFindIndex] = useState(0);
+  const [flashKey, setFlashKey] = useState<string | null>(null);
   const [tagHandle, setTagHandle] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [fanMenu, setFanMenu] = useState(false);
@@ -216,52 +537,79 @@ export function RealChatsPage() {
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
-  const [fanAction, setFanAction] = useState<null | "lists" | "discount" | "restrict" | "block" | "report">(null);
+  const [fanAction, setFanAction] = useState<null | "lists">(null);
+  const [listConfirm, setListConfirm] = useState<{ id: string; name: string; add: boolean } | null>(null);
+  const [listOn, setListOn] = useState<Record<string, boolean>>({});
   const [fanBusy, setFanBusy] = useState(false);
   const [fanActionError, setFanActionError] = useState<string | null>(null);
-  const [fanLists, setFanLists] = useState<Array<{ name: string; on: boolean }>>([]);
+  const [fanLists, setFanLists] = useState<Array<{ id: string; name: string }>>([]);
+  useEffect(() => {
+    setListQuery("");
+    setOfHits([]);
+    setOfNote(null);
+    ofTriedQuery.current = "";
+  }, [inboxCreator]);
   const [notesOpen, setNotesOpen] = useState(false);
   const [noteFilter, setNoteFilter] = useState<NotificationTab>("all");
+  const [noteCursor, setNoteCursor] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteRow[] | null>(null);
   const [noteCounts, setNoteCounts] = useState<NotificationCounts | null>(null);
   const [noteNotice, setNoteNotice] = useState<string | null>(null);
+  const [purchaseNote, setPurchaseNote] = useState<NoteRow | null>(null);
   const notesButton = useRef<HTMLButtonElement>(null);
+  const notesLive = useRef<{ seq: number; creatorId: string | null; tab: NotificationTab }>({ seq: 0, creatorId: null, tab: "all" });
+  const notesOpenRef = useRef(false);
+  notesOpenRef.current = notesOpen;
+  // Una sola marca de Etiquetas por apertura de la pestaña y cuenta.
+  const tagsMarkedFor = useRef<string | null>(null);
   const [notesPos, setNotesPos] = useState({ top: 0, left: 0 });
-  const [discountPercent, setDiscountPercent] = useState("10");
-  const [reportText, setReportText] = useState("");
   const [draft, setDraft] = useState("");
   const [draftPrice, setDraftPrice] = useState<number | null>(null);
   const [priceLabel, setPriceLabel] = useState<string | null>(null);
   const [sendCreators, setSendCreators] = useState<string[]>([]);
   const jobList = useSyncExternalStore(chatSendSession.subscribe, chatSendSession.getJobs, chatSendSession.getJobs);
-  const [pendingOut, setPendingOut] = useState<Array<{ id: string; creatorId: string; threadKey: string; body: string; scheduledAt: string | null; authorName: string | null; authorId: string | null; priceCents: number | null; vault: Array<{ id: string; name: string }>; status: "pending" | "error" | "sending"; stale: boolean; errorReason: string | null; dedupeKey: string | null }>>([]);
+  const [pendingOut, setPendingOut] = useState<Array<{ id: string; creatorId: string; threadKey: string; body: string; scheduledAt: string | null; authorName: string | null; authorId: string | null; priceCents: number | null; vault: Array<{ id: string; name: string }>; status: "pending" | "error" | "sending"; stale: boolean; errorReason: string | null; dedupeKey: string | null; matchedMessageKey: string | null }>>([]);
   const [scheduleAt, setScheduleAt] = useState("");
   const [panel, setPanel] = useState<ComposerPanel>(null);
   const [dialog, setDialog] = useState<"precio" | "programar" | null>(null);
   const [textSize, setTextSize] = useState<"sm" | "base" | "lg">("base");
   const [attachments, setAttachments] = useState<PendingFile[]>([]);
-  const [fanTranslation, setFanTranslation] = useState(false);
+  const [fanChoice, setFanChoice] = useState("auto");
+  const [draftBeforeTranslation, setDraftBeforeTranslation] = useState<string | null>(null);
   const draftBox = useRef<HTMLDivElement>(null);
   const fileBox = useRef<HTMLInputElement>(null);
   const savedRange = useRef<Range | null>(null);
   const olderLock = useRef(false);
+  const [olderBusy, setOlderBusy] = useState(false);
+  const [threadHistory, setThreadHistory] = useState<Record<string, { done: boolean; messages: NonNullable<CreatorChatList["messages"]> }>>({});
   const listLock = useRef(false);
   const pendingRef = useRef(pendingOut);
   const threadBox = useRef<HTMLOListElement>(null);
   const stickToBottom = useRef(true);
-  const seenThread = useRef<string | null>(null);
   const [libraryQuery, setLibraryQuery] = useState("");
   const [tagQuery, setTagQuery] = useState("");
-  const [ofVault, setOfVault] = useState<Array<{ id: string; title: string; kind: "foto" | "video" | "audio" | null }>>([]);
+  const [ofVault, setOfVault] = useState<Array<{ id: string; title: string; kind: "foto" | "video" | "audio" | "gif" | null }>>([]);
   const [vaultReload, setVaultReload] = useState(0);
   const [vaultReading, setVaultReading] = useState(false);
   const vaultPage = useRef({ listId: "all", offset: 0, busy: false });
+  const vaultGen = useRef(0);
+  const vaultPending = useRef<{ listId: string; offset: number } | null>(null);
+  function takeVaultPending() {
+    const pending = vaultPending.current;
+    vaultPending.current = null;
+    return pending;
+  }
   const [thumbPage, setThumbPage] = useState({ listId: "all", offset: 0 });
+  const vaultMemory = useRef<Record<string, string>>({});
+  const vaultCreator = useRef<string | null>(null);
+  const vaultThread = useRef<string | null>(null);
   const offerPriceId = useRef<string | null>(null);
+  // Hilo abierto: la lista trae sus mensajes recientes completos. El resto va resumido.
+  const openThreadRef = useRef<{ creatorId: string; threadKey: string } | null>(null);
 
   async function refresh() {
     try {
-      const list = await listCreatorChats();
+      const list = await listCreatorChats({ data: { open: openThreadRef.current } });
       setData(list);
       const nextPending = list.pending.flatMap((item) => (
         item.threadKey ? [{
@@ -278,10 +626,12 @@ export function RealChatsPage() {
           stale: item.stale,
           errorReason: item.errorReason,
           dedupeKey: item.dedupeKey,
+          matchedMessageKey: item.matchedMessageKey ?? null,
         }] : []
       ));
       pendingRef.current = nextPending;
       setPendingOut(nextPending);
+      chatSendSession.noteMatches(confirmedMatches(nextPending));
       setError(null);
     } catch (err) {
       setError(sessionErrorText(err));
@@ -296,45 +646,90 @@ export function RealChatsPage() {
     return () => clearInterval(timer);
   }, []);
 
-  async function loadNotes() {
-    const ids = (creatorId === "all" ? creators : creators.filter((creator) => creator.id === creatorId)).map((creator) => creator.id);
+  async function loadNotes(tab: NotificationTab = noteFilter, cursor: string | null = null) {
+    const creator = inboxCreator;
+    const requestId = notesLive.current.seq + 1;
+    notesLive.current.seq = requestId;
+    notesLive.current.creatorId = creator;
+    notesLive.current.tab = tab;
+    const ids = creator ? [creator] : [];
     if (ids.length === 0) {
+      if (!notesResponseApplies({
+        requestId,
+        creatorId: "",
+        tab,
+        currentId: notesLive.current.seq,
+        currentCreatorId: notesLive.current.creatorId,
+        currentTab: notesLive.current.tab,
+      })) return;
       setNotes([]);
       setNoteCounts(null);
+      setNoteCursor(null);
+      setNoteNotice(null);
       return;
     }
     const pages = await Promise.all(ids.map(async (id) => {
       try {
-        const page = await listCreatorNotifications({ data: { creatorId: id } });
+        const page = await listCreatorNotifications({ data: { creatorId: id, tab, cursor } });
         return { id, page };
       } catch {
         return { id, page: null };
       }
     }));
+    if (!creator || !notesResponseApplies({
+      requestId,
+      creatorId: creator,
+      tab,
+      currentId: notesLive.current.seq,
+      currentCreatorId: notesLive.current.creatorId,
+      currentTab: notesLive.current.tab,
+    })) return;
     setNoteCounts(pages.length === 1 ? pages[0]?.page?.counts ?? null : null);
+    setNoteCursor(pages.length === 1 ? pages[0]?.page?.nextCursor ?? null : null);
     const notices = pages.flatMap((entry) => entry.page?.sessionNotice ? [entry.page.sessionNotice] : []);
     setNoteNotice(notices.length > 0 ? notices.join(" · ") : null);
-    setNotes(pages.flatMap((entry) => entry.page?.items.map((item) => ({ ...item, creatorId: entry.id })) ?? [])
-      .sort((left, right) => (right.occurredAt ?? "").localeCompare(left.occurredAt ?? "")));
+    const incoming = pages.flatMap((entry) => entry.page?.items.map((item) => ({ ...item, creatorId: entry.id })) ?? [])
+      .sort((left, right) => (right.occurredAt ?? "").localeCompare(left.occurredAt ?? ""));
+    setNotes((current) => cursor ? [...(current ?? []), ...incoming] : incoming);
+    if (tab === "tags" && !cursor && notesOpenRef.current && tagsMarkedFor.current !== creator) {
+      const unreadOf = pages[0]?.page?.counts?.tags ?? 0;
+      if (unreadOf > 0 || incoming.some((item) => !item.seen)) {
+        tagsMarkedFor.current = creator;
+        markTagsTab(creator, incoming);
+      }
+    }
+  }
+
+  /** Abrir Etiquetas es verlas: el cliente web de OnlyFans marca el type `tags` al cargar la pestaña. */
+  function markTagsTab(creator: string, rows: NoteRow[]) {
+    const keys = rows.filter((item) => item.kind === "tag" && item.creatorId === creator).map((item) => item.key);
+    setNotes((current) => current?.map((item) => (item.creatorId === creator && item.kind === "tag" ? { ...item, seen: true } : item)) ?? current);
+    void markCreatorNotificationsRead({ data: { creatorId: creator, keys, tab: "tags" } }).then((result) => {
+      if (creator !== notesLive.current.creatorId) return;
+      if (result.counts) setNoteCounts(result.counts);
+      else if (!result.markOnOnlyfans) setNoteCounts((current) => (current ? { ...current, tags: 0 } : current));
+    }).catch(() => undefined);
   }
 
   useEffect(() => {
-    void loadNotes();
-    const timer = setInterval(() => { void loadNotes(); }, 20_000);
-    return () => clearInterval(timer);
-  }, [creatorId, creators.length]);
+    if (!notesOpen || noteFilter !== "tags") tagsMarkedFor.current = null;
+  }, [notesOpen, noteFilter]);
 
   useEffect(() => {
-    const pending = peekOpenThread();
-    if (!pending || !data) return;
-    const thread = data.threads.find((row) => row.creatorId === pending.creatorId && (
-      (pending.threadKey != null && row.threadKey === pending.threadKey)
-      || (pending.fanKey != null && (row.fanKey === pending.fanKey || row.threadKey === pending.fanKey))
-    ));
-    if (!thread) return;
-    clearOpenThread();
-    chooseThread(thread);
-  }, [data]);
+    notesLive.current.seq += 1;
+    notesLive.current.creatorId = inboxCreator;
+    notesLive.current.tab = "all";
+    setNoteFilter("all");
+    setNotes(null);
+    setNoteCursor(null);
+    setNoteCounts(null);
+    setNoteNotice(null);
+    void loadNotes("all", null);
+    const timer = setInterval(() => {
+      void loadNotes(notesLive.current.tab, null);
+    }, 20_000);
+    return () => clearInterval(timer);
+  }, [inboxCreator, creators.length]);
 
   function markNotes(rows: NoteRow[]) {
     const unread = rows.filter((item) => !item.seen);
@@ -347,8 +742,21 @@ export function RealChatsPage() {
       list.push(item.key);
       groups.set(item.creatorId, list);
     }
-    for (const [id, keys] of groups) void markCreatorNotificationsRead({ data: { creatorId: id, keys } }).catch(() => undefined);
+    for (const [id, keys] of groups) {
+      void markCreatorNotificationsRead({ data: { creatorId: id, keys } }).then((result) => {
+        if (result.counts && id === inboxCreator) setNoteCounts(result.counts);
+      }).catch(() => undefined);
+    }
   }
+
+  // Verla es leerla: con el panel abierto, lo que sigue a la vista 2 s se marca leído.
+  useEffect(() => {
+    if (!notesOpen || !notes) return;
+    const unread = panelNotes(notes, inboxCreator, noteFilter).filter((item) => !item.seen);
+    if (unread.length === 0) return;
+    const timer = window.setTimeout(() => markNotes(unread), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [notesOpen, notes, noteFilter, inboxCreator]);
 
   function placeNotes() {
     const rect = notesButton.current?.getBoundingClientRect();
@@ -360,7 +768,7 @@ export function RealChatsPage() {
 
   function openNote(item: NoteRow) {
     markNotes([item]);
-    const pool = data?.threads ?? [];
+    const pool = threads;
     const thread = pool.find((row) => row.creatorId === item.creatorId && (
       (item.threadKey != null && row.threadKey === item.threadKey)
       || (item.fanKey != null && (row.fanKey === item.fanKey || row.threadKey === item.fanKey || row.fanHandle?.replace(/^@/, "") === item.fanKey))
@@ -371,7 +779,7 @@ export function RealChatsPage() {
   }
 
   async function loadOnlineFans() {
-    const creator = creatorId === "all" ? "all" : creatorId;
+    const creator = inboxCreator;
     if (!creator) {
       setOnlineFans([]);
       setOnlineCount(null);
@@ -425,42 +833,45 @@ export function RealChatsPage() {
   }
 
   async function sendAllOnline(payload: OnlineBroadcastPayload) {
-    const creator = creatorId === "all" ? selected?.creatorId ?? null : creatorId;
+    const creator = inboxCreator;
     if (!creator) return { posted: 0, results: [], stopped: false, retryAfter: null, reason: "Elige una cuenta", cap: onlineCap };
     return broadcastOnlineFans({ data: { creatorId: creator, ...payload } });
   }
 
   async function cancelAllOnline(batchId: string) {
-    const creator = creatorId === "all" ? selected?.creatorId ?? null : creatorId;
+    const creator = inboxCreator;
     if (!creator) return;
     await cancelOnlineBroadcast({ data: { creatorId: creator, batchId } });
   }
 
   function openOnlineFan(fanKey: string) {
-    const creator = creatorId === "all" ? selected?.creatorId ?? null : creatorId;
-    const thread = threads.find((row) => (creator == null || row.creatorId === creator) && (row.fanKey === fanKey || row.threadKey === fanKey));
+    const creator = inboxCreator;
+    const thread = threads.find((row) => creator != null && row.creatorId === creator && (row.fanKey === fanKey || row.threadKey === fanKey));
     if (thread) chooseThread(thread);
     setOnlineOpen(false);
   }
 
-  const threads = (data?.threads ?? []).filter(
-    (thread) => creatorId === "all" || thread.creatorId === creatorId,
-  );
-  const accountMessages = (data?.messages ?? []).filter(
-    (message) => creatorId === "all" || message.creatorId === creatorId,
-  );
-  const scopeIds = creatorId === "all" ? creators.map((creator) => creator.id) : [creatorId];
-  const sessionRows = data?.accounts ?? [];
+  const threads = inboxThreadList(data?.threads ?? [], {
+    requested: creatorId,
+    creators: inboxScope,
+    remembered: rememberedInbox,
+  }).threads;
+  const flags = applyFlagOverrides(data?.flags ?? [], flagOverrides);
+  const accountMessages = rowsForCreator(data?.messages ?? [], inboxCreator);
+  const scopeIds = inboxCreator ? [inboxCreator] : [];
+  const sessionRows = rowsForCreator(data?.accounts ?? [], inboxCreator);
   const viewBlocked = everyAccountBlocked(sessionRows, scopeIds);
-  const sessionNotices = (data?.sessionNotices ?? []).filter((notice) => {
-    if (creatorId === "all") return true;
-    return notice.startsWith(`${creatorId}:`);
-  });
+  const sessionAdmin = canManageOfSessions(teamAccess);
+  const sessionNotices = sessionAdmin
+    ? (data?.sessionNotices ?? []).filter((notice) => inboxCreator != null && notice.startsWith(`${inboxCreator}:`))
+    : [];
+  const blockedLabel = sessionAdmin ? SESSION_EXPIRED_LABEL : "Sin datos";
   const countedThreads = threads.filter((thread) => !sessionRows.some((row) => row.creatorId === thread.creatorId && accountFigure(row, 0) === SESSION_EXPIRED_LABEL));
   const pills = inboxPillCounts({
     status: viewBlocked ? "error" : error ? "error" : data ? "ready" : "loading",
     threads: viewBlocked ? [] : countedThreads,
     messages: viewBlocked ? null : data ? accountMessages : null,
+    ofUnread: viewBlocked || !inboxCreator ? null : data?.ofChatUnread?.find((row) => row.creatorId === inboxCreator)?.count ?? null,
   });
   const tipped = tipThreads(accountMessages, threads);
   const inbox = useInboxSelection({
@@ -468,6 +879,7 @@ export function RealChatsPage() {
     matches: (thread) => matchesInboxPill(thread, filter, tipped),
     hidden: (thread) => marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)),
     showHidden,
+    pinnedAt: (thread) => (thread.fanKey ? flags.find((item) => item.creatorId === thread.creatorId && item.fanKey === thread.fanKey)?.pinnedAt ?? null : null),
     onMark: (thread) => {
       void markChatOpened({ data: { creatorId: thread.creatorId, threadKey: thread.threadKey } }).then((result) => {
         if (result.marked) void refresh();
@@ -475,12 +887,51 @@ export function RealChatsPage() {
     },
   });
   const selected = inbox.selected;
+
+  // «Abrir chat» desde otra pantalla: se elige cuando el hilo ya está en la lista filtrada por creadora.
+  // Si se elegía antes, la selección volvía al primer hilo y abría otro fan.
+  useEffect(() => {
+    const pending = peekOpenThread();
+    if (!pending) return;
+    const thread = threads.find((row) => row.creatorId === pending.creatorId && (
+      (pending.threadKey != null && row.threadKey === pending.threadKey)
+      || (pending.fanKey != null && (row.fanKey === pending.fanKey || row.threadKey === pending.fanKey))
+    ));
+    if (!thread) return;
+    clearOpenThread();
+    chooseThread(thread);
+  }, [threads]);
+  const threadVaultId = selected ? `${selected.creatorId}:${selected.threadKey}` : null;
+  if (threadVaultId !== vaultThread.current) {
+    const nextCreator = chatVaultCreator(selected, inboxCreator);
+    const moved = vaultFolderOnAccountChange(vaultMemory.current, vaultCreator.current, nextCreator, thumbPage.listId);
+    const restarted = chatVaultOnThreadChange({
+      previousThreadId: vaultThread.current,
+      nextThreadId: threadVaultId,
+      generation: vaultGen.current,
+    });
+    vaultMemory.current = moved.memory;
+    vaultCreator.current = nextCreator;
+    vaultThread.current = threadVaultId;
+    vaultGen.current = restarted.generation;
+    vaultPending.current = null;
+    vaultPage.current = { listId: moved.listId, offset: 0, busy: false };
+    setOfVault([]);
+    if (thumbPage.listId !== moved.listId || thumbPage.offset !== 0) {
+      setThumbPage({ listId: moved.listId, offset: 0 });
+    }
+  }
   const visible = inbox.visible;
-  const fanCards = useChatFanCards(visible);
+  const onlineKeys = onlineFans.flatMap((fan) => (fan.online ? [fan.fanKey] : []));
+  const presenceNow = Date.now();
+  const fanCards = useChatFanCards([
+    ...threads,
+    ...(notes ?? []).flatMap((item) => item.creatorId === inboxCreator && item.fanKey ? [{ creatorId: item.creatorId, fanKey: item.fanKey }] : []),
+  ]);
   const spendAsked = useRef("");
   const spendTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [spendTick, setSpendTick] = useState(0);
-  const spendCreator = creatorId === "all" ? selected?.creatorId ?? null : creatorId;
+  const spendCreator = inboxCreator;
   const spendCardIds = visible.flatMap((thread) => {
     if (!spendCreator || thread.creatorId !== spendCreator || !thread.fanKey) return [];
     const card = chatFanCardFor(fanCards.fans, thread.creatorId, thread.fanKey)?.spentCents ?? null;
@@ -523,20 +974,57 @@ export function RealChatsPage() {
   useEffect(() => () => {
     if (spendTimer.current) clearTimeout(spendTimer.current);
   }, []);
-  const messages = (data?.messages ?? [])
-    .filter((message) => message.creatorId === selected?.creatorId && message.threadKey === selected?.threadKey)
-    .sort((left, right) => left.sentAt.localeCompare(right.sentAt));
+  openThreadRef.current = selected ? { creatorId: selected.creatorId, threadKey: selected.threadKey } : null;
+  const historyKey = selected ? `${selected.creatorId}:${selected.threadKey}` : "";
+  const storedHistory = historyKey ? threadHistory[historyKey] : undefined;
+  const messages = mergeHistoryMessages(
+    (data?.messages ?? []).filter((message) => message.creatorId === selected?.creatorId && message.threadKey === selected?.threadKey),
+    storedHistory?.messages ?? [],
+  ).filter((message) => !hiddenKeys[`${message.creatorId}:${message.messageKey}`]).map((message) => {
+    const key = `${message.creatorId}:${message.messageKey}`;
+    const liked = likedOverride[key];
+    const pinned = pinnedOverride[key];
+    const bookmarked = bookmarkedOverride[key];
+    const unsended = unsendedOverride[key];
+    if (liked === undefined && pinned === undefined && bookmarked === undefined && unsended === undefined) return message;
+    return {
+      ...message,
+      liked: liked === undefined ? message.liked : liked,
+      pinned: pinned === undefined ? message.pinned : pinned,
+      bookmarked: bookmarked === undefined ? message.bookmarked : bookmarked,
+      unsended: unsended ? true : message.unsended,
+      unsendedByName: unsended ? unsended.name : message.unsendedByName,
+      unsendedAt: unsended ? unsended.at : message.unsendedAt,
+    };
+  });
+  const historyDone = storedHistory?.done === true;
+  const fanTexts = messages.filter((message) => message.fromFan && message.body.trim() !== "").map((message) => message.body);
+  const translatorReady = useTranslatorSupport();
+  const fanLanguage = useFanLanguage(fanTexts, translatorReady);
+  const findKeys = findOpen ? findMessages(messages, findQuery) : [];
+  const activeFindKey = findOpen ? findKeys[findIndex] ?? null : null;
+  const openedThread = selected ? `${selected.creatorId}:${selected.threadKey}` : null;
+  useEffect(() => {
+    setGalleryOpen(false);
+    setFindOpen(false);
+    setFindQuery("");
+    setFindIndex(0);
+    setFlashKey(null);
+    setDraftBeforeTranslation(null);
+    setFanChoice("auto");
+  }, [openedThread]);
   const meta = data?.meta.find((item) => item.creatorId === selected?.creatorId);
   const running = selected ? data?.runningCreatorIds.includes(selected.creatorId) : false;
+  const syncPhase = chatPhase(data, creatorId === "all" ? selected?.creatorId ?? null : creatorId, Boolean(running));
   const canForce = teamAccess?.role === "owner" && selected != null;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (dialog != null || insightsOpen) return;
+      if (dialog != null || insightsOpen || galleryOpen) return;
       inbox.onArrow(event);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dialog, insightsOpen, inbox.onArrow]);
+  }, [dialog, insightsOpen, galleryOpen, inbox.onArrow]);
   useEffect(() => {
     if (dialog == null) return;
     const onKey = (event: KeyboardEvent) => {
@@ -583,24 +1071,69 @@ export function RealChatsPage() {
   }, []);
   const openThread = selected ? `${selected.creatorId}:${selected.threadKey}` : null;
   const threadTail = `${messages.at(-1)?.messageKey ?? ""}:${jobList.map((job) => `${job.clientId}:${job.state}`).join(",")}:${pendingOut.length}`;
-  useLayoutEffect(() => {
-    const node = threadBox.current;
-    if (!node) return;
-    if (seenThread.current !== openThread) {
-      seenThread.current = openThread;
-      stickToBottom.current = true;
-    }
-    if (!stickToBottom.current) return;
-    node.scrollTop = node.scrollHeight;
-  }, [threadTail, openThread]);
-  const creatorName = creatorId === "all"
-    ? "Todas las cuentas"
-    : creators.find((creator) => creator.id === creatorId)?.name ?? "Cuenta";
+  useEffect(() => {
+    if (!selected) return;
+    const key = `${selected.creatorId}:${selected.threadKey}`;
+    let stop = false;
+    void readThreadHistory({ data: { creatorId: selected.creatorId, threadKey: selected.threadKey } }).then((page) => {
+      if (stop) return;
+      setThreadHistory((current) => keepThread(current, key, page.messages as NonNullable<CreatorChatList["messages"]>, page.done));
+    }).catch(() => undefined);
+    return () => {
+      stop = true;
+    };
+  }, [selected?.creatorId, selected?.threadKey]);
+  useEffect(() => {
+    if (!historyKey) return;
+    const live = (data?.messages ?? []).filter((message) => message.creatorId === selected?.creatorId && message.threadKey === selected?.threadKey);
+    setThreadHistory((current) => keepThread(current, historyKey, live, null));
+  }, [historyKey, data?.messages, selected?.creatorId, selected?.threadKey]);
+  const confirmMark = `${jobList.map((job) => job.state === "sent" || job.state === "awaiting" ? `${job.clientId}:${job.state}:${job.messageId ?? ""}` : "").join()}|${pendingOut.map((item) => item.matchedMessageKey ? `${item.id}:${item.matchedMessageKey}` : "").join()}`;
+  useEffect(() => {
+    if (!selected || confirmMark === "|") return;
+    const key = `${selected.creatorId}:${selected.threadKey}`;
+    const creatorId = selected.creatorId;
+    const threadKey = selected.threadKey;
+    let stop = false;
+    void readThreadHistory({ data: { creatorId, threadKey } }).then((page) => {
+      if (stop) return;
+      setThreadHistory((current) => keepThread(current, key, page.messages as NonNullable<CreatorChatList["messages"]>, page.done));
+    }).catch(() => undefined);
+    return () => {
+      stop = true;
+    };
+  }, [confirmMark, selected?.creatorId, selected?.threadKey]);
+  const stickBottom = useStickToBottom({
+    box: threadBox,
+    stick: stickToBottom,
+    threadKey: openThread,
+    tail: `${threadTail}:${messages.length}`,
+  });
+  const headerOnline = selected ? fanShowsOnline(selected.online, selected.lastSeenAt, presenceNow, fanListedOnline(onlineKeys, selected.fanKey, selected.threadKey)) : false;
+  const headerSeen = selected ? lastSeenLabel(selected.lastSeenAt, presenceNow, headerOnline) : null;
+  const watermarkHandle = creators.find((creator) => creator.id === selected?.creatorId)?.handle?.trim() || null;
+  const creatorName = creators.find((creator) => creator.id === inboxCreator)?.name ?? "Cuenta";
   const slash = slashQuery(draft);
   const scriptHits = matchScripts(scripts, slash != null ? slash : libraryQuery);
   const showScripts = panel === "guiones" || slash != null;
   const realSend = selected != null && sendCreators.includes(selected.creatorId);
-  const vaultItems = vault.filter((item) => item.creatorId === selected?.creatorId);
+  const vaultAttachmentRows = attachments.filter((file) => file.kind === "vault");
+  const ppvBlocked = ppvSendProblem(draftPrice, vaultAttachmentRows.length);
+  const sendBlockedReason = !selected
+    ? "Elige un hilo"
+    : !draft.trim()
+      ? "Escribe un mensaje"
+      : hasFanTokens(draft)
+        ? "Falta el nombre del fan: cambia la etiqueta entre llaves a mano"
+        : !realSend
+          ? REAL_SEND_OFF_REASON
+          : attachments.some((file) => file.kind !== "vault")
+            ? "Quita los archivos locales pendientes"
+            : ppvBlocked
+              ? ppvBlocked
+              : null;
+  const threadCreator = chatVaultCreator(selected, inboxCreator);
+  const vaultItems = rowsForCreator(vault, threadCreator);
   const tagCreators = creators.filter((creator) => creator.id !== selected?.creatorId && creator.handle.trim() !== "");
 
   function toggle(next: ComposerPanel) {
@@ -612,6 +1145,17 @@ export function RealChatsPage() {
     const node = draftBox.current;
     if (node) node.textContent = text;
     setDraft(text);
+  }
+
+  function translateDraftInto(text: string, original: string) {
+    setDraftBeforeTranslation(original);
+    replaceDraft(text);
+  }
+
+  function undoDraftTranslation() {
+    if (draftBeforeTranslation == null) return;
+    replaceDraft(draftBeforeTranslation);
+    setDraftBeforeTranslation(null);
   }
 
   function rememberSelection() {
@@ -648,10 +1192,12 @@ export function RealChatsPage() {
   function clearComposer() {
     const files = attachments;
     replaceDraft("");
+    setDraftBeforeTranslation(null);
     setDraftPrice(null);
     setPriceLabel(null);
     setAttachments([]);
     setTagHandle(null);
+    setReplyTarget(null);
     setError(null);
     for (const file of files) {
       if (file.url) URL.revokeObjectURL(file.url);
@@ -659,17 +1205,31 @@ export function RealChatsPage() {
   }
 
   function commitSend(key: string, shiftKey: boolean, composing: boolean) {
+    if (key === "Enter" && !shiftKey && !composing && !selected) {
+      setComposerError("Elige un hilo");
+      return;
+    }
     if (!selected && key === "Enter" && !shiftKey && !composing) return;
+    if (key === "Enter" && !shiftKey && !composing && hasFanTokens(draft)) {
+      setComposerError("Falta el nombre del fan: cambia la etiqueta entre llaves a mano antes de enviar.");
+      return;
+    }
     const localFiles = attachments.filter((file) => file.kind !== "vault");
     if (key === "Enter" && !shiftKey && !composing && localFiles.length > 0) {
-      setError("Los archivos locales siguen pendientes. El vault de OnlyFans sí se adjunta.");
+      setComposerError("Los archivos locales siguen pendientes. El vault de OnlyFans sí se adjunta.");
       return;
     }
     const vault = attachments.filter((file) => file.kind === "vault").map((file) => ({
       id: file.id.replace(/^vault-/, ""),
       name: file.name,
-      free: file.free !== false,
+      free: file.free === true,
     }));
+    // La vista previa gratis es opcional: solo se exige precio ≥ 3 $ y al menos un medio.
+    const ppvProblem = key === "Enter" && !shiftKey && !composing ? ppvSendProblem(draftPrice, vault.length) : null;
+    if (ppvProblem) {
+      setComposerError(ppvProblem);
+      return;
+    }
     const decision = chatSendSession.press({
       key,
       shiftKey,
@@ -683,12 +1243,24 @@ export function RealChatsPage() {
       priceLabel,
       vault,
       tagHandle,
+      replyToMessageId: replyTarget?.messageKey ?? null,
     });
     if (decision.action === "blocked") {
-      setError(decision.reason);
+      setComposerError(decision.reason);
       return;
     }
-    if (decision.action === "queued") clearComposer();
+    if (decision.action === "duplicate") {
+      setComposerError("Ya enviaste este mensaje hace un momento.");
+      return;
+    }
+    if (decision.action === "ignored") {
+      setComposerError("No se pudo encolar el mensaje. Comprueba el hilo y el texto.");
+      return;
+    }
+    if (decision.action === "queued") {
+      setComposerError(null);
+      clearComposer();
+    }
   }
 
   function restoreDraft(source: { body: string; priceCents: number | null; priceLabel: string | null; vault: Array<{ id: string; name: string }> }) {
@@ -775,22 +1347,55 @@ export function RealChatsPage() {
   async function loadOfVault(listId = "all", offset = 0) {
     setPanel("vault");
     if (!selected) return;
-    if (vaultPage.current.busy) return;
+    if (!vaultLoadAllowed(vaultPage.current, { listId, offset })) {
+      vaultPending.current = { listId, offset };
+      return;
+    }
+    vaultPending.current = null;
+    const generation = vaultGen.current + 1;
+    vaultGen.current = generation;
+    const requestCreatorId = selected.creatorId;
+    // No se vacía la lista al cambiar de carpeta: se mantiene lo cacheado hasta que llegue la nueva página.
     vaultPage.current = { listId, offset, busy: true };
-    if (offset === 0) setVaultReading(true);
+    setVaultReading(true);
+    const stillCurrent = () => vaultReadApplies({
+      generation,
+      currentGeneration: vaultGen.current,
+      requestCreatorId,
+      activeCreatorId: vaultCreator.current,
+    });
     try {
-      const result = await readChatVault({ data: { creatorId: selected.creatorId, threadKey: selected.threadKey, listId, offset } });
-      setOfVault(result.items);
+      const result = await readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: offset > 0 } });
+      if (!stillCurrent()) return;
+      setOfVault((current) => offset === 0 ? result.items : mergeVaultPage(current, result.items));
+      if (offset === 0 && result.cached) {
+        void readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: true } }).then((fresh) => {
+          if (!stillCurrent()) return;
+          setOfVault(fresh.items);
+          if (fresh.items.length === 0 && listId !== "all" && fresh.reason === VAULT_FOLDER_READ_ERROR) setError(fresh.reason);
+          setVaultReload((value) => value + 1);
+          const step = fresh.nextOffset > offset ? fresh.nextOffset : offset + 40;
+          vaultPage.current = { listId, offset: fresh.hasMore ? step : -1, busy: false };
+        }).catch(() => undefined);
+      }
       setVaultReload((value) => value + 1);
       setThumbPage({ listId, offset });
-      vaultPage.current = { listId, offset: offset + 40, busy: false };
-      if (offset === 0 && result.items.length === 0) setError(result.reason ?? "La bóveda de OnlyFans ha llegado vacía.");
+      const step = result.nextOffset > offset ? result.nextOffset : offset + 40;
+      vaultPage.current = { listId, offset: result.hasMore ? step : -1, busy: false };
+      if (offset === 0 && result.items.length === 0 && listId === "all") setError(result.reason ?? "La bóveda de OnlyFans ha llegado vacía.");
+      // CDF-49: con la copia en caché y la lectura en vivo en marcha, el error espera a la respuesta en vivo.
+      if (offset === 0 && result.items.length === 0 && listId !== "all" && result.reason === VAULT_FOLDER_READ_ERROR && !result.cached) setError(result.reason);
     } catch (err) {
+      if (!stillCurrent()) return;
       vaultPage.current = { listId, offset, busy: false };
       if (offset === 0) setOfVault([]);
       setError(sessionErrorText(err));
     } finally {
-      setVaultReading(false);
+      if (stillCurrent()) {
+        setVaultReading(false);
+        const pending = takeVaultPending();
+        if (pending) void loadOfVault(pending.listId, pending.offset);
+      }
     }
   }
 
@@ -868,15 +1473,17 @@ export function RealChatsPage() {
     setPanel(null);
   }
 
-  function attachVault(item: { id: string; title: string; withId?: string | null; withTitle?: string | null; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) {
-    const pieces = [{ id: item.id, title: item.title, seconds: item.seconds ?? null, offerLabel: item.offerLabel ?? null, dateLabel: item.dateLabel ?? null }];
-    if (item.withId && item.withId !== item.id) pieces.push({ id: item.withId, title: item.withTitle || "Vídeo de pago", seconds: null, offerLabel: null, dateLabel: null });
-    const free = !(draftPrice != null && draftPrice > 0);
+  function attachVault(item: { id: string; title: string; creatorId?: string | null; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) {
+    const pieces = acceptedVaultPieces(threadCreator, [
+      { id: item.id, title: item.title, creatorId: item.creatorId ?? null, seconds: item.seconds ?? null, offerLabel: item.offerLabel ?? null, dateLabel: item.dateLabel ?? null },
+    ]);
+    if (pieces.length === 0) return;
+    const priced = draftPrice != null && draftPrice > 0;
     setAttachments((current) => {
       const next = [...current];
       for (const piece of pieces) {
         if (next.some((file) => file.id === `vault-${piece.id}`)) continue;
-        next.push({ id: `vault-${piece.id}`, url: null, name: piece.title, kind: "vault" as const, free, seconds: piece.seconds, offerLabel: piece.offerLabel, dateLabel: piece.dateLabel });
+        next.push({ id: `vault-${piece.id}`, url: null, name: vaultPieceName(piece.title), kind: "vault" as const, free: !priced, seconds: piece.seconds, offerLabel: piece.offerLabel, dateLabel: piece.dateLabel });
       }
       return next;
     });
@@ -905,6 +1512,7 @@ export function RealChatsPage() {
   }
 
   function chooseThread(thread: { creatorId: string; threadKey: string }) {
+    setReplyTarget(null);
     inbox.choose({ id: `${thread.creatorId}:${thread.threadKey}` });
   }
 
@@ -913,8 +1521,207 @@ export function RealChatsPage() {
     return (data?.profiles ?? []).find((item) => item.creatorId === creatorId && item.fanKey === fanKey)?.nickname ?? null;
   }
 
+  /** Rellena {nombre}, {nombrecompleto} y {usuario} de un guion con los datos de este fan. Lo que falta se queda y se avisa. */
+  function fillScript(text: string, thread: { creatorId: string; fanKey: string | null; fanName: string | null; fanHandle: string | null } | null | undefined): string {
+    if (!thread) return text;
+    const filled = fillFanTokens(text, { nickname: fanNickname(thread.creatorId, thread.fanKey), name: thread.fanName, handle: thread.fanHandle });
+    setComposerError(filled.missing.length ? `Este fan no tiene ${filled.missing.join(" ni ")} guardado: cambia la etiqueta entre llaves a mano.` : null);
+    return filled.text;
+  }
+
   function fanTitle(thread: { creatorId: string; fanKey: string | null; fanName: string | null; fanHandle: string | null }): string {
     return fanNickname(thread.creatorId, thread.fanKey) || thread.fanName || thread.fanHandle || "Fan";
+  }
+  const searchingFans = listQuery.trim().length > 0;
+  const localHits = searchingFans
+    ? filterChatFans(
+      threads.map((thread) => ({ ...thread, nickname: fanNickname(thread.creatorId, thread.fanKey) })),
+      listQuery,
+      inboxCreator,
+    ).filter((thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)))
+    : visible;
+  const listed = searchingFans
+    ? mergeChatSearchHits(localHits, ofHits, threads, inboxCreator, (thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)), threadFromSearchHit)
+    : visible;
+
+  ofSearchLive.current = { creator: inboxCreator, query: listQuery };
+
+  function searchOnOf() {
+    const creator = inboxCreator;
+    if (!creator || ofBusy || !canSearchChatsOnOnlyFans(listQuery)) return;
+    const sent = { creator, query: listQuery };
+    const current = () => searchResponseCurrent(sent, ofSearchLive.current);
+    ofTriedQuery.current = listQuery.trim();
+    setOfBusy(true);
+    setOfNote(null);
+    void searchCreatorChats({ data: { creatorId: creator, query: listQuery } }).then((result) => {
+      if (!current()) return;
+      setOfHits(result.hits.filter((hit) => hit.creatorId === creator));
+      setOfNote(result.reason ?? (result.hits.length === 0 ? "Sin resultados en OnlyFans." : "Resultados de OnlyFans."));
+      if (result.ok && result.hits.length > 0) void refresh();
+    }).catch((err: unknown) => {
+      if (!current()) return;
+      setOfNote(sessionErrorText(err));
+    }).finally(() => {
+      setOfBusy(false);
+    });
+  }
+
+  // CDF-51: busca también en OnlyFans aunque haya resultados en la bandeja cargada, para sacar fans antiguos.
+  useEffect(() => {
+    if (!searchingFans || !canSearchChatsOnOnlyFans(listQuery) || !inboxCreator) return;
+    if (ofTriedQuery.current === listQuery.trim()) return;
+    const timer = setTimeout(() => searchOnOf(), 500);
+    return () => clearTimeout(timer);
+  }, [listQuery, inboxCreator, searchingFans, ofBusy]);
+
+  function messageAuthorName(message: { fromFan: boolean; authorName: string | null }): string {
+    if (message.fromFan) return selected ? fanTitle(selected) : "Fan";
+    return message.authorName?.trim() || "Tú";
+  }
+
+  async function runMessageMenu(message: {
+    creatorId: string;
+    threadKey: string;
+    messageKey: string;
+    fanKey?: string | null;
+    fromFan: boolean;
+    body: string;
+    sentAt?: string;
+    authorName: string | null;
+    liked?: boolean | null;
+  }, action: MessageMenuAction) {
+    if (action === "copy") {
+      await copyText(message.body);
+      return;
+    }
+    if (action === "reply") {
+      setReplyTarget({
+        messageKey: message.messageKey,
+        name: messageAuthorName(message),
+        body: message.body,
+        sentAt: message.sentAt ?? "",
+      });
+      draftBox.current?.focus();
+      return;
+    }
+    if (action === "unsend") {
+      setUnsendTarget({ creatorId: message.creatorId, threadKey: message.threadKey, messageKey: message.messageKey, fanKey: message.fanKey });
+      return;
+    }
+    if (action === "report") {
+      const username = (selected ? fanTitle(selected) : message.authorName) || "Fan";
+      setReportTarget({ creatorId: message.creatorId, threadKey: message.threadKey, messageKey: message.messageKey, fanKey: message.fanKey, username });
+      setReportReasons([]);
+      setReportReasonsError(null);
+      setReportReasonsLoading(true);
+      void listChatMessageReportReasons({ data: { creatorId: message.creatorId } }).then((result) => {
+        setReportReasons(result.reasons ?? []);
+        setReportReasonsError(result.ok ? null : (result.reason ?? "No se pudieron cargar los motivos."));
+      }).catch((error) => {
+        setReportReasonsError(sessionErrorText(error));
+      }).finally(() => setReportReasonsLoading(false));
+      return;
+    }
+    if (!selected) return;
+    await submitMessageAction(message, action);
+  }
+
+  async function submitMessageAction(message: {
+    creatorId: string;
+    threadKey: string;
+    messageKey: string;
+    fanKey?: string | null;
+  }, action: MessageMenuAction, extra?: Record<string, unknown>) {
+    if (!selected) return;
+    const key = `${message.creatorId}:${message.messageKey}`;
+    setMenuBusyKey(key);
+    setComposerError(null);
+    try {
+      const result = await runChatMessageAction({
+        data: {
+          creatorId: message.creatorId,
+          threadKey: message.threadKey,
+          request: { action, messageId: message.messageKey, fanId: message.fanKey || selected.fanKey || "", ...extra },
+        },
+      });
+      if (!result.ok) {
+        const reason = result.reason ?? "No se pudo completar.";
+        setComposerError(reason);
+        toast.error(reason);
+        return;
+      }
+      if (result.liked !== undefined) setLikedOverride((current) => ({ ...current, [key]: result.liked === true }));
+      if (result.hidden) setHiddenKeys((current) => ({ ...current, [key]: true }));
+      if (result.pinned !== undefined) setPinnedOverride((current) => ({ ...current, [key]: result.pinned === true }));
+      if (result.bookmarked !== undefined) setBookmarkedOverride((current) => ({ ...current, [key]: result.bookmarked === true }));
+      if (result.unsended) {
+        setUnsendedOverride((current) => ({
+          ...current,
+          [key]: { name: result.unsendedByName?.trim() || "un empleado", at: result.unsendedAt ?? new Date().toISOString() },
+        }));
+      }
+      toast.success(messageActionToast(action));
+    } catch (error) {
+      const reason = sessionErrorText(error);
+      setComposerError(reason);
+      toast.error(reason);
+    } finally {
+      setMenuBusyKey(null);
+    }
+  }
+
+  function flagFor(thread: { creatorId: string; fanKey: string | null }) {
+    return thread.fanKey ? flags.find((item) => item.creatorId === thread.creatorId && item.fanKey === thread.fanKey) ?? null : null;
+  }
+
+  function isMuted(thread: { creatorId: string; fanKey: string | null; threadKey: string }): boolean {
+    return flagFor(thread)?.muted === true || marks.muted.includes(threadMark(thread.creatorId, thread.threadKey));
+  }
+
+  /** Favorito, avisos y fijado. Solo del CRM: se guardan en la base y los ve todo el equipo. No llaman a OnlyFans. */
+  function setFlag(patch: { favorite?: boolean; muted?: boolean; pinned?: boolean }) {
+    if (!selected?.fanKey) return;
+    const target = { creatorId: selected.creatorId, fanKey: selected.fanKey };
+    const key = flagKey(target);
+    const next = patchedFlag(flagFor(selected), target, patch, new Date().toISOString());
+    // La lista y el icono cambian al pulsar; el servidor confirma después.
+    setFlagOverrides((current) => ({ ...current, [key]: next }));
+    const settle = () => setFlagOverrides((current) => {
+      if (current[key] !== next) return current;
+      const { [key]: _done, ...rest } = current;
+      return rest;
+    });
+    void saveFanFlag({ data: { ...target, patch } })
+      .then(() => refresh())
+      .then(settle, (err: unknown) => { setError(sessionErrorText(err)); settle(); void refresh(); });
+  }
+
+  function toggleMuted() {
+    if (!selected) return;
+    const next = !isMuted(selected);
+    const id = threadMark(selected.creatorId, selected.threadKey);
+    if (!next && marks.muted.includes(id)) saveMarks({ ...marks, muted: marks.muted.filter((item) => item !== id) });
+    setFlag({ muted: next });
+  }
+
+  function startRename() {
+    if (!selected) return;
+    setRenameValue(fanNickname(selected.creatorId, selected.fanKey) ?? "");
+    setRenaming(true);
+    setFanMenu(true);
+  }
+
+  function jumpToMessage(messageKey: string) {
+    setFlashKey(messageKey);
+    setTimeout(() => {
+      const el = threadBox.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageKey)}"]`);
+      if (el) {
+        stickToBottom.current = false;
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    }, 0);
+    setTimeout(() => setFlashKey((current) => (current === messageKey ? null : current)), 2500);
   }
 
   function saveMarks(next: { hidden: string[]; muted: string[] }) {
@@ -923,6 +1730,7 @@ export function RealChatsPage() {
   }
 
   function toggleMark(kind: "hidden" | "muted") {
+    if (kind === "muted") { toggleMuted(); return; }
     if (!selected) return;
     const id = threadMark(selected.creatorId, selected.threadKey);
     const has = marks[kind].includes(id);
@@ -958,29 +1766,52 @@ export function RealChatsPage() {
     setFanMenu(false);
   }
 
-  function runMenu(request: { action: "lists" } | { action: "list"; name: string } | { action: "discount"; percent: number } | { action: "restrict" } | { action: "block" } | { action: "report"; reason: string }) {
+  /** Las listas y el cambio de lista son lo único del menú que sale a OnlyFans. */
+  function runMenu(request: { action: "lists" } | { action: "list"; listId: string; add: boolean; name: string }) {
     if (!selected?.fanKey) return;
+    const { creatorId, fanKey } = selected;
     setFanBusy(true);
     setFanActionError(null);
-    void runFanChatMenu({ data: { creatorId: selected.creatorId, fanKey: selected.fanKey, request } }).then((result) => {
-      const answer = result as { ok: boolean; reason: string | null; lists: Array<{ name: string; on: boolean }> };
-      setFanLists(answer.lists ?? []);
+    const { name: listName, ...wire } = request as { action: string; name?: string };
+    void runFanChatMenu({ data: { creatorId, fanKey, request: wire } }).then((answer) => {
       if (!answer.ok) {
         setFanActionError(answer.reason ?? "No se ha podido hacer en OnlyFans.");
         return;
       }
-      if (request.action !== "lists" && request.action !== "list") {
-        setFanAction(null);
-        setFanMenu(false);
+      if (request.action === "lists") setFanLists(answer.lists);
+      else {
+        setListOn((current) => ({ ...current, [`${creatorId}:${fanKey}:${listName}`]: request.add }));
+        setListConfirm(null);
+        void refresh();
       }
     }).catch((err: unknown) => setFanActionError(sessionErrorText(err))).finally(() => setFanBusy(false));
+  }
+
+  function copyFanLink(kind: "perfil" | "chat", href: string) {
+    void copyText(href).then((ok) => {
+      if (!ok) {
+        setFanActionError("No se pudo copiar el enlace.");
+        return;
+      }
+      setFanActionError(null);
+      setCopiedLink(kind);
+      setTimeout(() => setCopiedLink((current) => (current === kind ? null : current)), 2000);
+    });
   }
 
   return (
     <div className="absolute inset-0 flex min-h-0 overflow-hidden bg-white text-[#1c2333]">
       <section className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden border-r border-[#e6e8ee] md:w-[340px] md:shrink-0">
         <div className="shrink-0 space-y-3 border-b border-[#e6e8ee] px-3 py-3">
-          <h1 className="truncate text-sm font-semibold uppercase tracking-wide">{creatorName}</h1>
+          <ChatListSearch
+            key={inboxCreator ?? "none"}
+            creatorName={creatorName}
+            query={listQuery}
+            onQuery={(value) => { setListQuery(value); setOfHits([]); setOfNote(null); ofTriedQuery.current = ""; }}
+            ofBusy={ofBusy}
+            ofNote={ofNote}
+            onSearchOf={inboxCreator ? searchOnOf : undefined}
+          />
           <div className="flex gap-2">
             <div className="relative">
               <button type="button" onClick={() => void toggleOnline()} className={`rounded-lg px-3 py-1.5 text-xs font-medium ${onlineOpen ? "bg-[#3b6cff] text-white" : "bg-[#eef2ff] text-[#2456c7]"}`}>Fans en línea{onlineCount == null ? "" : ` ${onlineCount}`}</button>
@@ -1003,10 +1834,11 @@ export function RealChatsPage() {
               ref={notesButton}
               type="button"
               className="relative inline-flex items-center gap-1.5 rounded-lg bg-[#1f9d55] px-3 py-1.5 text-xs font-medium text-white"
-              onClick={() => { placeNotes(); setNotesOpen((open) => !open); void loadNotes(); }}
+              onClick={() => { placeNotes(); setNotesOpen((open) => !open); if (inboxCreator) void ensureNoticeTab({ data: { creatorId: inboxCreator, tab: noteFilter } }).catch(() => undefined); void loadNotes(); }}
             >
               <Bell className="h-3.5 w-3.5" />
               Notificaciones
+              {noticeCount > 0 ? <span className="min-w-5 rounded-full bg-white px-1 text-center text-[10px] font-semibold tabular-nums text-[#1f9d55]" aria-label={`${noticeCount} notificaciones`}>{noticeCount}</span> : null}
             </button>
             {notesOpen ? createPortal(
               <>
@@ -1016,62 +1848,81 @@ export function RealChatsPage() {
                     <h2 className="text-base font-semibold">Notificaciones</h2>
                     <button type="button" aria-label="Actualizar notificaciones" className="grid h-8 w-8 place-items-center rounded-full text-[#6d7585] hover:bg-[#f4f7ff]" onClick={() => void loadNotes()}><RefreshCw className="h-4 w-4" /></button>
                   </div>
-                  <div className="flex flex-wrap gap-2 px-4 pb-3">
-                    {NOTIFICATION_TABS.map((id) => {
-                      const on = noteFilter === id;
-                      const label = TAB_LABEL[id];
-                      return (
-                        <button key={id} type="button" onClick={() => { setNoteFilter(id); if (id !== "all") markNotes((notes ?? []).filter((item) => noteMatches(item.kind, id))); }} className={`rounded-full px-3 py-1.5 text-sm ${on ? "bg-[#e7f3ff] text-[#1890d4]" : "bg-[#f2f3f5] text-[#3c4456]"}`}>
-                          {label}{noteBadge(noteCounts, id)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <ul className="min-h-0 flex-1 overflow-y-auto">
-                    {noteNotice ? <li className="px-4 py-6 text-sm text-[#8a5a12]">{noteNotice}</li> : null}
-                    {notes == null && !noteNotice ? <li className="px-4 py-6 text-sm text-[#6d7585]">Sin datos</li> : null}
-                    {notes != null && !noteNotice && notes.filter((item) => noteMatches(item.kind, noteFilter)).length === 0 ? <li className="px-4 py-6 text-sm text-[#6d7585]">Sin notificaciones</li> : null}
-                    {(notes ?? []).filter((item) => noteMatches(item.kind, noteFilter)).map((item) => {
-                      const thread = (data?.threads ?? []).find((row) => row.creatorId === item.creatorId && (
+                  <NoteTabRow filter={noteFilter} counts={noteCounts} onSelect={(id) => { setNoteFilter(id); if (inboxCreator) void ensureNoticeTab({ data: { creatorId: inboxCreator, tab: id } }).catch(() => undefined); void loadNotes(id, null); }} />
+                  {ofTabListNote({ tab: noteFilter, unread: noteCounts?.[noteFilter] ?? null, listed: panelNotes(notes, inboxCreator, noteFilter).length }) ? (
+                    <p className="px-4 pb-2 text-[11px] text-[#6d7585]">{ofTabListNote({ tab: noteFilter, unread: noteCounts?.[noteFilter] ?? null, listed: panelNotes(notes, inboxCreator, noteFilter).length })}</p>
+                  ) : null}
+                  <ul className="min-h-0 flex-1 divide-y divide-[#eceff3] overflow-y-auto px-4">
+                    {noteNotice ? <li className="py-6 text-sm text-[#8a5a12]">{noteNotice}</li> : null}
+                    {notes == null && !noteNotice ? <li className="py-6 text-sm text-[#6d7585]">Sin datos</li> : null}
+                    {notes != null && !noteNotice && panelNotes(notes, inboxCreator, noteFilter).length === 0 ? <li className="py-6 text-sm text-[#6d7585]">Sin notificaciones</li> : null}
+                    {panelNotes(notes, inboxCreator, noteFilter).map((item) => {
+                      const thread = notesForCreator(data?.threads ?? [], inboxCreator).find((row) => row.creatorId === item.creatorId && (
                         (item.threadKey != null && row.threadKey === item.threadKey)
                         || (item.fanKey != null && (row.fanKey === item.fanKey || row.threadKey === item.fanKey || row.fanHandle?.replace(/^@/, "") === item.fanKey))
                       ));
                       const handle = item.fanHandle ?? thread?.fanHandle?.replace(/^@/, "") ?? null;
-                      const lists = item.lists ?? thread?.lists?.filter(Boolean) ?? null;
-                      const renew = item.renewAuto ?? thread?.renewAuto ?? null;
-                      const avatar = item.avatarUrl ?? thread?.avatarUrl ?? null;
+                      const card = chatFanCardFor(fanCards.fans, item.creatorId, item.fanKey);
+                      const face = noticeFace({
+                        avatarUrl: item.avatarUrl,
+                        renewAuto: item.renewAuto ?? null,
+                        threadAvatar: thread?.avatarUrl ?? null,
+                        threadRenew: thread?.renewAuto ?? null,
+                        cardRenew: card?.renewAuto ?? null,
+                      });
+                      const reply = notificationReplyLine({
+                        creatorId: item.creatorId,
+                        fanKey: item.fanKey,
+                        occurredAt: item.occurredAt,
+                        messages: accountMessages,
+                      });
                       return (
-                        <li key={`${item.creatorId}:${item.key}`} className="border-b border-[#eef0f3] px-4 py-3">
+                        <li key={`${item.creatorId}:${item.key}`}>
                           <NotificationFanCard
                             item={item}
                             handle={handle}
-                            avatarUrl={avatar}
-                            lists={lists}
-                            renew={renew}
-                            onChat={thread ? () => openNote(item) : undefined}
+                            avatarUrl={face.avatarUrl}
+                            renew={face.renewAuto}
+                            reply={reply}
+                            onChat={thread && notificationOpensChat(item.kind) ? () => openNote(item) : undefined}
+                            onSeen={item.seen ? undefined : () => markNotes([item])}
+                            onMessage={item.kind === "ppv" && item.messageRef ? () => setPurchaseNote(item) : undefined}
                           />
                         </li>
                       );
                     })}
                   </ul>
+                  {noteCursor ? (
+                    <button type="button" className="border-t border-[#eceff3] px-4 py-3 text-left text-sm text-[#2456c7]" onClick={() => void loadNotes(noteFilter, noteCursor)}>Cargar más</button>
+                  ) : null}
                 </div>
               </>,
               document.body,
             ) : null}
-          </div>
-          <div className="flex items-center gap-2">
-            <select value={creatorId} onChange={(event) => setCreator(event.target.value)} className="h-8 min-w-0 flex-1 rounded-lg border border-[#e6e8ee] px-2 text-xs" aria-label="Bandeja">
-              <option value="all">Todas las bandejas</option>
-              {creators.map((creator) => <option key={creator.id} value={creator.id}>{creator.name}</option>)}
-            </select>
-            <span className="shrink-0 text-[10px] text-[#6d7585]">Más recientes</span>
-            {(() => {
-              if (viewBlocked) return <span className="shrink-0 text-[10px] text-[#8a5a12]">{SESSION_EXPIRED_LABEL}</span>;
-              const total = unreadTotalFor(data ? "ready" : "loading", countedThreads, creatorId);
-              if (total == null) return <span className="shrink-0 text-[10px] text-[#6d7585]" title="Sin datos">Sin datos</span>;
-              if (total === 0) return null;
-              return <span className="shrink-0 rounded-full bg-[#3b6cff] px-1.5 text-[10px] font-semibold text-white" aria-label={`${total} chats sin leer`}>{total}</span>;
-            })()}
+            {purchaseNote?.messageRef ? (
+              <PurchaseMessageDialog
+                creatorId={purchaseNote.creatorId}
+                creatorName={creators.find((creator) => creator.id === purchaseNote.creatorId)?.name ?? "Cuenta"}
+                fanKey={purchaseNote.fanKey}
+                threadKey={purchaseNote.threadKey}
+                messageRef={purchaseNote.messageRef}
+                onClose={() => setPurchaseNote(null)}
+                onCompose={(mode) => {
+                  const thread = (data?.threads ?? []).find((row) => row.creatorId === purchaseNote.creatorId && (
+                    (purchaseNote.threadKey != null && row.threadKey === purchaseNote.threadKey)
+                    || (purchaseNote.fanKey != null && (row.fanKey === purchaseNote.fanKey || row.threadKey === purchaseNote.fanKey))
+                  ));
+                  if (thread) chooseThread(thread);
+                  const draftText = purchaseComposeDraft(mode, scripts.map((script) => ({ body: script.steps[0]?.text ?? "" })));
+                  setPurchaseNote(null);
+                  setNotesOpen(false);
+                  requestAnimationFrame(() => {
+                    if (draftText.text) replaceDraft(fillScript(draftText.text, thread));
+                    draftBox.current?.focus();
+                  });
+                }}
+              />
+            ) : null}
           </div>
           <div className="flex gap-2">
             {([
@@ -1093,19 +1944,27 @@ export function RealChatsPage() {
         <div className="min-h-0 flex-1 overflow-y-auto" onScroll={(event) => {
           const node = event.currentTarget;
           if (node.scrollHeight - node.scrollTop - node.clientHeight > 48 || listLock.current) return;
-          const creator = creatorId === "all" ? selected?.creatorId : creatorId;
+          const creator = inboxCreator;
           if (!creator) return;
+          if (listEnd[creator] || searchingFans) return;
           listLock.current = true;
-          void loadMoreChats({ data: { creatorId: creator } }).then(() => refresh()).catch(() => undefined).finally(() => {
+          setListLoading(true);
+          void loadMoreChats({ data: { creatorId: creator } }).then((result) => {
+            if (result?.done) setListEnd((current) => ({ ...current, [creator]: true }));
+            return refresh();
+          }).catch(() => undefined).finally(() => {
             listLock.current = false;
+            setListLoading(false);
           });
         }}>
-        {visible.length === 0 ? (
-          <p className="px-4 py-8 text-sm text-[#6d7585]">{viewBlocked ? SESSION_EXPIRED_LABEL : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? emptyChatsLabel(data) : "Sin datos"}</p>
+        {listed.length === 0 ? (
+          <p className="px-4 py-8 text-sm text-[#6d7585]">{searchingFans ? (ofBusy ? "Buscando en OnlyFans…" : "Sin resultados") : viewBlocked ? blockedLabel : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
         ) : (
           <ul>
-            {visible.map((thread) => {
+            {listed.map((thread) => {
               const unread = unreadChatRow(thread.unread);
+              const online = fanShowsOnline(thread.online, thread.lastSeenAt, presenceNow, fanListedOnline(onlineKeys, thread.fanKey, thread.threadKey));
+              const seen = lastSeenLabel(thread.lastSeenAt, presenceNow, online);
               return (
               <li key={`${thread.creatorId}:${thread.threadKey}`}>
                 <button
@@ -1114,11 +1973,7 @@ export function RealChatsPage() {
                   className={`flex w-full gap-3 px-3 py-3 text-left ${selected?.threadKey === thread.threadKey && selected.creatorId === thread.creatorId ? "bg-[#f4f7ff]" : ""}`}
                 >
                   <span className="flex w-12 shrink-0 flex-col items-center gap-1">
-                    {thread.avatarUrl ? (
-                      <img src={thread.avatarUrl} alt="" className="h-10 w-10 rounded-full object-cover" />
-                    ) : (
-                      <span className="grid h-10 w-10 place-items-center rounded-full bg-[#eef2ff] text-sm">{fanTitle(thread).slice(0, 1)}</span>
-                    )}
+                    <FanFace name={fanTitle(thread)} url={thread.avatarUrl} online={online} />
                     <FanSpendLabel
                       thread={thread.spentCents}
                       card={chatFanCardFor(fanCards.fans, thread.creatorId, thread.fanKey)?.spentCents ?? null}
@@ -1128,11 +1983,16 @@ export function RealChatsPage() {
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1">
                       <span className={`truncate text-sm ${unread.bold ? "font-bold text-[#1d2433]" : "font-medium"}`}>{fanTitle(thread)}</span>
-                      {creatorId === "all" ? <span className="shrink-0 rounded bg-[#f3f4f6] px-1 text-[10px] text-[#6d7585]">{creators.find((creator) => creator.id === thread.creatorId)?.name ?? "Cuenta"}</span> : null}
-                      {unread.badge != null && !marks.muted.includes(threadMark(thread.creatorId, thread.threadKey)) ? <span className="shrink-0 rounded-full bg-[#3b6cff] px-1.5 text-[10px] font-semibold text-white" aria-label={`${unread.badge} sin leer`}>{unread.badge}</span> : null}
-                      {thread.online === false ? <span className="rounded bg-[#f3f4f6] px-1 text-[10px] text-[#6d7585]">OFF</span> : null}
+                      {flagFor(thread)?.pinnedAt ? <Pin className="h-3 w-3 shrink-0 text-[#2456c7]" aria-label="Fijado" /> : null}
+                      {flagFor(thread)?.favorite ? <Star className="h-3 w-3 shrink-0 text-[#f5a300]" fill="currentColor" aria-label="Favorito" /> : null}
+                      {isMuted(thread) ? <BellOff className="h-3 w-3 shrink-0 text-[#8a93a3]" aria-label="Avisos silenciados" /> : null}
+                      {unread.badge != null && !isMuted(thread) ? <span className="shrink-0 rounded-full bg-[#3b6cff] px-1.5 text-[10px] font-semibold text-white" aria-label={`${unread.badge} sin leer`}>{unread.badge}</span> : null}
+                      {thread.online === false && !online && !seen ? <span className="rounded bg-[#f3f4f6] px-1 text-[10px] text-[#6d7585]">OFF</span> : null}
                     </span>
-                    <span className="block truncate text-xs text-[#6d7585]">{thread.fanHandle ? `@${thread.fanHandle.replace(/^@/, "")}` : "Sin datos"}</span>
+                    <span className="flex items-baseline gap-2 text-xs text-[#6d7585]">
+                      <span className="truncate">{thread.fanHandle ? `@${thread.fanHandle.replace(/^@/, "")}` : "Sin datos"}</span>
+                      {seen ? <span className="shrink-0 truncate">{seen}</span> : null}
+                    </span>
                     <span className="mt-1 flex items-baseline justify-between gap-2 text-xs text-[#6d7585]">
                       <span className={`truncate ${unread.bold ? "font-bold text-[#1d2433]" : ""}`}>{thread.excerpt ?? "Sin datos"}</span>
                       <span className="shrink-0">{thread.lastMessageAt ? madridClock(thread.lastMessageAt) : "Sin datos"}</span>
@@ -1144,22 +2004,56 @@ export function RealChatsPage() {
             })}
           </ul>
         )}
+        {listLoading ? (
+          // Indicador funcional mientras llega la página siguiente. El diseño final lo hace Diseño.
+          <div role="status" aria-label="Cargando más conversaciones" className="flex justify-center gap-1 py-4">
+            {[0, 150, 300].map((delay) => <span key={delay} className="h-2 w-2 animate-bounce rounded-full bg-[#00aff0]" style={{ animationDelay: `${delay}ms` }} />)}
+          </div>
+        ) : null}
         </div>
       </section>
       <section className="hidden h-full min-h-0 min-w-0 flex-1 md:flex">
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <header className="relative flex shrink-0 items-center justify-between gap-3 border-b border-[#e6e8ee] px-4 py-3">
-              <div className="min-w-0">
-                <button type="button" className="truncate text-left font-medium" onClick={() => { setFanMenu((open) => !open); setRenaming(false); }} aria-expanded={fanMenu} aria-label="Opciones del fan">
-                  {selected ? fanTitle(selected) : "Sin sincronizar"}
+              <div className="flex min-w-0 items-center gap-3">
+                {selected ? <FanFace name={fanTitle(selected)} url={selected.avatarUrl} online={headerOnline} /> : null}
+                <div className="min-w-0">
+                <div className="flex min-w-0 items-center gap-1">
+                <button type="button" className="block max-w-full truncate text-left text-lg font-semibold tracking-[-0.01em]" onClick={() => { setFanMenu((open) => !open); setRenaming(false); setFanAction(null); setListConfirm(null); setFanActionError(null); }} aria-expanded={fanMenu} aria-label="Opciones del fan">
+                  {selected ? fanTitle(selected) : syncPhaseLabel(syncPhase)}
                 </button>
-                {selected && creatorId === "all" ? <p className="truncate text-xs text-[#6d7585]">{creators.find((creator) => creator.id === selected.creatorId)?.name ?? "Cuenta"}</p> : null}
+                {selected?.fanKey ? <button type="button" aria-label="Renombrar fan" title="Renombrar (solo en el CRM)" className="shrink-0 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={startRename}><Pencil className="h-3.5 w-3.5" /></button> : null}
+                </div>
+                {selected ? (
+                  <div className="mt-0.5 flex min-w-0 flex-wrap items-center text-xs text-[#6d7585]">
+                    {headerOnline ? (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[#1d2433]"><span className="h-2 w-2 rounded-full bg-[#22c55e]" aria-hidden />Disponible ahora</span>
+                    ) : headerSeen ? <span className="truncate">{headerSeen}</span> : null}
+                    {selected.fanKey ? (
+                      <>
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <button type="button" aria-label="Favorito" aria-pressed={flagFor(selected)?.favorite === true} title="Favorito (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.favorite ? "!text-[#f5a300]" : ""}`} onClick={() => setFlag({ favorite: !(flagFor(selected)?.favorite === true) })}><Star className="h-4 w-4" fill={flagFor(selected)?.favorite ? "currentColor" : "none"} /></button>
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <button type="button" aria-label={isMuted(selected) ? "Activar avisos" : "Silenciar avisos"} aria-pressed={isMuted(selected)} title={isMuted(selected) ? "Avisos silenciados (CRM)" : "Silenciar avisos (CRM)"} className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${isMuted(selected) ? "!text-[#b42318]" : ""}`} onClick={toggleMuted}>{isMuted(selected) ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <button type="button" aria-label="Nota" title="Nota de la creadora" className="rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => { setInsightsTab("Notas"); setInsightsOpen(true); }}><StickyNote className="h-4 w-4" /></button>
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <button type="button" aria-label={flagFor(selected)?.pinnedAt ? "Desfijar chat" : "Fijar chat"} aria-pressed={Boolean(flagFor(selected)?.pinnedAt)} title="Fijar arriba de la lista (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.pinnedAt ? "!text-[#2456c7]" : ""}`} onClick={() => setFlag({ pinned: !flagFor(selected)?.pinnedAt })}><Pin className="h-4 w-4" fill={flagFor(selected)?.pinnedAt ? "currentColor" : "none"} /></button>
+                      </>
+                    ) : null}
+                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => setGalleryOpen(true)}><Images className="h-4 w-4" aria-hidden /><span className="text-xs">Galería</span></button>
+                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" aria-pressed={findOpen} onClick={() => setFindOpen((open) => !open)}><Search className="h-4 w-4" aria-hidden /><span className="text-xs">Encontrar</span></button>
+                  </div>
+                ) : null}
+                </div>
                 {fanMenu && selected ? (
                   <>
                     <button type="button" aria-label="Cerrar opciones del fan" className="fixed inset-0 z-20 cursor-default" onClick={() => { setFanMenu(false); setRenaming(false); }} />
                     <div className="absolute right-4 top-full z-30 mt-1 w-72 rounded-xl border border-[#e6e8ee] bg-white py-1 text-sm shadow-lg">
                       <div className="flex items-center gap-2 border-b border-[#e6e8ee] px-4 py-3">
-                        <span className="grid h-8 w-8 place-items-center rounded-full bg-[#eef2ff] text-xs font-medium">{fanTitle(selected).slice(0, 1)}</span>
+                        <FanFace name={fanTitle(selected)} url={selected.avatarUrl} online={null} size="sm" />
                         <span className="min-w-0 truncate text-[#6d7585]">{selected.fanHandle ? `@${selected.fanHandle.replace(/^@/, "")}` : "Sin usuario"}</span>
                       </div>
                       {renaming ? (
@@ -1172,71 +2066,74 @@ export function RealChatsPage() {
                         </form>
                       ) : (
                         <>
-                          <FanLink item="Copiar enlace del perfil" href={profileHref(selected.fanHandle)} copied={copiedLink === "perfil"} onCopy={(href) => { void navigator.clipboard.writeText(href); setCopiedLink("perfil"); }} />
-                          <FanLink item="Copiar enlace del chat" href={chatHref(selected.fanKey)} copied={copiedLink === "chat"} onCopy={(href) => { void navigator.clipboard.writeText(href); setCopiedLink("chat"); }} />
+                          <FanLink item="Copiar enlace del perfil" href={fanProfileUrl(selected.fanHandle, selected.fanKey)} copied={copiedLink === "perfil"} onCopy={(href) => copyFanLink("perfil", href)} />
+                          <FanLink item="Copiar enlace del chat" href={fanChatUrl(selected.fanKey)} copied={copiedLink === "chat"} onCopy={(href) => copyFanLink("chat", href)} />
                           <button type="button" className="block w-full px-4 py-3 text-left hover:bg-[#f4f7ff] disabled:text-[#b0b6c0]" disabled={!selected.fanKey} onClick={() => { setRenameValue(fanNickname(selected.creatorId, selected.fanKey) ?? selected.fanName ?? ""); setRenaming(true); }}>Renombrar</button>
                           <div className="my-1 border-t border-[#e6e8ee]" />
                           <button type="button" className="block w-full px-4 py-3 text-left hover:bg-[#f4f7ff]" onClick={() => toggleMark("hidden")}>{marks.hidden.includes(threadMark(selected.creatorId, selected.threadKey)) ? "Mostrar chat" : "Ocultar chat"}</button>
-                          <button type="button" className="block w-full px-4 py-3 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => toggleMark("muted")}>{marks.muted.includes(threadMark(selected.creatorId, selected.threadKey)) ? "Activar avisos" : "Silenciar avisos"}</button>
+                          <button type="button" className="block w-full px-4 py-3 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { toggleMuted(); setFanMenu(false); }}>{isMuted(selected) ? "Activar avisos" : "Silenciar avisos"}</button>
                           <div className="my-1 border-t border-[#e6e8ee]" />
-                          {fanAction ? (
+                          {fanAction === "lists" ? (
                             <div className="px-4 py-3">
                               <button type="button" className="text-xs text-[#6d7585]" onClick={() => { setFanAction(null); setFanActionError(null); }}>Volver</button>
-                              {fanAction === "lists" ? (
-                                <div className="mt-2 space-y-1">
-                                  {fanBusy && fanLists.length === 0 ? <p className="text-xs text-[#6d7585]">Leyendo las listas de OnlyFans…</p> : null}
-                                  {fanLists.map((item) => (
-                                    <button key={item.name} type="button" disabled={fanBusy} className="block w-full rounded px-2 py-2 text-left text-sm hover:bg-[#f4f7ff] disabled:opacity-50" onClick={() => runMenu({ action: "list", name: item.name })}>
-                                      {item.on ? "Quitar de" : "Añadir a"} {item.name}
+                              <div className="mt-2 space-y-1">
+                                {fanBusy && fanLists.length === 0 ? <p className="text-xs text-[#6d7585]">Leyendo las listas de OnlyFans…</p> : null}
+                                {fanLists.map((item) => {
+                                  const on = listOn[`${selected.creatorId}:${selected.fanKey}:${item.name}`] ?? (selected.lists ?? []).includes(item.name);
+                                  return (
+                                    <button key={item.id} type="button" disabled={fanBusy || !realSend} title={realSend ? undefined : "Envío real desactivado para esta cuenta"} className="block w-full rounded px-2 py-2 text-left text-sm hover:bg-[#f4f7ff] disabled:opacity-50" onClick={() => setListConfirm({ id: item.id, name: item.name, add: !on })}>
+                                      {on ? "Quitar de" : "Añadir a"} {item.name}
                                     </button>
-                                  ))}
-                                </div>
-                              ) : null}
-                              {fanAction === "discount" ? (
-                                <form className="mt-2 space-y-2" onSubmit={(event) => { event.preventDefault(); const percent = Number(discountPercent); if (Number.isInteger(percent) && percent >= 1 && percent <= 100) runMenu({ action: "discount", percent }); }}>
-                                  <p className="text-xs text-[#6d7585]">Porcentaje en OnlyFans, del 1 al 100.</p>
-                                  <input aria-label="Porcentaje de descuento" value={discountPercent} onChange={(event) => setDiscountPercent(event.target.value)} inputMode="numeric" className="h-9 w-full rounded-lg border border-[#e6e8ee] px-2 text-sm" />
-                                  <button type="submit" disabled={fanBusy} className="text-sm font-medium text-[#2456c7] disabled:opacity-50">Aplicar</button>
-                                </form>
-                              ) : null}
-                              {fanAction === "restrict" || fanAction === "block" ? (
-                                <div className="mt-2 space-y-2">
-                                  <p className="text-xs text-[#6d7585]">Esto se hace en la cuenta de OnlyFans.</p>
-                                  <button type="button" disabled={fanBusy} className="text-sm font-medium text-[#2456c7] disabled:opacity-50" onClick={() => runMenu({ action: fanAction })}>{fanAction === "block" ? "Bloquear" : "Restringir"}</button>
-                                </div>
-                              ) : null}
-                              {fanAction === "report" ? (
-                                <form className="mt-2 space-y-2" onSubmit={(event) => { event.preventDefault(); if (reportText.trim()) runMenu({ action: "report", reason: reportText.trim() }); }}>
-                                  <textarea aria-label="Motivo de la denuncia" value={reportText} onChange={(event) => setReportText(event.target.value)} className="h-20 w-full rounded-lg border border-[#e6e8ee] px-2 py-1 text-sm" />
-                                  <button type="submit" disabled={fanBusy || !reportText.trim()} className="text-sm font-medium text-[#2456c7] disabled:opacity-50">Denunciar</button>
-                                </form>
-                              ) : null}
+                                  );
+                                })}
+                              </div>
                               {fanActionError ? <p className="mt-2 text-xs text-[#8a5a12]">{fanActionError}</p> : null}
                             </div>
                           ) : (
                             <>
                               <button type="button" disabled={!selected.fanKey || fanBusy} className="block w-full px-4 py-3 text-left hover:bg-[#f4f7ff] disabled:text-[#b0b6c0]" onClick={() => { setFanAction("lists"); setFanLists([]); setFanActionError(null); runMenu({ action: "lists" }); }}>Añadir o quitar de listas</button>
-                              <button type="button" disabled={!selected.fanKey || fanBusy} className="block w-full px-4 py-3 text-left hover:bg-[#f4f7ff] disabled:text-[#b0b6c0]" onClick={() => { setFanAction("discount"); setFanActionError(null); }}>Dar un descuento</button>
-                              <button type="button" disabled={!selected.fanKey || fanBusy} className="block w-full px-4 py-3 text-left hover:bg-[#f4f7ff] disabled:text-[#b0b6c0]" onClick={() => { setFanAction("restrict"); setFanActionError(null); }}>Restringir</button>
-                              <button type="button" disabled={!selected.fanKey || fanBusy} className="block w-full px-4 py-3 text-left hover:bg-[#f4f7ff] disabled:text-[#b0b6c0]" onClick={() => { setFanAction("block"); setFanActionError(null); }}>Bloquear</button>
-                              <button type="button" disabled={!selected.fanKey || fanBusy} className="block w-full px-4 py-3 text-left hover:bg-[#f4f7ff] disabled:text-[#b0b6c0]" onClick={() => { setFanAction("report"); setFanActionError(null); }}>Denunciar</button>
+                              {["Dar un descuento", "Restringir", "Bloquear", "Denunciar"].map((label) => (
+                                <button key={label} type="button" disabled title="Próximamente" className="block w-full px-4 py-3 text-left text-[#b0b6c0]">{label}</button>
+                              ))}
+                              {fanActionError ? <p className="px-4 pb-2 text-xs text-[#8a5a12]">{fanActionError}</p> : null}
                             </>
                           )}
                         </>
                       )}
                     </div>
+                    {listConfirm ? (
+                      <ConfirmModal
+                        title={`${listConfirm.add ? "Añadir a" : "Quitar de"} la lista «${listConfirm.name}»`}
+                        text={`Se hará ahora mismo en la cuenta de OnlyFans con ${fanTitle(selected)}.`}
+                        confirm={listConfirm.add ? "Añadir" : "Quitar"}
+                        busy={fanBusy}
+                        error={fanActionError}
+                        onCancel={() => { setListConfirm(null); setFanActionError(null); }}
+                        onConfirm={() => runMenu({ action: "list", listId: listConfirm.id, add: listConfirm.add, name: listConfirm.name })}
+                      />
+                    ) : null}
                   </>
                 ) : null}
               </div>
-              <div className="flex items-center gap-2">
-                <button type="button" className="rounded-lg border border-[#e6e8ee] px-2 py-1 text-xs" onClick={() => void refresh()}>Recargar</button>
-                <button type="button" className="rounded-lg border border-[#e6e8ee] px-2 py-1 text-xs" onClick={() => setInsightsOpen(true)}>Ficha del fan</button>
-                <button type="button" className="rounded-lg border border-[#e6e8ee] px-2 py-1 text-xs" onClick={() => { setFanMenu((open) => !open); setRenaming(false); }} aria-label="Menú" aria-expanded={fanMenu}>Menú</button>
+              <div className="flex shrink-0 items-center gap-1">
+                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setInsightsTab("Insights"); setInsightsOpen(true); }}>Ficha del fan</button> : null}
+                <button type="button" aria-label="Recargar" title="Recargar" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setRefreshSpin(true); void Promise.resolve(refresh()).finally(() => setTimeout(() => setRefreshSpin(false), 400)); }}><RefreshCw className={`h-4 w-4 ${refreshSpin ? "animate-spin" : ""}`} aria-hidden /></button>
+                <button type="button" aria-label="Menú" title="Menú" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setFanMenu((open) => !open); setRenaming(false); setFanAction(null); setListConfirm(null); setFanActionError(null); }} aria-expanded={fanMenu}><EllipsisVertical className="h-4 w-4" aria-hidden /></button>
               </div>
             </header>
+            {findOpen && selected ? (
+              <ChatFindBar
+                query={findQuery}
+                onQuery={(value) => { setFindQuery(value); setFindIndex(0); const keys = findMessages(messages, value); if (keys.length > 0) jumpToMessage(keys[0]); }}
+                count={findKeys.length}
+                index={findIndex}
+                onStep={(direction) => { const next = stepMatch(findIndex, findKeys.length, direction); setFindIndex(next); if (findKeys[next]) jumpToMessage(findKeys[next]); }}
+                onClose={() => { setFindOpen(false); setFindQuery(""); setFindIndex(0); }}
+              />
+            ) : null}
             {menu && selected ? (
               <div className="shrink-0 border-b border-[#e6e8ee] px-4 py-2 text-xs text-[#6d7585]">
-                {running ? "En curso" : meta?.status === "error" ? `Error · ${shortReason(meta.reason)}` : meta?.status === "ok" ? "OK" : "Sin sincronizar"}
+                {headerSyncLabel(syncPhase)}
                 {meta?.syncedAt ? ` · ${syncAge(meta.syncedAt)}` : ""}
                 {canForce ? (
                   <button
@@ -1256,25 +2153,59 @@ export function RealChatsPage() {
                 ) : null}
               </div>
             ) : null}
-            <ol ref={threadBox} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4" onScroll={(event) => {
+            <div className="relative min-h-0 flex-1">
+            {olderBusy ? <p className="pointer-events-none absolute inset-x-0 top-2 z-10 text-center text-xs text-[#6d7585]">Cargando mensajes anteriores…</p> : null}
+            <ol ref={threadBox} data-thread-scroll style={{ scrollBehavior: "auto" }} {...stickBottom.intent} onLoadCapture={stickBottom.follow} onLoadedMetadataCapture={stickBottom.follow} className="h-full space-y-4 overflow-y-auto [overflow-anchor:none] bg-[#fbfcfe] px-[max(1rem,calc((100%-760px)/2))] py-6" onScroll={(event) => {
               const node = event.currentTarget;
-              stickToBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-              if (node.scrollTop > 24 || !selected || olderLock.current) return;
+              stickBottom.noteScroll(node);
+              if (node.scrollTop > 24 || !selected || olderLock.current || historyDone) return;
               olderLock.current = true;
-              void loadOlderMessages({ data: { creatorId: selected.creatorId, threadKey: selected.threadKey } }).then(() => refresh()).catch(() => undefined).finally(() => {
+              setOlderBusy(true);
+              const creatorId = selected.creatorId;
+              const threadKey = selected.threadKey;
+              const key = `${creatorId}:${threadKey}`;
+              const pull = async () => {
+                const page = await loadOlderMessages({ data: { creatorId, threadKey } });
+                if (page.retryAfterMs > 0) {
+                  await new Promise((resolve) => setTimeout(resolve, page.retryAfterMs));
+                  return loadOlderMessages({ data: { creatorId, threadKey } });
+                }
+                return page;
+              };
+              void pull().then(async (page) => {
+                const stored = await readThreadHistory({ data: { creatorId, threadKey } }).catch(() => null);
+                setThreadHistory((current) => keepThread(
+                  current,
+                  key,
+                  (stored?.messages ?? []) as NonNullable<CreatorChatList["messages"]>,
+                  stored?.done ?? !page.hasMore,
+                ));
+                void refresh();
+              }).catch(() => undefined).finally(() => {
                 olderLock.current = false;
+                setOlderBusy(false);
               });
             }}>
-              {!selected || (messages.length === 0 && pendingForThread(pendingOut, selected).length === 0 && jobList.every((job) => job.creatorId !== selected.creatorId || job.threadKey !== selected.threadKey)) ? <li className="text-sm text-[#6d7585]">{selected ? "Sin datos" : "Sin sincronizar"}</li> : null}
-              {messages.map((message) => (
-                <ThreadMessage key={message.messageKey} message={message} />
+              {historyDone ? <li className="text-center text-xs text-[#6d7585]">Inicio de la conversación</li> : null}
+              {!selected || (messages.length === 0 && pendingForThread(unmatchedPending(pendingOut), selected).length === 0 && jobList.every((job) => job.creatorId !== selected.creatorId || job.threadKey !== selected.threadKey)) ? <li className="text-sm text-[#6d7585]">{selected ? "Sin datos" : syncPhaseLabel(syncPhase)}</li> : null}
+              {withDateSeparators(messages, Date.now()).map(({ message, separator }) => (
+                <Fragment key={message.messageKey}>
+                  {separator ? (
+                    <li className="flex items-center gap-3 py-1 text-[11px] font-medium uppercase tracking-[0.08em] text-[#8a93a3]" data-date-separator={separator} aria-label={separator}>
+                      <span className="h-px flex-1 bg-[#e3e7ee]" />
+                      <span>{separator}</span>
+                      <span className="h-px flex-1 bg-[#e3e7ee]" />
+                    </li>
+                  ) : null}
+                  <ThreadMessage message={message} fanLanguage={fanLanguage} watermark={watermarkHandle} find={findOpen || flashKey === message.messageKey ? { query: findOpen ? findQuery : "", active: activeFindKey === message.messageKey, flash: flashKey === message.messageKey } : undefined} menuBusy={menuBusyKey === `${message.creatorId}:${message.messageKey}`} onMenuAction={(action) => { void runMessageMenu(message, action); }} />
+                </Fragment>
               ))}
-              {pendingBesideLocal(pendingForThread(pendingOut, selected), jobList).map((item) => {
+              {pendingBesideLocal(pendingForThread(unmatchedPending(pendingOut), selected), jobList).map((item) => {
                 const recovered = draftFromPending(item);
                 const mine = item.authorId != null && item.authorId === user?.id;
                 return (
                   <li key={item.id} className="text-right">
-                    {item.vault.length > 0 ? <p className="text-[10px] text-[#6d7585]">{item.vault.map((piece) => piece.name).join(", ")}</p> : null}
+                    {item.vault.length > 0 ? <VaultThumbRow creatorId={item.creatorId} pieces={item.vault} /> : null}
                     <p className="inline-block max-w-[70%] rounded-2xl border border-dashed border-[#c5cad6] px-3 py-2 text-sm">{item.body}</p>
                     {recovered.priceLabel ? <p className="mt-1 text-[10px] text-[#6d7585]">Precio {recovered.priceLabel}</p> : null}
                     <p className="mt-1 text-[10px] text-[#8a5a12]">{item.status === "error" ? bubbleCaption("error", item.errorReason) : pendingCaption(item)}</p>
@@ -1286,9 +2217,9 @@ export function RealChatsPage() {
                     ) : null}
                     {item.status === "error" && mine ? (
                       <p className="mt-1 flex justify-end gap-2 text-[10px]">
-                        {item.dedupeKey ? null : <button type="button" className="text-[#2456c7]" onClick={() => retrySend(item.id)}>Reintentar</button>}
+                        {item.dedupeKey || item.errorReason === "Envío en seco" ? null : <button type="button" className="text-[#2456c7]" onClick={() => retrySend(item.id)}>Reintentar</button>}
                         <button type="button" className="text-[#2456c7]" onClick={() => void discardSend(item.id)}>Descartar</button>
-                        {item.dedupeKey ? null : <button type="button" className="text-[#2456c7]" onClick={() => restoreDraft(recovered)}>Recuperar</button>}
+                        {item.dedupeKey || item.errorReason === "Envío en seco" ? null : <button type="button" className="text-[#2456c7]" onClick={() => restoreDraft(recovered)}>Recuperar</button>}
                       </p>
                     ) : null}
                     {item.errorReason === "Pendiente de confirmar" && teamAccess?.role === "owner" ? (
@@ -1302,9 +2233,9 @@ export function RealChatsPage() {
               {reconcileBubbles(jobList, messages).filter((job) => selected && job.creatorId === selected.creatorId && job.threadKey === selected.threadKey).map((job) => (
                 <OutboundBubbleView key={job.clientId} job={job} onRetry={() => retrySend(job.clientId)} onDiscard={() => void discardSend(job.clientId)} onRestore={() => restoreDraft(job)} onReview={job.state === "awaiting" && teamAccess?.role === "owner" ? () => void reviewSend(job.clientId) : undefined} />
               ))}
-              {messages.some((message) => message.fromFan) && fanTranslation ? <li className="text-[10px] text-[#6d7585]">Traducción: Sin datos</li> : null}
             </ol>
-            <form className="relative shrink-0 border-t border-[#e6e8ee] p-2" onSubmit={(event) => event.preventDefault()}>
+            </div>
+            <form className="relative shrink-0 border-t border-[#e6e8ee] px-[max(0.5rem,calc((100%-760px)/2))] py-3" onSubmit={(event) => event.preventDefault()}>
               {panel && panel !== "guiones" && panel !== "vault" && panel !== "etiqueta" ? (
                 <div role="region" aria-label={panelLabel(panel)} className="absolute inset-x-2 bottom-full z-20 mb-1 max-h-52 overflow-y-auto rounded-xl border border-[#e6e8ee] bg-white p-3 text-sm shadow-lg">
                   <ComposerPanelBody
@@ -1313,42 +2244,86 @@ export function RealChatsPage() {
                     tagCreators={tagCreators}
                     tagQuery={tagQuery}
                     onTagQuery={setTagQuery}
-                    fanTranslation={fanTranslation}
                     textSize={textSize}
+                    draft={draft}
+                    fanTexts={fanTexts}
+                    fanChoice={fanChoice}
+                    onFanChoice={setFanChoice}
+                    onDraftTranslated={translateDraftInto}
+                    canUndoTranslation={draftBeforeTranslation != null}
+                    onUndoTranslation={undoDraftTranslation}
                     ofVault={ofVault}
                     vaultReload={vaultReload}
-                    creatorId={selected?.creatorId ?? creatorId}
+                    creatorId={threadCreator ?? ""}
                     fanKey={selected?.fanKey ?? null}
                     onReadVault={() => void loadOfVault()}
                     onVault={attachVault}
                     onTag={(handle) => { const name = handle.replace(/^@/, "").trim(); setTagHandle(name || null); insertAtCursor(mentionToken(handle)); setPanel(null); }}
                     onFormat={formatCommand}
                     onSize={setTextSize}
-                    onFanTranslation={() => setFanTranslation((value) => !value)}
                     onEmoji={insertAtCursor}
                   />
                 </div>
               ) : null}
-              {panel === "vault" || panel === "etiqueta" ? (
-                <div className={`absolute inset-x-2 bottom-full z-20 mb-1 flex flex-col overflow-hidden rounded-2xl border border-[#e6e8ee] bg-white shadow-xl ${panel === "vault" ? "h-[min(52vh,560px)]" : "max-h-[min(60vh,32rem)]"}`}>
+              {panel === "vault" && typeof document !== "undefined" ? createPortal(
+                <VaultModalFrame onClose={() => setPanel(null)}>
+                    <ComposerPanelBody
+                      panel={panel}
+                      vaultItems={vaultItems}
+                      tagCreators={tagCreators}
+                      tagQuery={tagQuery}
+                      onTagQuery={setTagQuery}
+                      textSize={textSize}
+                    draft={draft}
+                    fanTexts={fanTexts}
+                    fanChoice={fanChoice}
+                    onFanChoice={setFanChoice}
+                    onDraftTranslated={translateDraftInto}
+                    canUndoTranslation={draftBeforeTranslation != null}
+                    onUndoTranslation={undoDraftTranslation}
+                      ofVault={ofVault}
+                      vaultReload={vaultReload}
+                      creatorId={threadCreator ?? ""}
+                      fanKey={selected?.fanKey ?? null}
+                      onReadVault={() => void loadOfVault()}
+                      onVault={attachVault}
+                      onTag={(handle) => { const name = handle.replace(/^@/, "").trim(); setTagHandle(name || null); insertAtCursor(mentionToken(handle)); setPanel(null); }}
+                      onFormat={formatCommand}
+                      onSize={setTextSize}
+                      onEmoji={insertAtCursor}
+                      onClose={() => setPanel(null)}
+                      reading={vaultReading}
+                      thumbPage={thumbPage}
+                      onVaultMore={() => void loadOfVault(vaultPage.current.listId, vaultPage.current.offset)}
+                      onOpenFolder={(listId) => void loadOfVault(listId ?? "all", 0)}
+                    />
+                </VaultModalFrame>,
+                document.body,
+              ) : panel === "etiqueta" ? (
+                <div className="absolute inset-x-2 bottom-full z-20 mb-1 flex max-h-[min(60vh,32rem)] flex-col overflow-hidden rounded-2xl border border-[#e6e8ee] bg-white shadow-xl">
                   <ComposerPanelBody
                     panel={panel}
                     vaultItems={vaultItems}
                     tagCreators={tagCreators}
                     tagQuery={tagQuery}
                     onTagQuery={setTagQuery}
-                    fanTranslation={fanTranslation}
                     textSize={textSize}
+                    draft={draft}
+                    fanTexts={fanTexts}
+                    fanChoice={fanChoice}
+                    onFanChoice={setFanChoice}
+                    onDraftTranslated={translateDraftInto}
+                    canUndoTranslation={draftBeforeTranslation != null}
+                    onUndoTranslation={undoDraftTranslation}
                     ofVault={ofVault}
                     vaultReload={vaultReload}
-                    creatorId={selected?.creatorId ?? creatorId}
+                    creatorId={threadCreator ?? ""}
                     fanKey={selected?.fanKey ?? null}
                     onReadVault={() => void loadOfVault()}
                     onVault={attachVault}
                     onTag={(handle) => { const name = handle.replace(/^@/, "").trim(); setTagHandle(name || null); insertAtCursor(mentionToken(handle)); setPanel(null); }}
                     onFormat={formatCommand}
                     onSize={setTextSize}
-                    onFanTranslation={() => setFanTranslation((value) => !value)}
                     onEmoji={insertAtCursor}
                     onClose={() => setPanel(null)}
                     reading={vaultReading}
@@ -1361,10 +2336,10 @@ export function RealChatsPage() {
               {showScripts ? (
                 <div role="region" aria-label="Panel Guiones" className="absolute inset-x-2 bottom-full z-20 mb-1 max-h-52 overflow-y-auto rounded-xl border border-[#e6e8ee] bg-white p-2 text-sm shadow-lg">
                   <input aria-label="Buscar guiones" value={libraryQuery} placeholder="Buscar guiones" onChange={(event) => setLibraryQuery(event.target.value)} className="mb-2 h-8 w-full rounded border border-[#e6e8ee] px-2 text-sm" />
-                  <a href="/guiones" className="mb-2 block text-xs text-[#2456c7]">Biblioteca de guiones</a>
+                  <a href="/funciones?tab=guiones" className="mb-2 block text-xs text-[#2456c7]">Biblioteca de guiones</a>
                   {scriptHits.length === 0 ? <p className="text-xs text-[#6d7585]">Sin datos</p> : scriptHits.map((hit) => (
                     <button key={hit.id} type="button" className="block w-full rounded px-2 py-1 text-left hover:bg-[#f4f7ff]" onClick={() => {
-                      replaceDraft(hit.text);
+                      replaceDraft(fillScript(hit.text, selected));
                       if (hit.priceCents != null) {
                         setDraftPrice(hit.priceCents);
                         setPriceLabel(`$${(hit.priceCents / 100).toFixed(2)}`);
@@ -1441,8 +2416,8 @@ export function RealChatsPage() {
                 <div className="mb-1 flex gap-2 overflow-x-auto">
                   {attachments.filter((file) => file.kind !== "vault").map((file) => (
                     <figure key={file.id} className="relative shrink-0">
-                      {file.kind === "video" && file.url ? <video src={file.url} className="h-16 w-16 rounded object-cover" /> : null}
-                      {file.kind === "image" && file.url ? <img src={file.url} alt={file.name} className="h-16 w-16 rounded object-cover" /> : null}
+                      {file.kind === "video" && file.url ? <SfwMedia><video src={file.url} className="h-16 w-16 rounded object-cover" /></SfwMedia> : null}
+                      {file.kind === "image" && file.url ? <SfwMedia><img src={file.url} alt={file.name} className="h-16 w-16 rounded object-cover" /></SfwMedia> : null}
                       {!file.url ? <span className="grid h-16 w-16 place-items-center rounded bg-[#f3f4f6] px-1 text-center text-[10px] leading-tight">{file.name}</span> : null}
                       <figcaption className="max-w-16 truncate text-[10px] text-[#8a5a12]">Pendiente</figcaption>
                       <button type="button" aria-label={`Quitar ${file.name}`} className="mt-0.5 text-[10px] text-[#2456c7]" onClick={() => removeAttachment(file.id)}>Quitar</button>
@@ -1450,6 +2425,38 @@ export function RealChatsPage() {
                   ))}
                 </div>
               ) : null}
+              {replyTarget ? (
+                <ReplyComposeBar
+                  title={replyBarTitle(replyTarget.name, replyTarget.sentAt, Date.now())}
+                  quote={replyQuoteText(replyTarget.body)}
+                  onCancel={() => setReplyTarget(null)}
+                />
+              ) : null}
+              <MessageUnsendDialog
+                open={Boolean(unsendTarget)}
+                busy={Boolean(unsendTarget && menuBusyKey === `${unsendTarget.creatorId}:${unsendTarget.messageKey}`)}
+                onCancel={() => setUnsendTarget(null)}
+                onConfirm={() => {
+                  if (!unsendTarget) return;
+                  const target = unsendTarget;
+                  void submitMessageAction(target, "unsend").finally(() => setUnsendTarget(null));
+                }}
+              />
+              <MessageReportDialog
+                open={Boolean(reportTarget)}
+                busy={Boolean(reportTarget && menuBusyKey === `${reportTarget.creatorId}:${reportTarget.messageKey}`)}
+                reasons={reportReasons}
+                loadingReasons={reportReasonsLoading}
+                reasonError={reportReasonsError}
+                username={reportTarget?.username ?? ""}
+                onCancel={() => setReportTarget(null)}
+                onConfirm={(payload) => {
+                  if (!reportTarget) return;
+                  const target = reportTarget;
+                  setReportTarget(null);
+                  void submitMessageAction(target, "report", { report: payload });
+                }}
+              />
               <div className="relative">
                 {draft === "" ? <span className="pointer-events-none absolute left-3 top-2 text-sm text-[#9aa1b1]">Pulsa / + palabra para buscar guiones</span> : null}
                 <div
@@ -1484,7 +2491,7 @@ export function RealChatsPage() {
                   event.target.value = "";
                 }}
               />
-              <div role="toolbar" aria-label="Herramientas del mensaje" className="mt-2 flex items-center gap-1">
+              <div role="toolbar" aria-label="Herramientas del mensaje" className="relative z-50 mt-2 flex items-center gap-1">
                 <ToolButton label="Add media" title="Add media · Añadir archivo" onClick={() => fileBox.current?.click()}><ImagePlus className="h-6 w-6" /></ToolButton>
                 <ToolButton label="GIF" title="GIF" active={panel === "gif"} onClick={() => toggle("gif")}><span className="text-[13px] font-bold leading-none">GIF</span></ToolButton>
                 <ToolButton label="Add from media vault" title="Add from media vault · Añadir del vault" active={panel === "vault"} onClick={() => { if (panel === "vault") setPanel(null); else void loadOfVault(); }}><FolderOpen className="h-6 w-6" /></ToolButton>
@@ -1493,11 +2500,22 @@ export function RealChatsPage() {
                 <ToolButton label="Tag other creator" title="Tag other creator · Etiquetar otra creadora" active={panel === "etiqueta"} onClick={() => toggle("etiqueta")}><AtSign className="h-6 w-6" /></ToolButton>
                 <ToolButton label="Format text" title="Format text · Formato de texto" active={panel === "formato"} onClick={() => toggle("formato")}><Type className="h-6 w-6" /></ToolButton>
                 <ToolButton label="Translation" title="Translation · Traducción" active={panel === "traduccion"} onClick={() => toggle("traduccion")}><Languages className="h-6 w-6" /></ToolButton>
-                <button type="button" disabled={!realSend || !draft.trim()} title={realSend ? "Enviar" : "Envío real desactivado en esta cuenta"} aria-label="Enviar" onClick={() => commitSend("Enter", false, false)} className="ml-auto grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#3b6cff] text-white disabled:opacity-60"><Send className="h-5 w-5" /></button>
+                <button
+                  type="button"
+                  disabled={sendBlockedReason != null}
+                  title={sendBlockedReason ?? "Enviar"}
+                  aria-label="Enviar"
+                  onClick={() => commitSend("Enter", false, false)}
+                  className="ml-auto grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#3b6cff] text-white disabled:opacity-60"
+                >
+                  <Send className="h-5 w-5" />
+                </button>
               </div>
+              {composerError ? <p className="mt-2 text-xs font-medium text-[#b42318]">{composerError}</p> : null}
             </form>
         </div>
       </section>
+      {galleryOpen && selected ? <ChatGalleryPanel messages={messages} onClose={() => setGalleryOpen(false)} onJump={(key) => { setGalleryOpen(false); jumpToMessage(key); }} /> : null}
       {insightsOpen ? (
         <div className="fixed inset-0 z-50">
           <button type="button" className="absolute inset-0 bg-black/30" aria-label="Cerrar ficha" onClick={() => setInsightsOpen(false)} />
@@ -1505,9 +2523,9 @@ export function RealChatsPage() {
             <div className="flex shrink-0 items-center justify-end border-b border-[#e6e8ee] bg-white px-2 py-1">
               <button type="button" aria-label="Cerrar" className="rounded px-2 py-1 text-sm" onClick={() => setInsightsOpen(false)}>X</button>
             </div>
-            <div className="min-h-0 flex-1 overflow-hidden">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {selected ? (
-                <InsightPane thread={selected} cards={fanCards.fans} crmFans={crmFans} messages={messages} profiles={data?.profiles ?? []} notes={data?.notes ?? []} onNotes={saveNote} onProfile={(profile) => { void saveFanProfile({ data: profile }).then(() => refresh()); }} onCopyDraft={(body, price) => { replaceDraft(body); setDraftPrice(price); setPriceLabel(`$${(price / 100).toFixed(2)}`); setInsightsOpen(false); }} onCreatorNote={(body) => { if (!selected.fanKey) return; void saveFanNote({ data: { creatorId: selected.creatorId, fanKey: selected.fanKey, body } }).then(() => refresh()); }} />
+                <InsightPane thread={selected} cards={fanCards.fans} crmFans={crmFans} messages={messages} profiles={data?.profiles ?? []} notes={data?.notes ?? []} onNotes={saveNote} onProfile={(profile) => { void saveFanProfile({ data: profile }).then(() => refresh()); }} onCopyDraft={(body, price) => { replaceDraft(body); setDraftPrice(price); setPriceLabel(`$${(price / 100).toFixed(2)}`); setInsightsOpen(false); }} onCreatorNote={(body) => { if (!selected.fanKey) return; void saveFanNote({ data: { creatorId: selected.creatorId, fanKey: selected.fanKey, body } }).then(() => refresh()); }} initialTab={insightsTab} />
               ) : (
                 <FanInsights
                   name={null}
@@ -1532,7 +2550,9 @@ export function RealChatsPage() {
       {dialog === "precio" ? (
         <MessagePriceDialog
           initial={draftPrice == null ? "" : (draftPrice / 100).toFixed(2)}
-          messages={messages}
+          creatorId={selected?.creatorId ?? null}
+          threadKey={selected?.threadKey ?? null}
+          fanKey={selected?.fanKey ?? null}
           onCancel={() => {
             offerPriceId.current = null;
             setDialog(null);
@@ -1542,12 +2562,16 @@ export function RealChatsPage() {
             offerPriceId.current = null;
             setDraftPrice(cents);
             setPriceLabel(cents == null ? "Gratis" : `$${(cents / 100).toFixed(2)}`);
-            setAttachments((current) => current.map((file) => {
-              if (file.kind !== "vault") return file;
-              if (cents == null || cents <= 0) return { ...file, free: true };
-              if (only) return file.id === only ? { ...file, free: false } : file;
-              return { ...file, free: false };
-            }));
+            setAttachments((current) => {
+              const vault = current.filter((file) => file.kind === "vault");
+              const flags = vaultOfferFlagsAfterPrice(vault, cents, only);
+              return current.map((file) => {
+                if (file.kind !== "vault") return file;
+                const free = flags.get(file.id);
+                return free == null ? file : { ...file, free };
+              });
+            });
+            setComposerError(null);
             setDialog(null);
           }}
         />
@@ -1580,16 +2604,23 @@ function InsightPane({
   onProfile,
   onCopyDraft,
   onCreatorNote,
+  initialTab,
 }: {
   thread: {
     creatorId: string;
+    threadKey?: string | null;
     fanKey: string | null;
     fanName: string | null;
     fanHandle: string | null;
     spentCents: number | null;
     tipsCents: number | null;
+    subscribesCents?: number | null;
+    postsCents?: number | null;
+    messagesCents?: number | null;
     subPriceCents: number | null;
     subExpiresAt: string | null;
+    subStartedAt?: string | null;
+    subMonths?: number | null;
     renewAuto: boolean | null;
     lists?: string[] | null;
   };
@@ -1602,8 +2633,22 @@ function InsightPane({
   onProfile: (profile: CreatorChatList["profiles"][number]) => void;
   onCopyDraft: (body: string, priceCents: number) => void;
   onCreatorNote: (body: string) => void;
+  initialTab?: "Insights" | "Ventas" | "Notas";
 }) {
   const card = chatFanCardFor(cards, thread.creatorId, thread.fanKey);
+  const [stored, setStored] = useState<Awaited<ReturnType<typeof readFanPurchases>> | null>(null);
+  const threadKey = thread.threadKey ?? thread.fanKey;
+  useEffect(() => {
+    setStored(null);
+    if (!threadKey) return;
+    let stop = false;
+    // Lectura de la base local. No llama a OnlyFans.
+    void readFanPurchases({ data: { creatorId: thread.creatorId, threadKey } })
+      .then((value) => { if (!stop) setStored(value); })
+      .catch(() => { if (!stop) setStored(null); });
+    return () => { stop = true; };
+  }, [thread.creatorId, threadKey, messages.length]);
+  const allPpvs = mergePpvSources(messages, stored?.ppvs);
   const tipSum = card && card.tips.length > 0 ? card.tips.reduce((sum, tip) => sum + tip.amountCents, 0) : null;
   const crm = crmFans.find((fan) => {
     if (fan.creatorId !== thread.creatorId) return false;
@@ -1612,15 +2657,23 @@ function InsightPane({
   });
   return (
     <FanInsights
+      initialTab={initialTab}
       name={thread.fanName}
       handle={thread.fanHandle}
       spentCents={thread.spentCents ?? card?.spentCents ?? null}
       tipsCents={thread.tipsCents ?? tipSum}
       status={card?.status ?? null}
       expiresAt={thread.subExpiresAt ?? card?.expiresAt ?? null}
-      subscribedAt={card?.subscribedAt ?? null}
+      subscribedAt={card?.subscribedAt ?? thread.subStartedAt ?? null}
+      subMonths={thread.subMonths ?? null}
+      rank={stored?.rank ?? null}
+      chargebacks={stored?.chargebacks ?? null}
       renewAuto={thread.renewAuto ?? card?.renewAuto ?? null}
       subPriceCents={thread.subPriceCents}
+      messagesCents={thread.messagesCents ?? null}
+      subscribesCents={thread.subscribesCents ?? null}
+      postsCents={thread.postsCents ?? null}
+      purchases={stored ? stored.points : null}
       notes={crm?.notes ?? ""}
       notesEditable={crm != null}
       onNotes={(value) => {
@@ -1631,9 +2684,10 @@ function InsightPane({
         !message.fromFan && message.purchased === true && message.priceCents != null && message.priceCents > 0 ? [message.priceCents] : []
       ))}
       lists={thread.lists ?? null}
+      ppvFor={thread.fanKey ? { creatorId: thread.creatorId, fanKey: thread.fanKey } : null}
       profile={thread.fanKey ? profiles.find((item) => item.creatorId === thread.creatorId && item.fanKey === thread.fanKey) ?? { creatorId: thread.creatorId, fanKey: thread.fanKey, nickname: null, birthday: null, timezone: null, source: null, salaryCents: null, lastPayDate: null } : null}
       onProfile={onProfile}
-      threadMessages={messages}
+      threadMessages={allPpvs}
       onCopyDraft={onCopyDraft}
       creatorNote={thread.fanKey ? (notes.find((item) => item.creatorId === thread.creatorId && item.fanKey === thread.fanKey) ?? null) : null}
       onCreatorNote={onCreatorNote}
@@ -1645,55 +2699,14 @@ type ComposerPanel = "guiones" | "vault" | "gif" | "etiqueta" | "formato" | "tra
 
 type PendingFile = { id: string; url: string | null; name: string; kind: "image" | "video" | "vault"; free?: boolean; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null };
 
-function VaultOfferThumb({
-  creatorId,
-  mediaId,
-  name,
-  free,
-  seconds,
-  dateLabel,
-  offerLabel,
-  onToggle,
-  onRemove,
-}: {
-  creatorId: string;
-  mediaId: string;
-  name: string;
-  free: boolean;
-  seconds: number | null;
-  dateLabel: string | null;
-  offerLabel: string | null;
-  onToggle: () => void;
-  onRemove: () => void;
-}) {
-  const [broken, setBroken] = useState(false);
+function VaultThumbRow({ creatorId, pieces }: { creatorId: string; pieces: Array<{ id: string; name: string }> }) {
   return (
-    <figure className="relative h-28 w-24 shrink-0 overflow-hidden rounded-xl bg-[#d7dee8]">
-      {broken || !creatorId ? (
-        <span className="grid h-full w-full place-items-center px-1 text-center text-[10px] text-[#5c6570]">{broken ? VAULT_THUMB_MISSING : name}</span>
-      ) : (
-        <img src={vaultMediaSrc(creatorId, mediaId)} alt="" className="h-full w-full object-cover" onError={() => setBroken(true)} />
-      )}
-      <button
-        type="button"
-        aria-pressed={!free}
-        aria-label={free ? "Gratis. Pulsar para dejarlo de pago" : "De pago. Pulsar para dejarlo gratis"}
-        className={`absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${free ? "bg-black/70 text-white" : "bg-[#ff5a7a] text-white"}`}
-        onClick={onToggle}
-      >
-        {free ? "Gratis" : (offerLabel ?? "De pago")}
-      </button>
-      <button type="button" aria-label={`Quitar ${name}`} className="absolute right-1 top-1 grid h-4 w-4 place-items-center rounded-full bg-black/70 text-[10px] text-white" onClick={onRemove}>×</button>
-      {seconds != null ? <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 text-[10px] text-white">{formatClip(seconds)}</span> : null}
-      {dateLabel ? <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 text-[10px] text-white">{dateLabel}</span> : null}
-    </figure>
+    <span className="mb-1 flex justify-end gap-1">
+      {pieces.map((piece) => (
+        <img key={piece.id} alt="" src={vaultMediaSrc(creatorId, piece.id)} className="h-16 w-12 rounded object-cover" />
+      ))}
+    </span>
   );
-}
-
-function formatClip(seconds: number): string {
-  const min = Math.floor(seconds / 60);
-  const sec = seconds % 60;
-  return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
 }
 
 function panelLabel(panel: Exclude<ComposerPanel, null>): string {
@@ -1730,13 +2743,18 @@ function ComposerPanelBody({
   tagCreators,
   tagQuery,
   onTagQuery,
-  fanTranslation,
   textSize,
+  draft,
+  fanTexts,
+  fanChoice,
+  onFanChoice,
+  onDraftTranslated,
+  canUndoTranslation,
+  onUndoTranslation,
   onVault,
   onTag,
   onFormat,
   onSize,
-  onFanTranslation,
   onEmoji,
   onClose,
   reading = false,
@@ -1746,7 +2764,7 @@ function ComposerPanelBody({
 }: {
   panel: Exclude<ComposerPanel, "guiones" | null>;
   vaultItems: VaultItem[];
-  ofVault: Array<{ id: string; title: string; kind: "foto" | "video" | "audio" | null }>;
+  ofVault: Array<{ id: string; title: string; kind: "foto" | "video" | "audio" | "gif" | null }>;
   vaultReload: number;
   creatorId: string;
   fanKey: string | null;
@@ -1754,13 +2772,18 @@ function ComposerPanelBody({
   tagCreators: Array<{ id: string; name: string; handle: string }>;
   tagQuery: string;
   onTagQuery: (value: string) => void;
-  fanTranslation: boolean;
   textSize: "sm" | "base" | "lg";
-  onVault: (item: { id: string; title: string; withId?: string | null; withTitle?: string | null; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) => void;
+  draft: string;
+  fanTexts: readonly string[];
+  fanChoice: string;
+  onFanChoice: (value: string) => void;
+  onDraftTranslated: (text: string, original: string) => void;
+  canUndoTranslation: boolean;
+  onUndoTranslation: () => void;
+  onVault: (item: { id: string; title: string; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null }) => void;
   onTag: (handle: string) => void;
   onFormat: (command: "bold" | "italic" | "foreColor", value?: string) => void;
   onSize: (size: "sm" | "base" | "lg") => void;
-  onFanTranslation: () => void;
   onEmoji: (emoji: string) => void;
   onClose?: () => void;
   reading?: boolean;
@@ -1771,10 +2794,10 @@ function ComposerPanelBody({
   switch (panel) {
     case "vault": {
       return (
-        <div role="region" aria-label="Panel Add from media vault" className="flex h-full min-h-0 flex-col">
+        <div role="region" aria-label="Panel Add from media vault" className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {reading ? <p className="px-4 py-2 text-sm text-[#8a96a3]">Leyendo la bóveda de OnlyFans…</p> : null}
           {creatorId && creatorId !== "all" ? (
-            <VaultBrowser layout="of" creatorId={creatorId} fanKey={fanKey} reloadToken={vaultReload} thumbPage={thumbPage} onAttach={onVault} onClose={onClose} onMore={onVaultMore} onOpenFolder={onOpenFolder} />
+            <VaultBrowser layout="of" creatorId={creatorId} fanKey={fanKey} reloadToken={vaultReload} thumbPage={thumbPage} pageItems={ofVault} reading={reading} onAttach={onVault} onClose={onClose} onMore={onVaultMore} onOpenFolder={onOpenFolder} />
           ) : <p className="p-4 text-sm text-[#8a96a3]">Sin datos</p>}
         </div>
       );
@@ -1790,7 +2813,7 @@ function ComposerPanelBody({
       const needle = tagQuery.trim().toLowerCase();
       const visible = tagCreators.filter((creator) => !needle || creator.name.toLowerCase().includes(needle) || creator.handle.toLowerCase().includes(needle));
       return (
-        <div role="region" aria-label="Panel Tag other creator" className="flex min-h-[28rem] flex-col">
+        <div role="region" aria-label="Panel Tag other creator" className="flex max-h-[min(60vh,32rem)] min-h-0 flex-col">
           <div className="flex items-center gap-2 border-b border-[#eceff3] px-4 py-3">
             <p className="text-sm font-semibold tracking-wide">ETIQUETA A OTROS CREADORES</p>
             <input aria-label="Buscar creadora" value={tagQuery} placeholder="Buscar" onChange={(event) => onTagQuery(event.target.value)} className="ml-auto h-8 w-28 rounded-full border border-[#e6e8ee] px-3 text-xs" />
@@ -1803,7 +2826,7 @@ function ComposerPanelBody({
             <p>Agrega un formulario de publicación o etiqueta a otra persona cuando publiques contenido en el que aparezca.</p>
             <p className="mt-2 text-xs text-[#8a96a3]">El uso de contenido de terceros sin permiso legal constituye una violación de nuestra política de uso aceptable.</p>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="min-h-24 flex-1 overflow-y-auto">
             {/^[A-Za-z0-9._]{2,40}$/.test(tagQuery.replace(/^@/, "").trim()) ? (
               <button type="button" className="block w-full px-4 py-3 text-left text-sm hover:bg-[#f4f7fb]" onClick={() => onTag(tagQuery.replace(/^@/, "").trim())}>
                 Etiquetar @{tagQuery.replace(/^@/, "").trim()} en OnlyFans
@@ -1820,7 +2843,7 @@ function ComposerPanelBody({
                 {visible.map((creator) => (
                   <li key={creator.id}>
                     <button type="button" className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-[#f4f7fb]" onClick={() => onTag(creator.handle)}>
-                      <span className="grid h-10 w-10 place-items-center rounded-full bg-[#eef2ff] text-sm">{creator.name.slice(0, 1)}</span>
+                      <span className="grid h-10 w-10 place-items-center rounded-full bg-[#eef2ff] text-sm">{initialOf(creator.name)}</span>
                       <span>
                         <span className="block text-sm font-medium">{creator.name}</span>
                         <span className="text-xs text-[#8a96a3]">@{creator.handle.replace(/^@/, "")}</span>
@@ -1865,16 +2888,15 @@ function ComposerPanelBody({
       );
     case "traduccion":
       return (
-        <div className="space-y-2 text-xs text-[#6d7585]">
-          <label className="block">Idioma
-            <select aria-label="Idioma" className="mt-1 block h-8 rounded border border-[#e6e8ee] px-2 text-sm text-[#1c2333]">
-              <option>Español</option>
-              <option>Inglés</option>
-            </select>
-          </label>
-          <p>Sin datos: no hay servicio de traducción.</p>
-          <button type="button" className="rounded border border-[#e6e8ee] px-2 py-1" onClick={onFanTranslation}>{fanTranslation ? "Ocultar traducción del fan" : "Mostrar traducción del fan"}</button>
-        </div>
+        <ComposerTranslationPanel
+          draft={draft}
+          fanTexts={fanTexts}
+          fanChoice={fanChoice}
+          onFanChoice={onFanChoice}
+          onTranslated={onDraftTranslated}
+          canUndo={canUndoTranslation}
+          onUndo={onUndoTranslation}
+        />
       );
     case "emojis":
       return (
@@ -1896,6 +2918,20 @@ function ToolButton({ label, title, onClick, children, active = false }: { label
     <button type="button" aria-label={label} title={title} aria-pressed={active} onClick={onClick} className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${active ? "bg-[#e7f0ff] text-[#2456c7]" : "text-[#1c2333] hover:bg-[#f3f4f6]"}`}>
       {children}
     </button>
+  );
+}
+
+function FanFace({ name, url, online, size = "md" }: { name: string; url: string | null; online: boolean | null; size?: "sm" | "md" }) {
+  const box = size === "sm" ? "h-8 w-8" : "h-10 w-10";
+  return (
+    <span className={`relative inline-block shrink-0 ${box}`}>
+      {url ? (
+        <SfwMedia><img src={url} alt="" className={`${box} rounded-full object-cover`} /></SfwMedia>
+      ) : (
+        <span className={`grid ${box} place-items-center rounded-full bg-[#eef2ff] ${size === "sm" ? "text-xs font-medium" : "text-sm"}`}>{initialOf(name)}</span>
+      )}
+      {showOnlineDot(online) ? <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-[#00c853]" aria-label="En línea" /> : null}
+    </span>
   );
 }
 
@@ -1927,21 +2963,30 @@ function pendingCaption(item: { scheduledAt: string | null; authorName: string |
   return "Pendiente · no enviado";
 }
 
-function emptyChatsLabel(data: CreatorChatList | null): string {
-  if (data?.meta.some((item) => item.status === "error")) {
-    const reason = data.meta.find((item) => item.status === "error")?.reason;
-    return reason ? `Error · ${shortReason(reason)}` : "Error";
+function chatPhase(data: CreatorChatList | null, creatorId: string | null, running: boolean): ChatSyncInput {
+  if (!data) return { hasSession: true, loginInProgress: false, status: null, reason: null, running: false };
+  const accounts = data.accounts.filter((row) => creatorId == null || row.creatorId === creatorId);
+  const metas = data.meta.filter((row) => creatorId == null || row.creatorId === creatorId);
+  const account = accounts[0];
+  const meta = metas.find((row) => row.status === "error") ?? metas.find((row) => row.status === "ok") ?? metas[0];
+  const hasSession = accounts.some((row) => row.hasStorageState && row.status === "active");
+  const loginInProgress = accounts.some((row) => row.loginInProgress);
+  if (accounts.length > 1 && metas.some((row) => row.status === "ok")) {
+    return { hasSession: true, loginInProgress: false, status: "ok", reason: null, running };
   }
-  if (data?.meta.some((item) => item.status === "ok")) return "Sin conversaciones";
-  return "Sin sincronizar";
+  return {
+    hasSession: accounts.length === 1 || creatorId != null
+      ? Boolean(account?.hasStorageState && account?.status === "active")
+      : hasSession,
+    loginInProgress,
+    status: meta?.status ?? null,
+    reason: meta?.reason ?? null,
+    running,
+  };
 }
 
-function shortReason(reason: string | null | undefined): string {
-  if (!reason) return "error";
-  const cut = reason.split(". json:")[0] ?? reason;
-  const text = cut.replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim();
-  if (/redirigido a login/i.test(text)) return "OnlyFans pide iniciar sesión: pulsa Reconectar";
-  return text;
+function syncPhaseLabel(phase: ChatSyncInput): string {
+  return chatSyncLabel(phase);
 }
 
 function syncAge(iso: string): string {

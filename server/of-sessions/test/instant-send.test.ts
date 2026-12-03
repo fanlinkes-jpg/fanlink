@@ -13,7 +13,7 @@ import type { ReadSql } from "../sync/store.ts";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const FILES = [
   "0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql",
-  "0019_chat_author.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql",
+  "0019_chat_author.sql", "0063_staff_employees.sql", "0065_staff_roles.sql", "0064_outbound_author_name.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql",
   "0037_vault_mirror.sql", "0038_vault_fan_filter.sql", "0039_outbound_media.sql",
   "0040_vault_full_tags.sql", "0041_send_claim.sql", "0042_vault_paid_with.sql", "0043_outbound_lease.sql",
   "0049_online_broadcast_dedupe.sql",
@@ -36,7 +36,7 @@ test("el clientId del cliente es el id de la fila y no se duplica", async () => 
       return { messageId: "m-1", reason: null };
     };
     const sent = await sendChatMessageView("chatter-a", {
-      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, clientId, authorId: "dueña",
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, vaultItemIds: ["ok"], clientId, authorId: "dueña",
     } as Parameters<typeof sendChatMessageView>[1], hooks(sql, open));
     assert.equal(sent.sent, true);
     assert.equal(sent.messageId, "m-1");
@@ -50,7 +50,7 @@ test("el clientId del cliente es el id de la fila y no se duplica", async () => 
     assert.equal(rows.rows[0]?.body, "hola");
     await assert.rejects(
       () => sendChatMessageView("chatter-a", {
-        creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, clientId,
+        creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, vaultItemIds: ["ok"], clientId,
       }, hooks(sql, open)),
       (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
     );
@@ -73,7 +73,7 @@ test("con los flags apagados no se abre el navegador y ninguna fila queda enviad
     }, hooks(sql, async () => {
       opened = true;
       return { messageId: "no", reason: null };
-    }, {}));
+    }, { FANLINK_ENABLE_SEND: "false" }));
     assert.equal(result.sent, false);
     assert.equal(result.reason, "Envío real desactivado");
     assert.equal(opened, false);
@@ -243,7 +243,7 @@ test("reintentar un error reutiliza el clientId y no crea otra fila", async () =
     const clientId = crypto.randomUUID();
     let opened = 0;
     const first = await sendChatMessageView("chatter-a", {
-      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, clientId,
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, vaultItemIds: ["ok"], clientId,
     }, hooks(sql, async () => {
       opened += 1;
       return { messageId: null, reason: "no está el botón Send" };
@@ -302,6 +302,49 @@ test("NO VENDER y el precio mínimo devuelven el motivo y no abren el navegador"
     assert.equal(opened, false);
     assert.equal(await count(db, "of_chat_outbound"), 0);
     assert.equal(await count(db, "of_vault_fan_send"), 0);
+  } finally {
+    await db.close();
+  }
+});
+
+test("un PPV sin medio se rechaza y no llama a api2 ni abre el navegador, tampoco en una respuesta citada", async () => {
+  const db = new PGlite();
+  try {
+    await apply(db);
+    await db.exec("insert into staff_profile (user_id, display_name, role) values ('chatter-a', 'Ana', 'member')");
+    const sql = asSql(db);
+    let opened = 0;
+    let signed = 0;
+    const hooksWithSigned: SendChatHooks = {
+      ...hooks(sql, async () => {
+        opened += 1;
+        return { messageId: "1", reason: null };
+      }),
+      postSigned: async () => {
+        signed += 1;
+        return { messageId: "2", reason: null, dryRun: false };
+      },
+    };
+    const bare = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "ppv", priceCents: 500, clientId: crypto.randomUUID(),
+    }, hooksWithSigned);
+    assert.equal(bare.sent, false);
+    assert.equal(bare.reason, "PPV: añade al menos un medio de la bóveda.");
+    const quoted = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "ppv", priceCents: 500, replyToMessageId: "9001", clientId: crypto.randomUUID(),
+    }, hooksWithSigned);
+    assert.equal(quoted.sent, false);
+    assert.equal(quoted.reason, "PPV: añade al menos un medio de la bóveda.");
+    const withMedia = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "ppv", priceCents: 500, vaultItemIds: ["ok"], clientId: crypto.randomUUID(),
+    }, hooks(sql, async () => {
+      opened += 1;
+      return { messageId: "3", reason: null, attachedIds: ["ok"] };
+    }));
+    assert.equal(withMedia.sent, true);
+    assert.equal(opened, 1);
+    assert.equal(signed, 0);
+    assert.equal(await count(db, "of_chat_outbound"), 1);
   } finally {
     await db.close();
   }
@@ -503,7 +546,7 @@ test("un envío lento de más de 3 minutos no se manda otra vez", async () => {
     const clientId = crypto.randomUUID();
     let opened = 0;
     first = sendChatMessageView("chatter-a", {
-      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "mira el set", priceCents: 500, clientId,
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "mira el set", priceCents: 500, vaultItemIds: ["ok"], clientId,
     }, hooks(sql, async () => {
       opened += 1;
       await hold;
@@ -531,12 +574,12 @@ test("un envío lento de más de 3 minutos no se manda otra vez", async () => {
       fanKey: "7",
       body: "mira el set",
       priceCents: 500,
-      vaultItemIds: [],
+      vaultItemIds: ["ok"],
     });
     await pulseOutboundLease(sql, clientId, owner, claimKey);
     let retried = 0;
     const again = await sendChatMessageView("chatter-a", {
-      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "mira el set", priceCents: 500, clientId,
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "mira el set", priceCents: 500, vaultItemIds: ["ok"], clientId,
     }, hooks(sql, async () => {
       retried += 1;
       return { messageId: "m-doble", reason: null };
@@ -546,7 +589,7 @@ test("un envío lento de más de 3 minutos no se manda otra vez", async () => {
     assert.equal(retried, 0);
     let other = 0;
     const duplicated = await sendChatMessageView("chatter-a", {
-      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "mira el set", priceCents: 500, clientId: crypto.randomUUID(),
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "mira el set", priceCents: 500, vaultItemIds: ["ok"], clientId: crypto.randomUUID(),
     }, hooks(sql, async () => {
       other += 1;
       return { messageId: "m-otro", reason: null };
@@ -575,7 +618,7 @@ test("si el navegador ya se abrió y vuelve no enviado, queda pendiente de confi
     const clientId = crypto.randomUUID();
     let opened = 0;
     const first = await sendChatMessageView("chatter-a", {
-      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, clientId,
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, vaultItemIds: ["ok"], clientId,
     }, hooks(sql, async () => {
       opened += 1;
       return { messageId: null, reason: "no enviado" };
@@ -585,7 +628,7 @@ test("si el navegador ya se abrió y vuelve no enviado, queda pendiente de confi
     await db.exec("update of_chat_send_claim set created_at = now() - interval '31 seconds'");
     await assert.rejects(
       () => sendChatMessageView("chatter-a", {
-        creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, clientId,
+        creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, vaultItemIds: ["ok"], clientId,
       }, hooks(sql, async () => {
         opened += 1;
         return { messageId: "m-2", reason: null };
@@ -619,6 +662,7 @@ function asSql(db: PGlite): ReadSql {
 
 async function apply(db: PGlite): Promise<void> {
   for (const file of FILES) await db.exec(await readFile(path.join(root, "migrations", file), "utf8"));
+  await db.exec("insert into of_vault_item (creator_id, item_key, title, folder, list_name) values ('9ikis52', 'ok', 'clip', 'Playa', 'Playa')");
 }
 
 async function count(db: PGlite, table: string): Promise<number> {

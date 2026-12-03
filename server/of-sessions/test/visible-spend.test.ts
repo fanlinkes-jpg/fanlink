@@ -37,7 +37,7 @@ test("readVisibleFanSpendView no llama si no hay permiso, hay pausa o la sesión
   clearAccountPauses();
 });
 
-test("la lectura visible firma, espera el ritmo, solo pisa un null y respeta el TTL", async () => {
+test("la lectura visible no recorre suscriptores, firma, solo pisa un null y respeta el TTL", async () => {
   if (!rules) throw new Error("reglas");
   clearFanSpendCache();
   clearAccountChatPace();
@@ -68,7 +68,8 @@ test("la lectura visible firma, espera el ritmo, solo pisa un null y respeta el 
         const path = new URL(String(url)).pathname + new URL(String(url)).search;
         const headers = init?.headers as Record<string, string>;
         seen.push({ path, sign: headers.sign ?? "", userId: headers["user-id"] ?? "", method: init?.method ?? "GET", time: headers.time ?? "" });
-        if (path.includes("/subscriptions/subscribers")) return json(200, [{ id: 7, subscribedOnData: { totalSumm: 0 } }]);
+        if (path.includes("/subscriptions/subscribers")) throw new Error("la UI no debe recorrer las páginas de suscriptores");
+        if (path.endsWith("/users/7")) return json(200, { id: 7, subscribedOnData: { totalSumm: 0 } });
         if (path.endsWith("/users/8")) return json(200, { id: 8, subscribedOnData: { totalSumm: 1.5 } });
         return json(200, { id: 8, name: "sin total" });
       },
@@ -165,3 +166,60 @@ function json(status: number, body: unknown): Response {
     body: { cancel: async () => undefined },
   } as unknown as Response;
 }
+
+test("10 GET /users/{id} salen separados por REQUEST_GAP_MS y un 429 corta antes del siguiente", async () => {
+  if (!rules) throw new Error("reglas");
+  clearFanSpendCache();
+  clearAccountChatPace();
+  let now = NOW;
+  const at: number[] = [];
+  const sql: ReadSql = { async query() { return []; } };
+  const auth = { cookie: "auth_id=42; sess=ok", userId: "42", xBc: "huella" };
+  try {
+    const ids = Array.from({ length: 10 }, (_, index) => String(100 + index));
+    const read = await runVisibleFanSpend({
+      accountId: "acc-pace",
+      creatorId: "3zk7kbr",
+      fanIds: ids,
+      auth,
+      rules,
+      fetch: async (url) => {
+        at.push(now);
+        const id = new URL(String(url)).pathname.split("/").pop();
+        return json(200, { id: Number(id), subscribedOnData: { totalSumm: 1 } });
+      },
+      now: () => now,
+      sleep: async (ms) => { now += ms; },
+      sql,
+    });
+    assert.equal(at.length, 10);
+    assert.equal(Object.keys(read.byFan).length, 10);
+    for (let index = 1; index < at.length; index += 1) {
+      assert.ok(at[index]! - at[index - 1]! >= REQUEST_GAP_MS, `petición ${index} a ${at[index]! - at[index - 1]!} ms de la anterior`);
+    }
+    clearFanSpendCache();
+    clearAccountChatPace();
+    const hits: number[] = [];
+    const cut = await runVisibleFanSpend({
+      accountId: "acc-429",
+      creatorId: "3zk7kbr",
+      fanIds: ids,
+      auth,
+      rules,
+      fetch: async () => {
+        hits.push(now);
+        return { status: 429, ok: false, headers: { get: () => "5" }, json: async () => null, body: { cancel: async () => undefined } } as unknown as Response;
+      },
+      now: () => now,
+      sleep: async (ms) => { now += ms; },
+      sql,
+      onBlock: () => undefined,
+    });
+    assert.equal(hits.length, 1, "tras el 429 no sale ninguna más");
+    assert.ok(cut.retryAfterMs > 0);
+  } finally {
+    clearFanSpendCache();
+    clearAccountChatPace();
+    clearAccountPauses();
+  }
+});

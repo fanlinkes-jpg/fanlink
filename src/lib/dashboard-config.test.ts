@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertWorkspaceChange, emptyWorkspace, WorkspaceAccessError, type TeamAccess } from "./access-policy.ts";
-import { pct } from "./format.ts";
 import {
   alertsInScope,
   creatorIdsForReads,
@@ -12,6 +11,7 @@ import {
   moveWidget,
   normalizeDashboardConfig,
   parseScreen,
+  parseScreenFocus,
   sameDashboardConfig,
   scopedCreators,
   screensFor,
@@ -28,12 +28,34 @@ const NOW = new Date("2026-11-05T18:00:00.000Z");
 const owner: TeamAccess = { userId: "owner", role: "owner", perms: [], creatorIds: [] };
 const chatter: TeamAccess = { userId: "chatter", role: "member", perms: ["mensajes"], creatorIds: ["c-alba"] };
 
-test("el menú de la dueña incluye ajustes y el del chatter no", () => {
-  assert.deepEqual(screensFor({ role: "owner", perms: [] }), ["resumen", "creadoras", "fans", "chatters", "campanas", "ajustes"]);
-  assert.deepEqual(screensFor({ role: "member", perms: ["mensajes"] }), ["resumen", "creadoras", "fans", "chatters"]);
+test("Informes: siete apartados en orden para la dueña; el chatter solo ve lo suyo y sin Creadoras", () => {
+  assert.deepEqual(screensFor({ role: "owner", perms: [] }), ["resumen", "creadoras", "chatters", "fans", "campanas", "masivos", "mensajes"]);
+  assert.deepEqual(screensFor({ role: "member", perms: ["mensajes"] }), ["resumen", "chatters", "fans"]);
+  assert.deepEqual(screensFor({ role: "member", perms: ["mensajes", "analitica"] }), ["resumen", "chatters", "fans", "mensajes"]);
   assert.equal(screensFor({ role: "member", perms: ["campanas"] }).includes("campanas"), true);
+  assert.equal(screensFor({ role: "member", perms: ["campanas"] }).includes("masivos"), true);
+  // Los enlaces viejos siguen funcionando.
   assert.equal(parseScreen("#fans"), "fans");
+  assert.equal(parseScreen("#rendimiento"), "creadoras");
+  assert.equal(parseScreen("#segmentos"), "fans");
+  assert.equal(parseScreen("#nuevos"), "fans");
+  assert.equal(parseScreen("#informes-equipo"), "chatters");
+  assert.equal(parseScreen("#informes-mensajes"), "mensajes");
   assert.equal(parseScreen("#desconocida"), "resumen");
+  assert.equal(parseScreen("#masivos"), "masivos");
+  assert.equal(parseScreen("#masivos:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"), "masivos");
+  assert.equal(parseScreenFocus("#masivos:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"), "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+  assert.equal(parseScreenFocus("#masivos"), null);
+});
+
+test("Admin y Supervisor (permiso estadisticas) ven las pantallas de agencia; el chatter no", () => {
+  const admin = screensFor({ role: "member", perms: ["mensajes", "estadisticas", "equipo"] });
+  assert.equal(admin.includes("creadoras"), true);
+  assert.equal(admin.includes("mensajes"), true);
+  assert.equal(admin.includes("rendimiento" as never), false, "Rendimiento ya no existe: está dentro de Creadoras");
+  const chatterScreens = screensFor({ role: "member", perms: ["mensajes"] });
+  assert.equal(chatterScreens.includes("creadoras"), false);
+  assert.equal(chatterScreens.includes("mensajes"), false);
 });
 
 test("un chatter no ve importes aunque la configuración se los asigne", () => {
@@ -134,6 +156,7 @@ test("el resumen usa el bruto sincronizado y no inventa el resto", () => {
           { occurredAt: "2026-11-03T15:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" },
           { occurredAt: "2026-11-04T15:00:00.000Z", grossCents: 400, netCents: 400, kind: "message" },
           { occurredAt: "2026-10-20T15:00:00.000Z", grossCents: 500, netCents: null, kind: "subscription" },
+          { occurredAt: "2026-09-15T15:00:00.000Z", grossCents: 100, netCents: null, kind: "tip" },
         ],
         fans: [
           { status: "active", subscribedAt: "2026-11-02T00:00:00.000Z", renewAuto: true },
@@ -143,7 +166,8 @@ test("el resumen usa el bruto sincronizado y no inventa el resto", () => {
     ],
   });
   assert.equal(figures.cards.ingresos.value, "$14.00");
-  assert.equal(figures.cards.ingresos.hint, `Variación ${pct(1.8)}`);
+  // Sin gráfico de octubre, los movimientos (aunque haya uno de septiembre) no prueban que octubre esté entero: sin % (E8).
+  assert.equal(figures.cards.ingresos.hint, "");
   assert.equal(figures.cards.tips.value, "$10.00");
   assert.equal(figures.cards.ppv.value, "$4.00");
   assert.equal(figures.cards.suscripciones.value, SIN_DATOS);
@@ -224,4 +248,139 @@ test("un miembro no guarda otra configuración de widgets", () => {
   const hidden = setWidgetVisible(defaultDashboardConfig(), "alertas", false);
   assert.throws(() => assertWorkspaceChange(chatter, prev, { ...prev, dashboardConfig: hidden }), WorkspaceAccessError);
   assert.doesNotThrow(() => assertWorkspaceChange(owner, prev, { ...prev, dashboardConfig: hidden }));
+});
+
+test("el resumen de la agencia es Sin datos si alguna cuenta no tiene gráfico ni movimientos en el periodo", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const figures = buildSummary({
+    role: "owner",
+    period: "day",
+    now,
+    reads: [
+      { creatorId: "jose", earningsSyncedAt: now.toISOString(), fansSyncedAt: null, earnings: zeros, transactions: [], fans: [] },
+      { creatorId: "fact", earningsSyncedAt: now.toISOString(), fansSyncedAt: null, earnings: [], transactions: [{ occurredAt: "2026-11-21T15:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }], fans: [] },
+    ],
+    alerts: null,
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.value, SIN_DATOS);
+});
+
+
+test("el resumen suma 10 $ de movimiento y 7 $ de gráfico de otra cuenta", () => {
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  const figures = buildSummary({
+    role: "owner",
+    now,
+    period: "day",
+    reads: [
+      {
+        creatorId: "txs",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: [],
+        transactions: [{ occurredAt: "2026-12-02T10:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }],
+        fans: [],
+      },
+      {
+        creatorId: "chart",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: [{ day: "2026-12-02", kind: "total", amountCents: 700 }],
+        transactions: [],
+        fans: [],
+      },
+    ],
+    alerts: [],
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.value, "$17.00");
+});
+
+
+test("D5: en el resumen, si el gráfico solo trae total, tips salen de los movimientos", () => {
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  const figures = buildSummary({
+    role: "owner",
+    now,
+    period: "day",
+    reads: [
+      {
+        creatorId: "c",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: [{ day: "2026-12-02", kind: "total", amountCents: 900 }],
+        transactions: [{ occurredAt: "2026-12-02T10:00:00.000Z", grossCents: 900, netCents: 720, kind: "tip" }],
+        fans: [],
+      },
+    ],
+    alerts: [],
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.value, "$9.00");
+  assert.equal(figures.cards.tips.value, "$9.00");
+});
+
+test("D7: el hint de ingresos dice Parcial si una cuenta en error no trae datos", () => {
+  const now = new Date("2026-12-02T12:00:00.000Z");
+  const figures = buildSummary({
+    role: "owner",
+    now,
+    period: "day",
+    reads: [
+      {
+        creatorId: "ok",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: [{ day: "2026-12-02", kind: "tip", amountCents: 700 }],
+        transactions: [],
+        fans: [],
+      },
+      {
+        creatorId: "caida",
+        earningsSyncedAt: null,
+        fansSyncedAt: null,
+        earnings: [],
+        transactions: [],
+        fans: [],
+        lastStatus: "error",
+      },
+    ],
+    alerts: [],
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.value, "$7.00");
+  assert.equal(figures.cards.ingresos.hint, "Parcial");
+});
+
+test("D9: sin mes anterior completo no se muestra la variación", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const figures = buildSummary({
+    role: "owner",
+    now,
+    period: "month",
+    reads: [
+      {
+        creatorId: "c",
+        earningsSyncedAt: now.toISOString(),
+        fansSyncedAt: null,
+        earnings: zeros,
+        transactions: [{ occurredAt: "2026-11-01T12:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" }],
+        fans: [],
+      },
+    ],
+    alerts: [],
+    alertLabels: [],
+  });
+  assert.equal(figures.cards.ingresos.hint.includes("Variación"), false);
 });

@@ -87,3 +87,32 @@ function blank(value: string | null): string | null {
   const text = value?.trim() ?? "";
   return text ? text : null;
 }
+
+/**
+ * Al sincronizar: el fan sin apodo (y que nadie ha editado) recibe su nombre de OnlyFans como apodo.
+ * Solo escribe en el CRM, nunca en OnlyFans. Una fila ya editada, aunque sea con el apodo vacío, no se toca.
+ */
+export async function fillDefaultNicknames(
+  sql: ReadSql,
+  creatorId: string,
+  fans: ReadonlyArray<{ fanKey: string; displayName: string | null }>,
+): Promise<number> {
+  const keys: string[] = [];
+  const names: string[] = [];
+  for (const fan of fans) {
+    const name = fan.displayName?.trim() ?? "";
+    if (!fan.fanKey || !name) continue;
+    keys.push(fan.fanKey);
+    names.push(name);
+  }
+  if (!keys.length) return 0;
+  const rows = await sql.query<{ fan_key: string }>(
+    `insert into of_fan_profile (creator_id, fan_key, nickname, source, updated_at)
+     select $1, k, n, null, now() from unnest($2::text[], $3::text[]) as t(k, n)
+     on conflict (creator_id, fan_key) do update set nickname = excluded.nickname, updated_at = now()
+       where of_fan_profile.nickname is null and of_fan_profile.updated_by is null
+     returning fan_key`,
+    [creatorId, keys, names],
+  );
+  return rows.length;
+}

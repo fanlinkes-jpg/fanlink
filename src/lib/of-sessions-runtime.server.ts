@@ -1,16 +1,48 @@
+import { EARNINGS_GET_TIMEOUT_MS, earningsDaysFromEnv, readSignedEarnings, resolveSignedEarnings, saveSignedEarnings, shouldReadSignedEarnings, signedEarningsLogLine, signedEarningsWarning } from "../../server/of-sessions/sync/earnings-signed.ts";
+import { creatorReadLogLine } from "../../server/of-sessions/sync/read-log.ts";
+import { noteOfListsFailure, ofListsRunning, signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
+import { bootNativeIdentity } from "../../server/of-sessions/sessions/native-identity-boot.ts";
+import { refreshFanLists } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
 import path from "node:path";
-import { assertOwnerForce, canOperateCreator, creatorIdsForChats, WorkspaceAccessError } from "@/lib/access-policy";
+import { loadMessageDashboard } from "../../server/of-sessions/metrics/message-dashboard.ts";
+import { normalizeMessageQuery, type MessageDashboardView } from "./message-dashboard.ts";
+import { normalizeReportPrefs, REPORT_PREF_KEY, type ReportPrefs } from "./creator-report.ts";
+import { saveStatValues } from "../../server/of-sessions/metrics/stats-store.ts";
+import { archivedBillingInScope, assertCreatorAccess, assertOwnerForce, canManageOfSessions, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, hasPerm, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
-import { getSql } from "@/lib/db";
+import { dbSource, getSql, pgliteDataDir } from "@/lib/db";
+import { listDeletedCreators, readPausedCreatorIds, readWorkspaceState, removeAccountFiles, removeFromAccountsFile } from "../../server/of-sessions/store/account-cleanup.mjs";
+import {
+  afterDropCommitRows,
+  backupCreatorAccount,
+  confirmCreatorName,
+  creatorNameFromState,
+  deleteCreatorRows,
+  setCreatorStatusInWorkspace,
+} from "../../server/of-sessions/store/account-lifecycle.ts";
+import { CreatorPausedError, isPausedAccount, isPausedCreator, rememberAccountPause, setPausedCreators } from "../../server/of-sessions/store/creator-pause.ts";
 import { ensureStaff } from "@/lib/workspace-store";
+import { readFailing } from "@/lib/creator-metrics";
 import { beginCreatorLogin } from "../../server/of-sessions/connect.ts";
+import { readWhenFree, waitUntilAccountIdle } from "../../server/of-sessions/sync/read-queue.ts";
 import { messages, publicSyncReason } from "../../server/of-sessions/messages.ts";
+import { syncStatusOf } from "./sync-status.ts";
 import { parseCreatorId } from "../../server/of-sessions/types.ts";
 import { assertNoCredentials } from "../../server/of-sessions/credentials.ts";
 import { loadCrmSessionConfig } from "../../server/of-sessions/config.ts";
 import { onlyFansSite } from "../../server/of-sessions/sessions/onlyfans.ts";
 import { createPlaywrightFactory } from "../../server/of-sessions/sessions/browser-factory.ts";
 import type { SessionManager } from "../../server/of-sessions/sessions/session-manager.ts";
+import { netFetchForCreatorOf } from "../../server/of-sessions/net/account-net.ts";
+import {
+  attachProcessShutdown,
+  BrowserSupervisor,
+  signedKeepAliveFromContext,
+  supervisorEnabled,
+} from "../../server/of-sessions/sessions/browser-supervisor.ts";
+import { showSiteHome } from "../../server/of-sessions/sessions/live-home.ts";
+import { logProxyCountryNotice } from "../../server/of-sessions/sessions/proxy-geo.ts";
+import { newArmedPage } from "../../server/of-sessions/sessions/page-fingerprint.ts";
 import { createSessionRuntime } from "../../server/of-sessions/runtime.ts";
 import { AccountStore } from "../../server/of-sessions/store/account-store.ts";
 import { DbAccountStore } from "../../server/of-sessions/store/db-account-store.ts";
@@ -18,7 +50,9 @@ import { createMirroringStore } from "../../server/of-sessions/store/mirroring-s
 import type { Account } from "../../server/of-sessions/types.ts";
 import type { CollectedChats } from "../../server/of-sessions/sync/collect-chats.ts";
 import type { CreatorChatList, CreatorReadList, CreatorReadView, CreatorSessionView } from "./of-sessions.ts";
-import { parseAccountProxy, proxyLabel, readAccountProxy, removeAccountProxy, writeAccountProxy } from "../../server/of-sessions/proxy.ts";
+import { proxyLabel, readAccountProxy } from "../../server/of-sessions/proxy.ts";
+import { assignFreeProxy, saveAccountProxyExclusive } from "../../server/of-sessions/proxy-pool.ts";
+import { readCreatorAvatar } from "../../server/of-sessions/sync/creator-avatar-cache.ts";
 import { syncAssignments } from "../../server/of-sessions/metrics/assignments.ts";
 import { dashboardViewFor } from "../../server/of-sessions/metrics/dashboard.ts";
 import { apiListStep, passApiListAccounts, shouldReadApiList } from "../../server/of-sessions/sync/api-list-cycle.ts";
@@ -27,6 +61,8 @@ import type { NotificationPace } from "../../server/of-sessions/sync/api-list-pa
 import { accountSessionNotices, deriveConnectedFromLastRead, SESSION_EXPIRED_LABEL, signedReadsBlocked } from "../../server/of-sessions/sync/session-link.ts";
 import { accountPause, blockKind, listAccountPauses, noteAccountBlock } from "../../server/of-sessions/sync/backoff.ts";
 import { presentTeamMetrics } from "../../server/of-sessions/metrics/present-team.ts";
+import { persistAttributions, readAttributions, readMassLaunches } from "../../server/of-sessions/metrics/attribution-store.ts";
+import { attributeSales, noticeSales, type TeamSale } from "../../server/of-sessions/metrics/team.ts";
 import { creatorIdsForReads } from "@/lib/dashboard-config";
 import { assertChatFanCardThreadLimit, chatFanCardsFrom, type ChatFanCard } from "@/lib/chat-fan-cards";
 import { deliverFanAlerts } from "../../server/of-sessions/notify/deliver.ts";
@@ -34,34 +70,53 @@ import { chatIntervalMinFromEnv } from "../../server/of-sessions/sync/chats.ts";
 import { chatIntervalMinutes, inboxIsOpen, activeThreadWatches } from "../../server/of-sessions/sync/live.ts";
 import { openWatchContext, runInboxWatch } from "../../server/of-sessions/sync/inbox-watch.ts";
 import { pickAccountWatch } from "../../server/of-sessions/sync/watch-plan.ts";
-import { listChatMeta, listChats, listOpenHistory, listPendingOutbounds, markChatList, markHistory, markOutboundAwaiting, recordOutbound, saveChatRead, saveFanCards } from "../../server/of-sessions/sync/chat-store.ts";
-import { historyPerMinute, listPageDone, nextHistoryThread, oldestCursor, pageFinished } from "../../server/of-sessions/sync/history.ts";
-import { captureChatListPage, captureOlderMessages } from "../../server/of-sessions/sync/history-scroll.ts";
+import { ensureHistoryThread, listChatMeta, listChats, listOpenHistory, listPendingOutbounds, listRecentMatches, listThreadHistory, markChatList, markHistory, markOutboundAwaiting, noteHistoryCursor, recordOutbound, saveChatRead, saveFanCards } from "../../server/of-sessions/sync/chat-store.ts";
+import { historyAdvance, historyCandidates, historyLoopEnabled, historyPerMinute, listPageDone, nextHistoryThread } from "../../server/of-sessions/sync/history.ts";
+import { captureChatListPage } from "../../server/of-sessions/sync/history-scroll.ts";
 import { openWorkPage } from "../../server/of-sessions/sessions/work-page.ts";
 import { type VaultFile } from "../../server/of-sessions/sync/vault-listen.ts";
-import { readChatVaultView as readVaultPage, type VaultReadDeps } from "../../server/of-sessions/sync/vault-read.ts";
+import { readChatVaultView as readVaultPage, vaultReadAccessError, type VaultPageResult, type VaultReadDeps, type VaultReadPurpose } from "../../server/of-sessions/sync/vault-read.ts";
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
-import { sessionForApi } from "../../server/of-sessions/sync/of-chat-api.ts";
-import { withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
-import { bindSignedViews, listOnlineFansView, markChatOpenedView, readVisibleFanSpendView } from "../../server/of-sessions/sync/signed-views.ts";
+import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
+import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
+import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
+import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
+import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
+import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
+import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
+import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts";
+import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
+import { idleListGet, idleRefreshEnv, refreshIdleSpend, refreshIdleVault } from "../../server/of-sessions/sync/idle-refresh-run.ts";
+import { claimFirstSync, releaseFirstSync, shouldKickCreatorRead } from "./first-sync.ts";
+import { bindSignedViews, listOnlineFansView, loadMoreChatsSignedView, markChatOpenedView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
 
-export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView };
+export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView };
+export { timedServerFn };
 import { loadSignRules } from "../../server/of-sessions/sync/of-sign.ts";
 import { prepareVaultSend } from "../../server/of-sessions/sync/vault-store.ts";
-import { canSeeOnlineFans, cancelOnlineBroadcast, emptyOnlineBroadcast, onlineBroadcastGate, refuseOnlineBroadcast, sendOnlineBroadcast, type OnlineBroadcastResult } from "../../server/of-sessions/send/online-broadcast.ts";
+import { canSeeOnlineFans, cancelOnlineBroadcast, deliverTextReplyPost, emptyOnlineBroadcast, onlineBroadcastGate, refuseOnlineBroadcast, sendOnlineBroadcast, type OnlineBroadcastResult } from "../../server/of-sessions/send/online-broadcast.ts";
 import { claimOnlineOutbound, finishOnlineOutbound, noteStaleOnlineSends, resolveStaleOnlineSend } from "../../server/of-sessions/send/online-claim.ts";
-import { normalizeFanMenuRequest, runFanMenuOnPage, type FanMenuResult } from "../../server/of-sessions/sync/fan-menu.ts";
+import { fetchOfLists, normalizeFanListsRequest, writeFanList } from "../../server/of-sessions/sync/fan-lists-api.ts";
 import { chatPageUrl } from "../../server/of-sessions/sync/chats.ts";
 import { sendPace } from "../../server/of-sessions/send/gate.ts";
 import { chatSendGate, publicSendReason, type SendAccount } from "../../server/of-sessions/send/gate.ts";
 import type { SendChatHooks } from "../../server/of-sessions/send/chat-message.ts";
 import { composeChat } from "../../server/of-sessions/send/compose.ts";
 import { liveViewGate } from "../../server/of-sessions/live/desk.ts";
+import { isPlaceholderHandle } from "./creator-handle.ts";
 import { issueLiveTicket } from "../../server/of-sessions/live/tickets.ts";
+import { liveViewSectionAccess, parseDeskPage } from "../../server/of-sessions/live/sections.ts";
 import { listFanProfiles, saveFanProfile } from "../../server/of-sessions/sync/fan-profile.ts";
+import { listFanFlags, saveFanFlag, type FanFlagPatch } from "../../server/of-sessions/sync/fan-flags.ts";
 import { listFanNotes, saveFanNote } from "../../server/of-sessions/sync/fan-note.ts";
 import { intervalMinFromEnv, startSyncLoop, type ScheduleAccount } from "../../server/of-sessions/sync/schedule.ts";
-import { saveNotificationRead } from "../../server/of-sessions/sync/notification-store.ts";
+import { startCutLoop } from "../../server/of-sessions/sync/cut-loop.ts";
+import { cutHoursFromEnv, lastCut, nextCut, onlineSnapshotMinFromEnv } from "@/lib/dashboard-cuts";
+import { lastFinishedCut, loadInsightData, noteCut, saveSnapshot } from "../../server/of-sessions/metrics/insights-store.ts";
+import { buildInsightsView, insightSince, normalizeInsightRequest, type DashboardInsightsView, type InsightRequest } from "../../server/of-sessions/metrics/insights-view.ts";
+import { accountOnAllowlist, allowTokens } from "../../server/of-sessions/send/gate.ts";
+import { onlineCountUsable, recordOnlineWhales } from "../../server/of-sessions/sync/signed-views.ts";
+import { notificationSyncState, saveNotificationRead } from "../../server/of-sessions/sync/notification-store.ts";
 import {
   listCreatorReads,
   listSyncMeta,
@@ -76,22 +131,26 @@ export { sendChatMessageView } from "../../server/of-sessions/send/chat-message.
 
 const globalRef = globalThis as typeof globalThis & {
   __ofSessionManager__?: Promise<SessionManager>;
+  __ofBrowserSupervisor__?: BrowserSupervisor;
+  __ofShutdownAttached__?: boolean;
   __ofSyncLoop__?: { stop: () => void };
   __ofChatLoop__?: { stop: () => void };
   __ofNotificationLoop__?: boolean;
   __ofApiList__?: boolean;
+  __ofIdleRefresh__?: boolean;
 };
 
 export function ensureSyncScheduler(): void {
-  if (process.env.FANLINK_SYNC_ENABLED === "false") return;
   if (process.execArgv.includes("--test")) return;
+  if (process.env.FANLINK_SYNC_ENABLED === "false" && !supervisorEnabled()) return;
   void getOfSessionManager();
 }
 
 /**
- * Gestor de sesiones de OnlyFans del proceso. No abre Chromium al arrancar:
- * la ventana sale solo de Conectar o Reconectar. El alta interrumpida se
- * marca como cerrada para no dejar el indicador en "entrando".
+ * Gestor de sesiones de OnlyFans del proceso. Con FANLINK_BROWSER_SUPERVISOR
+ * (defecto en el contenedor) reabre los perfiles persistentes después de las
+ * migraciones. Sin esa variable (el Mac) no lanza Chrome al arrancar.
+ * El alta interrumpida se marca como cerrada para no dejar el indicador en "entrando".
  */
 export function getOfSessionManager(): Promise<SessionManager> {
   globalRef.__ofSessionManager__ ??= createManager().catch((error: unknown) => {
@@ -103,28 +162,173 @@ export function getOfSessionManager(): Promise<SessionManager> {
 
 async function createManager(): Promise<SessionManager> {
   const config = loadCrmSessionConfig();
+  // Antes de sync, sonda y peticiones internas: el UA real de Chrome (identidad nativa).
+  await bootNativeIdentity(config.dataDir).catch(() => "pendiente" as const);
   const sql = await getSql();
   const file = new AccountStore(path.join(config.dataDir, "accounts.json"));
   const db = new DbAccountStore(sql);
+  let sessions: SessionManager | null = null;
   const runtime = await createSessionRuntime({
     config,
     site: onlyFansSite,
     store: createMirroringStore(file, db),
     browserFactory: createPlaywrightFactory(),
+    onSessionStored: (accountId) => {
+      if (sessions) void kickFirstSync(sessions, accountId);
+      const supervisor = globalRef.__ofBrowserSupervisor__;
+      if (supervisor) void supervisor.resume(accountId);
+    },
   });
+  sessions = runtime.sessions;
   await runtime.sessions.recoverInterruptedLogins();
+  await withPausedFlag(await sessions.listAccounts());
+  logProxyCountryNotice("arranque", null, null);
+  const supervisor = bootBrowserSupervisor(runtime.sessions);
+  attachFanlinkShutdown(runtime.sessions, supervisor);
   bootSyncLoop(runtime.sessions);
   bootChatLoop(runtime.sessions);
   bootApiListLoop(runtime.sessions);
   bootHistoryLoop(runtime.sessions);
   bootNotificationLoop(runtime.sessions);
+  bootIdleRefreshLoop(runtime.sessions);
   return runtime.sessions;
+}
+
+function bootBrowserSupervisor(sessions: SessionManager): BrowserSupervisor | null {
+  if (!supervisorEnabled()) {
+    console.info("[fanlink:navegador] supervisor=apagado");
+    return null;
+  }
+  if (process.execArgv.includes("--test")) return null;
+  const supervisor = new BrowserSupervisor({
+    listAccounts: async () => withPausedFlag(await sessions.listAccounts()),
+    hasProxy: (accountId) => sessions.hasAccountProxy(accountId),
+    markProxyMissing: (accountId) => sessions.markProxyMissing(accountId),
+    clearProxyMissing: (accountId) => sessions.clearProxyMissing(accountId),
+    markStopped: (accountId) => sessions.markSupervisorStopped(accountId),
+    clearStopped: (accountId) => sessions.clearSupervisorStopped(accountId),
+    leaseAlwaysOn: (accountId) => sessions.leaseAlwaysOn(accountId),
+    markLoginRequired: async (accountId) => {
+      await sessions.markLoginRequired(accountId);
+    },
+    confirmLoginRequired: (accountId) => sessions.confirmLoginRequired(accountId),
+    reviveIfApiAccepts: (accountId) => sessions.reviveIfApiAccepts(accountId),
+    keepAlive: async (accountId, context) => {
+      // El ping va dentro de Chrome, que ya usa el proxy de la cuenta. Solo se registra la salida.
+      await sessions.noteBrowserRoute(accountId, "supervisor");
+      return signedKeepAliveFromContext(context);
+    },
+    showHome: async (_accountId, context) => {
+      // Navegar la pestaña visible solo si se pide: con sesiones migradas, la web
+      // en el Chrome del servidor daba 401 y la cuenta acababa marcada caída.
+      const navigate = process.env.FANLINK_SUPERVISOR_OPEN_HOME === "true";
+      const shown = await showSiteHome(context, onlyFansSite.probeUrl, { navigate });
+      return `${shown.result} cerradas=${shown.closed}${shown.status != null ? ` status=${shown.status}` : ""}${shown.detail ? ` detalle=${shown.detail}` : ""}`;
+    },
+    isLoginUrl: (url) => onlyFansSite.isLoginUrl(url),
+    isChallengeUrl: (url) => onlyFansSite.isInconclusiveUrl?.(url) ?? url.includes("/challenge"),
+    log: (message) => console.info(message),
+  });
+  sessions.setYieldHandler((accountId) => supervisor.yield(accountId));
+  globalRef.__ofBrowserSupervisor__ = supervisor;
+  void supervisor.start();
+  console.info("[fanlink:navegador] supervisor=encendido");
+  return supervisor;
+}
+
+function attachFanlinkShutdown(sessions: SessionManager, supervisor: BrowserSupervisor | null): void {
+  if (globalRef.__ofShutdownAttached__) return;
+  globalRef.__ofShutdownAttached__ = true;
+  attachProcessShutdown({
+    stopSupervisor: supervisor ? () => supervisor.stop() : undefined,
+    closeSessions: () => sessions.close(),
+  });
+}
+
+async function kickFirstSync(sessions: SessionManager, accountId: string): Promise<void> {
+  if (process.env.FANLINK_SYNC_ENABLED === "false") return;
+  if (!claimFirstSync(accountId)) return;
+  try {
+  const account = (await sessions.listAccounts()).find((item) => item.id === accountId);
+  const creatorId = account?.creatorId ?? "-";
+  if (!account?.creatorId) {
+    console.info(`[fanlink:sync] creator=${creatorId} estado=sin-cuenta`);
+    return;
+  }
+  const creator = account.creatorId;
+  const now = Date.now();
+  const sql = await getSql();
+  const flagged = (await withPausedFlag([account]))[0];
+  const paused = Boolean(flagged?.paused) || accountPause(accountId, now) != null;
+  const prior = await listCreatorReads(sql, [creator]);
+  const intervalMin = await readSyncIntervalMin(sql, intervalMinFromEnv(process.env.FANLINK_SYNC_INTERVAL_MIN));
+  if (!shouldKickCreatorRead({
+    paused,
+    lastAttemptAt: prior[0]?.lastAttemptAt ?? null,
+    now,
+    intervalMs: intervalMin * 60_000,
+  })) {
+    console.info(`[fanlink:sync] creator=${creator} estado=${paused ? "pausa" : "reciente"}`);
+    return;
+  }
+  console.info(`[fanlink:sync] creator=${creator} estado=primera-lectura`);
+  // Sin withAccountApi alrededor: readCreatorChats ya encola su lectura firmada en la cuenta (readThroughPace, de fondo).
+  // Si la encolara quien la llama, la de dentro esperaría a la de fuera para siempre.
+  {
+    const onWait = (ms: number) => console.info(`[fanlink:sync] creator=${creator} estado=espera-turno ms=${ms}`);
+    try {
+      const epoch = sessions.sessionGeneration(accountId);
+      const read = await readWhenFree(() => sessions.readsBusy(accountId), () => sessions.readCreatorChats(accountId), { onWait });
+      if (read.loginRequired) await sessions.markLoginRequired(accountId, { readEpoch: epoch });
+      if (!read.alreadyRunning) {
+        const events = await saveChatRead(await getSql(), creator, read);
+        await deliverFanAlerts(await getSql(), events);
+      }
+      const blocked = blockKind(0, read.reason ?? "");
+      if (blocked) noteAccountBlock(accountId, blocked);
+      console.info(`[fanlink:sync] creator=${creator} estado=${read.reason ? "error" : "ok"}`);
+    } catch (error) {
+      const text = errorLogText(error);
+      console.info(`[fanlink:sync] creator=${creator} estado=error motivo=${text}`);
+    }
+    try {
+      const epoch = sessions.sessionGeneration(accountId);
+      const read = await readWhenFree(() => sessions.readsBusy(accountId), () => sessions.readCreatorData(accountId, true, txCursorOf(prior[0])), { onWait });
+      if (read.alreadyRunning) {
+        logCreatorRead(creator, read);
+        return;
+      }
+      if (read.loginRequired) await sessions.markLoginRequired(accountId, { readEpoch: epoch });
+      const blockedRead = blockKind(0, read.reason ?? "");
+      if (blockedRead) noteAccountBlock(accountId, blockedRead);
+      const firstSql = await getSql();
+      await saveCreatorRead(firstSql, creator, read);
+      await saveReadSnapshots(firstSql, creator, read);
+      await syncAssignments(firstSql, creator);
+      // Tras un login la primera lectura también pide los ingresos firmados (Jose seguía en «sin datos (ingresos)» hasta el corte).
+      if (!blockedRead && !read.loginRequired) await syncEarningsSignedQuietly(sessions, firstSql, accountId, creator, read);
+      await refreshListsQuietly(firstSql, creator);
+      await logCreatorReadFromStore(firstSql, creator, read);
+    } catch (error) {
+      const text = errorLogText(error);
+      logCreatorRead(creator, { reason: text, fans: [], earnings: [], transactions: [] });
+      console.info(`[fanlink:sync] creator=${creator} estado=error motivo=${text}`);
+    }
+  }
+  } finally {
+    releaseFirstSync(accountId);
+  }
 }
 
 function bootSyncLoop(sessions: SessionManager): void {
   if (process.env.FANLINK_SYNC_ENABLED === "false") return;
   if (process.execArgv.includes("--test")) return;
   if (globalRef.__ofSyncLoop__) return;
+  const cutHours = cutHoursFromEnv(process.env.FANLINK_DASHBOARD_CUTS);
+  if (cutHours) {
+    globalRef.__ofSyncLoop__ = bootDashboardCuts(sessions, cutHours);
+    return;
+  }
   globalRef.__ofSyncLoop__ = startSyncLoop({
     intervalMin: async () => readSyncIntervalMin(await getSql(), intervalMinFromEnv(process.env.FANLINK_SYNC_INTERVAL_MIN)),
     inProgressIds: () => new Set(sessions.readingIds()),
@@ -134,16 +338,214 @@ function bootSyncLoop(sessions: SessionManager): void {
       const creatorId = account?.creatorId ?? accountId;
       const prior = account?.creatorId ? await listCreatorReads(await getSql(), [account.creatorId]) : [];
       const read = await sessions.readCreatorData(accountId, true, txCursorOf(prior[0]));
-      logCreatorRead(creatorId, read);
-      if (read.alreadyRunning) return;
+      if (read.alreadyRunning) {
+        logCreatorRead(creatorId, read);
+        return;
+      }
       if (read.loginRequired) await sessions.markLoginRequired(accountId);
       const blocked = blockKind(0, read.reason ?? "");
       if (blocked) noteAccountBlock(accountId, blocked);
-      if (!account?.creatorId) return;
+      if (!account?.creatorId) {
+        logCreatorRead(creatorId, read);
+        return;
+      }
       const sql = await getSql();
       await saveCreatorRead(sql, account.creatorId, read);
+      await saveReadSnapshots(sql, account.creatorId, read);
       await syncAssignments(sql, account.creatorId);
+      if (!blocked && !read.loginRequired) await syncEarningsSignedQuietly(sessions, sql, accountId, account.creatorId, read);
+      await logCreatorReadFromStore(sql, account.creatorId, read);
     },
+  });
+}
+
+/** Allowlist de lecturas del dashboard. Sin `FANLINK_READ_ALLOW_ACCOUNTS`, la misma del envío. Vacía: no se lee nada. */
+function readAllowlist(): string | undefined {
+  const own = process.env.FANLINK_READ_ALLOW_ACCOUNTS;
+  return own && own.trim() ? own : process.env.FANLINK_SEND_ALLOW_ACCOUNTS;
+}
+
+/**
+ * Dashboard por cortes (00:00, 08:00 y 16:00 Europe/Madrid, `FANLINK_DASHBOARD_CUTS`): en cada corte se lee
+ * una cuenta de la allowlist cada vez (estadísticas, fans y fans online), con margen entre cuentas y
+ * respetando la pausa por 429. Entre cortes no se pide nada salvo que `FANLINK_ONLINE_SNAPSHOT_MIN` lo active.
+ */
+/**
+ * Lee por completo las listas reales de OnlyFans (activos, caducados, Renew On, Renew Off y Following). Solo GET.
+ * Cada página pasa por la cola de la cuenta por separado, así un chat o un envío se cuela entre página y página.
+ * Se apaga con FANLINK_OF_LISTS_SYNC=false. Si falla, no tumba la lectura.
+ */
+async function syncOfListsQuietly(sessions: SessionManager, sql: Awaited<ReturnType<typeof getSql>>, accountId: string, creatorId: string): Promise<void> {
+  if (process.env.FANLINK_OF_LISTS_SYNC === "false") return;
+  if (ofListsRunning(creatorId)) return;
+  try {
+    const state = await sessions.readStorageState(accountId);
+    const deps = {
+      fetch: sessions.netFetch(accountId, "api2-lectura"),
+      now: () => Date.now(),
+      sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      minGapMs: REQUEST_GAP_MS,
+      accountId,
+    };
+    const inner = signedGet(state, deps);
+    await syncOfUserLists(sql, creatorId, (path) => withAccountApi(accountId, () => inner(path), "background"), new Date(), (line) => console.info(line));
+  } catch (error) {
+    const text = errorLogText(error);
+    console.info(`[fanlink:listas-of] creator=${creatorId} estado=error motivo=${text}`);
+    // Antes fallaba en silencio: ahora el motivo queda guardado y lo ve la dueña en Funciones → Listas.
+    await noteOfListsFailure(sql, creatorId, `No se pudo leer: ${text}`).catch(() => undefined);
+  }
+}
+
+/**
+ * Ingresos por la API firmada cuando la lectura pasiva no los capturó (un GET, por la cola de la cuenta, sin reintentos).
+ * Solo escribe con un 200 reconocible; con 401/403/429/5xx, tiempo agotado o forma desconocida no toca lo guardado.
+ * Se apaga con FANLINK_EARNINGS_SIGNED=false. No depende de FANLINK_OF_STATS_PAGES. Si falla, no tumba la lectura.
+ * Ruta y query: sin probar contra OnlyFans (ver earnings-signed.ts).
+ */
+async function syncEarningsSignedQuietly(
+  sessions: SessionManager,
+  sql: Awaited<ReturnType<typeof getSql>>,
+  accountId: string,
+  creatorId: string,
+  read: { earnings: readonly unknown[]; loginRequired?: boolean; alreadyRunning?: boolean },
+): Promise<void> {
+  if (!shouldReadSignedEarnings(read)) return;
+  try {
+    if (accountPause(accountId)) return;
+    const deleted = await listDeletedCreators((text: string, params?: unknown[]) => sql.query(text, params));
+    if (deleted.some((row) => row.creatorId === creatorId)) return;
+    const account = (await sessions.listAccounts()).find((item) => item.id === accountId);
+    if (!account || account.creatorId !== creatorId) return;
+    const state = await sessions.readStorageState(accountId);
+    const rawFetch = sessions.netFetch(accountId, "api2-lectura");
+    const deps = {
+      fetch: ((input: Parameters<typeof rawFetch>[0], init?: Parameters<typeof rawFetch>[1]) =>
+        rawFetch(input, { ...init, signal: AbortSignal.timeout(EARNINGS_GET_TIMEOUT_MS) })) as typeof rawFetch,
+      now: () => Date.now(),
+      sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      minGapMs: REQUEST_GAP_MS,
+      accountId,
+    };
+    const inner = signedGet(state, deps);
+    const raw = await readSignedEarnings({
+      get: (path) => withAccountApi(accountId, () => inner(path), "background"),
+      now: new Date(),
+      days: earningsDaysFromEnv(process.env.FANLINK_EARNINGS_DAYS),
+    });
+    // Vacío con ventas en la ventana → changed, no se escribe. La cuenta pudo borrarse mientras esperaba: saveSignedEarnings lo vuelve a comprobar.
+    const result = await resolveSignedEarnings(sql, creatorId, raw);
+    const saved = result.outcome === "ok" || result.outcome === "empty" ? await saveSignedEarnings(sql, creatorId, result) : null;
+    console.info(signedEarningsLogLine(creatorId, result, saved));
+    const warning = signedEarningsWarning(creatorId, result);
+    if (warning) console.warn(warning);
+    if (result.rateLimited) noteAccountBlock(accountId, "429");
+  } catch (error) {
+    console.info(`[fanlink:ingresos-firmados] creator=${creatorId} estado=error motivo=${errorLogText(error)}`);
+  }
+}
+
+/**
+ * Lee las listas de OnlyFans de la creadora en segundo plano y recalcula sus listas de fans al terminar.
+ * Lo lanza «Actualizar» de Funciones → Listas (solo la dueña). Si ya hay una lectura en marcha no lanza otra.
+ */
+export async function kickOfListsRead(creatorId: string): Promise<{ started: boolean; reason: string | null }> {
+  if (process.env.FANLINK_OF_LISTS_SYNC === "false") return { started: false, reason: "La lectura de listas está apagada (FANLINK_OF_LISTS_SYNC=false)." };
+  if (ofListsRunning(creatorId)) return { started: false, reason: null };
+  const sql = await getSql();
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) {
+    await noteOfListsFailure(sql, creatorId, "No hay sesión de OnlyFans guardada para esta creadora.");
+    return { started: false, reason: "No hay sesión de OnlyFans guardada para esta creadora." };
+  }
+  const flagged = (await withPausedFlag([account]))[0];
+  if (flagged?.paused) {
+    await noteOfListsFailure(sql, creatorId, "La creadora está desactivada.");
+    return { started: false, reason: "La creadora está desactivada." };
+  }
+  if (accountPause(account.id)) {
+    await noteOfListsFailure(sql, creatorId, "La cuenta está en pausa por OnlyFans (429); se reintenta en el próximo corte.");
+    return { started: false, reason: "La cuenta está en pausa por OnlyFans." };
+  }
+  void (async () => {
+    await syncOfListsQuietly(sessions, sql, account.id, creatorId);
+    await refreshListsQuietly(sql, creatorId);
+  })();
+  return { started: true, reason: null };
+}
+
+/** Tras cada lectura buena (los cortes de 00:00, 08:00 y 16:00 y la sincronización manual) se recalculan las listas de fans. Si falla, no tumba la lectura. */
+async function refreshListsQuietly(sql: Awaited<ReturnType<typeof getSql>>, creatorId: string): Promise<void> {
+  try {
+    await refreshFanLists(sql, creatorId);
+  } catch (error) {
+    const text = errorLogText(error);
+    console.info(`[fanlink:listas] creator=${creatorId} estado=error motivo=${text}`);
+  }
+}
+
+function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: () => void } {
+  const onlineMin = onlineSnapshotMinFromEnv(process.env.FANLINK_ONLINE_SNAPSHOT_MIN);
+  const lastOnline = new Map<string, string>();
+  const allow = readAllowlist();
+  console.info(`[fanlink:corte] cortes=${hours.join(",")} online_min=${onlineMin} allowlist=${allowTokens(allow).length > 0 ? "sí" : "vacía (no se lee nada)"}`);
+  const readOnline = async (accountId: string, creatorId: string) => {
+    const read = await sessions.readOnlineFans(accountId);
+    lastOnline.set(accountId, new Date().toISOString());
+    if (onlineCountUsable(read)) {
+      await saveSnapshot(await getSql(), { creatorId, metric: "online", takenAt: new Date(), value: read.fans.length });
+    }
+    await recordOnlineWhales(await getSql(), creatorId, read);
+    console.info(`[fanlink:corte] online cuenta=${creatorId} fans=${read.fans.length} motivo=${read.reason ?? "ok"}`);
+  };
+  return startCutLoop({
+    hours,
+    onlineMin,
+    accounts: async () => {
+      const [base, accounts] = await Promise.all([scheduleAccounts(sessions), sessions.listAccounts()]);
+      return base.map((row) => {
+        const account = accounts.find((item) => item.id === row.accountId);
+        return {
+          ...row,
+          allowed: account ? accountOnAllowlist(allow, { creatorId: account.creatorId, accountId: account.id, handle: account.identityHandle, userId: account.identityUserId, label: account.label }) : false,
+          paused: accountPause(row.accountId) != null || row.paused === true,
+          lastOnlineAt: lastOnline.get(row.accountId) ?? null,
+        };
+      });
+    },
+    firstCut: async () => (await lastFinishedCut(await getSql())) == null,
+    cutStarted: async (cutAt) => noteCut(await getSql(), cutAt, false, 0),
+    cutFinished: async (cutAt, read) => noteCut(await getSql(), cutAt, true, read),
+    sync: async (row) => {
+      try {
+        const prior = await listCreatorReads(await getSql(), [row.creatorId]);
+        const read = await sessions.readCreatorData(row.accountId, true, txCursorOf(prior[0]));
+        if (read.alreadyRunning) {
+          logCreatorRead(row.creatorId, read);
+          return;
+        }
+        if (read.loginRequired) await sessions.markLoginRequired(row.accountId);
+        const blocked = blockKind(0, read.reason ?? "");
+        if (blocked) noteAccountBlock(row.accountId, blocked);
+        const sql = await getSql();
+        await saveCreatorRead(sql, row.creatorId, read);
+        await saveReadSnapshots(sql, row.creatorId, read);
+        await syncAssignments(sql, row.creatorId);
+        if (!blocked && !read.loginRequired) await syncEarningsSignedQuietly(sessions, sql, row.accountId, row.creatorId, read);
+        if (!blocked && !read.loginRequired) await syncOfListsQuietly(sessions, sql, row.accountId, row.creatorId);
+        await refreshListsQuietly(sql, row.creatorId);
+        // El log va después de confirmFansFromLists: si las listas confirman los fans, no debe quedar «sin datos (fans)».
+        await logCreatorReadFromStore(sql, row.creatorId, read);
+        if (blocked || read.loginRequired) return;
+        await readOnline(row.accountId, row.creatorId).catch(() => undefined);
+      } catch (error) {
+        const text = errorLogText(error);
+        logCreatorRead(row.creatorId, { reason: text, fans: [], earnings: [], transactions: [] });
+        throw error;
+      }
+    },
+    online: async (row) => readOnline(row.accountId, row.creatorId),
   });
 }
 
@@ -218,7 +620,7 @@ export function kickInboxWatch(): void {
       if (!account || !shouldReadApiList(account, false)) return false;
       const pause = accountPause(accountId);
       if (pause) return { ok: false, waitMs: Math.max(200, pause.until - Date.now()) };
-      const read = await sessions.readPacedChats(accountId, "all", openThreadKeys);
+      const read = await sessions.readPacedChats(accountId, "all", openThreadKeys, "ui");
       if (read.reason?.includes("espera el ritmo")) return true;
       return finishApiRead(account, read);
     },
@@ -250,8 +652,147 @@ export async function rememberCreatorAccounts(): Promise<void> {
   }
 }
 
+
+function bootIdleRefreshLoop(sessions: SessionManager): void {
+  if (!idleRefreshEnv().enabled) return;
+  if (process.execArgv.includes("--test")) return;
+  if (globalRef.__ofIdleRefresh__) return;
+  globalRef.__ofIdleRefresh__ = true;
+  const startedAt = Date.now();
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  void (async () => {
+    await sleep(30_000);
+    while (true) {
+      try {
+        const cfg = idleRefreshEnv();
+        if (!cfg.enabled) {
+          await sleep(IDLE_REFRESH_TICK_MS_DEFAULT);
+          continue;
+        }
+        for (const account of await sessions.listAccounts()) {
+          if (!account.creatorId || account.identityState === "mismatch" || signedReadsBlocked(account)) continue;
+          const accountId = account.id;
+          const creatorId = account.creatorId;
+          await runIdleRefreshTick({
+            accountId,
+            now: Date.now(),
+            startedAt,
+            enabled: cfg.enabled,
+            idleMs: cfg.idleMs,
+            dailyLimit: cfg.dailyLimit,
+            gapMs: cfg.gapMs,
+            jitterMs: cfg.jitterMs,
+            urgentWaiting: () => accountApiUrgentWaiting(accountId),
+            busy: () => accountApiBusy(accountId),
+            paused: () => accountPause(accountId) != null,
+            refresh: {
+              spend: () => idleRefreshSpend(sessions, accountId, creatorId, cfg.dailyLimit, sleep),
+              lists: () => idleRefreshLists(sessions, accountId, creatorId, cfg, sleep),
+              vault: () => idleRefreshVaultPage(sessions, accountId, creatorId, cfg.dailyLimit, sleep),
+              history: () => idleRefreshHistory(sessions, account, sleep),
+            },
+            sleep,
+            log: (line) => console.info(`${line} cuenta=${logMark(accountId)}`),
+          });
+        }
+      } catch (error) {
+        const text = errorLogText(error);
+        console.info(`[fanlink:reposo] estado=error motivo=${text}`);
+      }
+      await sleep(IDLE_REFRESH_TICK_MS_DEFAULT);
+    }
+  })();
+}
+
+/** Lo que hace el reposo cuando OnlyFans corta: la misma pausa y el mismo 401 que el resto de lecturas. */
+function idleBlockHandlers(sessions: SessionManager, accountId: string): { onRateLimit: (reason: "429" | "400") => void; onSessionRejected: () => Promise<void>; paused: () => boolean } {
+  const epoch = sessions.sessionGeneration(accountId);
+  return {
+    paused: () => accountPause(accountId) != null,
+    onRateLimit: (reason) => { noteAccountBlock(accountId, reason); },
+    onSessionRejected: () => sessions.noteApiSessionRejected(accountId, epoch),
+  };
+}
+
+async function idleRefreshSpend(sessions: SessionManager, accountId: string, creatorId: string, dailyLimit: number, sleep: (ms: number) => Promise<void>): Promise<number> {
+  const state = await sessions.readStorageState(accountId);
+  const get = signedGet(state, { fetch: sessions.netFetch(accountId, "api2-lectura"), now: () => Date.now(), sleep, minGapMs: REQUEST_GAP_MS, accountId });
+  return refreshIdleSpend({
+    ...idleBlockHandlers(sessions, accountId),
+    accountId,
+    creatorId,
+    sql: await getSql(),
+    now: Date.now(),
+    cap: Math.min(10, dailyLimit),
+    request: async (path) => {
+      const page = await withAccountApi(accountId, () => {
+        // Si la pausa llega mientras esta petición espera la cola, no sale el GET.
+        if (accountPause(accountId) != null) return Promise.resolve({ ok: false, status: 0, body: null, reason: "pausa", stop: true });
+        return get(path);
+      }, "background");
+      return {
+        ok: page.ok,
+        status: page.status ?? 0,
+        body: page.body,
+        retryAfterMs: page.status === 429 ? 15_000 : 0,
+        sessionRejected: page.status === 401,
+      };
+    },
+  });
+}
+
+async function idleRefreshLists(sessions: SessionManager, accountId: string, creatorId: string, cfg: ReturnType<typeof idleRefreshEnv>, sleep: (ms: number) => Promise<void>): Promise<number> {
+  const sql = await getSql();
+  const state = await sessions.readStorageState(accountId);
+  const inner = signedGet(state, { fetch: sessions.netFetch(accountId, "api2-lectura"), now: () => Date.now(), sleep, minGapMs: REQUEST_GAP_MS, accountId });
+  const pages = { count: 0 };
+  const cap = remainingCap(accountId, cfg.dailyLimit);
+  const get = idleListGet({
+    ...idleBlockHandlers(sessions, accountId),
+    accountId,
+    get: inner,
+    urgentWaiting: () => accountApiUrgentWaiting(accountId),
+    cap,
+    pages,
+  });
+  await syncOfUserLists(sql, creatorId, get, new Date(), (line) => console.info(line));
+  return pages.count;
+}
+
+async function idleRefreshVaultPage(sessions: SessionManager, accountId: string, creatorId: string, dailyLimit: number, sleep: (ms: number) => Promise<void>): Promise<number> {
+  return refreshIdleVault({
+    ...idleBlockHandlers(sessions, accountId),
+    creatorId,
+    accountId,
+    state: await sessions.readStorageState(accountId),
+    fetch: sessions.netFetch(accountId, "api2-lectura"),
+    sql: await getSql(),
+    now: () => Date.now(),
+    sleep,
+    cap: Math.min(3, dailyLimit),
+  });
+}
+
+async function idleRefreshHistory(sessions: SessionManager, account: Account, sleep: (ms: number) => Promise<void>): Promise<number> {
+  if (!account.creatorId) return 0;
+  // El histórico se enciende con FANLINK_HISTORY_ENABLED; apagado, el reposo tampoco lo recorre. Y no con la cuenta en pausa.
+  if (!historyLoopEnabled(process.env.FANLINK_HISTORY_ENABLED) || accountPause(account.id)) return 0;
+  const open = await listOpenHistory(await getSql(), account.creatorId);
+  const next = open.find((item) => !item.done);
+  if (!next) return 0;
+  if (accountApiUrgentWaiting(account.id) || accountApiBusy(account.id)) return 0;
+  const got = await pullOlder(sessions, account.id, account.creatorId, next.threadKey, account.identityUserId, { yieldIfBusy: true, priority: "background" });
+  if (got.status === "saved" || got.status === "done" || got.status === "empty") return 1;
+  return 0;
+}
+
+function remainingCap(accountId: string, dailyLimit: number): number {
+  return Math.max(1, remainingDailyPages(accountBudget(accountId), Date.now(), dailyLimit));
+}
+
+
 function bootHistoryLoop(sessions: SessionManager): void {
-  if (process.env.FANLINK_HISTORY_ENABLED !== "true") return;
+  if (!historyLoopEnabled(process.env.FANLINK_HISTORY_ENABLED)) return;
   if (process.execArgv.includes("--test")) return;
   const recent: number[] = [];
   const skipUntil = new Map<string, number>();
@@ -264,46 +805,74 @@ function bootHistoryLoop(sessions: SessionManager): void {
         let stepped = false;
         for (const account of accounts) {
           if (!account.creatorId || account.identityState === "mismatch" || signedReadsBlocked(account)) continue;
+          if (accountApiBusy(account.id)) continue;
           const open = await listOpenHistory(await getSql(), account.creatorId);
-          const next = nextHistoryThread(open.filter((item) => (skipUntil.get(`${account.creatorId}:${item.threadKey}`) ?? 0) <= Date.now()));
+          const waiting = historyCandidates(open).filter((item) => (skipUntil.get(`${account.creatorId}:${item.threadKey}`) ?? 0) <= Date.now());
+          const next = nextHistoryThread(waiting);
           if (!next) continue;
           const pace = sendPace(recent, Date.now(), historyPerMinute(process.env.FANLINK_HISTORY_PER_MINUTE));
           if (pace.waitMs > 0) await sleep(Math.min(pace.waitMs, 60_000));
-          const got = await pullOlder(sessions, account.id, account.creatorId, next.threadKey, account.identityUserId);
-          if (got === "empty") skipUntil.set(`${account.creatorId}:${next.threadKey}`, Date.now() + 10 * 60_000);
+          const got = await pullOlder(sessions, account.id, account.creatorId, next.threadKey, account.identityUserId, { yieldIfBusy: true, priority: "background" });
+          if (got.status === "empty") skipUntil.set(`${account.creatorId}:${next.threadKey}`, Date.now() + 10 * 60_000);
+          if (got.status === "wait") skipUntil.set(`${account.creatorId}:${next.threadKey}`, Date.now() + got.retryAfterMs);
           recent.push(Date.now());
           stepped = true;
           await sleep(2_000 + Math.floor(Math.random() * 3_000));
         }
         if (!stepped) await sleep(30_000);
       } catch (error) {
-        console.info(`[fanlink:chat] historico ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+        console.info(`[fanlink:chat] historico ${errorLogText(error, 120)}`);
         await sleep(15_000);
       }
     }
   })();
 }
 
-async function pullOlder(sessions: SessionManager, accountId: string, creatorId: string, threadKey: string, accountUserId: string | null): Promise<"saved" | "empty" | "busy" | "done"> {
+async function pullOlder(sessions: SessionManager, accountId: string, creatorId: string, threadKey: string, accountUserId: string | null, options?: { yieldIfBusy?: boolean; priority?: "ui" | "background" }): Promise<{ status: "saved" | "empty" | "busy" | "done" | "wait"; hasMore: boolean; retryAfterMs: number }> {
   const sql = await getSql();
+  await ensureHistoryThread(sql, creatorId, threadKey);
+  await noteHistoryCursor(sql, creatorId);
   const open = await listOpenHistory(sql, creatorId);
-  const row = open.find((item) => item.threadKey === threadKey);
-  if (row?.done) return "done";
-  const ran = await sessions.runQueued(accountId, async (context) => {
-    const page = await context.newPage();
-    try {
-      await page.goto(chatPageUrl(onlyFansSite.chatsUrl ?? "https://onlyfans.com/my/chats", threadKey, onlyFansSite.id), { waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => undefined);
-      return await captureOlderMessages(page, { threadKey, fanKey: null, accountUserId, waitMs: 4_000 });
-    } finally {
-      await page.close().catch(() => undefined);
-    }
-  });
-  if (!ran.ok) return "busy";
-  if (ran.value.length === 0) return "empty";
-  const done = pageFinished(row?.cursor ?? null, ran.value);
-  await saveChatRead(sql, creatorId, { threads: [], messages: ran.value, reason: null, jsonPaths: [] });
-  await markHistory(sql, creatorId, threadKey, oldestCursor(ran.value) ?? row?.cursor ?? null, done);
-  return "saved";
+  const known = open.find((item) => item.threadKey === threadKey) ?? null;
+  if (known?.done) return { status: "done", hasMore: false, retryAfterMs: 0 };
+  if (!known) {
+    const stored = await listThreadHistory(sql, creatorId, threadKey);
+    if (stored.done) return { status: "done", hasMore: false, retryAfterMs: 0 };
+  }
+  if (options?.yieldIfBusy && accountApiBusy(accountId)) return { status: "busy", hasMore: true, retryAfterMs: 0 };
+  const cursor = known && known.stored > 0 ? known.cursor : null;
+  let state;
+  // Generación de la sesión ANTES de leer: un 401 de una lectura vieja no tumba un login nuevo (como en el resto de lecturas).
+  const epoch = sessions.sessionGeneration(accountId);
+  try {
+    state = await sessions.readStorageState(accountId);
+  } catch {
+    return { status: "busy", hasMore: true, retryAfterMs: 0 };
+  }
+  const page = await withAccountApi(accountId, () => fetchOlderChatPage(state, {
+    fetch: sessions.netFetch(accountId, "api2-lectura"),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    minGapMs: REQUEST_GAP_MS,
+    accountId,
+  }, {
+    threadKey,
+    fanKey: null,
+    accountUserId: accountUserId ?? "",
+    oldestMessageId: cursor,
+  }), options?.priority ?? "ui");
+  if (page.retryAfterMs > 0) {
+    noteAccountBlock(accountId, "429");
+    return { status: "wait", hasMore: true, retryAfterMs: page.retryAfterMs };
+  }
+  if (page.status === 401) await sessions.noteApiSessionRejected(accountId, epoch);
+  if (page.status != null && page.status !== 200) return { status: "empty", hasMore: true, retryAfterMs: 0 };
+  const step = historyAdvance({ previousCursor: cursor, incoming: page.messages, hasMore: page.hasMore });
+  if (page.messages.length > 0) {
+    await saveChatRead(sql, creatorId, { threads: [], messages: page.messages, reason: null, jsonPaths: [] });
+  }
+  await markHistory(sql, creatorId, threadKey, step.cursor, step.done);
+  return { status: step.done ? "done" : "saved", hasMore: !step.done, retryAfterMs: 0 };
 }
 
 async function finishApiRead(account: Account, read: CollectedChats): Promise<boolean | { ok: false; waitMs: number }> {
@@ -343,7 +912,7 @@ function bootApiListLoop(sessions: SessionManager): void {
           await finishApiRead(account, read);
         });
       } catch (error) {
-        const text = error instanceof Error ? error.message.slice(0, 120) : "error";
+        const text = errorLogText(error, 120);
         console.info(`[fanlink:chat] api lista creator=- account=-: ${text}`);
       }
       await sleep(15_000);
@@ -391,7 +960,7 @@ function bootNotificationLoop(sessions: SessionManager): void {
     while (true) {
       try {
         await passNotificationAccounts({
-          accounts: await sessions.listAccounts(),
+          accounts: await withPausedFlag(await sessions.listAccounts()),
           noted: skipNoted,
           pace: notificationPace,
           now: () => Date.now(),
@@ -410,8 +979,66 @@ function bootNotificationLoop(sessions: SessionManager): void {
   })();
 }
 
+async function withPausedFlag<T extends { id?: string; creatorId?: string | null }>(accounts: T[]): Promise<Array<T & { paused: boolean }>> {
+  const sql = await getSql();
+  const paused = await readPausedCreatorIds((text: string, params?: unknown[]) => sql.query(text, params));
+  setPausedCreators(paused, accounts.map((account) => ({
+    id: typeof account.id === "string" ? account.id : "",
+    creatorId: account.creatorId,
+  })).filter((account) => account.id));
+  return accounts.map((account) => ({
+    ...account,
+    paused: Boolean(account.creatorId && paused.has(account.creatorId)),
+  }));
+}
+
+async function assertCreatorNotPaused(creatorId: string): Promise<void> {
+  const sql = await getSql();
+  const paused = await readPausedCreatorIds((text: string, params?: unknown[]) => sql.query(text, params));
+  if (paused.has(creatorId) || isPausedCreator(creatorId)) throw new CreatorPausedError();
+}
+
+function clipBillingToDeletedAt<T extends { occurredAt?: string; day?: string; at?: string; takenAt?: string; capturedAt?: string; soldAt?: string }>(
+  rows: T[],
+  deletedAt: string | undefined,
+): T[] {
+  if (!deletedAt) return rows;
+  const end = Date.parse(deletedAt);
+  if (!Number.isFinite(end)) return rows;
+  return rows.filter((row) => {
+    const raw = row.occurredAt ?? row.at ?? row.takenAt ?? row.capturedAt ?? row.soldAt ?? (row.day ? `${row.day}T23:59:59.999` : null);
+    if (!raw) return true;
+    const at = Date.parse(raw);
+    return !Number.isFinite(at) || at <= end;
+  });
+}
+
+async function archivedBillingCreators(
+  access: { role: "owner" | "member"; creatorIds: string[]; perms?: readonly string[] },
+  sql: Awaited<ReturnType<typeof getSql>>,
+): Promise<Array<{ creatorId: string; name: string; deletedAt: string }>> {
+  const rows = await listDeletedCreators((text: string, params?: unknown[]) => sql.query(text, params));
+  return archivedBillingInScope(access, rows);
+}
+
+function clipReadsToDeletedAt<T extends { creatorId: string; earnings?: Array<{ day: string }>; transactions?: Array<{ occurredAt: string }> }>(
+  reads: T[],
+  until: Map<string, string>,
+): T[] {
+  return reads.map((read) => {
+    const deletedAt = until.get(read.creatorId);
+    if (!deletedAt) return read;
+    return {
+      ...read,
+      earnings: read.earnings ? clipBillingToDeletedAt(read.earnings, deletedAt) : read.earnings,
+      transactions: read.transactions ? clipBillingToDeletedAt(read.transactions, deletedAt) : read.transactions,
+    };
+  });
+}
+
+
 async function chatScheduleAccounts(sessions: SessionManager): Promise<ScheduleAccount[]> {
-  const [accounts, meta] = await Promise.all([sessions.listAccounts(), listChatMeta(await getSql())]);
+  const [accounts, meta] = await Promise.all([sessions.listAccounts().then(withPausedFlag), listChatMeta(await getSql())]);
   const byCreator = new Map(meta.map((row) => [row.creatorId, row]));
   const intervalMs = (await readChatIntervalMin(await getSql(), chatIntervalMinFromEnv(process.env.FANLINK_CHAT_SYNC_MIN))) * 60_000;
   return accounts.flatMap((account) => {
@@ -427,6 +1054,7 @@ async function chatScheduleAccounts(sessions: SessionManager): Promise<ScheduleA
         hasStorageState: account.hasStorageState,
         sessionRejected: account.sessionRejected,
         connection: account.connection,
+        paused: account.paused,
         consecutiveFailures: state?.consecutiveFailures ?? 0,
         lastAttemptAt: pause ? new Date(pause.until - intervalMs).toISOString() : state?.lastAttemptAt ?? null,
       },
@@ -435,7 +1063,7 @@ async function chatScheduleAccounts(sessions: SessionManager): Promise<ScheduleA
 }
 
 async function scheduleAccounts(sessions: SessionManager): Promise<ScheduleAccount[]> {
-  const [accounts, meta] = await Promise.all([sessions.listAccounts(), listSyncMeta(await getSql())]);
+  const [accounts, meta] = await Promise.all([sessions.listAccounts().then(withPausedFlag), listSyncMeta(await getSql())]);
   const byCreator = new Map(meta.map((row) => [row.creatorId, row]));
   const intervalMs = (await readSyncIntervalMin(await getSql(), intervalMinFromEnv(process.env.FANLINK_SYNC_INTERVAL_MIN))) * 60_000;
   return accounts.flatMap((account) => {
@@ -451,6 +1079,7 @@ async function scheduleAccounts(sessions: SessionManager): Promise<ScheduleAccou
         hasStorageState: account.hasStorageState,
         sessionRejected: account.sessionRejected,
         connection: account.connection,
+        paused: account.paused,
         consecutiveFailures: state?.consecutiveFailures ?? 0,
         lastAttemptAt: pause ? new Date(pause.until - intervalMs).toISOString() : state?.lastAttemptAt ?? null,
       },
@@ -467,7 +1096,8 @@ async function creatorHandle(creatorId: string): Promise<string> {
   if (!raw) return "";
   const state = typeof raw === "string" ? (JSON.parse(raw) as { creators?: Array<{ id: string; handle?: string }> }) : raw;
   const creator = state.creators?.find((item) => item.id === creatorId);
-  return typeof creator?.handle === "string" ? creator.handle : "";
+  // El «@nueva» de relleno no es un username de OnlyFans: comparar contra él daría un «mismatch» falso.
+  return typeof creator?.handle === "string" && !isPlaceholderHandle(creator.handle) ? creator.handle : "";
 }
 
 async function accessFor(userId: string) {
@@ -494,37 +1124,96 @@ export async function listCreatorSessionViews(userId: string): Promise<CreatorSe
     if (access.role !== "owner" && !access.creatorIds.includes(view.creatorId)) return [];
     return [view];
   });
-  if (access.role !== "owner" || !config.sessionKey) return views;
   return Promise.all(views.map(async (view) => {
-    const stored = await readAccountProxy(path.join(config.dataDir, "proxies", `${view.accountId}.bin`), config.sessionKey!);
-    return { ...view, proxyLabel: proxyLabel(stored) };
+    const avatarUrl = await readCreatorAvatar(config.dataDir, view.accountId, Date.now());
+    if (access.role !== "owner" || !config.sessionKey) return { ...view, avatarUrl };
+    const stored = await readAccountProxy(path.join(config.dataDir, "proxies", `${view.accountId}.bin`), config.sessionKey);
+    return { ...view, avatarUrl, proxyLabel: proxyLabel(stored) };
   }));
 }
 
-export async function setCreatorProxy(userId: string, creatorId: string, input: unknown): Promise<CreatorSessionView> {
+async function creatorName(creatorId: string): Promise<string> {
+  const sql = await getSql();
+  const rows = await sql<{ state: { creators?: Array<{ id: string; name?: string; nick?: string }> } | string }>`
+    select state from workspace_state where id = 1
+  `;
+  const raw = rows[0]?.state;
+  if (!raw) return "";
+  const state = typeof raw === "string" ? (JSON.parse(raw) as { creators?: Array<{ id: string; name?: string; nick?: string }> }) : raw;
+  const creator = state.creators?.find((item) => item.id === creatorId);
+  const name = typeof creator?.name === "string" ? creator.name : typeof creator?.nick === "string" ? creator.nick : "";
+  return name.trim();
+}
+
+function sessionLabel(label: string | undefined, fromWorkspace: string): string {
+  const value = (label ?? "").trim() || fromWorkspace || "Creadora";
+  return value.slice(0, 80);
+}
+
+export async function setCreatorProxy(userId: string, creatorId: string, input: unknown, label?: string): Promise<CreatorSessionView> {
   const access = await accessFor(userId);
   if (access.role !== "owner") throw new WorkspaceAccessError("Solo la dueña guarda el proxy.");
   const id = parseCreatorId(creatorId);
   const sessions = await getOfSessionManager();
-  const account = (await sessions.listAccounts()).find((item) => item.creatorId === id);
-  if (!account) throw new Error("No hay sesión para esa creadora.");
+  const account = await sessions.ensureAccount(sessionLabel(label, await creatorName(id)), id);
   const config = loadCrmSessionConfig();
   if (!config.sessionKey) throw new Error("Falta FANLINK_SESSION_KEY.");
-  const file = path.join(config.dataDir, "proxies", `${account.id}.bin`);
-  if (input == null) await removeAccountProxy(file);
-  else await writeAccountProxy(file, parseAccountProxy(input), config.sessionKey);
+  const stored = await saveAccountProxyExclusive({
+    dataDir: config.dataDir,
+    key: config.sessionKey,
+    accountId: account.id,
+    proxy: input,
+  });
+  if (stored) logProxyCountryNotice("asignado", stored, account.id);
   const view = toView(account);
   if (!view) throw new Error("La sesión no está ligada a una creadora");
-  const stored = await readAccountProxy(file, config.sessionKey);
   return { ...view, proxyLabel: proxyLabel(stored) };
+}
+
+
+export async function ensureCreatorOfSession(userId: string, creatorId: string, label?: string): Promise<CreatorSessionView> {
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden conectar OnlyFans.");
+  const id = parseCreatorId(creatorId);
+  const sessions = await getOfSessionManager();
+  const account = await sessions.ensureAccount(sessionLabel(label, await creatorName(id)), id);
+  const view = toView(account);
+  if (!view) throw new Error("La sesión no está ligada a una creadora");
+  const config = loadCrmSessionConfig();
+  const stored = config.sessionKey
+    ? await readAccountProxy(path.join(config.dataDir, "proxies", `${account.id}.bin`), config.sessionKey)
+    : null;
+  return { ...view, proxyLabel: proxyLabel(stored) };
+}
+
+export async function assignCreatorDedicatedProxy(userId: string, creatorId: string, label?: string): Promise<CreatorSessionView> {
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden conectar OnlyFans.");
+  const id = parseCreatorId(creatorId);
+  const sessions = await getOfSessionManager();
+  const account = await sessions.ensureAccount(sessionLabel(label, await creatorName(id)), id);
+  const config = loadCrmSessionConfig();
+  if (!config.sessionKey) throw new Error("Falta FANLINK_SESSION_KEY.");
+  const { proxy, created } = await assignFreeProxy({
+    dataDir: config.dataDir,
+    key: config.sessionKey,
+    accountId: account.id,
+  });
+  if (created) logProxyCountryNotice("asignado", proxy, account.id);
+  const view = toView(account);
+  if (!view) throw new Error("La sesión no está ligada a una creadora");
+  return { ...view, proxyLabel: proxyLabel(proxy) };
 }
 
 export async function connectCreator(userId: string, input: unknown): Promise<CreatorSessionView> {
   assertNoCredentials(input);
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden conectar OnlyFans.");
   const creatorId = parseCreatorId(
     input && typeof input === "object" && "creatorId" in input ? (input as { creatorId: unknown }).creatorId : undefined,
   );
-  assertCreatorOperator(await accessFor(userId), creatorId);
+  assertCreatorOperator(access, creatorId);
+  await assertCreatorNotPaused(creatorId);
   const sessions = await getOfSessionManager();
   const account = await beginCreatorLogin(sessions, input);
   const view = toView(account);
@@ -559,7 +1248,7 @@ export async function listCreatorReadViews(
     intervalMin: await readSyncIntervalMin(sql, intervalMinFromEnv(process.env.FANLINK_SYNC_INTERVAL_MIN)),
     chatIntervalMin: await readChatIntervalMin(sql, chatIntervalMinFromEnv(process.env.FANLINK_CHAT_SYNC_MIN)),
     runningCreatorIds: visibleRunning(accounts, new Set(creatorIds), running),
-    creators: rows.map((row) => presentRead(access.role, row)),
+    creators: rows.map((row) => presentRead(canSeeAgencyEarnings(access), row, readFlagsOf(accounts, row.creatorId))),
   };
 }
 
@@ -599,7 +1288,7 @@ export async function setSyncIntervalView(
   return { intervalMin, chatIntervalMin };
 }
 
-export async function listCreatorChatViews(userId: string): Promise<CreatorChatList> {
+export async function listCreatorChatViews(userId: string, open: { creatorId: string; threadKey: string } | null = null): Promise<CreatorChatList> {
   const access = await accessFor(userId);
   const sessions = await getOfSessionManager();
   const accounts = await applyDerivedConnections(sessions, await sessions.listAccounts());
@@ -608,8 +1297,16 @@ export async function listCreatorChatViews(userId: string): Promise<CreatorChatL
     accounts.flatMap((account) => (account.creatorId ? [account.creatorId] : [])),
   );
   const sql = await getSql();
-  const stored = await listChats(sql, creatorIds);
+  // Resumen acotado: el historial va por readThreadHistory y el hilo abierto por `open`.
+  const stored = await listChats(sql, creatorIds, { messages: "digest", open });
   const running = new Set(sessions.readingIds());
+  const [pending, profiles, flags, ofChatUnread, notes] = await Promise.all([
+    pendingWithMatches(sql, creatorIds),
+    listFanProfiles(sql, creatorIds),
+    listFanFlags(sql, creatorIds),
+    ofChatUnreadFor(sql, creatorIds),
+    listFanNotes(sql, creatorIds),
+  ]);
   return {
     runningCreatorIds: visibleRunning(accounts, null, running),
     threads: stored.threads.map((thread) => ({
@@ -629,8 +1326,11 @@ export async function listCreatorChatViews(userId: string): Promise<CreatorChatL
       messagesCents: thread.messagesCents,
       avatarUrl: thread.avatarUrl,
       online: thread.online,
+      lastSeenAt: thread.lastSeenAt ?? null,
       subPriceCents: thread.subPriceCents,
       subExpiresAt: thread.subExpiresAt,
+      subStartedAt: thread.subStartedAt ?? null,
+      subMonths: thread.subMonths ?? null,
       renewAuto: thread.renewAuto,
       lists: thread.lists ?? null,
     })),
@@ -653,6 +1353,11 @@ export async function listCreatorChatViews(userId: string): Promise<CreatorChatL
       mediaPreview: message.mediaPreview ?? null,
       media: message.media ?? null,
       liked: message.liked ?? null,
+      pinned: message.pinned ?? null,
+      bookmarked: message.bookmarked ?? null,
+      unsended: message.unsended === true,
+      unsendedByName: message.unsendedByName ?? null,
+      unsendedAt: message.unsendedAt ?? null,
       replyBody: message.replyBody ?? null,
       eventKind: message.eventKind ?? null,
       eventCents: message.eventCents ?? null,
@@ -663,19 +1368,48 @@ export async function listCreatorChatViews(userId: string): Promise<CreatorChatL
       status: item.status,
       reason: publicSyncReason(item.reason),
     })),
-    pending: await listPendingOutbounds(sql, creatorIds),
-    profiles: await listFanProfiles(sql, creatorIds),
-    notes: await listFanNotes(sql, creatorIds),
+    pending: pending,
+    profiles,
+    flags,
+    ofChatUnread,
+    notes,
     accounts: accounts.flatMap((account) => account.creatorId && creatorIds.includes(account.creatorId) ? [{
       creatorId: account.creatorId,
       sessionRejected: account.sessionRejected,
       connection: account.connection,
+      hasStorageState: account.hasStorageState,
+      loginInProgress: account.loginInProgress,
+      status: account.status,
     }] : []),
     sessionNotices: accountSessionNotices(
       accounts.flatMap((account) => account.creatorId ? [account] : []),
       creatorIds,
     ),
   };
+}
+
+async function pendingWithMatches(sql: Awaited<ReturnType<typeof getSql>>, creatorIds: string[]) {
+  const pending = await listPendingOutbounds(sql, creatorIds);
+  const matched = await listRecentMatches(sql, creatorIds);
+  return [
+    ...pending.map((item) => ({ ...item, matchedMessageKey: null as string | null })),
+    ...matched.map((item) => ({
+      id: item.id,
+      creatorId: item.creatorId,
+      threadKey: item.threadKey,
+      body: "",
+      scheduledAt: null,
+      authorName: null,
+      authorId: null,
+      priceCents: null,
+      vault: [],
+      status: "pending" as const,
+      stale: false,
+      errorReason: null,
+      dedupeKey: null,
+      matchedMessageKey: item.matchedMessageKey,
+    })),
+  ];
 }
 
 async function applyDerivedConnections(sessions: SessionManager, accounts: readonly Account[]): Promise<Account[]> {
@@ -704,7 +1438,8 @@ export async function syncCreatorChatView(userId: string, creatorId: string): Pr
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === id);
   if (!account) throw new Error("No hay sesión guardada para sincronizar.");
-  const read = await sessions.readCreatorChats(account.id);
+  await assertCreatorNotPaused(id);
+  const read = await sessions.readCreatorChats(account.id, "ui");
   if (read.loginRequired) await sessions.markLoginRequired(account.id);
   if (!read.alreadyRunning) {
     const sql = await getSql();
@@ -720,14 +1455,33 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === id);
   if (!account) throw new Error("No hay sesión guardada para sincronizar.");
+  await assertCreatorNotPaused(id);
   const sql = await getSql();
   const prior = await listCreatorReads(sql, [id]);
   const read = await sessions.readCreatorData(account.id, true, txCursorOf(prior[0]));
-  logCreatorRead(id, read);
   if (read.loginRequired) await sessions.markLoginRequired(account.id);
-  if (!read.alreadyRunning) {
+  if (read.alreadyRunning) {
+    logCreatorRead(id, read);
+  } else {
     await saveCreatorRead(sql, id, read);
+    await saveReadSnapshots(sql, id, read);
     await syncAssignments(sql, id);
+    if (!read.loginRequired) await syncEarningsSignedQuietly(sessions, sql, account.id, id, read);
+    await refreshListsQuietly(sql, id);
+    // La lectura completa de listas puede tardar minutos (1,5 s por página): va en segundo plano y el panel enseña el progreso.
+    // El log de resultado se escribe al terminar, con el estado final tras confirmFansFromLists.
+    if (!read.loginRequired) {
+      void syncOfListsQuietly(sessions, sql, account.id, id)
+        .then(async () => {
+          await refreshListsQuietly(sql, id);
+          await logCreatorReadFromStore(sql, id, read);
+        })
+        .catch((error: unknown) => {
+          console.info(`[fanlink:lectura] cuenta=${id} resultado=sin-estado motivo=${errorLogText(error)}`);
+        });
+    } else {
+      await logCreatorReadFromStore(sql, id, read);
+    }
   }
   const [stored] = await listCreatorReads(sql, [id]);
   if (!stored) {
@@ -739,30 +1493,54 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
       lastAttemptAt: null,
       consecutiveFailures: 0,
       lastStatus: read.alreadyRunning ? "idle" : "error",
-      earnings: access.role === "owner" ? [] : null,
+      earnings: canSeeAgencyEarnings(access) ? [] : null,
       fans: [],
-      transactions: access.role === "owner" ? [] : null,
+      transactions: canSeeAgencyEarnings(access) ? [] : null,
     };
   }
-  return presentRead(access.role, stored);
+  return presentRead(canSeeAgencyEarnings(access), stored);
 }
 
-function presentRead(role: "owner" | "member", row: Awaited<ReturnType<typeof listCreatorReads>>[number]): CreatorReadView {
-  const owner = role === "owner";
+/** `owner`: la dueña o quien tenga el permiso de cifras de agencia (Admin, Supervisor). */
+type ReadFlags = { paused: boolean; unavailable: boolean; waiting: boolean };
+
+/** Pausa (cuenta, creadora o espera por límite) y sesión no disponible de la cuenta de una creadora. */
+function readFlagsOf(
+  accounts: Array<{ id: string; creatorId: string | null; status: string; connection: string }>,
+  creatorId: string,
+): ReadFlags {
+  const account = accounts.find((item) => item.creatorId === creatorId);
+  if (!account) return { paused: isPausedCreator(creatorId), unavailable: false, waiting: false };
+  const manual = isPausedAccount(account.id) || isPausedCreator(creatorId);
+  const waiting = listAccountPauses().some((pause) => pause.accountId === account.id);
+  return {
+    paused: manual || waiting,
+    unavailable: account.connection === "login_required" || account.status === "expired",
+    // La espera por límite sigue contando como fallo («Parcial»); la pausa manual no.
+    waiting: waiting && !manual,
+  };
+}
+
+function presentRead(owner: boolean, row: Awaited<ReturnType<typeof listCreatorReads>>[number], flags?: ReadFlags): CreatorReadView {
   return {
     creatorId: row.creatorId,
     earningsSyncedAt: owner ? row.earningsSyncedAt : null,
     fansSyncedAt: row.fansSyncedAt,
     lastReason: publicSyncReason(row.lastReason),
+    chatSyncedAt: row.chatSyncedAt ?? null,
+    chatStatus: row.chatStatus ?? "idle",
+    chatReason: publicSyncReason(row.chatReason ?? null),
     lastAttemptAt: row.lastAttemptAt,
     consecutiveFailures: row.consecutiveFailures,
     lastStatus: row.lastStatus,
+    ...(flags ? { paused: flags.paused, unavailable: flags.unavailable, waiting: flags.waiting } : {}),
     earnings: owner
       ? row.earnings.map((item) => ({
           day: item.day,
           kind: item.kind,
           amountCents: item.amountCents,
           currency: item.currency,
+          syncedAt: item.syncedAt || null,
         }))
       : null,
     fans: row.fans.map((item) => ({
@@ -806,20 +1584,301 @@ export async function listDashboardView(userId: string): Promise<{
   role: "owner" | "member";
   dayGrossCents: number | null;
   monthGrossCents: number | null;
+  dayGrossPartial: boolean;
+  monthGrossPartial: boolean;
   activeFans: number | null;
-  alerts: Array<{ kind: "session" | "sync" | "whale" | "drop"; text: string }>;
+  alerts: Array<{ kind: "session" | "sync" | "whale" | "drop" | "proxy"; text: string }>;
 }> {
   const access = await accessFor(userId);
   const accounts = await (await getOfSessionManager()).listAccounts();
-  const ids = creatorIdsForReads(access, accounts, "dashboard");
-  const reads = await listCreatorReads(await getSql(), ids);
+  const sql = await getSql();
+  const archived = await archivedBillingCreators(access, sql);
+  const ids = [...new Set([...creatorIdsForReads(access, accounts, "dashboard"), ...archived.map((row) => row.creatorId)])];
+  const until = new Map(archived.map((row) => [row.creatorId, row.deletedAt]));
+  const reads = clipReadsToDeletedAt(await listCreatorReads(sql, ids), until);
   return dashboardViewFor({
     access,
-    accounts,
+    accounts: accounts.map((account) => ({
+      ...account,
+      paused: isPausedAccount(account.id) || isPausedCreator(account.creatorId),
+    })),
     reads,
     pauses: listAccountPauses(),
     now: new Date(),
+    archivedCreatorIds: archived.map((row) => row.creatorId),
   });
+}
+
+/**
+ * Atribución de ventas sobre todo el histórico, guardada en of_sale_attribution (se escribe una vez por venta).
+ * La usan Equipo y el Dashboard.
+ */
+async function refreshAttributions(sql: Awaited<ReturnType<typeof getSql>>) {
+  const sales = await sql.query<{ tx_key: string; creator_id: string; fan_key: string | null; kind: string; occurred_at: Date | string; gross_cents: number | string }>(
+    "select tx_key, creator_id, fan_key, kind, occurred_at, gross_cents from of_transaction where kind in ('tip', 'subscription', 'renewal')",
+  );
+  const messages = await sql.query<{
+    message_key: string;
+    creator_id: string;
+    thread_key: string;
+    fan_key: string | null;
+    sent_at: Date | string;
+    from_fan: boolean | string;
+    price_cents: number | string | null;
+    purchased: boolean | string | null;
+    author_id: string | null;
+    author_name: string | null;
+    mass_id: string | null;
+  }>("select message_key, creator_id, thread_key, fan_key, sent_at, from_fan, price_cents, purchased, author_id, author_name, mass_id from of_chat_message");
+  const names = await sql.query<{ user_id: string; display_name: string }>("select user_id, display_name from staff_profile");
+  const nameOf = new Map(names.map((row) => [row.user_id, row.display_name]));
+  const asIso = (value: Date | string) => (value instanceof Date ? value.toISOString() : String(value));
+  const flag = (value: boolean | string | null) => value === true || value === "t" || value === "true";
+  const allMessages = messages.map((row) => ({
+    key: row.message_key,
+    creatorId: row.creator_id,
+    threadKey: row.thread_key,
+    fanKey: row.fan_key,
+    at: asIso(row.sent_at),
+    fromFan: flag(row.from_fan),
+    priceCents: row.price_cents == null ? null : Number(row.price_cents),
+    purchased: row.purchased == null ? null : flag(row.purchased),
+    authorId: row.author_id,
+    authorName: row.author_name,
+    massId: row.mass_id,
+  }));
+  // La atribución se calcula sobre todo el histórico y se guarda; después cada persona lee solo lo suyo.
+  const allSales: TeamSale[] = [
+    ...sales.map((row) => ({
+      key: `tx:${row.creator_id}:${row.tx_key}`,
+      creatorId: row.creator_id,
+      fanKey: row.fan_key,
+      at: asIso(row.occurred_at),
+      grossCents: Number(row.gross_cents),
+      kind: (row.kind === "tip" ? "tip" : row.kind === "renewal" ? "renewal" : "subscription") as "tip" | "renewal" | "subscription",
+    })),
+    ...allMessages
+      .filter((row) => !row.fromFan && row.purchased === true && row.priceCents != null && row.priceCents > 0)
+      .map((row) => ({
+        key: `ppv:${row.creatorId}:${row.key}`,
+        creatorId: row.creatorId,
+        fanKey: row.fanKey,
+        at: row.at,
+        grossCents: row.priceCents ?? 0,
+        kind: "ppv" as const,
+        messageKey: row.key,
+      })),
+  ];
+  // Ventas que solo constan en las notificaciones de compra (PPV, propinas, suscripciones): sin duplicar.
+  const notices = await sql.query<{ notification_key: string; creator_id: string; fan_key: string | null; kind: string; amount_cents: number | string | null; occurred_at: Date | string | null }>(
+    `select notification_key, creator_id, fan_key, kind, amount_cents, occurred_at from of_notification
+      where amount_cents > 0 and occurred_at is not null and kind in ('ppv', 'tip', 'subscription', 'renewal')`,
+  ).catch(() => []);
+  allSales.push(...noticeSales(
+    notices.flatMap((row) => row.occurred_at == null ? [] : [{
+      key: row.notification_key,
+      creatorId: row.creator_id,
+      fanKey: row.fan_key,
+      at: asIso(row.occurred_at),
+      grossCents: Number(row.amount_cents),
+      kind: row.kind as "ppv" | "tip" | "subscription" | "renewal",
+    }]),
+    allMessages,
+    allSales,
+  ));
+  const launches = await readMassLaunches(sql);
+  await persistAttributions(sql, attributeSales({ messages: allMessages, sales: allSales, launches }));
+  return { allMessages, allSales, launches, nameOf };
+}
+
+let attributionRefreshedAt = 0;
+
+/** Dashboard (CDF-20). Solo lee la base: las lecturas de OnlyFans salen en los cortes. */
+/**
+ * Dashboard de mensajes. Dueña, Admin y Supervisor (permiso «estadisticas») ven todos los mensajes directos
+ * de sus creadoras; el chatter solo los que envió él y solo de las creadoras asignadas. Solo lee.
+ */
+export async function getMessageDashboardView(userId: string, input: Record<string, unknown> | null): Promise<MessageDashboardView> {
+  const access = await accessFor(userId);
+  if (!canSeeAgencyEarnings(access) && !hasPerm(access, "analitica")) throw new WorkspaceAccessError("No tienes acceso a los informes.");
+  const now = new Date();
+  const query = normalizeMessageQuery(input, now);
+  const accounts = await (await getOfSessionManager()).listAccounts();
+  const ids = creatorIdsForReads(access, accounts, "dashboard");
+  const sql = await getSql();
+  const stateRows = await sql.query<{ state: unknown }>("select state from workspace_state where id = 1");
+  const raw = stateRows[0]?.state;
+  const state = (typeof raw === "string" ? JSON.parse(raw) : raw) as { creators?: Array<{ id?: string; name?: string }> } | null;
+  const known = new Map((state?.creators ?? []).flatMap((creator) => (creator.id ? [[creator.id, creator] as const] : [])));
+  const config = loadCrmSessionConfig();
+  const creators = await Promise.all(ids.map(async (id) => {
+    const account = accounts.find((item) => item.creatorId === id);
+    return {
+      id,
+      name: known.get(id)?.name?.trim() || account?.label || id,
+      avatar: account ? await readCreatorAvatar(config.dataDir, account.id, Date.now()) : null,
+    };
+  }));
+  return loadMessageDashboard(sql, { creators, selfId: userId, agency: canSeeAgencyEarnings(access) }, query, now);
+}
+
+/** Preferencias por usuario en `user_preference`: solo las suyas, sin datos de nadie más. */
+export async function readCreatorReportPrefs(userId: string): Promise<ReportPrefs> {
+  const sql = await getSql();
+  const rows = await sql.query<{ value: unknown }>("select value from user_preference where user_id = $1 and pref_key = $2", [userId, REPORT_PREF_KEY]).catch(() => []);
+  const raw = rows[0]?.value;
+  return normalizeReportPrefs(typeof raw === "string" ? JSON.parse(raw) : raw);
+}
+
+export async function writeCreatorReportPrefs(userId: string, input: unknown): Promise<ReportPrefs> {
+  const prefs = normalizeReportPrefs(input);
+  const sql = await getSql();
+  await sql.query(
+    `insert into user_preference (user_id, pref_key, value, updated_at) values ($1, $2, $3::jsonb, now())
+     on conflict (user_id, pref_key) do update set value = excluded.value, updated_at = excluded.updated_at`,
+    [userId, REPORT_PREF_KEY, JSON.stringify(prefs)],
+  );
+  return prefs;
+}
+
+export async function getDashboardInsightsView(userId: string, request: InsightRequest | null): Promise<DashboardInsightsView> {
+  const access = await accessFor(userId);
+  const now = new Date();
+  const hours = cutHoursFromEnv(process.env.FANLINK_DASHBOARD_CUTS);
+  const cutAt = hours ? lastCut(now, hours) : now;
+  const query = normalizeInsightRequest(request, now);
+  const accounts = await (await getOfSessionManager()).listAccounts();
+  const sql = await getSql();
+  const archived = await archivedBillingCreators(access, sql);
+  const ids = [...new Set([...creatorIdsForReads(access, accounts, "dashboard"), ...archived.map((row) => row.creatorId)])];
+  const until = new Map(archived.map((row) => [row.creatorId, row.deletedAt]));
+  if (Date.now() - attributionRefreshedAt > 10 * 60_000) {
+    attributionRefreshedAt = Date.now();
+    await refreshAttributions(sql).catch((error: unknown) => console.info(`[fanlink:dashboard] atribución sin actualizar: ${errorLogText(error)}`));
+  }
+  const stateRows = await sql.query<{ state: unknown }>("select state from workspace_state where id = 1");
+  const raw = stateRows[0]?.state;
+  const state = (typeof raw === "string" ? JSON.parse(raw) : raw) as { creators?: Array<{ id?: string; name?: string; tag?: string }> } | null;
+  const known = new Map((state?.creators ?? []).flatMap((creator) => (creator.id ? [[creator.id, creator] as const] : [])));
+  const archivedNames = new Map(archived.map((row) => [row.creatorId, row]));
+  const creators = ids.map((id) => {
+    const record = known.get(id);
+    const account = accounts.find((item) => item.creatorId === id);
+    const archivedRow = archivedNames.get(id);
+    return { id, name: record?.name?.trim() || archivedRow?.name?.trim() || account?.label || id, tag: record?.tag?.trim() || null };
+  });
+  const loaded = await loadInsightData(sql, creators, insightSince(query));
+  const data = {
+    ...loaded,
+    transactions: loaded.transactions.filter((row) => {
+      const end = until.get(row.creatorId);
+      return !end || !Number.isFinite(Date.parse(row.at)) || Date.parse(row.at) <= Date.parse(end);
+    }),
+    earnings: loaded.earnings.filter((row) => {
+      const end = until.get(row.creatorId);
+      if (!end) return true;
+      const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Madrid", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(end));
+      return row.day <= day;
+    }),
+    snapshots: (loaded.snapshots ?? []).filter((row) => {
+      const end = until.get(row.creatorId);
+      return !end || !Number.isFinite(Date.parse(row.takenAt)) || Date.parse(row.takenAt) <= Date.parse(end);
+    }),
+    attributions: (loaded.attributions ?? []).filter((row) => {
+      const end = until.get(row.creatorId);
+      return !end || !Number.isFinite(Date.parse(row.at)) || Date.parse(row.at) <= Date.parse(end);
+    }),
+    statValues: (loaded.statValues ?? []).filter((row) => {
+      const end = until.get(row.creatorId);
+      if (!end) return true;
+      const at = Date.parse(row.capturedAt || `${row.endDay}T23:59:59.999`);
+      return !Number.isFinite(at) || at <= Date.parse(end);
+    }),
+  };
+  const syncRows = ids.length === 0 ? [] : await sql.query<{ creator_id: string; earnings_synced_at: Date | string | null; fans_synced_at: Date | string | null; last_status: string | null }>(
+    "select creator_id, earnings_synced_at, fans_synced_at, last_status from of_sync_state where creator_id = any($1::text[])",
+    [ids],
+  );
+  // Mismas reglas que la agencia en Analítica: una cuenta que falla de verdad y no trae datos del rango deja la cifra «Parcial».
+  // Las archivadas y las pausadas a mano no cuentan como fallo; la espera por límite sí.
+  const archivedIds = new Set(archived.map((row) => row.creatorId));
+  const failingCreatorIds = ids.filter((id) => {
+    const flags = readFlagsOf(accounts, id);
+    return readFailing({
+      archived: archivedIds.has(id),
+      paused: flags.paused,
+      unavailable: flags.unavailable,
+      waiting: flags.waiting,
+      lastStatus: syncRows.find((row) => row.creator_id === id)?.last_status ?? null,
+    });
+  });
+  const asIso = (value: Date | string | null) => (value == null ? null : new Date(value).toISOString());
+  const lastReads = new Map(syncRows.map((row) => {
+    const values = [asIso(row.earnings_synced_at), asIso(row.fans_synced_at)].filter((item): item is string => item != null).sort();
+    return [row.creator_id, values.at(-1) ?? null] as const;
+  }));
+  const lastReadAt = [...lastReads.values()].filter((item): item is string => item != null).sort().at(-1) ?? null;
+  const view = buildInsightsView({
+    access,
+    data: { ...data, failingCreatorIds },
+    query,
+    cutAt,
+    now,
+    lastReads,
+    updated: {
+      // Sin corte guardado no se finge uno: el panel avisa.
+      cutAt: hours ? await lastFinishedCut(sql) : null,
+      lastReadAt,
+      nextCutAt: hours ? nextCut(now, hours).toISOString() : null,
+      cutsEnabled: hours != null,
+      hours: hours ?? [],
+    },
+  });
+  // Alertas de sesión y lectura, al momento (no piden nada a OnlyFans).
+  const storedReads = await listCreatorReads(sql, ids);
+  const live = dashboardViewFor({
+    access,
+    accounts: accounts.map((account) => ({ ...account, paused: readFlagsOf(accounts, account.creatorId ?? "").paused })),
+    reads: storedReads,
+    pauses: listAccountPauses(),
+    now,
+    archivedCreatorIds: [...archivedIds],
+  });
+  const allow = readAllowlist();
+  const sources = creators.map((creator) => {
+    const read = storedReads.find((item) => item.creatorId === creator.id);
+    const account = accounts.find((item) => item.creatorId === creator.id);
+    const readAllowed = hours && account
+      ? accountOnAllowlist(allow, { creatorId: account.creatorId, accountId: account.id, handle: account.identityHandle, userId: account.identityUserId, label: account.label })
+      : null;
+    return {
+      creatorId: creator.id,
+      name: creator.name,
+      ...syncStatusOf({
+        earningsSyncedAt: read?.earningsSyncedAt ?? null,
+        fansSyncedAt: read?.fansSyncedAt ?? null,
+        chatSyncedAt: read?.chatSyncedAt ?? null,
+        chatStatus: read?.chatStatus ?? null,
+        chatReason: read?.chatReason ?? null,
+        lastStatus: read?.lastStatus ?? null,
+        lastReason: publicSyncReason(read?.lastReason ?? null),
+        readAllowed,
+        earningsFallback: data.salesFromNotificationCreatorIds?.includes(creator.id) ? "notificaciones" : null,
+        fansFallback: data.fansFromChatsCreatorIds?.includes(creator.id) ? "chats" : null,
+      }),
+    };
+  });
+  const extra = live.alerts
+    .filter((alert) => alert.kind === "session" || alert.kind === "sync" || alert.kind === "proxy")
+    .map((alert) => ({
+      kind: alert.kind,
+      level: alert.kind === "session" || alert.kind === "proxy" ? ("alta" as const) : ("media" as const),
+      text: alert.text,
+      action: canOperateCreator(access, accounts.find((account) => alert.text.startsWith(`${account.label}:`))?.creatorId ?? "", "equipo")
+        ? { label: alert.kind === "proxy" ? "Revisar proxy" : "Reconectar", href: "/administrar?tab=creadoras" }
+        : null,
+    }));
+  return { ...view, sources, alerts: [...extra, ...view.alerts] };
 }
 
 export async function listTeamMetricViews(userId: string): Promise<Array<{
@@ -833,49 +1892,15 @@ export async function listTeamMetricViews(userId: string): Promise<Array<{
 }>> {
   const access = await accessFor(userId);
   const sql = await getSql();
-  const sales = await sql.query<{ creator_id: string; fan_key: string | null; occurred_at: Date | string; gross_cents: number | string }>(
-    "select creator_id, fan_key, occurred_at, gross_cents from of_transaction where kind = 'tip'",
-  );
-  const messages = await sql.query<{
-    creator_id: string;
-    thread_key: string;
-    fan_key: string | null;
-    sent_at: Date | string;
-    from_fan: boolean | string;
-    price_cents: number | string | null;
-    purchased: boolean | string | null;
-    author_id: string | null;
-  }>("select creator_id, thread_key, fan_key, sent_at, from_fan, price_cents, purchased, author_id from of_chat_message");
-  const names = await sql.query<{ user_id: string; display_name: string }>("select user_id, display_name from staff_profile");
-  const nameOf = new Map(names.map((row) => [row.user_id, row.display_name]));
-  const asIso = (value: Date | string) => (value instanceof Date ? value.toISOString() : String(value));
-  const chatRows = messages.map((row) => ({
-    creatorId: row.creator_id,
-    threadKey: row.thread_key,
-    fanKey: row.fan_key,
-    at: asIso(row.sent_at),
-    fromFan: row.from_fan === true || row.from_fan === "t" || row.from_fan === "true",
-    priceCents: row.price_cents == null ? null : Number(row.price_cents),
-    purchased: row.purchased == null ? null : row.purchased === true || row.purchased === "t" || row.purchased === "true",
-    authorId: row.author_id,
-  }));
-  const ppvSales = chatRows
-    .filter((row) => !row.fromFan && row.purchased === true && row.priceCents != null && row.priceCents > 0)
-    .map((row) => ({ creatorId: row.creatorId, fanKey: row.fanKey, at: row.at, grossCents: row.priceCents ?? 0, kind: "ppv" as const }));
+  const { allMessages, allSales, launches, nameOf } = await refreshAttributions(sql);
+  const inScope = (creatorId: string) => seesAllCreators(access) || access.creatorIds.includes(creatorId);
+  const scopedSales = allSales.filter((row) => inScope(row.creatorId));
   return presentTeamMetrics(
     access,
-    chatRows,
-    [
-      ...sales.map((row) => ({
-        creatorId: row.creator_id,
-        fanKey: row.fan_key,
-        at: asIso(row.occurred_at),
-        grossCents: Number(row.gross_cents),
-        kind: "tip" as const,
-      })),
-      ...ppvSales,
-    ],
+    allMessages.filter((row) => inScope(row.creatorId)),
+    scopedSales,
     nameOf,
+    { launches, attributions: await readAttributions(sql, [...new Set(scopedSales.map((row) => row.creatorId))]) },
   );
 }
 
@@ -887,6 +1912,7 @@ export async function saveFanNoteView(
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  assertCreatorAccess(access, input.creatorId);
   if (!input.fanKey.trim()) throw new WorkspaceAccessError("Sin datos del fan.");
   await saveFanNote(await getSql(), { ...input, updatedBy: access.userId });
   return { ok: true };
@@ -909,9 +1935,30 @@ export async function saveFanProfileView(
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  assertCreatorAccess(access, input.creatorId);
   if (!input.fanKey.trim()) throw new WorkspaceAccessError("Sin datos del fan.");
   await saveFanProfile(await getSql(), { ...input, updatedBy: access.userId });
   return { ok: true };
+}
+
+/** Favorito, avisos y fijado: solo del CRM, compartidos por el equipo. No llama a OnlyFans. */
+export async function saveFanFlagView(
+  userId: string,
+  input: { creatorId: string; fanKey: string; patch: FanFlagPatch },
+) {
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  if (access.role !== "owner" && !access.creatorIds.includes(input.creatorId)) {
+    throw new WorkspaceAccessError("Esa cuenta no es tuya.");
+  }
+  if (!input.fanKey.trim() || !input.creatorId.trim()) throw new WorkspaceAccessError("Sin datos del fan.");
+  const patch: FanFlagPatch = {};
+  if (typeof input.patch.favorite === "boolean") patch.favorite = input.patch.favorite;
+  if (typeof input.patch.muted === "boolean") patch.muted = input.patch.muted;
+  if (typeof input.patch.pinned === "boolean") patch.pinned = input.patch.pinned;
+  return saveFanFlag(await getSql(), { creatorId: input.creatorId, fanKey: input.fanKey, patch, updatedBy: access.userId });
 }
 
 export async function recordChatOutboundView(
@@ -922,6 +1969,7 @@ export async function recordChatOutboundView(
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  assertCreatorAccess(access, input.creatorId);
   const body = input.body.replace(/\s+/g, " ").trim();
   if (!body) throw new WorkspaceAccessError("Escribe un mensaje.");
   await recordOutbound(await getSql(), {
@@ -993,26 +2041,27 @@ export async function chatSendAccessView(userId: string): Promise<{ creatorIds: 
   const sessions = await getOfSessionManager();
   const accounts = await sessions.listAccounts();
   return {
-    creatorIds: accounts.flatMap((account) => {
+    creatorIds: creatorIdsForChats(access, accounts.flatMap((account) => {
       const allowed = chatSendGate(process.env.FANLINK_ENABLE_SEND, process.env.FANLINK_SEND_ALLOW_ACCOUNTS, sendAccount(account)).allowed;
       return allowed && account.creatorId ? [account.creatorId] : [];
-    }),
+    })),
   };
 }
 
 export async function resolveChatSendHooks(
   userId: string,
-  input: { creatorId: string; fanKey: string | null; threadKey: string | null; body: string; priceCents: number | null; vaultItemIds?: string[]; tagHandle?: string | null },
+  input: { creatorId: string; fanKey: string | null; threadKey: string | null; body: string; priceCents: number | null; vaultItemIds?: string[]; previewIds?: string[]; tagHandle?: string | null; replyToMessageId?: string | null },
 ): Promise<SendChatHooks> {
   const access = await accessFor(userId);
   const sessions = await getOfSessionManager();
   const accounts = await sessions.listAccounts();
   const known = accounts.flatMap((item) => item.creatorId ? [item.creatorId] : []);
   const account = accounts.find((item) => item.creatorId === input.creatorId) ?? null;
+  await assertCreatorNotPaused(input.creatorId);
   const vaultPieces: SendChatHooks["vaultPieces"] = [];
   return {
     sql: await getSql(),
-    access: { userId: access.userId, role: access.role, perms: access.perms, creatorIds: known },
+    access: { userId: access.userId, role: access.role, perms: access.perms, creatorIds: creatorIdsForChats(access, known) },
     account: account ? {
       id: account.id,
       creatorId: account.creatorId,
@@ -1023,6 +2072,66 @@ export async function resolveChatSendHooks(
     } : null,
     env: process.env,
     vaultPieces,
+    postPpv: async (posted) => {
+      if (!account?.creatorId) return { messageId: null, reason: "Envío real desactivado", dryRun: false };
+      let state;
+      try {
+        state = await sessions.readStorageState(account.id);
+      } catch {
+        return { messageId: null, reason: "OnlyFans pide iniciar sesión: pulsa Reconectar", dryRun: false };
+      }
+      const auth = sessionForApi(state, Date.now());
+      if ("reason" in auth) return { messageId: null, reason: auth.reason, dryRun: false };
+      const rules = await loadSignRules(fetch, Date.now());
+      return deliverPpvPost({
+        ...posted,
+        dryRun: ppvDryRun(process.env),
+        request: (path, payload) => withAccountApiUi(account.id, async () => {
+          await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+          const response = await sessions.netFetch(account.id, "api2-envio")(`https://onlyfans.com${path}`, {
+            method: "POST",
+            headers: { ...signedHeaders(rules, path, auth, Date.now()), "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          if (response.status === 429) {
+            const retry = Number(response.headers.get("retry-after"));
+            return { status: 429, json: null, retryAfterMs: Number.isFinite(retry) && retry > 0 ? retry * 1000 : 1_500 };
+          }
+          const json = response.ok ? await response.json().catch(() => null) : null;
+          return { status: response.status, json, retryAfterMs: 0 };
+        }),
+      });
+    },
+    postSigned: async (posted) => {
+      if (!account?.creatorId) return { messageId: null, reason: "Envío real desactivado", dryRun: false };
+      let state;
+      try {
+        state = await sessions.readStorageState(account.id);
+      } catch {
+        return { messageId: null, reason: "OnlyFans pide iniciar sesión: pulsa Reconectar", dryRun: false };
+      }
+      const auth = sessionForApi(state, Date.now());
+      if ("reason" in auth) return { messageId: null, reason: auth.reason, dryRun: false };
+      const rules = await loadSignRules(fetch, Date.now());
+      return deliverTextReplyPost({
+        ...posted,
+        dryRun: ppvDryRun(process.env),
+        request: (path, payload) => withAccountApiUi(account.id, async () => {
+          await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+          const response = await sessions.netFetch(account.id, "api2-envio")(`https://onlyfans.com${path}`, {
+            method: "POST",
+            headers: { ...signedHeaders(rules, path, auth, Date.now()), "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          if (response.status === 429) {
+            const retry = Number(response.headers.get("retry-after"));
+            return { status: 429, json: null, retryAfterMs: Number.isFinite(retry) && retry > 0 ? retry * 1000 : 1_500 };
+          }
+          const json = response.ok ? await response.json().catch(() => null) : null;
+          return { status: response.status, json, retryAfterMs: 0 };
+        }),
+      });
+    },
     open: () => {
       if (!account) return Promise.resolve({ messageId: null, reason: "Envío real desactivado" });
       return sessions.withSession(account.id, (context) => composeChat(context, {
@@ -1043,18 +2152,23 @@ export async function resolveChatSendHooks(
 
 export async function readChatVaultView(
   userId: string,
-  input: { creatorId: string; threadKey: string; listId?: string; offset?: number },
+  input: { creatorId: string; threadKey: string; listId?: string; offset?: number; refresh?: boolean; purpose?: VaultReadPurpose },
   deps?: Partial<VaultReadDeps>,
-): Promise<{ items: VaultFile[]; reason: string | null }> {
-  const access = deps?.access ?? await accessFor(userId);
-  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
-    throw new WorkspaceAccessError("No tienes permiso para escribir.");
-  }
+): Promise<VaultPageResult> {
+  const own = deps?.access ? null : await accessFor(userId);
+  const access = deps?.access ?? own;
+  if (!access) throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  const denied = vaultReadAccessError(access, input.purpose ?? "chat");
+  if (denied) throw new WorkspaceAccessError(denied);
+  // En producción `own` trae las cuentas asignadas. Los tests enchufan su propio acceso.
+  if (own) assertCreatorAccess(own, input.creatorId);
+  await assertCreatorNotPaused(input.creatorId);
+  const vaultSessions = deps?.sessions ?? await getOfSessionManager();
   return readVaultPage(input, {
-    fetch: deps?.fetch ?? fetch,
+    fetch: deps?.fetch ?? await netFetchForCreatorOf(vaultSessions, input.creatorId, "boveda"),
     now: deps?.now ?? (() => Date.now()),
     sql: deps?.sql ?? await getSql(),
-    sessions: deps?.sessions ?? await getOfSessionManager(),
+    sessions: vaultSessions,
     access,
     openBrowser: deps?.openBrowser,
   });
@@ -1082,6 +2196,12 @@ export async function broadcastOnlineFansView(
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return emptyOnlineBroadcast("Sin datos");
+  try {
+    await assertCreatorNotPaused(input.creatorId);
+  } catch (error) {
+    if (error instanceof CreatorPausedError) return emptyOnlineBroadcast(error.message);
+    throw error;
+  }
   if (signedReadsBlocked(account)) return emptyOnlineBroadcast(SESSION_EXPIRED_LABEL);
   const fields = {
     creatorId: account.creatorId,
@@ -1120,7 +2240,7 @@ export async function broadcastOnlineFansView(
   } catch {
     return emptyOnlineBroadcast("No se pudo leer.");
   }
-  const fresh = await withAccountApi(account.id, () => fetchSignedOnlineFans(state, { fetch, now: () => Date.now(), rules }));
+  const fresh = await withAccountApiUi(account.id, () => fetchSignedOnlineFans(state, { fetch: sessions.netFetch(account.id, "api2-lectura"), now: () => Date.now(), rules }));
   if (fresh.fans.length === 0 && fresh.reason && fresh.reason !== "Nadie en línea") {
     return emptyOnlineBroadcast(fresh.reason);
   }
@@ -1140,7 +2260,7 @@ export async function broadcastOnlineFansView(
     mediaIds,
     priceCents: input.priceCents,
     vaultReason: null,
-    fetch,
+    fetch: sessions.netFetch(account.id, "api2-envio"),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => {
       setTimeout(resolve, ms);
@@ -1159,53 +2279,346 @@ export async function broadcastOnlineFansView(
   });
 }
 
-export async function runFanChatMenuView(userId: string, input: { creatorId: string; fanKey: string; request: unknown }): Promise<FanMenuResult> {
+export type FanListsMenuResult = { ok: boolean; reason: string | null; lists: Array<{ id: string; name: string }>; wrote?: boolean };
+
+/**
+ * Menú ⋮ del chat: solo «Añadir o quitar de listas» sale a OnlyFans, por la API firmada y las rutas del catálogo.
+ * Leer las listas no escribe. Añadir o quitar pasa por el gate de envío y el allowlist de la cuenta.
+ * Descuento, restringir, bloquear y denunciar siguen como «Próximamente»: no hay ruta confirmada.
+ */
+export async function runFanChatMenuView(userId: string, input: { creatorId: string; fanKey: string; request: unknown }): Promise<FanListsMenuResult> {
   const access = await accessFor(userId);
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
-  const request = normalizeFanMenuRequest(input.request);
-  if (!request || !input.fanKey.trim()) return { ok: false, reason: "Sin datos", lists: [] };
+  assertCreatorAccess(access, input.creatorId);
+  await assertCreatorNotPaused(input.creatorId);
+  const request = normalizeFanListsRequest(input.request);
+  if (!request) return { ok: false, reason: "Próximamente", lists: [] };
+  const fanId = input.fanKey.trim();
+  if (!/^\d{1,18}$/.test(fanId)) return { ok: false, reason: "Este chat no tiene el id del fan en OnlyFans.", lists: [] };
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
-  if (!account) return { ok: false, reason: "Sin datos", lists: [] };
-  const url = chatPageUrl(onlyFansSite.chatsUrl ?? "https://onlyfans.com/my/chats", input.fanKey, "onlyfans");
-  const ran = await sessions.runQueued(account.id, async (context) => {
-    const page = await openWorkPage(context);
-    try {
-      return await runFanMenuOnPage(page, url, request);
-    } finally {
-      await page.close().catch(() => undefined);
-    }
-  }, { wait: true });
-  if (!ran.ok) return { ok: false, reason: "OnlyFans está ocupado con otra lectura.", lists: [] };
-  return ran.value;
+  if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para este chat.", lists: [] };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, reason: "La sesión de OnlyFans no está lista.", lists: [] };
+  }
+  const deps = {
+    fetch: sessions.netFetch(account.id, "api2-envio"),
+    now: () => Date.now(),
+    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    minGapMs: 1_500,
+    accountId: account.id,
+  };
+  if (request.action === "lists") return withAccountApiUi(account.id, () => fetchOfLists(state, deps));
+  const wrote = await withAccountApiUi(account.id, () => writeFanList({
+    flag: process.env.FANLINK_ENABLE_SEND,
+    allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+    account: sendAccount(account),
+    state,
+    deps,
+    listId: request.listId,
+    fanId,
+    add: request.add,
+  }));
+  return { ok: wrote.ok, reason: wrote.reason, lists: [], wrote: wrote.wrote };
 }
 
-export async function loadOlderMessagesView(userId: string, input: { creatorId: string; threadKey: string }): Promise<{ ok: boolean }> {
-  const access = await accessFor(userId);
-  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
-    throw new WorkspaceAccessError("No tienes permiso para escribir.");
-  }
-  const sessions = await getOfSessionManager();
-  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
-  if (!account) return { ok: false };
-  await pullOlder(sessions, account.id, input.creatorId, input.threadKey, account.identityUserId);
-  return { ok: true };
-}
+export type ChatMessageActionView = {
+  ok: boolean;
+  reason: string | null;
+  wrote: boolean;
+  action: "like" | "unlike" | "hide" | "pin" | "unpin" | "bookmark" | "unbookmark" | "report" | "unsend" | null;
+  liked?: boolean;
+  hidden?: boolean;
+  pinned?: boolean;
+  bookmarked?: boolean;
+  unsended?: boolean;
+  unsendedByName?: string | null;
+  unsendedAt?: string | null;
+};
 
-export async function loadMoreChatsView(userId: string, input: { creatorId: string }): Promise<{ ok: boolean }> {
+/**
+ * Menú ⋮ de un mensaje. Las rutas salen por la API firmada, con el mismo gate
+ * que el envío 1:1. Reportar exige el payload de confirmación.
+ */
+export async function runChatMessageActionView(
+  userId: string,
+  input: { creatorId: string; threadKey: string; request: unknown },
+): Promise<ChatMessageActionView> {
   const access = await accessFor(userId);
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
-  const sessions = await getOfSessionManager();
-  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
-  if (!account) return { ok: false };
+  assertCreatorAccess(access, input.creatorId);
+  await assertCreatorNotPaused(input.creatorId);
+  const request = normalizeMessageActionRequest(input.request);
+  if (!request) {
+    const row = input.request && typeof input.request === "object" && !Array.isArray(input.request)
+      ? input.request as Record<string, unknown>
+      : null;
+    const action = typeof row?.action === "string" ? row.action : null;
+    const reason = action === "like" || action === "unlike" || action === "unsend" || action === "hide"
+      || action === "pin" || action === "unpin" || action === "bookmark" || action === "unbookmark" || action === "report"
+      ? "Ese mensaje o ese fan no son válidos."
+      : "Esa acción no es válida.";
+    return { ok: false, reason, wrote: false, action: null };
+  }
   const sql = await getSql();
-  const previous = (await listChats(sql, [input.creatorId])).threads.map((thread) => thread.threadKey);
+  const stored = await chatMessageExists(sql, input.creatorId, request.messageId);
+  if (!stored) return { ok: false, reason: "Sin datos", wrote: false, action: request.action };
+  const fanId = request.fanId || (stored.fanKey ?? "");
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
+  if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para este chat.", wrote: false, action: request.action };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, reason: "La sesión de OnlyFans no está lista.", wrote: false, action: request.action };
+  }
+  const deps = {
+    fetch: sessions.netFetch(account.id, "api2-envio"),
+    now: () => Date.now(),
+    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    minGapMs: 1_500,
+    accountId: account.id,
+  };
+  if (request.action === "unsend" && stored.fromFan) {
+    return { ok: false, reason: "Solo se puede cancelar un envío propio.", wrote: false, action: request.action };
+  }
+  if (request.action === "report" && !stored.fromFan) {
+    return { ok: false, reason: "Solo se puede reportar un mensaje del fan.", wrote: false, action: request.action };
+  }
+  const wrote = await withAccountApiUi(account.id, () => writeMessageAction({
+    flag: process.env.FANLINK_ENABLE_SEND,
+    allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+    account: sendAccount(account),
+    state,
+    deps,
+    request: { ...request, fanId },
+  }));
+  if (!wrote.wrote) return { ok: wrote.ok, reason: wrote.reason, wrote: false, action: request.action };
+  if (request.action === "like" || request.action === "unlike") {
+    const liked = request.action === "like";
+    await patchChatMessageFlags(sql, { creatorId: input.creatorId, messageId: request.messageId, liked });
+    return { ok: true, reason: null, wrote: true, action: request.action, liked };
+  }
+  if (request.action === "hide") {
+    await patchChatMessageFlags(sql, { creatorId: input.creatorId, messageId: request.messageId, hidden: true });
+    return { ok: true, reason: null, wrote: true, action: "hide", hidden: true };
+  }
+  if (request.action === "pin" || request.action === "unpin") {
+    const pinned = request.action === "pin";
+    await patchChatMessageFlags(sql, { creatorId: input.creatorId, messageId: request.messageId, pinned }).catch(() => false);
+    return { ok: true, reason: null, wrote: true, action: request.action, pinned };
+  }
+  if (request.action === "bookmark" || request.action === "unbookmark") {
+    const bookmarked = request.action === "bookmark";
+    await patchChatMessageFlags(sql, { creatorId: input.creatorId, messageId: request.messageId, bookmarked }).catch(() => false);
+    return { ok: true, reason: null, wrote: true, action: request.action, bookmarked };
+  }
+  if (request.action === "unsend") {
+    const unsendedAt = new Date().toISOString();
+    const unsendedByName = await staffDisplayName(sql, userId);
+    await markChatMessageUnsent(sql, {
+      creatorId: input.creatorId,
+      messageId: request.messageId,
+      byId: userId,
+      byName: unsendedByName,
+      at: unsendedAt,
+    });
+    return { ok: true, reason: null, wrote: true, action: "unsend", unsended: true, unsendedByName, unsendedAt };
+  }
+  return { ok: wrote.ok, reason: wrote.reason, wrote: wrote.wrote, action: request.action };
+}
+
+function messageActionDeps(sessions: SessionManager, accountId: string) {
+  return {
+    fetch: sessions.netFetch(accountId, "api2-envio"),
+    now: () => Date.now(),
+    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    minGapMs: 1_500,
+    accountId,
+  };
+}
+
+export async function listMessageReportReasonsView(
+  userId: string,
+  input: { creatorId: string; reasonId?: string | null },
+): Promise<{ ok: boolean; reason: string | null; reasons: Array<{ id: string; label: string }> }> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  assertCreatorAccess(access, input.creatorId);
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
+  if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para este chat.", reasons: [] };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, reason: "La sesión de OnlyFans no está lista.", reasons: [] };
+  }
+  const listed = await withAccountApiUi(account.id, () => readReportReasons({
+    flag: process.env.FANLINK_ENABLE_SEND,
+    allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+    account: sendAccount(account),
+    state,
+    deps: messageActionDeps(sessions, account.id),
+    reasonId: input.reasonId ?? null,
+  }));
+  return { ok: listed.ok, reason: listed.reason, reasons: listed.reasons };
+}
+
+const noticeTabAt = new Map<string, number>();
+
+/** `chatMessagesCount` guardado de la última lectura buena de /users/me de cada cuenta. */
+async function ofChatUnreadFor(sql: Awaited<ReturnType<typeof getSql>>, creatorIds: string[]): Promise<Array<{ creatorId: string; count: number }>> {
+  const out: Array<{ creatorId: string; count: number }> = [];
+  for (const creatorId of creatorIds) {
+    const state = await notificationSyncState(sql, creatorId).catch(() => null);
+    if (state?.chatUnread != null) out.push({ creatorId, count: state.chatUnread });
+  }
+  return out;
+}
+
+export async function ensureNotificationTabView(userId: string, input: { creatorId: string; tab: NotificationTab }): Promise<{ ok: boolean; fresh: boolean }> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  assertCreatorAccess(access, input.creatorId);
+  await assertCreatorNotPaused(input.creatorId);
+  const listType = ofListType(input.tab);
+  const key = `${input.creatorId}:${listType ?? "all"}`;
+  if (noticeTabFresh(noticeTabAt.get(key) ?? null, Date.now())) return { ok: true, fresh: true };
+  const synced = await notificationSyncState(await getSql(), input.creatorId).catch(() => null);
+  if (synced?.ok) {
+    // La UI ya pinta lo guardado (listCreatorNotifications). El refresco de OnlyFans no la bloquea.
+    void refreshNoticeTab(input, key, listType).catch(() => undefined);
+    return { ok: true, fresh: false };
+  }
+  return refreshNoticeTab(input, key, listType);
+}
+
+async function refreshNoticeTab(input: { creatorId: string; tab: NotificationTab }, key: string, listType: ReturnType<typeof ofListType>): Promise<{ ok: boolean; fresh: boolean }> {
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
+  if (!account) return { ok: false, fresh: false };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, fresh: false };
+  }
+  const deps = {
+    fetch: sessions.netFetch(account.id, "avisos"),
+    now: () => Date.now(),
+    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    minGapMs: 1_500,
+    accountId: account.id,
+  };
+  const page = await withAccountApiUi(account.id, () => fetchNotificationList(state, deps, listType));
+  if (page.retryAfterMs > 0) {
+    noteAccountBlock(account.id, "429");
+    return { ok: false, fresh: false };
+  }
+  let items = page.items;
+  const missing = noticeIdsMissingAvatar(items.map((item) => ({ fanKey: item.fanKey ?? null, avatarUrl: item.avatarUrl ?? null })));
+  const path = usersListPath(missing);
+  if (page.status === 200 && !path) {
+    console.info("[fanlink:notif] avatares lote=no");
+  }
+  if (path && page.status === 200) {
+    const auth = sessionForApi(state, Date.now());
+    if (!("reason" in auth)) {
+      const rules = await loadSignRules(deps.fetch, deps.now());
+      const listed = await withAccountApiUi(account.id, async () => {
+        await awaitAccountGap(account.id, deps.now, deps.sleep, 1_500);
+        const response = await deps.fetch(`https://onlyfans.com${path}`, { headers: signedHeaders(rules, path, auth, deps.now()) });
+        if (!response.ok) {
+          console.info(`[fanlink:notif] avatares lote=si n=${missing.length} status=${response.status} devueltos=0 con-foto=0 sin-foto=0`);
+          return null;
+        }
+        return response.json() as Promise<unknown>;
+      });
+      if (listed) {
+        const report = directoryAvatarReport(listed);
+        console.info(`[fanlink:notif] avatares lote=si n=${missing.length} status=200 devueltos=${report.devueltos} con-foto=${report.conFoto} sin-foto=${report.sinFoto}`);
+        items = applyDirectoryAvatars(items, avatarsFromUserMap(listed));
+        const withoutPhoto = new Set(report.sinFotoHashes);
+        for (const id of missing) {
+          if (items.some((item) => item.fanKey === id && item.avatarUrl)) continue;
+          const hash = hashFanId(id);
+          console.info(`[fanlink:notif] avatar hash=${hash} ${withoutPhoto.has(hash) ? "sin-foto" : "ausente"}`);
+        }
+      }
+    }
+  }
+  if (page.status === 200) {
+    await saveNotificationRead(await getSql(), input.creatorId, {
+      captured: true,
+      status: 200,
+      motivo: "ok",
+      reason: null,
+      items,
+    });
+    noticeTabAt.set(key, Date.now());
+  }
+  return { ok: page.status === 200, fresh: false };
+}
+
+export async function loadOlderMessagesView(userId: string, input: { creatorId: string; threadKey: string }): Promise<{ ok: boolean; hasMore: boolean; retryAfterMs: number }> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  assertCreatorAccess(access, input.creatorId);
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
+  if (!account) return { ok: false, hasMore: false, retryAfterMs: 0 };
+  await assertCreatorNotPaused(input.creatorId);
+  const got = await pullOlder(sessions, account.id, input.creatorId, input.threadKey, account.identityUserId);
+  if (got.status === "busy") return { ok: false, hasMore: true, retryAfterMs: 0 };
+  return { ok: true, hasMore: got.hasMore, retryAfterMs: got.retryAfterMs };
+}
+
+export async function readThreadHistoryView(userId: string, input: { creatorId: string; threadKey: string }) {
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  if (!access.creatorIds.includes(input.creatorId) && access.role !== "owner") {
+    return { done: false, messages: [] };
+  }
+  return listThreadHistory(await getSql(), input.creatorId, input.threadKey);
+}
+
+export async function loadMoreChatsView(userId: string, input: { creatorId: string }): Promise<{ ok: boolean; added?: number; done?: boolean; reason?: string | null }> {
+  // CDF-51: el scroll pide la página siguiente a la API firmada. Con FANLINK_CHAT_SCROLL_BROWSER=1
+  // vuelve la captura antigua desde el navegador.
+  if (process.env.FANLINK_CHAT_SCROLL_BROWSER !== "1") {
+    await assertCreatorNotPaused(input.creatorId);
+    return loadMoreChatsSignedView(userId, input);
+  }
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  assertCreatorAccess(access, input.creatorId);
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
+  if (!account) return { ok: false };
+  await assertCreatorNotPaused(input.creatorId);
+  const sql = await getSql();
+  const previous = (await listChats(sql, [input.creatorId], { messages: "none" })).threads.map((thread) => thread.threadKey);
   const ran = await sessions.runQueued(account.id, async (context) => {
-    const page = await context.newPage();
+    const page = await newArmedPage(context);
     try {
       await page.goto(onlyFansSite.chatsUrl ?? "https://onlyfans.com/my/chats", { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
       return await captureChatListPage(page, account.identityUserId);
@@ -1222,29 +2635,95 @@ export async function loadMoreChatsView(userId: string, input: { creatorId: stri
   return { ok: true };
 }
 
-export async function openLiveViewTicket(
+/**
+ * Pase para ver y manejar, dentro de la ficha Conectar, la pestaña de login
+ * que Reconectar abre en el Chrome del servidor. Solo dueña o admin.
+ */
+export async function openLoginViewTicket(
   userId: string,
-  input: { creatorId: string; threadKey: string; fanKey: string | null },
+  input: { creatorId: string },
 ): Promise<{ ok: boolean; ticket: string | null; reason: string | null }> {
   const access = await accessFor(userId);
-  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
-    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  if (!canManageOfSessions(access)) {
+    return { ok: false, ticket: null, reason: "Solo la dueña o un admin pueden conectar OnlyFans." };
   }
-  const threadKey = input.threadKey.trim() || "inbox";
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorOperator(access, creatorId);
+  try {
+    await assertCreatorNotPaused(creatorId);
+  } catch (error) {
+    if (error instanceof CreatorPausedError) return { ok: false, ticket: null, reason: error.message };
+    throw error;
+  }
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false, ticket: null, reason: "Pulsa Reconectar para empezar." };
+  if (!sessions.loginRunning(account.id)) {
+    return { ok: false, ticket: null, reason: "No hay un inicio de sesión en curso. Pulsa Reconectar." };
+  }
+  const { issueLoginTicket } = await import("../../server/of-sessions/live/login-view.ts");
+  return { ok: true, ticket: issueLoginTicket({ userId, accountId: account.id, creatorId }), reason: null };
+}
+
+/** Cancelar del modal de login: cierra el Chrome de ese login. */
+export async function cancelCreatorLogin(userId: string, input: { creatorId: string }): Promise<{ ok: boolean }> {
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) throw new WorkspaceAccessError("Solo la dueña o un admin pueden conectar OnlyFans.");
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorOperator(access, creatorId);
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false };
+  return { ok: await sessions.cancelLogin(account.id) };
+}
+
+export async function openLiveViewTicket(
+  userId: string,
+  input: { creatorId: string; section?: string; page?: string | null; threadKey?: string; fanKey?: string | null },
+): Promise<{ ok: boolean; ticket: string | null; reason: string | null }> {
+  const access = await accessFor(userId);
+  const accessSection = liveViewSectionAccess(input.section ?? "chat", access.role);
+  if (!accessSection.ok) return { ok: false, ticket: null, reason: accessSection.reason };
+  const section = accessSection.section;
+  if (!canManageOfSessions(access)) {
+    return { ok: false, ticket: null, reason: "Solo la dueña o un admin pueden abrir la vista nativa." };
+  }
+  const page = input.page == null ? null : parseDeskPage(input.page);
+  if (input.page != null && (!page || section !== "notifications")) {
+    return { ok: false, ticket: null, reason: "Esa sección no está disponible en Operaciones." };
+  }
+  const threadKey = (input.threadKey ?? "").trim() || (section === "notifications" ? "notifications" : "inbox");
+  try {
+    await assertCreatorNotPaused(input.creatorId);
+  } catch (error) {
+    if (error instanceof CreatorPausedError) return { ok: false, ticket: null, reason: error.message };
+    throw error;
+  }
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return { ok: false, ticket: null, reason: "Vista en directo desactivada" };
-  const gate = liveViewGate(process.env.FANLINK_LIVE_VIEW_ENABLED, process.env.FANLINK_SEND_ALLOW_ACCOUNTS, sendAccount(account));
+  const gate = liveViewGate(process.env.FANLINK_LIVE_VIEW_ENABLED, account.hasStorageState);
   if (!gate.allowed) return { ok: false, ticket: null, reason: gate.reason };
   const ticket = issueLiveTicket({
     userId,
     accountId: account.id,
     creatorId: input.creatorId,
     threadKey,
-    fanKey: input.fanKey,
+    fanKey: input.fanKey ?? null,
     accountUserId: account.identityUserId,
+    section,
+    page: page?.id ?? null,
   });
   return { ok: true, ticket, reason: null };
+}
+
+async function staffDisplayName(sql: Awaited<ReturnType<typeof getSql>>, userId: string): Promise<string> {
+  const rows = await sql.query<{ display_name: string | null }>(
+    "select display_name from staff_profile where user_id = $1",
+    [userId],
+  );
+  const name = rows[0]?.display_name?.replace(/\s+/g, " ").trim();
+  return name || "un empleado";
 }
 
 function sendAccount(account: Account): SendAccount {
@@ -1262,18 +2741,48 @@ function txCursorOf(row: { txCursor: string | null; txCursorKey: string | null }
   return { at: row.txCursor, key: row.txCursorKey ?? "" };
 }
 
+/** Cifras sueltas que trae la lectura (ranking «top X %» de OnlyFans, en centésimas de %). */
+async function saveReadSnapshots(
+  sql: Awaited<ReturnType<typeof getSql>>,
+  creatorId: string,
+  read: { ofRanking?: number | null; reason: string | null; stats?: Array<{ url: string; json: unknown }> },
+): Promise<void> {
+  await saveStatValues(sql, creatorId, read.stats).catch((error: unknown) => {
+    console.info(`[fanlink:estadisticas] cuenta=${creatorId} error=${errorLogText(error, 80, "desconocido")}`);
+  });
+  if (read.ofRanking == null) return;
+  await saveSnapshot(sql, { creatorId, metric: "of_ranking", takenAt: new Date(), value: Math.round(read.ofRanking * 100) }).catch(() => undefined);
+}
+
 function logCreatorRead(
   creatorId: string,
-  read: { reason: string | null; fans: unknown[]; earnings: unknown[]; alreadyRunning?: boolean },
+  read: {
+    reason: string | null;
+    status?: "ok" | "error" | "idle" | null;
+    fans?: unknown[];
+    earnings?: Array<{ kind?: string }>;
+    transactions?: Array<{ kind?: string }>;
+    alreadyRunning?: boolean;
+    ofRanking?: number | null;
+  },
 ): void {
-  if (read.alreadyRunning) {
-    console.info(`[fanlink:lectura] cuenta=${creatorId} resultado=en curso`);
-    return;
-  }
-  const motivo = read.reason ? ` motivo=${publicSyncReason(read.reason) ?? messages.loginRequired}` : "";
-  console.info(
-    `[fanlink:lectura] cuenta=${creatorId} resultado=${read.reason ? "error" : "ok"} fans=${read.fans.length} ingresos=${read.earnings.length}${motivo}`,
-  );
+  console.info(creatorReadLogLine(creatorId, read));
+}
+
+/** Motivo del log: el de of_sync_state después de confirmFansFromLists, no el de la lectura pasiva. */
+async function logCreatorReadFromStore(
+  sql: Awaited<ReturnType<typeof getSql>>,
+  creatorId: string,
+  read: {
+    reason: string | null;
+    fans?: unknown[];
+    earnings?: Array<{ kind?: string }>;
+    transactions?: Array<{ kind?: string }>;
+    ofRanking?: number | null;
+  },
+): Promise<void> {
+  const [stored] = await listCreatorReads(sql, [creatorId]);
+  logCreatorRead(creatorId, stored ? { ...read, reason: stored.lastReason, status: stored.lastStatus } : read);
 }
 
 function toView(account: Account): CreatorSessionView | null {
@@ -1292,6 +2801,7 @@ function toView(account: Account): CreatorSessionView | null {
     identityHandle: account.identityHandle,
     identityName: account.identityName,
     identityUserId: account.identityUserId,
+    avatarUrl: null,
     identityCheckedAt: account.identityCheckedAt,
     identityReason: publicSyncReason(account.identityReason),
     readsBlocked: account.identityState === "mismatch",
@@ -1299,4 +2809,114 @@ function toView(account: Account): CreatorSessionView | null {
     lastError: publicSyncReason(account.lastError),
     proxyLabel: null,
   };
+}
+
+function getBrowserSupervisor(): BrowserSupervisor | null {
+  return globalRef.__ofBrowserSupervisor__ ?? null;
+}
+
+function creatorDisplayName(state: unknown, account: Account | undefined, creatorId: string): string {
+  return creatorNameFromState(state, creatorId) || account?.identityName || account?.label || creatorId;
+}
+
+export async function setCreatorPausedView(
+  userId: string,
+  input: { creatorId: string; paused: boolean },
+): Promise<{ status: "activa" | "pausa"; version: number }> {
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) {
+    throw new WorkspaceAccessError("Solo la dueña o un admin pueden desactivar o reactivar una creadora.");
+  }
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorOperator(access, creatorId);
+  const status = input.paused ? "pausa" : "activa";
+  const sql = await getSql();
+  const result = await setCreatorStatusInWorkspace((text: string, params?: unknown[]) => sql.query(text, params), {
+    creatorId,
+    status,
+    userId: access.userId,
+  });
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  rememberAccountPause(account?.id ?? creatorId, creatorId, input.paused);
+  const supervisor = getBrowserSupervisor();
+  if (account && supervisor) {
+    if (input.paused) await supervisor.yield(account.id);
+    else {
+      await supervisor.clearHalt(account.id);
+      await supervisor.reconcile();
+    }
+  }
+  return { status, version: result.version };
+}
+
+export async function deleteCreatorAccountView(
+  userId: string,
+  input: { creatorId: string; confirmName: string },
+): Promise<{ ok: true; backupDir: string }> {
+  const access = await accessFor(userId);
+  if (!canManageOfSessions(access)) {
+    throw new WorkspaceAccessError("Solo la dueña o un admin pueden borrar una creadora.");
+  }
+  const creatorId = parseCreatorId(input.creatorId);
+  const sql = await getSql();
+  const query = (text: string, params?: unknown[]) => sql.query(text, params);
+  const workspace = await readWorkspaceState(query);
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  const name = creatorDisplayName(workspace.state, account, creatorId);
+  if (!confirmCreatorName(name, input.confirmName ?? "")) {
+    throw new WorkspaceAccessError("Escribe el nombre de la creadora para confirmar el borrado.");
+  }
+  if (!creatorNameFromState(workspace.state, creatorId) && !account) {
+    throw new WorkspaceAccessError("No está esa creadora.");
+  }
+  const config = loadCrmSessionConfig();
+  const accountIds = account ? [account.id] : [];
+  const backup = await backupCreatorAccount({
+    dataDir: config.dataDir,
+    kind: dbSource === "pglite" ? "pglite" : "postgres",
+    pgliteDir: dbSource === "pglite" ? pgliteDataDir() : null,
+    databaseUrl: dbSource === "pglite" ? null : process.env.DATABASE_URL ?? null,
+    creatorId,
+    accountIds,
+    query,
+    checkpoint: dbSource === "pglite" ? async () => { await sql.query("checkpoint"); } : undefined,
+  });
+  try {
+    await setCreatorStatusInWorkspace(query, { creatorId, status: "pausa", userId: access.userId });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message !== "No está esa creadora.") throw error;
+  }
+  rememberAccountPause(account?.id ?? creatorId, creatorId, true);
+  if (account) {
+    // Esperar FUERA de la cola: si se encola waitUntilAccountIdle, ocupa el turno
+    // que las lecturas en curso necesitan y el borrado bloquea hasta 180 s y falla.
+    await waitUntilAccountIdle(() => sessions.readsBusy(account.id) || accountApiBusy(account.id));
+    const supervisor = getBrowserSupervisor();
+    if (supervisor) await supervisor.yield(account.id);
+  }
+  await afterDropCommitRows({
+    account: account ?? null,
+    drop: (accountId) => sessions.dropAccount(accountId),
+    restore: (item) => sessions.restoreAccount(item),
+    commit: () => sql.isolate(async (tx) => {
+      const run = (text: string, params?: unknown[]) => tx.query(text, params);
+      await run("begin");
+      try {
+        await deleteCreatorRows(run, { creatorId, accountIds, userId: access.userId, name });
+        await run("commit");
+      } catch (error) {
+        await run("rollback").catch(() => undefined);
+        throw error;
+      }
+    }),
+  });
+  if (!account) {
+    const accountsFile = path.join(config.dataDir, "accounts.json");
+    removeFromAccountsFile(accountsFile, accountIds);
+  }
+  if (accountIds.length > 0) removeAccountFiles(config.dataDir, accountIds);
+  return { ok: true as const, backupDir: backup.dir };
 }

@@ -3,6 +3,8 @@ import { test } from "node:test";
 import {
   assertOwnerForce,
   assertWorkspaceChange,
+  archivedBillingInScope,
+  canManageOfSessions,
   canOperateCreator,
   emptyWorkspace,
   WorkspaceAccessError,
@@ -38,9 +40,9 @@ test("un miembro solo toca fans de las creadoras asignadas", () => {
   const edited = { ...ownFan, fans: [{ id: "f1", creatorId: "c-alba", notes: "hola" }] };
   assert.doesNotThrow(() => assertWorkspaceChange(chatter, ownFan, edited));
   const other = { ...prev, fans: [{ id: "f2", creatorId: "c-otra", notes: "" }] };
-  assert.doesNotThrow(() => assertWorkspaceChange(chatter, prev, other));
+  assert.throws(() => assertWorkspaceChange(chatter, prev, other), /fans de esa creadora/);
   assert.equal(canOperateCreator(chatter, "c-alba", "mensajes"), true);
-  assert.equal(canOperateCreator(chatter, "c-otra", "mensajes"), true);
+  assert.equal(canOperateCreator(chatter, "c-otra", "mensajes"), false);
   assert.equal(canOperateCreator(chatter, "c-alba", "equipo"), false);
   assert.equal(canOperateCreator(owner, "c-otra", "equipo"), true);
 });
@@ -55,4 +57,25 @@ test("un miembro no cambia el equipo", () => {
   const prev = emptyWorkspace();
   const next = { ...prev, employees: [{ id: "e-1" }] };
   assert.throws(() => assertWorkspaceChange(chatter, prev, next), /dueña/);
+});
+
+test("solo la dueña o un admin gestionan la sesión de OnlyFans", () => {
+  assert.equal(canManageOfSessions({ role: "owner" }), true);
+  assert.equal(canManageOfSessions({ role: "member", level: "admin", roles: ["admin"] }), true);
+  assert.equal(canManageOfSessions({ role: "member", level: "supervisor", roles: ["supervisor"] }), false);
+  assert.equal(canManageOfSessions({ role: "member", level: "team_manager", roles: ["team_manager"] }), false);
+  assert.equal(canManageOfSessions({ role: "member", level: "chatter", roles: ["chatter"] }), false);
+  assert.equal(canManageOfSessions(null), false);
+});
+
+test("los ingresos de creadoras borradas exigen el permiso de ingresos; seesAllCreators no basta", () => {
+  const rows = [
+    { creatorId: "c-alba", name: "Alba" },
+    { creatorId: "c-nora", name: "Nora" },
+  ];
+  const todasSinIngresos: TeamAccess = { userId: "u-todas", role: "member", perms: ["todas"], creatorIds: [] };
+  const conIngresos: TeamAccess = { userId: "u-admin", role: "member", perms: ["estadisticas", "todas"], creatorIds: [] };
+  assert.deepEqual(archivedBillingInScope(todasSinIngresos, rows), []);
+  assert.deepEqual(archivedBillingInScope(conIngresos, rows), rows);
+  assert.deepEqual(archivedBillingInScope(owner, rows), rows);
 });

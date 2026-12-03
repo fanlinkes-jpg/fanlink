@@ -1,6 +1,8 @@
 import {
   assertWorkspaceChange,
   emptyWorkspace,
+  mergeScopedWorkspace,
+  scopeWorkspaceFor,
   TEAM_PERMS,
   type TeamAccess,
   type TeamPerm,
@@ -8,6 +10,8 @@ import {
   type WorkspaceSlice,
   WorkspaceAccessError,
 } from "./access-policy.ts";
+import { readRoles, readStaffLevel, type StaffLevel } from "./staff-levels.ts";
+import { restrictPerms } from "./staff-roles.ts";
 
 export interface SqlQuery {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
@@ -15,7 +19,7 @@ export interface SqlQuery {
 
 export type SaveResult =
   | { ok: true; version: number }
-  | { ok: false; reason: "conflict"; version: number; state: WorkspaceSlice | null }
+  | { ok: false; reason: "conflict"; version: number; state: WorkspaceSlice | null; updatedBy: string | null }
   | { ok: false; reason: "forbidden"; message: string };
 
 type ProfileRow = {
@@ -23,42 +27,106 @@ type ProfileRow = {
   display_name: string;
   role: string;
   perms: unknown;
+  level?: string | null;
+  roles?: unknown;
+  status?: string | null;
+};
+
+export type StaffAccess = TeamAccess & {
+  displayName: string;
+  devMode: boolean;
+  level: StaffLevel;
+  /** Todos los roles. Los permisos ya vienen sumados en `perms`. */
+  roles: StaffLevel[];
+  /** disabled: la ficha existe pero no ve nada. */
+  status: "active" | "disabled";
 };
 
 type GrantRow = { creator_id: string };
-type StateRow = { state: unknown; version: number | string };
+type StateRow = { state: unknown; version: number | string; updated_by: string | null };
 
-export async function ensureStaff(sql: SqlQuery, userId: string, devMode: boolean): Promise<TeamAccess & { displayName: string; devMode: boolean }> {
+const PLACEHOLDER_NAMES = ["Operador local", "Miembro"];
+
+export function cleanDisplayName(value: string): string | null {
+  const name = value.replace(/\s+/g, " ").trim();
+  if (!name || name.length > 80) return null;
+  return name;
+}
+
+export async function ensureStaff(sql: SqlQuery, userId: string, devMode: boolean): Promise<StaffAccess> {
   await sql.query("insert into workspace_member (user_id) values ($1) on conflict (user_id) do nothing", [userId]);
-  const existing = await sql.query<ProfileRow>("select user_id, display_name, role, perms from staff_profile where user_id = $1", [userId]);
+  const existing = await sql.query<ProfileRow>("select user_id from staff_profile where user_id = $1", [userId]);
   if (!existing[0]) {
     const owners = await sql.query("select user_id from staff_profile where role = 'owner' limit 1");
     const role: TeamRole = owners.length === 0 ? "owner" : "member";
     const perms = role === "owner" ? [...TEAM_PERMS] : [];
-    const displayName = devMode && role === "owner" ? "Operador local" : "Miembro";
+    const displayName = "Miembro";
     await sql.query(
-      "insert into staff_profile (user_id, display_name, role, perms) values ($1, $2, $3, $4::jsonb)",
-      [userId, displayName, role, JSON.stringify(perms)],
+      "insert into staff_profile (user_id, display_name, role, perms, level) values ($1, $2, $3, $4::jsonb, $5)",
+      [userId, displayName, role, JSON.stringify(perms), role === "owner" ? "owner" : "chatter"],
     );
   }
+  // Última conexión: como mucho una escritura por minuto y persona.
+  await sql.query(
+    "update staff_profile set last_seen_at = now() where user_id = $1 and (last_seen_at is null or last_seen_at < now() - interval '1 minute')",
+    [userId],
+  );
+  // Revisa retrasos de turno como mucho una vez por minuto, sin bloquear la entrada.
+  void import("./staff-shifts-store.ts").then((mod) => mod.scanLateShiftsSoon(sql));
   return readAccess(sql, userId, devMode);
 }
 
-export async function readAccess(sql: SqlQuery, userId: string, devMode: boolean): Promise<TeamAccess & { displayName: string; devMode: boolean }> {
-  const profiles = await sql.query<ProfileRow>("select user_id, display_name, role, perms from staff_profile where user_id = $1", [userId]);
+export async function readAccess(sql: SqlQuery, userId: string, devMode: boolean): Promise<StaffAccess> {
+  const profiles = await sql.query<ProfileRow>("select user_id, display_name, role, perms, level, roles, status from staff_profile where user_id = $1", [userId]);
   const profile = profiles[0];
   if (!profile) {
-    return { userId, role: "member", perms: [], creatorIds: [], displayName: "Miembro", devMode };
+    return { userId, role: "member", perms: [], creatorIds: [], displayName: "Miembro", devMode, level: "chatter", roles: ["chatter"], status: "active" };
+  }
+  const level = profile.role === "owner" ? "owner" : readStaffLevel(profile.level);
+  const roles = profile.role === "owner" ? (["owner"] as StaffLevel[]) : readRoles(profile.roles, level);
+  if (profile.status === "disabled" && profile.role !== "owner") {
+    return { userId, role: "member", perms: [], creatorIds: [], displayName: profile.display_name, devMode, level, roles, status: "disabled" };
   }
   const grants = await sql.query<GrantRow>("select creator_id from creator_grant where user_id = $1 order by creator_id", [userId]);
+  const isOwner = profile.role === "owner";
+  // Un chatter nunca recibe dinero de agencia, aunque la ficha lo traiga marcado: se quita al leer.
+  const perms = isOwner ? readPerms(profile.perms) : restrictPerms(roles, readPerms(profile.perms));
+  const creatorIds = grants.map((row) => row.creator_id);
+  if (!isOwner && perms.includes("todas")) {
+    for (const id of await everyCreatorId(sql)) if (!creatorIds.includes(id)) creatorIds.push(id);
+    creatorIds.sort();
+  }
   return {
     userId,
-    role: profile.role === "owner" ? "owner" : "member",
-    perms: readPerms(profile.perms),
-    creatorIds: grants.map((row) => row.creator_id),
+    role: isOwner ? "owner" : "member",
+    perms,
+    creatorIds,
     displayName: profile.display_name,
     devMode,
+    level,
+    roles,
+    status: "active",
   };
+}
+
+/** Toda cuenta que el espacio conoce: sesiones guardadas y creadoras del espacio compartido. */
+async function everyCreatorId(sql: SqlQuery): Promise<string[]> {
+  const ids = new Set<string>();
+  try {
+    for (const row of await sql.query<{ creator_id: string }>("select creator_id from of_session_account")) {
+      if (row.creator_id?.trim()) ids.add(row.creator_id);
+    }
+  } catch {
+    // Sin tabla de sesiones no hay cuentas que sumar.
+  }
+  try {
+    const state = await sql.query<{ state: unknown }>("select state from workspace_state where id = 1");
+    const slice = parseSlice(state[0]?.state ?? null);
+    for (const creator of slice?.creators ?? []) if (creator?.id) ids.add(creator.id);
+  } catch {
+    // Sin estado compartido tampoco.
+  }
+  return [...ids];
 }
 
 export type StaffAlert = {
@@ -114,6 +182,33 @@ export async function setStaffAlert(
   );
 }
 
+/** El nombre de la sesión sustituye al placeholder. Un nombre ya elegido no se pisa. */
+export async function adoptStaffName(sql: SqlQuery, userId: string, name: string): Promise<string | null> {
+  const clean = cleanDisplayName(name);
+  if (!clean || PLACEHOLDER_NAMES.includes(clean)) return null;
+  const slots = PLACEHOLDER_NAMES.map((_, index) => `$${index + 3}`).join(", ");
+  const updated = await sql.query<{ display_name: string }>(
+    `update staff_profile set display_name = $2
+     where user_id = $1 and display_name in (${slots})
+     returning display_name`,
+    [userId, clean, ...PLACEHOLDER_NAMES],
+  );
+  return updated[0]?.display_name ?? null;
+}
+
+/** El chatter elige cómo se ve su nombre junto a la hora del mensaje. */
+export async function setOwnDisplayName(sql: SqlQuery, userId: string, name: string): Promise<string> {
+  const clean = cleanDisplayName(name);
+  if (!clean) throw new WorkspaceAccessError("Escribe un nombre de hasta 80 caracteres.");
+  const updated = await sql.query<{ display_name: string }>(
+    "update staff_profile set display_name = $2 where user_id = $1 returning display_name",
+    [userId, clean],
+  );
+  const saved = updated[0]?.display_name;
+  if (!saved) throw new WorkspaceAccessError("No hay ficha para ese usuario.");
+  return saved;
+}
+
 export async function setStaffPerms(sql: SqlQuery, actor: TeamAccess, userId: string, perms: string[]): Promise<void> {
   if (actor.role !== "owner") throw new WorkspaceAccessError("Solo la dueña puede cambiar permisos.");
   const clean = TEAM_PERMS.filter((perm) => perms.includes(perm));
@@ -146,10 +241,12 @@ export async function commitWorkspace(
 ): Promise<SaveResult> {
   const current = await readState(sql);
   if (current.version !== expectedVersion) {
-    return { ok: false, reason: "conflict", version: current.version, state: current.state };
+    return { ok: false, reason: "conflict", version: current.version, state: scopedState(access, current.state), updatedBy: current.updatedBy };
   }
+  const prior = current.state ?? emptyWorkspace();
+  const merged = mergeScopedWorkspace(access, prior, next);
   try {
-    assertWorkspaceChange(access, current.state ?? emptyWorkspace(), next);
+    assertWorkspaceChange(access, prior, merged);
   } catch (error) {
     if (error instanceof WorkspaceAccessError) return { ok: false, reason: "forbidden", message: error.message };
     throw error;
@@ -160,11 +257,11 @@ export async function commitWorkspace(
        values (1, $1::jsonb, 1, $2)
        on conflict (id) do nothing
        returning version`,
-      [JSON.stringify(next), userId],
+      [JSON.stringify(merged), userId],
     );
     if (!inserted[0]) {
       const again = await readState(sql);
-      return { ok: false, reason: "conflict", version: again.version, state: again.state };
+      return { ok: false, reason: "conflict", version: again.version, state: scopedState(access, again.state), updatedBy: again.updatedBy };
     }
     return { ok: true, version: Number(inserted[0].version) };
   }
@@ -173,23 +270,29 @@ export async function commitWorkspace(
      set state = $1::jsonb, version = version + 1, updated_at = now(), updated_by = $2
      where id = 1 and version = $3
      returning version`,
-    [JSON.stringify(next), userId, expectedVersion],
+    [JSON.stringify(merged), userId, expectedVersion],
   );
   if (!updated[0]) {
     const again = await readState(sql);
-    return { ok: false, reason: "conflict", version: again.version, state: again.state };
+    return { ok: false, reason: "conflict", version: again.version, state: scopedState(access, again.state), updatedBy: again.updatedBy };
   }
   return { ok: true, version: Number(updated[0].version) };
 }
 
-async function readState(sql: SqlQuery): Promise<{ version: number; state: WorkspaceSlice | null }> {
-  const rows = await sql.query<StateRow>("select state, version from workspace_state where id = 1");
+/** El estado compartido tal como lo puede ver esta persona. */
+export function scopedState(access: TeamAccess, state: WorkspaceSlice | null): WorkspaceSlice | null {
+  return state ? scopeWorkspaceFor(access, state) : null;
+}
+
+async function readState(sql: SqlQuery): Promise<{ version: number; state: WorkspaceSlice | null; updatedBy: string | null }> {
+  const rows = await sql.query<StateRow>("select state, version, updated_by from workspace_state where id = 1");
   const row = rows[0];
-  if (!row) return { version: 0, state: null };
-  return { version: Number(row.version), state: parseSlice(row.state) };
+  if (!row) return { version: 0, state: null, updatedBy: null };
+  return { version: Number(row.version), state: parseSlice(row.state), updatedBy: row.updated_by };
 }
 
 function parseSlice(value: unknown): WorkspaceSlice {
+  if (value == null) return emptyWorkspace();
   if (typeof value === "string") return JSON.parse(value) as WorkspaceSlice;
   return value as WorkspaceSlice;
 }

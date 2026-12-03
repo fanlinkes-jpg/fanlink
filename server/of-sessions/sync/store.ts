@@ -1,9 +1,34 @@
 import { publicSyncReason } from "../messages.ts";
+import { errorLogText } from "../live/log-safe.ts";
 import type { EarningRow, FanRow, TransactionRow } from "./parse.ts";
+import { fillDefaultNicknames } from "./fan-profile.ts";
 
 export type ReadSql = {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
+  /** Una conexión dedicada. En el pool de Postgres reserva un cliente; en PGlite es la misma. */
+  isolate?<T>(fn: (sql: ReadSql) => Promise<T>): Promise<T>;
 };
+
+/**
+ * begin/commit/rollback en la misma conexión.
+ * Con `sql.query("begin")` sobre el pool, cada sentencia puede ir a otra conexión
+ * y la transacción no cubre los inserts (o deja un BEGIN colgado en el pool).
+ */
+export async function withSqlTransaction<T>(sql: ReadSql, fn: (tx: ReadSql) => Promise<T>): Promise<T> {
+  const run = async (pinned: ReadSql): Promise<T> => {
+    await pinned.query("begin");
+    try {
+      const result = await fn(pinned);
+      await pinned.query("commit");
+      return result;
+    } catch (error) {
+      await pinned.query("rollback").catch(() => undefined);
+      throw error;
+    }
+  };
+  if (typeof sql.isolate === "function") return sql.isolate(run);
+  return run(sql);
+}
 
 export type StoredEarning = EarningRow & { syncedAt: string };
 export type StoredFan = FanRow & { syncedAt: string };
@@ -17,6 +42,10 @@ export type StoredCreatorRead = {
   consecutiveFailures: number;
   lastStatus: "idle" | "ok" | "error";
   lastReason: string | null;
+  /** Última lectura de chats. Es otra fuente que la de ingresos y fans. */
+  chatSyncedAt?: string | null;
+  chatStatus?: "idle" | "ok" | "error";
+  chatReason?: string | null;
   jsonPaths: string[];
   earnings: StoredEarning[];
   fans: StoredFan[];
@@ -71,10 +100,18 @@ export async function saveCreatorRead(
 ): Promise<void> {
   const syncedAt = now.toISOString();
   let fanWarning: string | null = null;
-  await sql.query("begin");
-  try {
-    if (read.earningsCaptured) {
-      await sql.query("delete from of_earning where creator_id = $1", [creatorId]);
+  await withSqlTransaction(sql, async (sql) => {
+    // Solo si la pasiva trae filas de gráfico. Con solo movimientos (payouts/transactions, 0 filas) «earningsCaptured» es true pero no
+    // hay serie: borrar entonces vaciaría lo que escribió la lectura firmada y el histórico. Y aun con filas, se reemplaza solo el
+    // tramo de días que trae, no todo lo guardado. Y solo los tipos que trae: un gráfico de propinas (by=tips) no borra el
+    // «total» ni los demás tipos de esos días (p. ej. los que dejó la lectura firmada).
+    if (read.earningsCaptured && read.earnings.length > 0) {
+      const days = read.earnings.map((row) => row.day).sort();
+      const kinds = [...new Set(read.earnings.map((row) => row.kind))];
+      await sql.query(
+        "delete from of_earning where creator_id = $1 and day between $2::date and $3::date and kind = any($4::text[])",
+        [creatorId, days[0], days[days.length - 1], kinds],
+      );
       for (const row of read.earnings) {
         await sql.query(
           `insert into of_earning (creator_id, day, kind, amount_cents, currency, synced_at, origin)
@@ -201,10 +238,12 @@ export async function saveCreatorRead(
         [creatorId, newest.at, newest.key],
       );
     }
-    await sql.query("commit");
-  } catch (error) {
-    await sql.query("rollback").catch(() => undefined);
-    throw error;
+  });
+  // Apodo por defecto: fuera de la transacción y sin romper la lectura si falla. Solo escribe en el CRM.
+  if (read.fansCaptured) {
+    await fillDefaultNicknames(sql, creatorId, read.fans).catch((error: unknown) => {
+      console.warn(`[fanlink:lectura] apodos por defecto no guardados: ${errorLogText(error, 120)}`);
+    });
   }
 }
 
@@ -217,6 +256,11 @@ export async function listCreatorReads(sql: ReadSql, creatorIds: string[]): Prom
      from of_sync_state where creator_id in (${filter})`,
     creatorIds,
   );
+  // Los chats viven en otras columnas (migración 0009). Una base más antigua sigue leyéndose sin ellas.
+  const chatStates = await sql.query<{ creator_id: string; chat_synced_at: Date | string | null; chat_status: string | null; chat_reason: string | null }>(
+    `select creator_id, chat_synced_at, chat_status, chat_reason from of_sync_state where creator_id in (${filter})`,
+    creatorIds,
+  ).catch(() => []);
   const earnings = await sql.query<EarningDb>(
     `select creator_id, day::text as day, kind, amount_cents, currency, synced_at
      from of_earning where creator_id in (${filter}) order by day`,
@@ -236,11 +280,40 @@ export async function listCreatorReads(sql: ReadSql, creatorIds: string[]): Prom
      from of_fan_read where creator_id in (${filter})`,
     creatorIds,
   );
-  return states.map((state) => ({
+  const haveState = new Set(states.map((row) => row.creator_id));
+  const billingIds = new Set([
+    ...earnings.map((row) => row.creator_id),
+    ...transactions.map((row) => row.creator_id),
+  ]);
+  const mergedStates: StateRow[] = [
+    ...states,
+    ...creatorIds
+      .filter((id) => !haveState.has(id) && billingIds.has(id))
+      .map((id) => {
+        const stamps = earnings.filter((row) => row.creator_id === id).map((row) => iso(row.synced_at)).filter((item): item is string => Boolean(item)).sort();
+        return {
+          creator_id: id,
+          earnings_synced_at: stamps.at(-1) ?? null,
+          fans_synced_at: null,
+          last_reason: null,
+          json_paths: "",
+          last_attempt_at: null,
+          consecutive_failures: 0,
+          last_status: "idle",
+        };
+      }),
+  ];
+  return mergedStates.map((state) => ({
     creatorId: state.creator_id,
     earningsSyncedAt: iso(state.earnings_synced_at),
     fansSyncedAt: iso(state.fans_synced_at),
     lastReason: state.last_reason,
+    chatSyncedAt: iso(chatStates.find((row) => row.creator_id === state.creator_id)?.chat_synced_at ?? null),
+    chatStatus: (() => {
+      const status = chatStates.find((row) => row.creator_id === state.creator_id)?.chat_status;
+      return status === "ok" || status === "error" ? status : ("idle" as const);
+    })(),
+    chatReason: chatStates.find((row) => row.creator_id === state.creator_id)?.chat_reason ?? null,
     lastAttemptAt: iso(state.last_attempt_at),
     consecutiveFailures: Number(state.consecutive_failures ?? 0),
     lastStatus: state.last_status === "ok" || state.last_status === "error" ? state.last_status : "idle",
@@ -356,6 +429,9 @@ type StateRow = {
   last_attempt_at: Date | string | null;
   consecutive_failures: number | string | null;
   last_status: string | null;
+  chat_synced_at?: Date | string | null;
+  chat_status?: string | null;
+  chat_reason?: string | null;
 };
 
 type EarningDb = {
@@ -403,3 +479,43 @@ function iso(value: Date | string | null): string | null {
   return parsed.toISOString();
 }
 
+
+/** Quita de una razón («sin datos todavía (ingresos). sin datos todavía (fans)») solo la parte que habla de fans. */
+export function reasonWithoutFans(reason: string | null): string | null {
+  if (!reason) return null;
+  const parts = reason.split(/\.\s+/).map((part) => part.trim().replace(/\.$/, "")).filter(Boolean);
+  const rest = parts.filter((part) => !part.toLowerCase().includes("(fans)"));
+  return rest.length > 0 ? rest.join(". ") : null;
+}
+
+/**
+ * La lista Activos leída entera por la API firmada (of-user-lists.ts) es una lectura válida de los fans, aunque la lectura
+ * pasiva de la página de suscriptores no viera ningún JSON («sin datos todavía (fans)»). En ese caso se marca `fans_synced_at`
+ * y se quita de la razón solo la parte de fans; si no queda otra razón, el estado vuelve a ok y los fallos a 0.
+ * Con la lista incompleta o sin leer no se toca nada. Una lista vacía y completa también vale (0 fans no es un error).
+ * No escribe fans ni ingresos: solo el estado de la lectura. Si entre medias llega otra razón que ya no habla de fans (p. ej. un error de login), no se toca. Sin probar contra OnlyFans.
+ */
+export async function confirmFansFromLists(sql: ReadSql, creatorId: string, activeComplete: boolean, now = new Date()): Promise<boolean> {
+  if (!activeComplete) return false;
+  // Una sola transacción con bloqueo de la fila: no pisa una razón más nueva (p. ej. un error de login) que ya no habla de fans.
+  return withSqlTransaction(sql, async (tx) => {
+    const rows = await tx.query<{ last_reason: string | null }>(
+      "select last_reason from of_sync_state where creator_id = $1 for update",
+      [creatorId],
+    );
+    if (rows.length === 0) return false;
+    const current = rows[0]?.last_reason ?? null;
+    if (current && !/\(fans\)/i.test(current)) return false;
+    const next = reasonWithoutFans(current);
+    await tx.query(
+      `update of_sync_state set
+         fans_synced_at = $2,
+         last_reason = $3,
+         last_status = case when $3::text is null then 'ok' else last_status end,
+         consecutive_failures = case when $3::text is null then 0 else consecutive_failures end
+       where creator_id = $1`,
+      [creatorId, now.toISOString(), next],
+    );
+    return true;
+  });
+}

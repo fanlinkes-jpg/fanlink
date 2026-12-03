@@ -40,6 +40,91 @@ export const NOTIFICATION_TABS = [
 ] as const;
 export type NotificationTab = (typeof NOTIFICATION_TABS)[number];
 
+/**
+ * El `type` de GET /api2/v2/users/notifications, el de cada pestaña del centro.
+ * Etiquetas no es un type de ese endpoint: su lista es GET /api2/v2/release-forms/mentions
+ * (catálogo OF Manager, módulo 783434) y su contador es `newTagsCount` de /users/me.
+ * Aquí entra como el pseudo-type `tags` para que la cola y la caché por pestaña lo traten igual.
+ * Promociones es `message`. Una emisión en directo solo entra ahí si OnlyFans
+ * la devuelve con ese type.
+ */
+export const OF_NOTIFICATION_LIST_TYPES = [
+  "subscribed",
+  "purchases",
+  "tip",
+  "tags",
+  "commented",
+  "mentioned",
+  "favorited",
+  "message",
+  "deactivated_media",
+] as const;
+export type OfNotificationListType = (typeof OF_NOTIFICATION_LIST_TYPES)[number];
+
+const OF_LIST_TAB: Record<OfNotificationListType, NotificationTab> = {
+  subscribed: "subscriptions",
+  purchases: "purchases",
+  tip: "tips",
+  tags: "tags",
+  commented: "comments",
+  mentioned: "mentions",
+  favorited: "likes",
+  message: "promotions",
+  deactivated_media: "onlyfans",
+};
+
+export function ofTabForListType(type: OfNotificationListType): NotificationTab {
+  return OF_LIST_TAB[type];
+}
+
+/** El type de la petición de esa pestaña. Todo no lleva type. Etiquetas tampoco. */
+export function ofListType(tab: NotificationTab): OfNotificationListType | null {
+  const found = (Object.entries(OF_LIST_TAB) as Array<[OfNotificationListType, NotificationTab]>).find(([, value]) => value === tab);
+  return found?.[0] ?? null;
+}
+
+/** Pestaña del aviso: el type de OnlyFans manda. Sin type, vale el kind. */
+export function noticeTab(row: { ofType?: string | null; kind?: NotificationKind | null }): NotificationTab | null {
+  const type = row.ofType ?? null;
+  if (type && Object.prototype.hasOwnProperty.call(OF_LIST_TAB, type)) return OF_LIST_TAB[type as OfNotificationListType];
+  if (row.kind) return tabOf(row.kind);
+  return null;
+}
+
+export function kindsForTab(tab: NotificationTab): NotificationKind[] {
+  return NOTIFICATION_KINDS.filter((kind) => tabOf(kind) === tab);
+}
+
+/**
+ * Todo enseña todos los avisos de la creadora, una vez por clave.
+ * El resto, solo los de su type. Sin type, los de su kind. Ninguno en dos pestañas.
+ */
+export function noticesForOfTab<T extends { ofType?: string | null; kind?: NotificationKind | null; key?: string }>(rows: readonly T[], tab: NotificationTab): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const row of rows) {
+    const id = row.key ?? "";
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    if (tab !== "all" && noticeTab(row) !== tab) continue;
+    out.push(row);
+  }
+  return out;
+}
+
+/**
+ * El número de la pestaña es el de no leídas de OnlyFans. La lista es la página
+ * de ese type, que puede incluir leídas.
+ */
+export function ofTabListNote(input: { tab: NotificationTab; unread: number | null; listed: number }): string | null {
+  if (input.unread == null || input.unread <= 0) return null;
+  if (input.listed === input.unread) return null;
+  if (input.tab === "tags" && input.listed === 0) {
+    return `${input.unread} no leídas. La lista de etiquetas de OnlyFans aún no ha traído ninguna.`;
+  }
+  return `${input.unread} no leídas. La lista es la página de OnlyFans para esta pestaña.`;
+}
+
 export const TAB_LABEL: Record<NotificationTab, string> = {
   all: "Todo",
   subscriptions: "Suscripciones",
@@ -99,6 +184,10 @@ export type ParsedNotification = {
   postRef?: string | null;
   postLink?: string | null;
   postText?: string | null;
+  /** Type de la petición que trajo el aviso. Null o ausente si vino en Todo, sin type. */
+  ofType?: string | null;
+  /** Hilo y mensaje de OnlyFans, si el aviso de compra trae el enlace. `t:hilo/m:mensaje`. */
+  messageRef?: string | null;
 };
 
 export type NotificationRecord = ParsedNotification & {
@@ -138,6 +227,45 @@ export function chatterVisibleKinds(): NotificationKind[] {
   return NOTIFICATION_KINDS.filter((kind) => !isOwnerOnlyKind(kind));
 }
 
+export function notesForCreator<T extends { creatorId: string }>(rows: readonly T[], creatorId: string | null): T[] {
+  if (!creatorId || creatorId === "all") return [];
+  return rows.filter((row) => row.creatorId === creatorId);
+}
+
+export function renewStatusLabel(value: boolean | null | undefined): string | null {
+  if (value == null) return null;
+  return value ? "Renew On" : "Renew Off";
+}
+
+/** El primer mensaje del equipo a ese fan, posterior al aviso, con el nombre del remitente. */
+export function notificationReplyLine(input: {
+  creatorId: string;
+  fanKey: string | null;
+  occurredAt: string | null;
+  messages: readonly {
+    creatorId: string;
+    fanKey: string | null;
+    fromFan: boolean;
+    sentAt: string;
+    authorName: string | null;
+    automatic?: boolean | null;
+  }[];
+}): string | null {
+  if (!input.creatorId || input.creatorId === "all" || !input.fanKey || !input.occurredAt) return null;
+  const noticeAt = Date.parse(input.occurredAt);
+  if (Number.isNaN(noticeAt)) return null;
+  const replies = input.messages.filter((message) => {
+    if (message.creatorId !== input.creatorId || message.fanKey !== input.fanKey) return false;
+    if (message.fromFan || message.automatic) return false;
+    const name = message.authorName?.trim();
+    if (!name) return false;
+    const sentAt = Date.parse(message.sentAt);
+    return !Number.isNaN(sentAt) && sentAt > noticeAt;
+  }).sort((left, right) => left.sentAt.localeCompare(right.sentAt));
+  const author = replies[0]?.authorName?.trim();
+  return author ? `${author} respondió a la notificación` : null;
+}
+
 export function tabOf(kind: NotificationKind): NotificationTab {
   switch (kind) {
     case "subscription":
@@ -171,6 +299,35 @@ export function tabOf(kind: NotificationKind): NotificationTab {
 
 export function isNotificationTab(value: string): value is NotificationTab {
   return (NOTIFICATION_TABS as readonly string[]).includes(value);
+}
+
+const CHAT_KINDS: ReadonlySet<NotificationKind> = new Set(["like", "ppv", "tip", "subscription", "renewal"]);
+
+/**
+ * Solo los avisos de un fan que gasta o reacciona (me gusta, compra de PPV, propina,
+ * suscripción o renovación) llevan a su conversación. Etiquetas, promociones, comentarios,
+ * menciones, OnlyFans y el resto solo se ven.
+ */
+export function notificationOpensChat(kind: NotificationKind): boolean {
+  return CHAT_KINDS.has(kind);
+}
+
+const ACTION_TEXT: Partial<Record<NotificationKind, string>> = {
+  like: "Le ha gustado una publicación",
+  ppv: "Ha comprado un mensaje de pago",
+  tip: "Ha enviado una propina",
+  subscription: "Se ha suscrito",
+  renewal: "Ha renovado la suscripción",
+  tag: "Te ha etiquetado",
+  mention: "Te ha mencionado",
+  comment: "Ha comentado",
+  promotion: "Promoción",
+  system: "Aviso de OnlyFans",
+};
+
+/** La acción según el tipo, para cuando OnlyFans no manda texto. No inventa datos: nombra el tipo. */
+export function notificationActionText(kind: NotificationKind): string | null {
+  return ACTION_TEXT[kind] ?? null;
 }
 
 export function kindLabel(kind: NotificationKind): string {
@@ -290,7 +447,10 @@ const NOTIFICATION_TYPE_KIND = new Map<string, NotificationKind>(NOTIFICATION_TY
 /** El tipo que OnlyFans pone en la URL de cada pestaña. */
 /**
  * Tipo de `POST /users/notifications/read/{type}` según la ruta de la pastilla
- * en el bundle. Agencia, otros y etiquetas no tienen esa ruta.
+ * en el bundle. Agencia y otros no tienen esa ruta.
+ * Etiquetas sí: al abrir la pestaña, el cliente web llama a `readNotificationsByType()`
+ * con el type de la pestaña (`tags`, módulo 463670) y eso hace POST /users/notifications/read/tags
+ * (bundle 202611271546-053fafb120, chunk notifications, `infiniteHandler`). Solo se salta en `all` y `deactivated_media`.
  */
 export function ofReadType(kind: NotificationKind): string | null {
   switch (kind) {
@@ -313,6 +473,7 @@ export function ofReadType(kind: NotificationKind): string | null {
     case "system":
       return "deactivated_media";
     case "tag":
+      return "tags";
     case "agency":
     case "other":
       return null;
@@ -351,9 +512,12 @@ export function kindFromNotificationType(type: string | null): NotificationKind 
 export type ParseNotificationOptions = {
   /** auth_id de la cuenta. Esa persona no cuenta como fan. */
   accountUserId?: string | null;
+  /** Type de la query. La pestaña enseña estos avisos tal cual, sin reclasificar. */
+  listType?: OfNotificationListType | null;
 };
 
 export function parseNotificationPayload(value: unknown, options: ParseNotificationOptions = {}): ParsedNotification[] {
+  if (options.listType === "tags") return dedupe(parseTagMentions(value, options));
   const found: ParsedNotification[] = [];
   if (Array.isArray(value)) collectArray(value, found, true, options);
   else walk(value, found, 0, false, options);
@@ -367,8 +531,8 @@ export function parseNotificationPayload(value: unknown, options: ParseNotificat
  * y, si también viene, `system`.
  */
 export function parseNotificationCounts(value: unknown): NotificationCounts | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const raw = value as Record<string, unknown>;
+  const raw = countSource(value);
+  if (!raw) return null;
   const media = countNumber(raw.deactivated_media);
   const system = countNumber(raw.system);
   const onlyfans = media == null && system == null ? null : (media ?? 0) + (system ?? 0);
@@ -377,7 +541,7 @@ export function parseNotificationCounts(value: unknown): NotificationCounts | nu
     subscriptions: countNumber(raw.subscribed),
     purchases: countNumber(raw.purchases),
     tips: countNumber(raw.tip),
-    tags: null,
+    tags: "tags" in raw ? countNumber(raw.tags) : null,
     comments: countNumber(raw.commented),
     mentions: countNumber(raw.mentioned),
     likes: countNumber(raw.favorited),
@@ -385,6 +549,166 @@ export function parseNotificationCounts(value: unknown): NotificationCounts | nu
     onlyfans,
   };
   return Object.values(counts).some((item) => item != null) ? counts : null;
+}
+
+function countSource(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  for (const key of ["counters", "counts"] as const) {
+    const nested = raw[key];
+    if (!nested || typeof nested !== "object" || Array.isArray(nested)) continue;
+    const inner = nested as Record<string, unknown>;
+    if (countNumber(inner.all) != null || "subscribed" in inner || "tip" in inner || "purchases" in inner) return inner;
+  }
+  return raw;
+}
+
+/**
+ * GET /api2/v2/release-forms/mentions → {list, hasMore, lastId}. Cada fila es una etiqueta:
+ * no trae `type` de notificación, por eso no pasa por `notificationFrom`.
+ * Sin id ni fecha no hay clave estable y la fila se descarta.
+ */
+function parseTagMentions(value: unknown, options: ParseNotificationOptions): ParsedNotification[] {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).list : value;
+  if (!Array.isArray(source)) return [];
+  const out: ParsedNotification[] = [];
+  for (const item of source) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const base = item as Record<string, unknown>;
+    const inner = nested(base, ["releaseForm", "form", "mention", "tag"]);
+    const record: Record<string, unknown> = withTagger(inner ? { ...inner, ...base } : base);
+    const occurredAt = firstTime(record, ["createdAt", "created_at", "date", "createdDate", "publishedAt", "postedAt"]);
+    const fan = fanOf(record);
+    const self = options.accountUserId != null && fan.fanKey === options.accountUserId;
+    const id = firstString(record, ["id", "releaseFormId", "formId", "guid"]);
+    const key = id ? `tag:${id}` : occurredAt ? ["tag", occurredAt, fan.fanKey ?? ""].join("\u001f") : null;
+    if (!key) continue;
+    const card = fanCard(record);
+    const content = tagContent(record);
+    out.push({
+      key,
+      kind: "tag",
+      body: notificationText(record),
+      fanKey: self ? null : fan.fanKey,
+      fanName: self ? null : fan.fanName,
+      threadKey: null,
+      amountCents: null,
+      occurredAt,
+      pending: false,
+      ofUnread: unreadFlag(record) ?? (typeof record.isNew === "boolean" ? record.isNew : null),
+      fanHandle: card.fanHandle,
+      avatarUrl: card.avatarUrl,
+      lists: card.lists,
+      renewAuto: null,
+      fanSeenAt: card.fanSeenAt,
+      postRef: card.postRef,
+      postLink: card.postLink ?? content.link,
+      postText: card.postText ?? content.text,
+      ofType: "tags",
+      messageRef: null,
+    });
+  }
+  return out;
+}
+
+const TAGGER_KEYS = ["creator", "owner", "from", "sender", "mentionedBy", "taggedBy", "tagger", "performer", "partner", "taggedUser", "author"] as const;
+
+/**
+ * Quién etiquetó. Normalmente es `user`, como en cualquier aviso de OnlyFans. Si la fila trae a la persona
+ * bajo otra clave, o solo como enlace dentro del texto, se pone en `user` para que nombre, @usuario,
+ * foto y id salgan igual que en el resto de avisos.
+ */
+function withTagger(record: Record<string, unknown>): Record<string, unknown> {
+  if (noticePeople(record).length > 0) return record;
+  for (const key of TAGGER_KEYS) {
+    const value = record[key];
+    if (value && typeof value === "object" && !Array.isArray(value)) return { ...record, user: value };
+  }
+  for (const value of Object.values(record)) {
+    if (value && typeof value === "object" && !Array.isArray(value) && typeof (value as Record<string, unknown>).username === "string") {
+      return { ...record, user: value };
+    }
+  }
+  const linked = taggerFromLinks(record);
+  return linked ? { ...record, user: linked } : record;
+}
+
+const NOT_A_PROFILE = new Set(["my", "chats", "posts", "api2", "message", "messages", "notifications", "collections", "release-forms"]);
+
+function linkBags(record: Record<string, unknown>): string[] {
+  const chunks: string[] = [];
+  const text = firstString(record, ["text", "message", "body"]);
+  if (text) chunks.push(text);
+  const pairs = record.replacePairs;
+  if (pairs && typeof pairs === "object" && !Array.isArray(pairs)) {
+    for (const value of Object.values(pairs as Record<string, unknown>)) {
+      if (typeof value === "string") chunks.push(value);
+    }
+  }
+  return chunks;
+}
+
+function taggerFromLinks(record: Record<string, unknown>): Record<string, unknown> | null {
+  for (const chunk of linkBags(record)) {
+    const match = /<a[^>]*href=["']?(?:https?:\/\/)?(?:www\.)?onlyfans\.com\/([A-Za-z0-9_.-]+)\/?["']?[^>]*>([^<]*)<\/a>/i.exec(chunk);
+    const segment = match?.[1];
+    if (!segment || NOT_A_PROFILE.has(segment.toLowerCase())) continue;
+    const label = (match?.[2] ?? "").replace(/^@/, "").trim();
+    const numeric = /^\d{4,18}$/.test(segment);
+    return {
+      ...(numeric ? { id: segment } : { username: segment }),
+      name: label && label !== segment ? label : null,
+      ...(numeric && label ? { username: label } : {}),
+    };
+  }
+  return null;
+}
+
+/** El mensaje o medio al que se refiere la etiqueta, si la fila lo trae: texto, tipos de medio y enlace. */
+function tagContent(record: Record<string, unknown>): { text: string | null; link: string | null } {
+  const bag = nested(record, ["message", "post", "entity", "media"]);
+  const own = bag ? firstString(bag, ["text", "rawText", "body"]) : null;
+  const text = own ? own.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() || null : null;
+  const lists = [record.media, record.mediaFiles, bag?.media, bag?.mediaFiles].filter(Array.isArray) as unknown[][];
+  const counts = new Map<string, number>();
+  for (const item of lists[0] ?? []) {
+    if (!item || typeof item !== "object") continue;
+    const type = firstString(item as Record<string, unknown>, ["type", "mediaType"])?.toLowerCase();
+    if (!type) continue;
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+  }
+  const names: Record<string, [string, string]> = { photo: ["foto", "fotos"], video: ["vídeo", "vídeos"], gif: ["gif", "gifs"], audio: ["audio", "audios"] };
+  const media = [...counts].map(([type, count]) => {
+    const pair = names[type];
+    return pair ? `${count} ${count === 1 ? pair[0] : pair[1]}` : `${count} ${type}`;
+  }).join(", ");
+  let link: string | null = null;
+  const pairs = record.replacePairs;
+  if (pairs && typeof pairs === "object" && !Array.isArray(pairs)) {
+    for (const [key, value] of Object.entries(pairs as Record<string, unknown>)) {
+      if (typeof value !== "string" || !/MESSAGE|POST|MEDIA/i.test(key)) continue;
+      const href = /href=["']?(https?:\/\/[^"'\s>]+)/i.exec(value)?.[1] ?? (/^https?:\/\/\S+$/i.test(value.trim()) ? value.trim() : null);
+      if (href) { link = httpsUrl(href); break; }
+    }
+  }
+  const parts = [text, media ? `Medios: ${media}` : null].filter((part): part is string => Boolean(part));
+  return { text: parts.length > 0 ? parts.join(" · ") : null, link };
+}
+
+/**
+ * Lo que la barra lateral de OnlyFans enseña, de GET /users/me:
+ * `notificationsCount` (Notificaciones), `chatMessagesCount` (Mensajes) y `newTagsCount` (Etiquetas).
+ * Cada uno es null si la clave no viene. Nunca un 0 inventado.
+ */
+export type OfMeCounts = { notifications: number | null; chats: number | null; tags: number | null };
+
+export function meCountsOf(value: unknown): OfMeCounts {
+  const raw = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  return {
+    notifications: raw ? countNumber(raw.notificationsCount) : null,
+    chats: raw ? countNumber(raw.chatMessagesCount) : null,
+    tags: raw ? countNumber(raw.newTagsCount) : null,
+  };
 }
 
 /** `newTagsCount` de GET /users/me. Si la clave no está, null. */
@@ -422,6 +746,15 @@ export function notificationBellCount(input: {
     return { count: input.fanlinkTotal, source: "fanlink" };
   }
   return { count: onlyfansUnread(input.counts, input.role), source: "onlyfans" };
+}
+
+/** Total de no leídas del centro de OnlyFans. No es el conteo interno de Fanlink. */
+export function ofNoticeTotal(counts: NotificationCounts | null): number | null {
+  if (!counts) return null;
+  if (counts.all != null) return counts.all;
+  const parts = NOTIFICATION_TABS.filter((tab) => tab !== "all").map((tab) => counts[tab]).filter((item): item is number => item != null);
+  if (parts.length === 0) return null;
+  return parts.reduce((total, item) => total + item, 0);
 }
 
 function onlyfansUnread(counts: NotificationCounts | null, role: "owner" | "member" | null): number | null {
@@ -472,6 +805,20 @@ export function canReadCreatorNotifications(
   return access.creatorIds.includes(creatorId);
 }
 
+/** Descarta respuestas de notificaciones que ya no coinciden con la creadora o pestaña actuales. */
+export function notesResponseApplies(input: {
+  requestId: number;
+  creatorId: string;
+  tab: NotificationTab;
+  currentId: number;
+  currentCreatorId: string | null;
+  currentTab: NotificationTab;
+}): boolean {
+  if (input.requestId !== input.currentId) return false;
+  if (!input.creatorId || input.creatorId !== input.currentCreatorId) return false;
+  return input.tab === input.currentTab;
+}
+
 export function visibleNotifications(
   rows: NotificationRecord[],
   access: { role: "owner" | "member"; creatorIds: string[] } | null,
@@ -499,7 +846,7 @@ export function filterNotifications(
   const to = dayOrNull(query.to);
   const ranged = Boolean(from || to);
   const matched = rows
-    .filter((row) => query.tab === "all" || tabOf(row.kind) === query.tab)
+    .filter((row) => query.tab === "all" || noticeTab(row) === query.tab)
     .filter((row) => !needle || haystack(row).includes(needle));
   const dated: NotificationRecord[] = [];
   const undated: NotificationRecord[] = [];
@@ -583,10 +930,14 @@ function notificationFrom(record: Record<string, unknown>, options: ParseNotific
     body,
   });
   if (!key) return null;
+  const listType = options.listType ?? null;
+  // La pestaña no entra en la clave: la misma compra llegaba dos veces, una con of_type y otra sin.
+  const storedKey = stableNoticeKey(key);
   const pending = placed.kind === "tag" && isPending(record, body);
+  if (placed.kind === "ppv" && noticeDebug()) console.info(purchaseFieldTrace(record));
   const card = fanCard(record);
   return {
-    key,
+    key: storedKey,
     kind: placed.kind,
     body,
     fanKey: placed.fanKey,
@@ -604,7 +955,123 @@ function notificationFrom(record: Record<string, unknown>, options: ParseNotific
     postRef: card.postRef,
     postLink: card.postLink,
     postText: card.postText,
+    ofType: listType,
+    messageRef: messageRefFromNotice(record),
   };
+}
+
+/** Quita el sufijo de pestaña (`compras` o `purchases`) para que las dos copias sean la misma fila. */
+export function stableNoticeKey(key: string): string {
+  return key.replace(/\u001f(?:purchases|compra|subscribed|tip|tags|commented|mentioned|favorited|promotions|message|onlyfans|deactivated_media)$/u, "");
+}
+
+const SECRET_KEY = /cookie|sign|sess|token|x-?bc|authorization/i;
+
+function noticeDebug(): boolean {
+  try {
+    const raw = process.env.FANLINK_LIVE_VIEW_DEBUG?.trim().toLowerCase();
+    return raw === "true" || raw === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Nombres de claves y la ruta del enlace, con los números en `<n>`. Sin valores ni secretos. */
+export function purchaseFieldTrace(record: Record<string, unknown>): string {
+  const names = Object.keys(record).filter((key) => !SECRET_KEY.test(key)).sort();
+  const pairs = record.replacePairs;
+  if (pairs && typeof pairs === "object" && !Array.isArray(pairs)) {
+    for (const key of Object.keys(pairs).filter((key) => !SECRET_KEY.test(key)).sort()) names.push(`replacePairs.${key}`);
+  }
+  const href = messageHref(record);
+  const path = href ? redactNoticePath(href) : null;
+  return `[fanlink:notif] compra campos=${names.join(",")}${path ? ` href=${path}` : ""}`;
+}
+
+/** Ruta del href. Los números pasan a `<n>`. La query no entra: puede llevar un token. */
+export function redactNoticePath(raw: string): string | null {
+  try {
+    const url = new URL(raw, "https://onlyfans.com");
+    if (url.username || url.password) return null;
+    return url.pathname.replace(/\d+/g, "<n>").slice(0, 180);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Id del mensaje y del hilo, leídos antes de quitar el HTML.
+ * El enlace cuyo texto es «message», replacePairs, o un id suelto del aviso.
+ */
+export function messageRefFromNotice(record: Record<string, unknown>): string | null {
+  const found = readMessageRef(record);
+  if (!found.messageId && !found.threadId) return null;
+  const parts: string[] = [];
+  if (found.threadId) parts.push(`t:${found.threadId}`);
+  if (found.messageId) parts.push(`m:${found.messageId}`);
+  return parts.join("/");
+}
+
+function readMessageRef(record: Record<string, unknown>): { threadId: string | null; messageId: string | null } {
+  let threadId = numericId(firstString(record, ["chatId", "threadId", "threadKey", "relatedChatId"]));
+  let messageId = numericId(firstString(record, ["messageId", "relatedMessageId", "entityId"]));
+  const chunks: string[] = [];
+  const text = firstString(record, ["text", "message", "body", "content"]);
+  if (text) chunks.push(text);
+  const pairs = record.replacePairs;
+  if (pairs && typeof pairs === "object" && !Array.isArray(pairs)) {
+    for (const value of Object.values(pairs as Record<string, unknown>)) {
+      if (typeof value === "string") chunks.push(value);
+    }
+  }
+  for (const chunk of chunks) {
+    const fromAnchor = hrefOfMessageAnchor(chunk);
+    const raw = fromAnchor ?? (chunk.includes("<") ? null : chunk);
+    if (!raw) continue;
+    const parsed = idsInHref(raw);
+    threadId ??= parsed.threadId;
+    messageId ??= parsed.messageId;
+  }
+  return { threadId, messageId };
+}
+
+function hrefOfMessageAnchor(html: string): string | null {
+  const pattern = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>\s*message\s*<\/a>/gi;
+  const match = pattern.exec(html);
+  return match?.[1] ?? null;
+}
+
+function messageHref(record: Record<string, unknown>): string | null {
+  const text = firstString(record, ["text", "message", "body", "content"]);
+  const fromText = text ? hrefOfMessageAnchor(text) : null;
+  if (fromText) return fromText;
+  const pairs = record.replacePairs;
+  if (!pairs || typeof pairs !== "object" || Array.isArray(pairs)) return null;
+  for (const value of Object.values(pairs as Record<string, unknown>)) {
+    if (typeof value !== "string") continue;
+    const href = hrefOfMessageAnchor(value);
+    if (href) return href;
+  }
+  return null;
+}
+
+function idsInHref(raw: string): { threadId: string | null; messageId: string | null } {
+  try {
+    const url = new URL(raw, "https://onlyfans.com");
+    const first = url.searchParams.get("firstId");
+    const messageId = numericId(first) ?? pathMessageId(url.pathname);
+    const thread = /\/chats\/chat\/(\d{1,18})/i.exec(url.pathname)?.[1] ?? /\/chats\/(\d{1,18})\/messages/i.exec(url.pathname)?.[1] ?? null;
+    return { threadId: thread, messageId };
+  } catch {
+    return { threadId: null, messageId: null };
+  }
+}
+
+function pathMessageId(pathname: string): string | null {
+  const queue = /\/messages\/queue\/(\d{1,18})/i.exec(pathname)?.[1];
+  if (queue) return queue;
+  const direct = /\/messages\/(\d{1,18})/i.exec(pathname)?.[1];
+  return direct ?? null;
 }
 
 /** Solo un https de onlyfans.com (o www) se puede pintar como enlace. */
@@ -622,6 +1089,21 @@ export function onlyfansPostLink(value: string | null): string | null {
 }
 
 /** La frase inglesa de suscripción se enseña en español. El resto se deja como viene. */
+/** Parte el texto para que «message» abra el detalle y no el chat. */
+export function messageLinkSpans(body: string | null, messageRef: string | null): Array<{ text: string; link: boolean }> {
+  if (!body) return [];
+  if (!messageRef) return [{ text: body, link: false }];
+  const match = /\bmessage\b/i.exec(body);
+  if (!match || match.index == null) return [{ text: body, link: false }];
+  const start = match.index;
+  const word = body.slice(start, start + match[0].length);
+  return [
+    { text: body.slice(0, start), link: false },
+    { text: word, link: true },
+    { text: body.slice(start + word.length), link: false },
+  ].filter((part) => part.text.length > 0);
+}
+
 export function spanishNotificationText(body: string | null): string | null {
   if (!body) return null;
   return body.replace(/subscribed to your profile!?/gi, "se ha suscrito a tu perfil");
@@ -652,6 +1134,20 @@ export function isRecentFan(iso: string | null | undefined, now: number): boolea
   return age >= 0 && age <= DAY_MS;
 }
 
+/** Avatar y renovación del aviso, y si OF no los manda, los de la ficha o el hilo. */
+export function noticeFace(input: {
+  avatarUrl: string | null;
+  renewAuto: boolean | null;
+  threadAvatar: string | null;
+  threadRenew: boolean | null;
+  cardRenew: boolean | null;
+}): { avatarUrl: string | null; renewAuto: boolean | null } {
+  return {
+    avatarUrl: input.avatarUrl ?? input.threadAvatar,
+    renewAuto: input.renewAuto ?? input.threadRenew ?? input.cardRenew,
+  };
+}
+
 export function renewLabel(value: boolean | null | undefined): string | null {
   if (value == null) return null;
   return value ? "Renovación sí" : "Renovación no";
@@ -667,13 +1163,14 @@ function fanCard(record: Record<string, unknown>): {
   postLink: string | null;
   postText: string | null;
 } {
-  const user = nested(record, ["user", "fromUser", "relatedUser", "subscriber"]);
+  const people = noticePeople(record);
+  const user = people[0] ?? null;
   const post = postOf(record);
   return {
     fanHandle: (user ? firstString(user, ["username"]) : null) ?? firstString(record, ["username"]),
-    avatarUrl: user ? avatarOf(user) : null,
+    avatarUrl: firstNoticeAvatar(people) ?? avatarOf(record),
     lists: user ? readFanLists(user) : null,
-    renewAuto: user ? readRenew(user) : null,
+    renewAuto: (user ? readRenew(user) : null) ?? readRenew(record),
     fanSeenAt: user ? firstTime(user, ["lastSeen"]) : null,
     postRef: post.id,
     postLink: post.link,
@@ -681,15 +1178,189 @@ function fanCard(record: Record<string, unknown>): {
   };
 }
 
+function httpsUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const clean = value.trim();
+  const withProtocol = clean.startsWith("//") ? `https:${clean}` : clean;
+  if (!/^https?:\/\//i.test(withProtocol) || withProtocol.length > 400) return null;
+  return withProtocol;
+}
+
+const NOTICE_PERSON_KEYS = ["user", "fromUser", "relatedUser", "subscriber", "subscriberUser", "author"] as const;
+
+export function noticePeople(record: Record<string, unknown>): Record<string, unknown>[] {
+  const people: Record<string, unknown>[] = [];
+  const bags = [record, record.data, record.entity].filter((value): value is Record<string, unknown> => (
+    Boolean(value) && typeof value === "object" && !Array.isArray(value)
+  ));
+  for (const bag of bags) {
+    for (const key of NOTICE_PERSON_KEYS) {
+      const value = bag[key];
+      if (value && typeof value === "object" && !Array.isArray(value)) people.push(value as Record<string, unknown>);
+    }
+  }
+  return people;
+}
+
+/** Id numérico del fan. Un usuario tipo u7022542 no se convierte en número. */
+export function noticeFanId(record: Record<string, unknown>): string | null {
+  for (const person of noticePeople(record)) {
+    const id = numericId(firstString(person, ["id", "userId", "user_id"]));
+    if (id) return id;
+  }
+  const direct = numericId(firstString(record, ["userId", "user_id", "fanId", "fanKey", "fromUserId", "subscriberId"]));
+  if (direct) return direct;
+  for (const key of NOTICE_PERSON_KEYS) {
+    const id = numericId(record[key]);
+    if (id) return id;
+  }
+  const data = record.data;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const nestedId = noticeFanId(data as Record<string, unknown>);
+    if (nestedId) return nestedId;
+  }
+  return idFromNoticeLinks(record);
+}
+
+export function hashFanId(id: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < id.length; index += 1) {
+    hash ^= id.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/** Línea de diagnóstico: hash del id y qué campos de foto llegan. Sin URL ni id. */
+export function noticeAvatarTrace(record: Record<string, unknown>): { hash: string | null; campos: string } {
+  const id = noticeFanId(record);
+  const parts: string[] = [];
+  const slots: Array<[string, unknown]> = [
+    ["user", record.user],
+    ["fromUser", record.fromUser],
+    ["subscriber", record.subscriber],
+    ["data", dataPerson(record)],
+  ];
+  for (const [name, value] of slots) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      parts.push(`${name}.avatar:ausente`);
+      parts.push(`${name}.avatarThumbs:ausente`);
+      continue;
+    }
+    const person = value as Record<string, unknown>;
+    parts.push(`${name}.avatar:${avatarFieldKind(person.avatar)}`);
+    parts.push(`${name}.avatarThumbs:${thumbFieldKind(person.avatarThumbs)}`);
+  }
+  parts.push(`enlace:${idFromNoticeLinks(record) ? "id" : "ausente"}`);
+  return { hash: id ? hashFanId(id) : null, campos: parts.join(",") };
+}
+
+export function noticePayloadTraces(value: unknown): string[] {
+  const lines: string[] = [];
+  for (const row of noticeRows(value)) {
+    if (lines.length >= 20) break;
+    if (firstNoticeAvatar(noticePeople(row)) || avatarOf(row)) continue;
+    const trace = noticeAvatarTrace(row);
+    lines.push(`[fanlink:notif] avatar hash=${trace.hash ?? "ausente"} campos=${trace.campos} claves=${Object.keys(row).slice(0, 30).join("|")}`);
+  }
+  return lines;
+}
+
+export function firstNoticeAvatar(people: readonly Record<string, unknown>[]): string | null {
+  for (const person of people) {
+    const url = avatarOf(person);
+    if (url) return url;
+  }
+  return null;
+}
+
+/** Ids sin foto, para un GET /users/list cacheado. */
+export function noticeIdsMissingAvatar(rows: readonly { fanKey: string | null; avatarUrl: string | null }[]): string[] {
+  const ids: string[] = [];
+  for (const row of rows) {
+    if (row.avatarUrl || !row.fanKey || !/^\d{1,18}$/.test(row.fanKey) || ids.includes(row.fanKey)) continue;
+    ids.push(row.fanKey);
+    if (ids.length >= 20) break;
+  }
+  return ids;
+}
+
+export function usersListPath(ids: readonly string[]): string | null {
+  const clean = ids.filter((id) => /^\d{1,18}$/.test(id)).slice(0, 20);
+  if (clean.length === 0) return null;
+  return `/api2/v2/users/list?${clean.map((id) => `cl[]=${encodeURIComponent(id)}`).join("&")}`;
+}
+
+export function avatarsFromUserMap(value: unknown): Map<string, string> {
+  const map = new Map<string, string>();
+  collectDirectoryAvatars(value, null, map, 0);
+  return map;
+}
+
+export function directoryAvatarReport(value: unknown): {
+  shape: "mapa" | "lista" | "otro";
+  devueltos: number;
+  conFoto: number;
+  sinFoto: number;
+  sinFotoHashes: string[];
+} {
+  const people = directoryPeople(value);
+  const sinFotoHashes: string[] = [];
+  let conFoto = 0;
+  for (const person of people) {
+    if (avatarOf(person.record)) {
+      conFoto += 1;
+      continue;
+    }
+    if (person.id) sinFotoHashes.push(hashFanId(person.id));
+  }
+  return {
+    shape: directoryShape(value),
+    devueltos: people.length,
+    conFoto,
+    sinFoto: people.length - conFoto,
+    sinFotoHashes,
+  };
+}
+
+export function applyDirectoryAvatars<T extends { fanKey: string | null; avatarUrl?: string | null }>(
+  rows: readonly T[],
+  directory: ReadonlyMap<string, string>,
+): T[] {
+  return rows.map((row) => {
+    if (row.avatarUrl || !row.fanKey) return row;
+    const url = directory.get(row.fanKey);
+    return url ? { ...row, avatarUrl: url } : row;
+  });
+}
+
+export const NOTICE_TAB_TTL_MS = 45_000;
+
+export function noticeTabFresh(fetchedAt: number | null, now: number, ttl = NOTICE_TAB_TTL_MS): boolean {
+  return fetchedAt != null && now - fetchedAt < ttl && now >= fetchedAt;
+}
+
 function avatarOf(user: Record<string, unknown>): string | null {
-  const direct = user.avatar;
-  if (typeof direct === "string" && /^https?:\/\//.test(direct)) return direct;
+  const direct = httpsUrl(user.avatar);
+  if (direct) return direct;
+  if (user.avatar && typeof user.avatar === "object" && !Array.isArray(user.avatar)) {
+    const nested = httpsUrl((user.avatar as Record<string, unknown>).url);
+    if (nested) return nested;
+  }
   const thumbs = user.avatarThumbs;
   if (!thumbs || typeof thumbs !== "object" || Array.isArray(thumbs)) return null;
   const bag = thumbs as Record<string, unknown>;
-  for (const key of ["c144", "c50"]) {
-    const value = bag[key];
-    if (typeof value === "string" && /^https?:\/\//.test(value)) return value;
+  for (const key of ["c144", "c50", "c", "thumb"]) {
+    const value = httpsUrl(bag[key]);
+    if (value) return value;
+  }
+  for (const value of Object.values(bag)) {
+    const url = httpsUrl(value);
+    if (url) return url;
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const nested = httpsUrl((value as Record<string, unknown>).url);
+      if (nested) return nested;
+    }
   }
   return null;
 }
@@ -713,12 +1384,23 @@ function readFanLists(user: Record<string, unknown>): string[] | null {
 }
 
 function readRenew(user: Record<string, unknown>): boolean | null {
-  const nestedRenew = user.subscribedOnData;
-  const bag = nestedRenew && typeof nestedRenew === "object" && !Array.isArray(nestedRenew)
-    ? nestedRenew as Record<string, unknown>
-    : null;
-  const raw = bag?.autoRenew ?? bag?.renewedAuto ?? bag?.isAutoRenew ?? user.autoRenew;
-  return typeof raw === "boolean" ? raw : null;
+  const bags = [user.subscribedOnData, user.subscribedByData, user].filter((item): item is Record<string, unknown> => (
+    Boolean(item) && typeof item === "object" && !Array.isArray(item)
+  ));
+  for (const bag of bags) {
+    const raw = bag.autoRenew ?? bag.renewedAuto ?? bag.isAutoRenew ?? bag.renewAuto
+      ?? bag.subscribedOnAutoprolong ?? bag.subscribedByAutoprolong ?? bag.autoprolong;
+    const parsed = boolFlag(raw);
+    if (parsed != null) return parsed;
+  }
+  return null;
+}
+
+function boolFlag(value: unknown): boolean | null {
+  if (typeof value === "boolean") return value;
+  if (value === 1 || value === "1" || value === "true") return true;
+  if (value === 0 || value === "0" || value === "false") return false;
+  return null;
 }
 
 function postOf(record: Record<string, unknown>): { id: string | null; link: string | null; text: string | null } {
@@ -813,8 +1495,9 @@ function isPending(record: Record<string, unknown>, body: string | null): boolea
 }
 
 function fanOf(record: Record<string, unknown>): { fanKey: string | null; fanName: string | null } {
-  const user = nested(record, ["user", "fromUser", "relatedUser", "subscriber"]);
-  const fanKey = firstString(record, ["userId", "fanId", "fanKey"]) ?? (user ? firstString(user, ["id", "userId"]) : null);
+  const people = noticePeople(record);
+  const user = people[0] ?? null;
+  const fanKey = noticeFanId(record);
   const fanName = (user ? firstString(user, ["name", "displayName"]) : null)
     ?? firstString(record, ["name", "fanName"])
     ?? (user ? firstString(user, ["username"]) : null)
@@ -822,10 +1505,127 @@ function fanOf(record: Record<string, unknown>): { fanKey: string | null; fanNam
   return { fanKey, fanName };
 }
 
-function unreadFlag(record: Record<string, unknown>): boolean | null {
-  if (record.isRead === true) return false;
-  if (record.isRead === false) return true;
+function numericId(value: unknown): string | null {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return String(value);
+  if (typeof value === "string" && /^\d{1,18}$/.test(value.trim())) return value.trim();
   return null;
+}
+
+function idFromNoticeLinks(record: Record<string, unknown>): string | null {
+  const chunks: string[] = [];
+  const text = firstString(record, ["text", "message", "body"]);
+  if (text) chunks.push(text);
+  const pairs = record.replacePairs;
+  if (pairs && typeof pairs === "object" && !Array.isArray(pairs)) {
+    for (const value of Object.values(pairs as Record<string, unknown>)) {
+      if (typeof value === "string") chunks.push(value);
+    }
+  }
+  for (const chunk of chunks) {
+    const profile = /onlyfans\.com\/(\d{4,18})(?:\b|\/|\?|"|')/i.exec(chunk);
+    if (profile?.[1]) return profile[1];
+    const chat = /\/chats\/chat\/(\d{4,18})\b/.exec(chunk);
+    if (chat?.[1]) return chat[1];
+  }
+  return null;
+}
+
+function dataPerson(record: Record<string, unknown>): unknown {
+  const data = record.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const bag = data as Record<string, unknown>;
+  return bag.user ?? bag.subscriber ?? bag.fromUser ?? null;
+}
+
+function avatarFieldKind(value: unknown): "url" | "objeto" | "vacio" | "ausente" {
+  if (value == null) return "ausente";
+  if (typeof value === "string") return value.trim() ? "url" : "vacio";
+  if (typeof value === "object") return "objeto";
+  return "vacio";
+}
+
+function thumbFieldKind(value: unknown): string {
+  if (value == null) return "ausente";
+  if (typeof value !== "object" || Array.isArray(value)) return "vacio";
+  const keys = Object.keys(value as Record<string, unknown>).filter((key) => key !== "url").slice(0, 4);
+  return keys.length > 0 ? keys.join("+") : "vacio";
+}
+
+function noticeRows(value: unknown): Record<string, unknown>[] {
+  if (!value || typeof value !== "object") return [];
+  if (Array.isArray(value)) return value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item));
+  const record = value as Record<string, unknown>;
+  const list = record.list ?? record.items ?? record.notifications;
+  if (Array.isArray(list)) return noticeRows(list);
+  return [];
+}
+
+function directoryShape(value: unknown): "mapa" | "lista" | "otro" {
+  if (Array.isArray(value)) return "lista";
+  if (!value || typeof value !== "object") return "otro";
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.list) || Array.isArray(record.users) || Array.isArray(record.items)) return "lista";
+  return "mapa";
+}
+
+function directoryPeople(value: unknown): Array<{ id: string | null; record: Record<string, unknown> }> {
+  const people: Array<{ id: string | null; record: Record<string, unknown> }> = [];
+  collectDirectoryPeople(value, null, people, 0);
+  return people;
+}
+
+function collectDirectoryPeople(
+  value: unknown,
+  fallbackId: string | null,
+  people: Array<{ id: string | null; record: Record<string, unknown> }>,
+  depth: number,
+): void {
+  if (!value || typeof value !== "object" || depth > 3 || people.length > 40) return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectDirectoryPeople(item, null, people, depth + 1);
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  const id = numericId(firstString(record, ["id", "userId", "user_id"])) ?? numericId(fallbackId);
+  if (id && (record.avatar != null || record.avatarThumbs != null || record.username != null || record.name != null)) {
+    people.push({ id, record });
+    return;
+  }
+  const nestedList = record.list ?? record.users ?? record.items;
+  if (Array.isArray(nestedList)) {
+    collectDirectoryPeople(nestedList, null, people, depth + 1);
+    return;
+  }
+  for (const [key, child] of Object.entries(record)) {
+    if (!child || typeof child !== "object") continue;
+    collectDirectoryPeople(child, numericId(key) ?? fallbackId, people, depth + 1);
+  }
+}
+
+function collectDirectoryAvatars(value: unknown, fallbackId: string | null, map: Map<string, string>, depth: number): void {
+  const people: Array<{ id: string | null; record: Record<string, unknown> }> = [];
+  collectDirectoryPeople(value, fallbackId, people, depth);
+  for (const person of people) {
+    if (!person.id || map.has(person.id)) continue;
+    const url = avatarOf(person.record);
+    if (url) map.set(person.id, url);
+  }
+}
+
+function unreadFlag(record: Record<string, unknown>): boolean | null {
+  if (record.isRead === true || record.read === true) return false;
+  if (record.isRead === false || record.read === false) return true;
+  return null;
+}
+
+/**
+ * Leído en el CRM si alguien lo vio en el CRM (seenAt) o si OnlyFans lo marca leído.
+ * Visto en el CRM gana aunque OnlyFans siga diciendo no leído: marcar en OnlyFans es
+ * opt-in (FANLINK_NOTIF_MARK_READ) y, sin él, el aviso volvía a salir sin leer en cada recarga.
+ */
+export function notificationOfRead(input: { ofUnread: boolean | null; seenAt: string | null }): boolean {
+  if (input.seenAt) return true;
+  return input.ofUnread === false;
 }
 
 function threadFromLink(record: Record<string, unknown>): string | null {
@@ -860,10 +1660,12 @@ function amountFromPairs(record: Record<string, unknown>): number | null {
   return null;
 }
 
-function countNumber(value: unknown): number | null {
+function countNumber(value: unknown, depth = 0): number | null {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) return Math.floor(value);
   if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value);
-  return null;
+  if (depth >= 1 || !value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  return countNumber(row.unread, depth + 1);
 }
 
 function fillGaps(previous: ParsedNotification, incoming: ParsedNotification): ParsedNotification {
@@ -886,6 +1688,8 @@ function fillGaps(previous: ParsedNotification, incoming: ParsedNotification): P
     postRef: incoming.postRef ?? previous.postRef ?? null,
     postLink: incoming.postLink ?? previous.postLink ?? null,
     postText: incoming.postText ?? previous.postText ?? null,
+    ofType: incoming.ofType ?? previous.ofType ?? null,
+    messageRef: incoming.messageRef ?? previous.messageRef ?? null,
   };
 }
 

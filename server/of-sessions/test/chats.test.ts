@@ -217,7 +217,7 @@ test("el último mensaje abre el hilo y el gasto sale de la ficha, sin inventarl
   assert.equal(applyAccountId(bare, [], accountId).threads[0]?.lastFromFan, true);
 });
 
-const CHAT_SCHEMA = ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"];
+const CHAT_SCHEMA = ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0063_staff_employees.sql", "0065_staff_roles.sql", "0064_outbound_author_name.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"];
 
 function ofChat(id: number, spend: Record<string, unknown> | null) {
   return {
@@ -302,7 +302,7 @@ test("el simulador entrega el chat y solo avisa de mensajes nuevos", { timeout: 
   const pg = new PGlite();
   const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
   try {
-    for (const name of ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"]) {
+    for (const name of ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chats.sql", "0013_chat_price.sql", "0018_chat_preview.sql", "0019_chat_author.sql", "0063_staff_employees.sql", "0065_staff_roles.sql", "0064_outbound_author_name.sql", "0020_chat_card.sql", "0021_fan_profile.sql", "0022_message_media.sql", "0024_outbound_schedule.sql", "0025_outbound_send.sql", "0026_chat_history.sql", "0045_chat_unread_null.sql"]) {
       await pg.exec(await readFile(path.join(dir, name), "utf8"));
     }
     const sql: ReadSql = {
@@ -337,4 +337,30 @@ test("el simulador entrega el chat y solo avisa de mensajes nuevos", { timeout: 
     await pg.close();
     await removeDir(dataDir);
   }
+});
+
+test("precio de suscripción: el primer importe positivo, no un price a 0", async () => {
+  const { subscriptionPriceCents } = await import("../sync/chats.ts");
+  assert.equal(subscriptionPriceCents({ price: 0, subscribePrice: 9.99 }), 999);
+  assert.equal(subscriptionPriceCents({ price: 4.99, subscribePrice: 9.99 }), 499);
+  assert.equal(subscriptionPriceCents({ price: 0, regularPrice: 0 }), 0);
+  assert.equal(subscriptionPriceCents({}), null);
+});
+
+test("suscripción: precio positivo, inicio, meses y caducidad desde subscribedOnData y su lista subscribes", async () => {
+  const { readSubscription } = await import("../sync/chats.ts");
+  const direct = readSubscription({ price: 0, subscribePrice: 9.99, subscribeAt: "2026-10-14T10:00:00.000Z", duration: "1", expiredAt: "2026-12-14T10:00:00.000Z" });
+  assert.deepEqual(direct, { priceCents: 999, startedAt: "2026-10-14T10:00:00.000Z", months: 1, expiresAt: "2026-12-14T10:00:00.000Z" });
+  const listed = readSubscription({
+    price: 0,
+    subscribes: [
+      { startDate: "2026-08-01T00:00:00.000Z", expireDate: "2026-09-01T00:00:00.000Z", price: 4.99, duration: 1 },
+      { startDate: "2026-10-14T00:00:00.000Z", expireDate: "2026-11-14T00:00:00.000Z", price: 9.99, duration: 1, isCurrent: true },
+    ],
+  });
+  assert.equal(listed.priceCents, 999);
+  assert.equal(listed.startedAt, "2026-10-14T00:00:00.000Z");
+  assert.equal(listed.expiresAt, "2026-11-14T00:00:00.000Z");
+  assert.equal(listed.months, 1);
+  assert.deepEqual(readSubscription({}), { priceCents: null, startedAt: null, months: null, expiresAt: null });
 });

@@ -1,5 +1,6 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 import { defineConfig } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -30,6 +31,20 @@ function hasGlobbedMigrations(root: string): boolean {
  * migrations — no schema to apply — skips it entirely rather than paying for a
  * PGLite instance it never queries.
  */
+/** El SSR no mete dash.js ni hls.js (1 MB). El navegador los carga con import(). */
+function playerSsrStub(): Plugin {
+  const stub = fileURLToPath(new URL("./src/lib/player-ssr-stub.ts", import.meta.url));
+  return {
+    name: "fanlink-player-ssr-stub",
+    enforce: "pre",
+    resolveId(source, _importer, options) {
+      if (!options?.ssr) return null;
+      if (source !== "dashjs" && source !== "hls.js") return null;
+      return stub;
+    },
+  };
+}
+
 function liveViewPlugin(): Plugin {
   return {
     name: "fanlink-live-view",
@@ -178,7 +193,9 @@ export default defineConfig(({ command, isPreview }) => ({
     strictPort: true,
   },
   resolve: { tsconfigPaths: true },
+  ssr: { external: ["dashjs", "hls.js"] },
   plugins: [
+    playerSsrStub(),
     pgliteBootstrapPlugin(),
     liveViewPlugin(),
     // Before tanstackStart so /auth/popup never falls through to the SPA.
@@ -192,7 +209,9 @@ export default defineConfig(({ command, isPreview }) => ({
     ...(command === "build" || isPreview
       ? [
           nitro({
-            preset: "vercel",
+            // Honor NITRO_PRESET (Dockerfile sets node-server). A hardcoded
+            // "vercel" would win over the env var (Nitro: configOverrides.preset || process.env.NITRO_PRESET).
+            preset: process.env.NITRO_PRESET || "vercel",
             // Auto-registers server/middleware/* (the PWA install page +
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.

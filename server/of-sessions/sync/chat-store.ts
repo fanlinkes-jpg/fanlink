@@ -1,8 +1,10 @@
+import { liveViewDebug } from "../live/debug.ts";
+import { vaultFolderMark } from "./vault-model.ts";
 import { normalizeOutboundText, outboundTextDelta, OUTBOUND_TIE_MS, type OutboundDraft } from "./author-match.ts";
 import { ONLINE_STALE_REASON } from "../send/online-claim.ts";
 import { newFanEvents, collapseFans, type ChatMessage, type ChatThread, type ChatUser, type FanMessageEvent } from "./chats.ts";
 import { decodeMedia, encodeMedia, oldestCursor } from "./history.ts";
-import type { ReadSql } from "./store.ts";
+import { withSqlTransaction, type ReadSql } from "./store.ts";
 
 const ORIGIN = "onlyfans";
 const RECENT_MESSAGES = 60;
@@ -17,24 +19,16 @@ export function clearUnreadMarks(): void {
   markedReadAt.clear();
 }
 
-function keepMarkedUnread(creatorId: string, threadKey: string, startedAt: string | undefined, _incoming: number | null): boolean {
-  const key = `${creatorId}\0${threadKey}`;
-  const marked = markedReadAt.get(key);
-  if (marked == null || !startedAt) return false;
-  const started = Date.parse(startedAt);
-  if (!Number.isFinite(started) || started >= marked) {
-    markedReadAt.delete(key);
-    return false;
-  }
-  return true;
-}
-
 export type StoredThread = ChatThread & { creatorId: string; syncedAt: string };
 export type StoredChatMessage = ChatMessage & {
   creatorId: string;
   syncedAt: string;
   authorId: string | null;
   authorName: string | null;
+  unsended?: boolean;
+  unsendedById?: string | null;
+  unsendedByName?: string | null;
+  unsendedAt?: string | null;
 };
 export type ChatMeta = {
   creatorId: string;
@@ -73,15 +67,23 @@ export async function saveChatRead(
     [creatorId],
   );
   const failures = failed ? Number(previous[0]?.chat_failures ?? 0) + 1 : 0;
-  await sql.query("begin");
-  try {
+  await withSqlTransaction(sql, async (sql) => {
+    const keepSeen = await threadHasColumn(sql, "last_seen_at");
+    const keepSub = await threadHasColumn(sql, "sub_started_at");
+    const keepHidden = await messageHasColumn(sql, "hidden");
+    const keepPinned = await messageHasColumn(sql, "pinned");
+    const keepBookmarked = await messageHasColumn(sql, "bookmarked");
+    const keepUnsent = await messageHasColumn(sql, "unsended");
+    const flagInsert = `${keepPinned ? ", pinned" : ""}${keepBookmarked ? ", bookmarked" : ""}`;
+    const flagValues = `${keepPinned ? ", $22" : ""}${keepBookmarked ? (keepPinned ? ", $23" : ", $22") : ""}`;
+    const flagUpdate = `${keepPinned ? ",\n           pinned = coalesce(excluded.pinned, of_chat_message.pinned)" : ""}${keepBookmarked ? ",\n           bookmarked = coalesce(excluded.bookmarked, of_chat_message.bookmarked)" : ""}`;
     for (const thread of read.threads) {
       await sql.query(
         `insert into of_chat_thread (
            creator_id, thread_key, fan_key, fan_handle, fan_name, last_message_at, excerpt, unread, synced_at, origin,
            last_from_fan, spent_cents, subscribes_cents, tips_cents, posts_cents, messages_cents,
-           avatar_url, is_online, sub_price_cents, sub_expires_at, renew_auto, fan_lists
-         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+           avatar_url, is_online, sub_price_cents, sub_expires_at, renew_auto, fan_lists${keepSeen ? ", last_seen_at" : ""}${keepSub ? ", sub_started_at, sub_months" : ""}
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22${keepSeen ? ", $23" : ""}${keepSub ? `, $${keepSeen ? 24 : 23}, $${keepSeen ? 25 : 24}` : ""})
          on conflict (creator_id, thread_key) do update set
            fan_key = coalesce(excluded.fan_key, of_chat_thread.fan_key),
            fan_handle = coalesce(excluded.fan_handle, of_chat_thread.fan_handle),
@@ -96,7 +98,7 @@ export async function saveChatRead(
              when of_chat_thread.last_message_at is null or excluded.last_message_at >= of_chat_thread.last_message_at then excluded.excerpt
              else of_chat_thread.excerpt
            end,
-           unread = case when $23::boolean then of_chat_thread.unread else excluded.unread end,
+           unread = excluded.unread,
            synced_at = excluded.synced_at,
            last_from_fan = case
              when excluded.last_message_at is null then of_chat_thread.last_from_fan
@@ -110,10 +112,16 @@ export async function saveChatRead(
            messages_cents = coalesce(excluded.messages_cents, of_chat_thread.messages_cents),
            avatar_url = coalesce(excluded.avatar_url, of_chat_thread.avatar_url),
            is_online = coalesce(excluded.is_online, of_chat_thread.is_online),
-           sub_price_cents = coalesce(excluded.sub_price_cents, of_chat_thread.sub_price_cents),
+           sub_price_cents = case when excluded.sub_price_cents > 0 then excluded.sub_price_cents else coalesce(of_chat_thread.sub_price_cents, excluded.sub_price_cents) end,
            sub_expires_at = coalesce(excluded.sub_expires_at, of_chat_thread.sub_expires_at),
            renew_auto = coalesce(excluded.renew_auto, of_chat_thread.renew_auto),
-           fan_lists = coalesce(excluded.fan_lists, of_chat_thread.fan_lists)`,
+           fan_lists = coalesce(excluded.fan_lists, of_chat_thread.fan_lists)
+           ${keepSub ? ", sub_started_at = coalesce(excluded.sub_started_at, of_chat_thread.sub_started_at), sub_months = coalesce(excluded.sub_months, of_chat_thread.sub_months)" : ""}
+           ${keepSeen ? `, last_seen_at = case
+             when excluded.last_seen_at is null then of_chat_thread.last_seen_at
+             when of_chat_thread.last_seen_at is null or excluded.last_seen_at > of_chat_thread.last_seen_at then excluded.last_seen_at
+             else of_chat_thread.last_seen_at
+           end` : ""}`,
         [
           creatorId,
           thread.threadKey,
@@ -137,7 +145,8 @@ export async function saveChatRead(
           thread.subExpiresAt,
           thread.renewAuto,
           thread.lists?.length ? thread.lists.join("\n") : null,
-          keepMarkedUnread(creatorId, thread.threadKey, read.startedAt, thread.unread),
+          ...(keepSeen ? [thread.lastSeenAt ?? null] : []),
+          ...(keepSub ? [thread.subStartedAt ?? null, thread.subMonths ?? null] : []),
         ],
       );
     }
@@ -145,8 +154,8 @@ export async function saveChatRead(
       await sql.query(
         `insert into of_chat_message (
            creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, price_cents, purchased, synced_at, origin, author_id, seen, automatic,
-           media_count, media_seconds, media_preview, media_json, liked, reply_body, event_kind, event_cents
-         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, null, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+           media_count, media_seconds, media_preview, media_json, liked, reply_body, event_kind, event_cents${flagInsert}
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, null, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21${flagValues})
          on conflict (creator_id, message_key) do update set
            body = excluded.body,
            from_fan = excluded.from_fan,
@@ -164,7 +173,7 @@ export async function saveChatRead(
            liked = excluded.liked,
            reply_body = excluded.reply_body,
            event_kind = excluded.event_kind,
-           event_cents = excluded.event_cents`,
+           event_cents = excluded.event_cents${keepHidden ? ",\n           hidden = of_chat_message.hidden" : ""}${keepUnsent ? ",\n           unsended = of_chat_message.unsended,\n           unsended_by_id = of_chat_message.unsended_by_id,\n           unsended_by_name = of_chat_message.unsended_by_name,\n           unsended_at = of_chat_message.unsended_at" : ""}${flagUpdate}`,
         [
           creatorId,
           message.messageKey,
@@ -187,6 +196,8 @@ export async function saveChatRead(
           message.replyBody ?? null,
           message.eventKind ?? null,
           message.eventCents ?? null,
+          ...(keepPinned ? [message.pinned === true] : []),
+          ...(keepBookmarked ? [message.bookmarked === true] : []),
         ],
       );
     }
@@ -250,21 +261,51 @@ export async function saveChatRead(
          chat_reason = excluded.chat_reason`,
       [creatorId, ORIGIN, syncedAt, syncedAt, failures, failed ? "error" : "ok", clean(read.reason)],
     );
-    await sql.query("commit");
-  } catch (error) {
-    await sql.query("rollback").catch(() => undefined);
-    throw error;
-  }
-  for (const event of events) {
-    console.info(
-      `[fanlink:chat] new_fan_message creator=${event.creatorId} fan=${event.fanName ?? event.fanKey ?? "fan"} at=${event.sentAt} excerpt=${event.excerpt}`,
-    );
+  });
+  if (liveViewDebug()) {
+    for (const event of events) {
+      const fan = vaultFolderMark(event.fanKey ?? event.fanName ?? "fan");
+      console.info(`[fanlink:chat] new_fan_message creator=${vaultFolderMark(event.creatorId)} fan=${fan} at=${event.sentAt}`);
+    }
   }
   return events;
 }
 
 /** Rellena nombre, foto y gasto cuando la lista de chats venía sin la ficha. No pisa un dato que ya existe. */
+async function threadHasColumn(sql: ReadSql, column: string): Promise<boolean> {
+  const rows = await sql.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_name = 'of_chat_thread' and column_name = $1",
+    [column],
+  );
+  return rows.length > 0;
+}
+
+async function messageHasColumn(sql: ReadSql, column: string): Promise<boolean> {
+  const rows = await sql.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_name = 'of_chat_message' and column_name = $1",
+    [column],
+  );
+  return rows.length > 0;
+}
+
+async function hiddenMessageFilter(sql: ReadSql): Promise<string> {
+  return (await messageHasColumn(sql, "hidden")) ? " and coalesce(m.hidden, false) = false" : "";
+}
+
+async function messageMenuFlagSelect(sql: ReadSql): Promise<string> {
+  const pinned = await messageHasColumn(sql, "pinned");
+  const bookmarked = await messageHasColumn(sql, "bookmarked");
+  const unsended = await messageHasColumn(sql, "unsended");
+  const pins = `${pinned ? ", m.pinned" : ", null::boolean as pinned"}${bookmarked ? ", m.bookmarked" : ", null::boolean as bookmarked"}`;
+  const unsent = unsended
+    ? ", coalesce(m.unsended, false) as unsended, m.unsended_by_id, m.unsended_by_name, m.unsended_at"
+    : ", false as unsended, null::text as unsended_by_id, null::text as unsended_by_name, null::timestamptz as unsended_at";
+  return `${pins}${unsent}`;
+}
+
 export async function saveFanCards(sql: ReadSql, creatorId: string, users: ChatUser[]): Promise<void> {
+  const keepSeen = await threadHasColumn(sql, "last_seen_at");
+  const keepSub = await threadHasColumn(sql, "sub_started_at");
   for (const user of users) {
     if (!user.id) continue;
     await sql.query(
@@ -277,10 +318,16 @@ export async function saveFanCards(sql: ReadSql, creatorId: string, users: ChatU
          tips_cents = coalesce(tips_cents, $8),
          posts_cents = coalesce(posts_cents, $9),
          messages_cents = coalesce(messages_cents, $10),
-         is_online = coalesce(is_online, $11),
-         sub_price_cents = coalesce(sub_price_cents, $12),
+         is_online = coalesce($11, is_online),
+         sub_price_cents = case when $12::integer > 0 then $12::integer else coalesce(sub_price_cents, $12::integer) end,
          sub_expires_at = coalesce(sub_expires_at, $13),
          renew_auto = coalesce(renew_auto, $14)
+         ${keepSeen ? `, last_seen_at = case
+           when $15::timestamptz is null then last_seen_at
+           when last_seen_at is null or $15::timestamptz > last_seen_at then $15::timestamptz
+           else last_seen_at
+         end` : ""}
+         ${keepSub ? `, sub_started_at = coalesce(sub_started_at, $${keepSeen ? 16 : 15}::timestamptz), sub_months = coalesce(sub_months, $${keepSeen ? 17 : 16}::integer)` : ""}
        where creator_id = $1 and (fan_key = $2 or thread_key = $2)`,
       [
         creatorId,
@@ -297,37 +344,86 @@ export async function saveFanCards(sql: ReadSql, creatorId: string, users: ChatU
         user.subPriceCents,
         user.subExpiresAt,
         user.renewAuto,
+        ...(keepSeen ? [user.lastSeenAt] : []),
+        ...(keepSub ? [user.subStartedAt ?? null, user.subMonths ?? null] : []),
       ],
     );
   }
 }
 
+/**
+ * `full`: hasta 60 mensajes por hilo (uso interno, no para el navegador).
+ * `digest`: lo mínimo para la bandeja. Por hilo, el último mensaje, el último propio y hasta 2 de
+ *   propina o compra, sin medios y con el texto recortado. El hilo abierto (`open`) va completo (60).
+ * `none`: solo hilos.
+ */
+export type ChatMessageMode = "full" | "digest" | "none";
+export const DIGEST_BODY_CHARS = 500;
+export const OPEN_THREAD_MESSAGES = 60;
+
 export async function listChats(
   sql: ReadSql,
   creatorIds: string[],
+  options: { messages?: ChatMessageMode; open?: { creatorId: string; threadKey: string } | null } = {},
 ): Promise<{ threads: StoredThread[]; messages: StoredChatMessage[]; meta: ChatMeta[] }> {
   if (!creatorIds.length) return { threads: [], messages: [], meta: [] };
   const filter = creatorIds.map((_, index) => `$${index + 1}`).join(", ");
   const threads = await sql.query<ThreadRow>(
     `select creator_id, thread_key, fan_key, fan_handle, fan_name, last_message_at, excerpt, unread, synced_at,
             last_from_fan, spent_cents, subscribes_cents, tips_cents, posts_cents, messages_cents,
-            avatar_url, is_online, sub_price_cents, sub_expires_at, renew_auto, fan_lists
+            avatar_url, is_online, sub_price_cents, sub_expires_at, renew_auto, fan_lists${await threadHasColumn(sql, "last_seen_at") ? ", last_seen_at" : ""}${await threadHasColumn(sql, "sub_started_at") ? ", sub_started_at, sub_months" : ""}
      from of_chat_thread where creator_id in (${filter})
      order by last_message_at desc nulls last`,
     creatorIds,
   );
-  const messages = await sql.query<MessageRow>(
+  const mode = options.messages ?? "full";
+  const hiddenFilter = await hiddenMessageFilter(sql);
+  const flagSelect = await messageMenuFlagSelect(sql);
+  const messages = mode === "none" ? [] : mode === "digest"
+    ? await sql.query<MessageRow>(
+      `select creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, price_cents, purchased, synced_at,
+              author_id, author_name, seen, automatic, media_count, media_seconds, media_preview,
+              media_json, liked, reply_body, event_kind, event_cents, pinned, bookmarked,
+              unsended, unsended_by_id, unsended_by_name, unsended_at
+       from (
+         select m.creator_id, m.message_key, m.thread_key, m.fan_key, m.from_fan,
+                case when is_open then m.body else left(m.body, ${DIGEST_BODY_CHARS}) end as body,
+                m.sent_at, m.price_cents, m.purchased, m.synced_at,
+                m.author_id, coalesce(p.display_name, m.author_name) as author_name, m.seen, m.automatic, m.media_count, m.media_seconds, m.media_preview,
+                case when is_open then m.media_json else null end as media_json,
+                m.liked, m.reply_body, m.event_kind, m.event_cents${flagSelect},
+                recent_rank, own_rank, event_rank, is_open
+         from (
+           select m.*,
+                  (m.creator_id = $${creatorIds.length + 1} and m.thread_key = $${creatorIds.length + 2}) as is_open,
+                  row_number() over (partition by m.creator_id, m.thread_key order by m.sent_at desc) as recent_rank,
+                  row_number() over (partition by m.creator_id, m.thread_key, m.from_fan order by m.sent_at desc) as own_rank,
+                  row_number() over (partition by m.creator_id, m.thread_key, (m.event_kind is not null) order by m.sent_at desc) as event_rank
+           from of_chat_message m
+           where m.creator_id in (${filter})${hiddenFilter}
+         ) m
+         left join staff_profile p on p.user_id = m.author_id
+       ) recent
+       where recent_rank = 1
+          or (from_fan is not true and own_rank = 1)
+          or (event_kind is not null and event_rank <= 2)
+          or (is_open and recent_rank <= ${OPEN_THREAD_MESSAGES})
+       order by sent_at`,
+      [...creatorIds, options.open?.creatorId ?? "", options.open?.threadKey ?? ""],
+    )
+    : await sql.query<MessageRow>(
     `select creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, price_cents, purchased, synced_at,
             author_id, author_name, seen, automatic, media_count, media_seconds, media_preview,
-            media_json, liked, reply_body, event_kind, event_cents
+            media_json, liked, reply_body, event_kind, event_cents, pinned, bookmarked,
+            unsended, unsended_by_id, unsended_by_name, unsended_at
      from (
        select m.creator_id, m.message_key, m.thread_key, m.fan_key, m.from_fan, m.body, m.sent_at, m.price_cents, m.purchased, m.synced_at,
-              m.author_id, p.display_name as author_name, m.seen, m.automatic, m.media_count, m.media_seconds, m.media_preview,
-              m.media_json, m.liked, m.reply_body, m.event_kind, m.event_cents,
+              m.author_id, coalesce(p.display_name, m.author_name) as author_name, m.seen, m.automatic, m.media_count, m.media_seconds, m.media_preview,
+              m.media_json, m.liked, m.reply_body, m.event_kind, m.event_cents${flagSelect},
               row_number() over (partition by m.creator_id, m.thread_key order by m.sent_at desc) as recent_rank
        from of_chat_message m
        left join staff_profile p on p.user_id = m.author_id
-       where m.creator_id in (${filter})
+       where m.creator_id in (${filter})${hiddenFilter}
      ) recent
      where recent_rank <= ${RECENT_MESSAGES}
      order by sent_at`,
@@ -357,8 +453,11 @@ export async function listChats(
       messagesCents: centsOrNull(row.messages_cents),
       avatarUrl: row.avatar_url,
       online: flagOrNull(row.is_online),
+      lastSeenAt: iso(row.last_seen_at),
       subPriceCents: centsOrNull(row.sub_price_cents),
       subExpiresAt: iso(row.sub_expires_at),
+      subStartedAt: iso(row.sub_started_at),
+      subMonths: row.sub_months == null ? null : Number(row.sub_months),
       renewAuto: flagOrNull(row.renew_auto),
       lists: row.fan_lists ? row.fan_lists.split("\n").filter(Boolean) : null,
       syncedAt: iso(row.synced_at) ?? "",
@@ -383,6 +482,12 @@ export async function listChats(
       mediaPreview: row.media_preview,
       media: decodeMedia(row.media_json),
       liked: flagOrNull(row.liked),
+      pinned: flagOrNull(row.pinned ?? null),
+      bookmarked: flagOrNull(row.bookmarked ?? null),
+      unsended: row.unsended === true || row.unsended === "t" || row.unsended === "true",
+      unsendedById: row.unsended_by_id ?? null,
+      unsendedByName: row.unsended_by_name ?? null,
+      unsendedAt: iso(row.unsended_at ?? null),
       replyBody: row.reply_body,
       eventKind: row.event_kind === "compra" || row.event_kind === "propina" ? row.event_kind : null,
       eventCents: row.event_cents == null ? null : Number(row.event_cents),
@@ -431,6 +536,9 @@ type ThreadRow = {
   messages_cents: number | string | null;
   avatar_url: string | null;
   is_online: boolean | string | null;
+  last_seen_at: Date | string | null;
+  sub_started_at?: Date | string | null;
+  sub_months?: number | string | null;
   sub_price_cents: number | string | null;
   sub_expires_at: Date | string | null;
   renew_auto: boolean | string | null;
@@ -457,6 +565,12 @@ type MessageRow = {
   media_preview: string | null;
   media_json: string | null;
   liked: boolean | string | null;
+  pinned?: boolean | string | null;
+  bookmarked?: boolean | string | null;
+  unsended?: boolean | string | null;
+  unsended_by_id?: string | null;
+  unsended_by_name?: string | null;
+  unsended_at?: Date | string | null;
   reply_body: string | null;
   event_kind: string | null;
   event_cents: number | string | null;
@@ -613,7 +727,7 @@ export function outboundStillMissing(
 async function attachOutboundAuthors(sql: ReadSql, creatorId: string, messages: ChatMessage[], hasSendState: boolean): Promise<void> {
   const drafts = await sql.query<{
     id: string;
-    author_id: string;
+    author_id: string | null;
     body: string;
     price_cents: number | string | null;
     created_at: Date | string;
@@ -627,7 +741,8 @@ async function attachOutboundAuthors(sql: ReadSql, creatorId: string, messages: 
   );
   const pending: OutboundDraft[] = drafts.map((row) => ({
     id: row.id,
-    authorId: row.author_id,
+    // Sin autor (la persona se borró): el mensaje conserva el nombre guardado en author_name.
+    authorId: row.author_id ?? "",
     body: row.body,
     priceCents: row.price_cents == null ? null : Number(row.price_cents),
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
@@ -665,9 +780,11 @@ async function attachOutboundAuthors(sql: ReadSql, creatorId: string, messages: 
       const claimedOk = await claimOutboundMatch(sql, creatorId, draft.id, decision.messageKey);
       if (!claimedOk) continue;
       await sql.query(
-        `update of_chat_message set author_id = $1
+        `update of_chat_message
+         set author_id = nullif($1, ''),
+             author_name = coalesce(author_name, (select author_name from of_chat_outbound where id = $4))
          where creator_id = $2 and message_key = $3 and author_id is null`,
-        [draft.authorId, creatorId, decision.messageKey],
+        [draft.authorId, creatorId, decision.messageKey, draft.id],
       );
       if (hasSendState) {
         await sql.query("update of_chat_outbound set status = 'sent', error_reason = null where id = $1", [draft.id]);
@@ -861,7 +978,7 @@ export async function listPendingOutbounds(
     dedupe_key: string | null;
     stale: boolean | string | null;
   }>(
-    `select o.id, o.creator_id, o.thread_key, o.body, o.scheduled_at, p.display_name as author_name,
+    `select o.id, o.creator_id, o.thread_key, o.body, o.scheduled_at, coalesce(p.display_name, o.author_name) as author_name,
             o.author_id, o.price_cents, o.status, o.error_reason, o.dedupe_key,
             (o.status = 'sending' and o.dedupe_key is not null and (
               o.error_reason = ${reasonSlot}
@@ -892,6 +1009,35 @@ export async function listPendingOutbounds(
   }));
 }
 
+/** Emparejes recientes: el cliente quita la copia «Pendiente de confirmar» con este id. */
+export async function listRecentMatches(
+  sql: ReadSql,
+  creatorIds: string[],
+): Promise<Array<{ id: string; creatorId: string; threadKey: string | null; matchedMessageKey: string }>> {
+  if (!creatorIds.length) return [];
+  const filter = creatorIds.map((_, index) => `$${index + 1}`).join(", ");
+  const rows = await sql.query<{
+    id: string;
+    creator_id: string;
+    thread_key: string | null;
+    matched_message_key: string | null;
+  }>(
+    `select id, creator_id, thread_key, matched_message_key
+     from of_chat_outbound
+     where creator_id in (${filter})
+       and matched_message_key is not null
+       and created_at > now() - interval '6 hours'
+     order by created_at desc
+     limit 40`,
+    creatorIds,
+  );
+  return rows.flatMap((row) => (
+    row.matched_message_key
+      ? [{ id: row.id, creatorId: row.creator_id, threadKey: row.thread_key, matchedMessageKey: row.matched_message_key }]
+      : []
+  ));
+}
+
 export async function markOutboundSent(sql: ReadSql, id: string, messageId: string): Promise<void> {
   await sql.query(
     `update of_chat_outbound
@@ -905,6 +1051,28 @@ export async function markOutboundAwaiting(sql: ReadSql, id: string): Promise<vo
   await sql.query(
     `update of_chat_outbound
      set status = 'pending', of_message_key = null, error_reason = 'Pendiente de confirmar'
+     where id = $1 and coalesce(status, 'pending') <> 'sent'`,
+    [id],
+  );
+}
+
+/** Seco: no queda pendiente y la clave de dedupe no bloquea el siguiente envío. */
+export async function markOutboundDryRun(sql: ReadSql, id: string): Promise<void> {
+  const columns = await sql.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_name = 'of_chat_outbound' and column_name = 'dedupe_key'",
+  );
+  if (columns.length > 0) {
+    await sql.query(
+      `update of_chat_outbound
+       set status = 'error', error_reason = 'Envío en seco', dedupe_key = null
+       where id = $1 and coalesce(status, 'pending') <> 'sent'`,
+      [id],
+    );
+    return;
+  }
+  await sql.query(
+    `update of_chat_outbound
+     set status = 'error', error_reason = 'Envío en seco'
      where id = $1 and coalesce(status, 'pending') <> 'sent'`,
     [id],
   );
@@ -933,26 +1101,139 @@ export async function noteHistoryCursor(sql: ReadSql, creatorId: string): Promis
   );
 }
 
-export async function listOpenHistory(sql: ReadSql, creatorId: string): Promise<Array<{ threadKey: string; cursor: string | null; done: boolean }>> {
-  const rows = await sql.query<{ thread_key: string; history_cursor: string | null; history_done: boolean | string }>(
-    `select thread_key, history_cursor, history_done from of_chat_thread
-     where creator_id = $1 and history_done = false
-     order by last_message_at desc nulls last`,
+export async function listOpenHistory(sql: ReadSql, creatorId: string): Promise<Array<{ threadKey: string; cursor: string | null; done: boolean; stored: number }>> {
+  const rows = await sql.query<{ thread_key: string; history_cursor: string | null; history_done: boolean | string; has_messages: boolean | string }>(
+    `select open.thread_key, open.history_cursor, open.history_done, open.has_messages
+     from (
+       select t.thread_key, t.history_cursor, t.history_done,
+              exists (
+                select 1 from of_chat_message m
+                where m.creator_id = t.creator_id and m.thread_key = t.thread_key
+              ) as has_messages,
+              t.last_message_at as sort_at
+       from of_chat_thread t
+       where t.creator_id = $1
+         and (
+           t.history_done = false
+           or not exists (
+             select 1 from of_chat_message m
+             where m.creator_id = t.creator_id and m.thread_key = t.thread_key
+           )
+         )
+       union all
+       select m.thread_key, null, false, true, max(m.sent_at)
+       from of_chat_message m
+       where m.creator_id = $1
+         and not exists (
+           select 1 from of_chat_thread t
+           where t.creator_id = m.creator_id and t.thread_key = m.thread_key
+         )
+       group by m.thread_key
+     ) open
+     order by open.sort_at desc nulls last, open.thread_key`,
     [creatorId],
   );
   return rows.map((row) => ({
     threadKey: row.thread_key,
     cursor: row.history_cursor,
     done: row.history_done === true || row.history_done === "t" || row.history_done === "true",
+    stored: row.has_messages === true || row.has_messages === "t" || row.has_messages === "true" ? 1 : 0,
   }));
 }
 
-export async function markHistory(sql: ReadSql, creatorId: string, threadKey: string, cursor: string | null, done: boolean): Promise<void> {
-  await sql.query(
-    `update of_chat_thread set history_cursor = coalesce($3, history_cursor), history_done = $4
-     where creator_id = $1 and thread_key = $2`,
-    [creatorId, threadKey, cursor, done],
+/** Todo lo guardado de un hilo, no solo las 60 últimas. Sirve al volver a abrirlo. */
+export async function listThreadHistory(sql: ReadSql, creatorId: string, threadKey: string): Promise<{ done: boolean; messages: Awaited<ReturnType<typeof listChats>>["messages"] }> {
+  const flag = await sql.query<{ history_done: boolean | string | null }>(
+    "select history_done from of_chat_thread where creator_id = $1 and thread_key = $2",
+    [creatorId, threadKey],
   );
+  const done = flag[0]?.history_done === true || flag[0]?.history_done === "t" || flag[0]?.history_done === "true";
+  const hiddenFilter = await hiddenMessageFilter(sql);
+  const flagSelect = await messageMenuFlagSelect(sql);
+  const rows = await sql.query<MessageRow>(
+    `select m.creator_id, m.message_key, m.thread_key, m.fan_key, m.from_fan, m.body, m.sent_at, m.price_cents, m.purchased, m.synced_at,
+            m.author_id, coalesce(p.display_name, m.author_name) as author_name, m.seen, m.automatic, m.media_count, m.media_seconds, m.media_preview,
+            m.media_json, m.liked, m.reply_body, m.event_kind, m.event_cents${flagSelect}
+     from of_chat_message m
+     left join staff_profile p on p.user_id = m.author_id
+     where m.creator_id = $1 and m.thread_key = $2${hiddenFilter}
+     order by m.sent_at asc
+     limit 2000`,
+    [creatorId, threadKey],
+  );
+  return { done, messages: rows.map(storedMessage) };
+}
+
+function storedMessage(row: MessageRow): Awaited<ReturnType<typeof listChats>>["messages"][number] {
+  return {
+    creatorId: row.creator_id,
+    messageKey: row.message_key,
+    threadKey: row.thread_key,
+    fanKey: row.fan_key,
+    fromFan: row.from_fan === true || row.from_fan === "t" || row.from_fan === "true",
+    body: row.body,
+    sentAt: iso(row.sent_at) ?? "",
+    priceCents: row.price_cents == null ? null : Number(row.price_cents),
+    purchased: row.purchased == null ? null : row.purchased === true || row.purchased === "t" || row.purchased === "true",
+    fromUserId: null,
+    authorId: row.author_id,
+    authorName: row.author_name,
+    seen: flagOrNull(row.seen),
+    automatic: flagOrNull(row.automatic),
+    mediaCount: row.media_count == null ? null : Number(row.media_count),
+    mediaSeconds: row.media_seconds == null ? null : Number(row.media_seconds),
+    mediaPreview: row.media_preview,
+    media: decodeMedia(row.media_json),
+    liked: flagOrNull(row.liked),
+    pinned: flagOrNull(row.pinned ?? null),
+    bookmarked: flagOrNull(row.bookmarked ?? null),
+    unsended: row.unsended === true || row.unsended === "t" || row.unsended === "true",
+    unsendedById: row.unsended_by_id ?? null,
+    unsendedByName: row.unsended_by_name ?? null,
+    unsendedAt: iso(row.unsended_at ?? null),
+    replyBody: row.reply_body,
+    eventKind: row.event_kind === "compra" || row.event_kind === "propina" ? row.event_kind : null,
+    eventCents: row.event_cents == null ? null : Number(row.event_cents),
+    syncedAt: iso(row.synced_at) ?? "",
+  };
+}
+
+/** Crea la fila del hilo a partir de mensajes guardados si solo existía por compra. */
+export async function ensureHistoryThread(sql: ReadSql, creatorId: string, threadKey: string): Promise<void> {
+  const syncedAt = new Date().toISOString();
+  await sql.query(
+    `insert into of_chat_thread (
+       creator_id, thread_key, fan_key, last_message_at, excerpt, unread, synced_at, origin, history_done
+     )
+     select $1, src.thread_key, coalesce(src.fan_key, src.thread_key), src.sent_at,
+            left(trim(regexp_replace(coalesce(src.body, ''), '\\s+', ' ', 'g')), 180),
+            null, $3, $4, false
+     from (
+       select m.thread_key, m.fan_key, m.sent_at, m.body,
+              row_number() over (order by m.sent_at desc) as rn
+       from of_chat_message m
+       where m.creator_id = $1 and m.thread_key = $2
+     ) src
+     where src.rn = 1
+     on conflict (creator_id, thread_key) do nothing`,
+    [creatorId, threadKey, syncedAt, ORIGIN],
+  );
+}
+
+export async function markHistory(sql: ReadSql, creatorId: string, threadKey: string, cursor: string | null, done: boolean): Promise<void> {
+  await ensureHistoryThread(sql, creatorId, threadKey);
+  const syncedAt = new Date().toISOString();
+  const rows = await sql.query<{ one: number }>(
+    `insert into of_chat_thread (
+       creator_id, thread_key, fan_key, synced_at, origin, history_cursor, history_done
+     ) values ($1, $2, $2, $5, $6, $3, $4)
+     on conflict (creator_id, thread_key) do update set
+       history_cursor = coalesce($3, of_chat_thread.history_cursor),
+       history_done = $4
+     returning 1 as one`,
+    [creatorId, threadKey, cursor, done, syncedAt, ORIGIN],
+  );
+  if (rows.length === 0) throw new Error(`markHistory sin fila ${creatorId}/${threadKey}`);
 }
 
 export async function markChatList(sql: ReadSql, creatorId: string, cursor: string | null, done: boolean): Promise<void> {
@@ -1129,6 +1410,36 @@ export async function readOutboundClaim(sql: ReadSql, id: string): Promise<Outbo
     ofMessageKey: row.of_message_key,
     matchedMessageKey: row.matched_message_key,
   };
+}
+
+/** Unos minutos. Pasado ese rato, el mismo texto o PPV puede salir otra vez. */
+export const DEDUPE_WINDOW_MS = 5 * 60 * 1000;
+
+/** Si ese dedupe_key ya salió dentro de la ventana, reintentar no abre otro envío. */
+export async function sentMessageForDedupe(sql: ReadSql, creatorId: string, dedupeKey: string, windowMs = DEDUPE_WINDOW_MS): Promise<string | null> {
+  const columns = await sql.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_name = 'of_chat_outbound' and column_name = 'dedupe_key'",
+  );
+  if (columns.length === 0) return null;
+  const since = new Date(Date.now() - Math.max(0, windowMs)).toISOString();
+  const rows = await sql.query<{ of_message_key: string | null; matched_message_key: string | null }>(
+    `select of_message_key, matched_message_key from of_chat_outbound
+     where creator_id = $1 and dedupe_key = $2
+       and created_at >= $3::timestamptz
+       and (of_message_key is not null or matched_message_key is not null or coalesce(status, '') = 'sent')
+     order by created_at desc
+     limit 1`,
+    [creatorId, dedupeKey, since],
+  );
+  return rows[0]?.of_message_key ?? rows[0]?.matched_message_key ?? null;
+}
+
+export async function rememberDedupeKey(sql: ReadSql, id: string, dedupeKey: string): Promise<void> {
+  const columns = await sql.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_name = 'of_chat_outbound' and column_name = 'dedupe_key'",
+  );
+  if (columns.length === 0) return;
+  await sql.query("update of_chat_outbound set dedupe_key = $2 where id = $1", [id, dedupeKey]);
 }
 
 /** Inserta una sola vez. Si el id ya existe, no pisa la fila. */

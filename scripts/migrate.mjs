@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import pg from "pg";
 import { pendingMigrations } from "./migration-plan.mjs";
+import { attachPoolErrorHandler } from "./pg-pool-error.mjs";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -42,9 +43,12 @@ async function main() {
     return;
   }
 
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
+  const pool = attachPoolErrorHandler(new pg.Pool({ connectionString: databaseUrl, max: 1 }));
   const client = await pool.connect();
   try {
+    // Evita dos migraciones a la vez (entrypoint + un build, o dos réplicas).
+    // Candado de sesión: se suelta al terminar o al cortar la conexión.
+    await client.query("select pg_advisory_lock(hashtext('fanlink-migrate')::bigint)");
     await client.query(
       "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
     );
@@ -75,6 +79,7 @@ async function main() {
     }
     console.log(count ? `[migrate] done — ${count} migration(s) applied.` : "[migrate] up to date.");
   } finally {
+    await client.query("select pg_advisory_unlock(hashtext('fanlink-migrate')::bigint)").catch(() => undefined);
     client.release();
     await pool.end();
   }

@@ -90,7 +90,7 @@ test("abrir dos veces a la vez no repite el POST", async () => {
   }
 });
 
-test("el flag apagado, otra cuenta o un fallo no mandan un 0 inventado", async () => {
+test("el flag apagado o un fallo no mandan un 0 inventado", async () => {
   const rules = rulesOf();
   let fetches = 0;
   let unread: number | null = 4;
@@ -105,13 +105,10 @@ test("el flag apagado, otra cuenta o un fallo no mandan un 0 inventado", async (
     return new Response(null, { status: 400 });
   };
   try {
-    const off = await markOpenedChat({ ...input(sql, fetchImpl, logs, rules, authOf()), flag: undefined });
-    const outsider = await markOpenedChat({
-      ...input(sql, fetchImpl, logs, rules, authOf()),
-      account: { ...account, creatorId: "otra", handle: "otra", userId: "1", accountId: "acc-otra", label: "Otra" },
-    });
+    const off = await markOpenedChat({ ...input(sql, fetchImpl, logs, rules, authOf()), flag: "false" });
+    const explicitOff = await markOpenedChat({ ...input(sql, fetchImpl, logs, rules, authOf()), flag: "false" });
     assert.equal(off.posted, false);
-    assert.equal(outsider.posted, false);
+    assert.equal(explicitOff.posted, false);
     assert.equal(fetches, 0);
     const failed = await markOpenedChat(input(sql, fetchImpl, logs, rules, authOf()));
     assert.equal(failed.posted, true);

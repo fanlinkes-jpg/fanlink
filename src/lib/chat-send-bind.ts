@@ -14,8 +14,12 @@ export function installChatSendTransport(): void {
           body: job.body,
           priceCents: job.priceCents,
           vaultItemIds: job.vault.map((item) => item.id),
+          previewIds: job.priceCents != null && job.priceCents > 0
+            ? job.vault.filter((item) => item.free === true).map((item) => item.id)
+            : [],
           tagHandle: job.tagHandle,
           clientId: job.clientId,
+          replyToMessageId: job.replyToMessageId ?? null,
         },
       });
       return { sent: result.sent, reason: result.reason, messageId: result.messageId };

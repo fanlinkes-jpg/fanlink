@@ -1,0 +1,42 @@
+# Caddy 2 delante de la app. flush_interval -1 evita bufferizar el SSE
+# de GET /api/chat-live (DEPLOY.md §7; la app ya manda X-Accel-Buffering: no).
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$FANLINK_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+	log {
+		output file /data/access.log {
+			roll_size 50MiB
+			roll_keep 5
+			roll_keep_for 720h
+		}
+		# Sin tokens de /invitacion/<token>, /restablecer/<token> ni ?token=.
+		# Cookie y Authorization ya salen como REDACTED; aquí se omiten del todo.
+		format filter {
+			wrap json
+			request>uri regexp "(?i)(/(?:invitacion|restablecer)/|[?&]token=)[^/?&#]+" "${1}[omitido]"
+			request>headers>Referer regexp "(?i)(/(?:invitacion|restablecer)/|[?&]token=)[^/?&#]+" "${1}[omitido]"
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+	encode zstd gzip
+	reverse_proxy app:8080 {
+		flush_interval -1
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}

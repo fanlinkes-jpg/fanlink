@@ -28,6 +28,7 @@ import {
 import { outcomeFromParsed, preferOutcome, type SectionOutcome } from "./parse.ts";
 import { logUnparsed, shapeSummary } from "./shape.ts";
 import { logApiResponse, logSection, sectionWaitMs, settleUntil } from "./wait-for-data.ts";
+import { newArmedPage } from "../sessions/page-fingerprint.ts";
 
 export type CollectedChats = {
   threads: ChatThread[];
@@ -84,7 +85,7 @@ export async function collectChats(
   context.on("response", onResponse);
   let page: Page | undefined;
   try {
-    page = await context.newPage();
+    page = await newArmedPage(context);
     await blockChatRead(page);
     if (!site.chatsUrl) {
       return { threads: [], messages: [], reason: "sin respuesta de chats", jsonPaths: [] };

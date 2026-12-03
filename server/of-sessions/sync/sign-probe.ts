@@ -3,10 +3,12 @@
  * el corte de `signOnlyfans`: A firma el id real y manda user-id; B firma
  * con 0 y no manda esa cabecera. La salida es ruta, variante y estado.
  */
+import { effectiveUserAgent } from "../sessions/native-identity.ts";
+import { ensureNativeIdentityForCli } from "../sessions/native-identity-boot.ts";
 import { readFile } from "node:fs/promises";
+import { createAccountNet, diskProxyLookup } from "../net/account-net.ts";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { decryptBytes } from "../crypto.ts";
 import { loadConfig } from "../config.ts";
 import { parseStorageState } from "../sessions/storage-state.ts";
@@ -57,7 +59,7 @@ export function probeHeaders(
     cookie: auth.cookie,
     sign: signed.sign,
     time: signed.time,
-    "user-agent": BROWSER_FINGERPRINT.userAgent,
+    "user-agent": effectiveUserAgent(),
     "x-bc": auth.xBc,
     referer: "https://onlyfans.com/",
   };
@@ -83,6 +85,7 @@ export async function executeSignProbe(input: {
   const config = loadConfig(input.env);
   if (!config.sessionKey) throw new Error("Falta FANLINK_SESSION_KEY.");
   const auth = await loadProbeAuth(config.dataDir, input.account, config.sessionKey, input.now());
+  await ensureNativeIdentityForCli(config.dataDir, { env: input.env });
   const rules = input.rules ?? await loadSignRules(input.fetch, input.now());
   let first = true;
   for (const route of PROBE_PATHS) {
@@ -140,10 +143,14 @@ function rulesWithoutUserId(rules: SignRules): SignRules {
 
 const isMain = process.argv[1] != null && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
+  const account = readProbeAccount(process.argv);
+  const probeConfig = loadConfig(process.env);
+  // Igual que la app: por el proxy de la cuenta; si el proxy falla, no sale directo.
+  const probeNet = createAccountNet({ lookup: diskProxyLookup(probeConfig.dataDir, probeConfig.sessionKey) });
   executeSignProbe({
-    account: readProbeAccount(process.argv),
+    account,
     env: process.env,
-    fetch: globalThis.fetch,
+    fetch: probeNet.fetchFor(account, "api2-lectura"),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
     stdout: (line) => console.log(line),

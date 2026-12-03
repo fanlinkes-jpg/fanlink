@@ -1,18 +1,23 @@
-import { WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
+import { assertCreatorAccess, WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
+import { errorLogText } from "../live/log-safe.ts";
 import { ONLINE_FAN_CAP } from "../../../src/lib/online-fan-row.ts";
 import { noteStaleOnlineSends } from "../send/online-claim.ts";
 import { type SendAccount } from "../send/gate.ts";
 import { canSeeOnlineFans, onlineBroadcastGate, visibleOnlineCreatorIds } from "../send/online-broadcast.ts";
 import type { SessionManager } from "../sessions/session-manager.ts";
 import { accountPause, noteAccountBlock } from "./backoff.ts";
-import { withAccountApi } from "./api-list-pace.ts";
+import { awaitAccountGap, REQUEST_GAP_MS, withAccountApiUi } from "./api-list-pace.ts";
 import { markOpenedChat, markOpenRejected, markReadGate } from "./mark-read.ts";
-import { sessionForApi } from "./of-chat-api.ts";
+import { backgroundChatListCap, CHAT_LIST_PAGE, fetchSignedChatListPage, fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
+import { netFetchOf } from "../net/account-net.ts";
 import { loadSignRules } from "./of-sign.ts";
 import { mergeOnlineAccounts, type OnlineFan } from "./online-fans.ts";
 import { SESSION_EXPIRED_LABEL, signedReadsBlocked } from "./session-link.ts";
+import { saveChatRead } from "./chat-store.ts";
 import type { ReadSql } from "./store.ts";
 import { parseCreatorId, type Account } from "../types.ts";
+import { saveSnapshot } from "../metrics/insights-store.ts";
+import { noteOnlineRead } from "../notify/whale-online.ts";
 import { blockedVisibleSpend, canReadFanSpend, runVisibleFanSpend, spendReadsBlocked } from "./visible-spend.ts";
 
 type StaffAccess = {
@@ -38,6 +43,23 @@ export function bindSignedViews(next: SignedViewDeps): void {
 function bound(): SignedViewDeps {
   if (!deps) throw new Error("Las vistas firmadas no están enchufadas.");
   return deps;
+}
+
+/** Un recuento de fans online solo vale si la lectura salió bien (sin 401, sin 429 y sin motivo de error). */
+export function onlineCountUsable(read: { fans: unknown[]; reason: string | null; status?: number | null }): boolean {
+  if (read.status === 401 || read.status === 429) return false;
+  if (read.fans.length > 0) return true;
+  return read.reason == null || read.reason === "Nadie en línea";
+}
+
+/** Guarda la lectura buena de «En línea» para el aviso de whale. Nunca rompe la lectura ni pide nada a OnlyFans. */
+export async function recordOnlineWhales(sql: ReadSql, creatorId: string, read: { fans: OnlineFan[]; reason: string | null; status?: number | null }): Promise<void> {
+  if (!onlineCountUsable(read)) return;
+  try {
+    await noteOnlineRead(sql, creatorId, read.fans.map((fan) => ({ fanKey: fan.fanKey, fanName: fan.fanName, spentCents: fan.spentCents })));
+  } catch (error) {
+    console.warn(`[fanlink:whale] no se pudo guardar la lectura de ${creatorId}: ${errorLogText(error)}`);
+  }
 }
 
 function sendAccount(account: Account): SendAccount {
@@ -75,6 +97,7 @@ export async function listOnlineFansView(userId: string, input: { creatorId: str
       }
       const read = await sessions.readOnlineFans(account.id);
       console.info(`[fanlink:online] cuenta=${creatorId} fans=${read.fans.length} motivo=${read.reason ?? "ok"} status=${read.status ?? "sin"}`);
+      await recordOnlineWhales(await kit.sql(), creatorId, read);
       reads.push({ creatorId, fans: read.fans, reason: read.reason, status: read.status });
     }
     const merged = mergeOnlineAccounts(reads);
@@ -101,6 +124,11 @@ export async function listOnlineFansView(userId: string, input: { creatorId: str
   const notices = read.status === 401 || read.reason === SESSION_EXPIRED_LABEL
     ? [`${input.creatorId}: ${SESSION_EXPIRED_LABEL}`]
     : [];
+  // Lo ya leído sirve al dashboard (fans online): no pide nada más a OnlyFans.
+  if (onlineCountUsable(read)) {
+    await saveSnapshot(await kit.sql(), { creatorId: input.creatorId, metric: "online", takenAt: new Date(), value: read.fans.length }).catch(() => undefined);
+  }
+  await recordOnlineWhales(await kit.sql(), input.creatorId, read);
   return { fans: read.fans, reason: read.reason, notices, cap: ONLINE_FAN_CAP, send };
 }
 
@@ -111,6 +139,7 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
     throw new WorkspaceAccessError("No tienes permiso para leer los chats.");
   }
   const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorAccess(access, creatorId);
   const fanIds = [...new Set(input.fanIds.filter((id) => /^\d{1,20}$/.test(id)))].slice(0, 10);
   const sessions = await kit.sessions();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
@@ -131,17 +160,24 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
   const auth = sessionForApi(state, Date.now());
   if ("reason" in auth) return { byFan: {}, retryAfterMs: 0, blocked: false };
   const rules = await loadSignRules(fetch, Date.now());
-  return withAccountApi(account.id, async () => runVisibleFanSpend({
+  const sql = await kit.sql();
+  const known = await sql.query<{ fan_key: string; spent_cents: number | null }>(
+    "select fan_key, spent_cents from of_chat_thread where creator_id = $1 and fan_key = any($2)",
+    [creatorId, fanIds],
+  ).catch(() => [] as Array<{ fan_key: string; spent_cents: number | null }>);
+  const knownSpend = new Map(known.map((row) => [row.fan_key, row.spent_cents]));
+  return withAccountApiUi(account.id, async () => runVisibleFanSpend({
     accountId: account.id,
     creatorId,
     fanIds,
     cardIds: input.cardIds,
+    knownSpend,
     auth,
     rules,
-    fetch,
+    fetch: netFetchOf(sessions, account.id, "api2-lectura"),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    sql: await kit.sql(),
+    sql,
     log: (line) => console.info(line),
     onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
     onBlock: (reason) => noteAccountBlock(account.id, reason),
@@ -155,6 +191,7 @@ export async function markChatOpenedView(userId: string, input: { creatorId: str
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
   const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorAccess(access, creatorId);
   const sessions = await kit.sessions();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
   if (!account) return { marked: false };
@@ -181,7 +218,7 @@ export async function markChatOpenedView(userId: string, input: { creatorId: str
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: fields,
     sql: await kit.sql(),
-    fetch,
+    fetch: netFetchOf(sessions, account.id, "api2-envio"),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     rules,
@@ -190,4 +227,208 @@ export async function markChatOpenedView(userId: string, input: { creatorId: str
     onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
   });
   return { marked: result.status != null && result.status >= 200 && result.status < 300 };
+}
+
+export type ChatSearchHit = {
+  creatorId: string;
+  threadKey: string;
+  fanKey: string | null;
+  fanHandle: string | null;
+  fanName: string | null;
+  lastMessageAt: string | null;
+  excerpt: string | null;
+  unread: number | null;
+  avatarUrl: string | null;
+  online: boolean | null;
+  lastSeenAt: string | null;
+  spentCents: number | null;
+};
+
+/**
+ * Búsqueda remota de la lista, solo lectura, en la sesión de esa creadora.
+ * Ruta confirmada en el JS público de OnlyFans. No está probada en una cuenta real.
+ */
+export async function searchChatsView(userId: string, input: { creatorId: string; query: string }): Promise<{
+  ok: boolean;
+  hits: ChatSearchHit[];
+  reason: string | null;
+  untested: true;
+}> {
+  const kit = bound();
+  const access = await kit.accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para leer los chats.");
+  }
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorAccess(access, creatorId);
+  const sessions = await kit.sessions();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false, hits: [], reason: "Sin datos", untested: true };
+  if (signedReadsBlocked(account)) {
+    return { ok: false, hits: [], reason: SESSION_EXPIRED_LABEL, untested: true };
+  }
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, hits: [], reason: "No se pudo leer.", untested: true };
+  }
+  const read = await withAccountApiUi(account.id, () => fetchSignedChatSearch(state, {
+    fetch: netFetchOf(sessions, account.id, "api2-lectura"),
+    now: () => Date.now(),
+    usersGap: () => awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)), REQUEST_GAP_MS),
+  }, { query: input.query, offset: 0 }));
+  if (read.sessionRejected) {
+    const epoch = sessions.sessionGeneration(account.id);
+    sessions.noteApiSessionRejected(account.id, epoch);
+    return { ok: false, hits: [], reason: read.reason ?? SESSION_EXPIRED_LABEL, untested: true };
+  }
+  if (read.retryAfterMs > 0) {
+    noteAccountBlock(account.id, "429");
+    return { ok: false, hits: [], reason: read.reason, untested: true };
+  }
+  if (read.reason && read.threads.length === 0) {
+    return { ok: false, hits: [], reason: read.reason, untested: true };
+  }
+  if (read.threads.length > 0) {
+    await saveChatRead(await kit.sql(), creatorId, {
+      threads: read.threads,
+      messages: [],
+      reason: null,
+      jsonPaths: [],
+      list: "head",
+    });
+  }
+  const hits = read.threads.map((thread) => ({
+    creatorId,
+    threadKey: thread.threadKey,
+    fanKey: thread.fanKey,
+    fanHandle: thread.fanHandle,
+    fanName: thread.fanName,
+    lastMessageAt: thread.lastMessageAt,
+    excerpt: thread.excerpt,
+    unread: thread.unread,
+    avatarUrl: thread.avatarUrl,
+    online: thread.online,
+    lastSeenAt: thread.lastSeenAt ?? null,
+    spentCents: thread.spentCents,
+  }));
+  return { ok: true, hits, reason: null, untested: true };
+}
+
+
+/** Offset de OnlyFans por creadora para el scroll de la lista (en memoria; se pierde al reiniciar). */
+const chatListOffsets = new Map<string, number>();
+/** Un scroll a la vez por creadora: dos chatters seguidos no leen la misma página ni se pisan el offset. */
+const chatScrollQueue = new Map<string, Promise<unknown>>();
+const CHAT_SCROLL_MAX_PAGES = 3;
+
+type ChatScrollResult = { ok: boolean; added: number; done: boolean; reason: string | null };
+
+/** Para tests: olvida el offset y la cola del scroll. */
+export function resetChatScrollState(): void {
+  chatListOffsets.clear();
+  chatScrollQueue.clear();
+}
+
+/**
+ * CDF-51: al bajar la lista, pide a OnlyFans la página siguiente por offset (API firmada, prioridad de
+ * usuario, con el hueco de la cuenta). Sin tope de conversaciones. Si una página solo trae hilos ya
+ * guardados, sigue hasta CHAT_SCROLL_MAX_PAGES en la misma llamada. Sin probar contra OnlyFans.
+ *
+ * La primera vez por creadora no se salta a ciegas hasta el tope de la lectura de fondo: si esa lectura
+ * se cortó antes, faltarían hilos intermedios. Se comprueba la última página que el fondo debía leer:
+ * si todos sus hilos ya están guardados, el fondo llegó hasta ahí y se sigue desde ese tope; si falta
+ * alguno, se recorre la lista desde el principio hasta el tope (solo esa vez).
+ */
+export function loadMoreChatsSignedView(userId: string, input: { creatorId: string }): Promise<ChatScrollResult> {
+  const key = parseCreatorId(input.creatorId);
+  const previous = chatScrollQueue.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(() => loadMoreChats(userId, input));
+  const tail = run.catch(() => undefined);
+  chatScrollQueue.set(key, tail);
+  void tail.then(() => {
+    if (chatScrollQueue.get(key) === tail) chatScrollQueue.delete(key);
+  });
+  return run;
+}
+
+async function loadMoreChats(userId: string, input: { creatorId: string }): Promise<ChatScrollResult> {
+  const kit = bound();
+  const access = await kit.accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para leer los chats.");
+  }
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorAccess(access, creatorId);
+  const sessions = await kit.sessions();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false, added: 0, done: false, reason: "Sin datos" };
+  if (signedReadsBlocked(account)) return { ok: false, added: 0, done: false, reason: SESSION_EXPIRED_LABEL };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, added: 0, done: false, reason: "No se pudo leer." };
+  }
+  const sql = await kit.sql();
+  const knownRows = await sql.query<{ thread_key: string }>("select thread_key from of_chat_thread where creator_id = $1", [creatorId]);
+  const known = new Set(knownRows.map((row) => row.thread_key));
+  const net = netFetchOf(sessions, account.id, "api2-lectura");
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  let added = 0;
+
+  /** Lee una página y guarda sus hilos. `stop` trae la respuesta final si la lectura no sirve. */
+  const readPage = async (at: number): Promise<{ stop: ChatScrollResult } | { read: Awaited<ReturnType<typeof fetchSignedChatListPage>>; fresh: number }> => {
+    const read = await withAccountApiUi(account.id, async () => {
+      await awaitAccountGap(account.id, () => Date.now(), sleep, REQUEST_GAP_MS);
+      return fetchSignedChatListPage(state, { fetch: net, now: () => Date.now() }, { offset: at });
+    });
+    if (read.sessionRejected) {
+      sessions.noteApiSessionRejected(account.id, sessions.sessionGeneration(account.id));
+      return { stop: { ok: false, added, done: false, reason: read.reason ?? SESSION_EXPIRED_LABEL } };
+    }
+    if (read.retryAfterMs > 0) {
+      noteAccountBlock(account.id, "429");
+      return { stop: { ok: false, added, done: false, reason: read.reason } };
+    }
+    if (read.reason) return { stop: { ok: false, added, done: false, reason: read.reason } };
+    if (read.threads.length > 0) {
+      // Sin mensajes: el extracto llega en el hilo y no se disparan avisos de mensajes viejos.
+      await saveChatRead(sql, creatorId, { threads: read.threads, messages: [], reason: null, jsonPaths: [], list: "head" });
+    }
+    const fresh = read.threads.filter((thread) => !known.has(thread.threadKey));
+    for (const thread of fresh) known.add(thread.threadKey);
+    added += fresh.length;
+    return { read, fresh: fresh.length };
+  };
+
+  let offset = chatListOffsets.get(creatorId);
+  let maxPages = CHAT_SCROLL_MAX_PAGES;
+  if (offset === undefined) {
+    const backgroundPages = Math.max(1, Math.ceil(backgroundChatListCap() / CHAT_LIST_PAGE));
+    const lastBackground = (backgroundPages - 1) * CHAT_LIST_PAGE;
+    const probe = await readPage(lastBackground);
+    if ("stop" in probe) return probe.stop;
+    const complete = probe.read.threads.length > 0 && probe.fresh === 0;
+    if (complete) {
+      offset = probe.read.nextOffset > lastBackground ? probe.read.nextOffset : lastBackground + CHAT_LIST_PAGE;
+      chatListOffsets.set(creatorId, offset);
+      if (!probe.read.hasMore) return { ok: true, added, done: true, reason: null };
+    } else {
+      // El fondo no llegó al tope: se recorre desde el principio para no saltar hilos intermedios.
+      offset = 0;
+      maxPages += backgroundPages;
+    }
+  }
+  for (let pages = 0; pages < maxPages; pages += 1) {
+    const page = await readPage(offset);
+    if ("stop" in page) return page.stop;
+    const { read } = page;
+    offset = read.nextOffset > offset ? read.nextOffset : offset + CHAT_LIST_PAGE;
+    chatListOffsets.set(creatorId, offset);
+    if (!read.hasMore) return { ok: true, added, done: true, reason: null };
+    if (page.fresh > 0) break;
+  }
+  return { ok: true, added, done: false, reason: null };
 }

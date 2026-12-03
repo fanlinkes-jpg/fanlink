@@ -37,6 +37,8 @@ export async function runVisibleFanSpend(input: {
   creatorId: string;
   fanIds: readonly string[];
   cardIds?: readonly string[];
+  /** Gasto ya guardado en of_chat_thread: no se vuelve a pedir. */
+  knownSpend?: ReadonlyMap<string, number | null>;
   auth: { cookie: string; userId: string; xBc: string };
   rules: SignRules;
   fetch: typeof fetch;
@@ -52,12 +54,14 @@ export async function runVisibleFanSpend(input: {
   const result = await collectFanSpend({
     accountId: input.accountId,
     creatorId: input.creatorId,
-    threads: fanIds.map((id) => ({ fanKey: id, spentCents: null })),
+    threads: fanIds.map((id) => ({ fanKey: id, spentCents: input.knownSpend?.get(id) ?? null })),
     visibleIds: fanIds,
     cardIds,
+    refreshList: false,
     now: input.now(),
     log: input.log,
     request: async (path) => {
+      // Todos los GET (también los /users/{id}) respetan el hueco por cuenta: lastRequestAt reserva el turno.
       await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
       const response = await input.fetch(`https://onlyfans.com${path}`, {
         method: "GET",
@@ -108,4 +112,16 @@ function retryHeaderMs(header: string | null): number {
   const seconds = Number(header);
   if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
   return 15_000;
+}
+
+
+/** Escribe el gasto ya leído en of_chat_thread. Pisa el valor anterior: es el refresco incremental. */
+export async function saveFanSpendCents(sql: ReadSql, creatorId: string, byFan: ReadonlyMap<string, number | null>): Promise<number> {
+  let wrote = 0;
+  for (const [fanKey, cents] of byFan) {
+    if (cents == null || !/^\d{1,20}$/.test(fanKey)) continue;
+    await sql.query("update of_chat_thread set spent_cents = $3 where creator_id = $1 and fan_key = $2", [creatorId, fanKey, cents]);
+    wrote += 1;
+  }
+  return wrote;
 }
