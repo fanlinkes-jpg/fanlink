@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
-import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
+import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
 import { applyFlagOverrides, flagKey, patchedFlag } from "../../server/of-sessions/sync/fan-flags.ts";
@@ -220,6 +220,8 @@ function FanLink({ item, href, copied, onCopy }: { item: string; href: string | 
   );
 }
 
+/** Mientras un hilo sigue abierto y visible, se vuelve a pedir su página reciente. El servidor limita a una cada 15 s por hilo. */
+const OPEN_THREAD_REFRESH_MS = 45_000;
 const CHAT_MARKS_KEY = "fanlink.chat.marks";
 
 function readChatMarks(): { hidden: string[]; muted: string[] } {
@@ -1085,12 +1087,25 @@ export function RealChatsPage() {
     if (!selected) return;
     const key = `${selected.creatorId}:${selected.threadKey}`;
     let stop = false;
-    void readThreadHistory({ data: { creatorId: selected.creatorId, threadKey: selected.threadKey } }).then((page) => {
+    const creatorId = selected.creatorId;
+    const threadKey = selected.threadKey;
+    const readStored = () => readThreadHistory({ data: { creatorId, threadKey } }).then((page) => {
       if (stop) return;
       setThreadHistory((current) => keepThread(current, key, page.messages as NonNullable<CreatorChatList["messages"]>, page.done));
     }).catch(() => undefined);
+    // Primero lo guardado; después la página reciente de OnlyFans (venga de donde venga el mensaje) y se vuelve a leer.
+    const pullRecent = () => refreshOpenThread({ data: { creatorId, threadKey } }).then(async (got) => {
+      if (stop || got.saved <= 0) return;
+      await readStored();
+      void refresh();
+    }).catch(() => undefined);
+    void readStored().then(() => pullRecent());
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void pullRecent();
+    }, OPEN_THREAD_REFRESH_MS);
     return () => {
       stop = true;
+      window.clearInterval(timer);
     };
   }, [selected?.creatorId, selected?.threadKey]);
   useEffect(() => {
