@@ -144,13 +144,16 @@ test("el chatter solo ve las notificaciones de sus cuentas y la dueña ve todas"
   assert.deepEqual(visibleNotifications(rows, owner, "c-alba").map((row) => row.key), ["propia"]);
 });
 
-test("el leído del CRM sigue a isRead de OnlyFans", () => {
+test("leído si OnlyFans dice isRead o si se vio en el CRM", () => {
   const read = parseNotificationPayload([{ id: "1", type: "purchases", isRead: true, createdAt: "2026-11-01T00:00:00.000Z", text: "compra" }], {})[0];
   assert.equal(read?.ofUnread, false);
   const unread = parseNotificationPayload([{ id: "2", type: "purchases", read: false, createdAt: "2026-11-01T00:00:00.000Z", text: "compra" }], {})[0];
   assert.equal(unread?.ofUnread, true);
   assert.equal(notificationOfRead({ ofUnread: false, seenAt: null }), true);
-  assert.equal(notificationOfRead({ ofUnread: true, seenAt: "2026-11-02T00:00:00.000Z" }), false);
+  // CDF-50: visto en el CRM deja de salir sin leer aunque OnlyFans siga en no leído.
+  assert.equal(notificationOfRead({ ofUnread: true, seenAt: "2026-11-02T00:00:00.000Z" }), true);
+  assert.equal(notificationOfRead({ ofUnread: true, seenAt: null }), false);
+  assert.equal(notificationOfRead({ ofUnread: null, seenAt: null }), false);
   assert.equal(notificationOfRead({ ofUnread: null, seenAt: "2026-11-02T00:00:00.000Z" }), true);
 });
 
@@ -675,3 +678,15 @@ function record(key: string, extra: Partial<NotificationRecord> = {}): Notificat
     ...extra,
   };
 }
+
+test("CDF-50: la campanita ordena por la fecha real del aviso, lo más nuevo arriba, y sin fecha al final", () => {
+  const row = (key: string, occurredAt: string | null) => ({
+    creatorId: "c", key, kind: "like" as const, body: key, fanKey: null, fanName: null, threadKey: null,
+    amountCents: null, occurredAt, pending: false, seenAt: null, ofUnread: true,
+  });
+  const out = filterNotifications(
+    [row("viejo", "2026-11-01T10:00:00.000Z"), row("nuevo", "2026-12-03T01:00:00.000Z"), row("medio", "2026-11-20T10:00:00.000Z"), row("sinfecha", null)],
+    { tab: "all", text: "", from: "", to: "" },
+  );
+  assert.deepEqual(out.rows.map((item) => item.key), ["nuevo", "medio", "viejo", "sinfecha"]);
+});
