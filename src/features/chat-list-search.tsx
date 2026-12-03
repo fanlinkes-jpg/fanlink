@@ -79,7 +79,7 @@ export function ChatListSearch({
               >
                 {ofBusy ? "Buscando en OnlyFans…" : "Buscar en OnlyFans"}
               </button>
-              <p className="text-[11px] text-[#8a93a3]">Sin probar en real. OnlyFans pide al menos {CHAT_SEARCH_MIN_CHARS} letras.</p>
+              <p className="text-[11px] text-[#8a93a3]">OnlyFans pide al menos {CHAT_SEARCH_MIN_CHARS} letras.</p>
               {ofNote ? <p className="text-[11px] text-[#8a5a12]">{ofNote}</p> : null}
             </div>
           ) : ofNote ? <p className="text-[11px] text-[#8a5a12]">{ofNote}</p> : null}

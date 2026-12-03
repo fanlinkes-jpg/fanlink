@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cutSkipReason, pickCutAccount, pickOnlineAccount, type CutAccount } from "../sync/cut-loop.ts";
+import { cutSkipLines, cutSkipReason, pickCutAccount, pickOnlineAccount, type CutAccount } from "../sync/cut-loop.ts";
 
 const HOURS = [0, 8, 16];
 const NOW = new Date("2026-11-28T10:00:00Z"); // 11:00 Madrid, último corte 08:00
@@ -115,4 +115,19 @@ test("la lectura inicial respeta la allowlist, las pausas y las sesiones caídas
 test("la lectura inicial lee cada cuenta una sola vez", async () => {
   const result = await runLoop(async () => true, [account({ lastAttemptAt: "2026-11-28T07:10:00Z" })]);
   assert.deepEqual(result.synced, ["a1"]);
+});
+
+test("al terminar el corte, cada cuenta que se quedó fuera deja su motivo en el log", () => {
+  const lines = cutSkipLines([
+    account({ creatorId: "c-leida", lastAttemptAt: "2026-11-28T09:00:00Z" }),
+    account({ creatorId: "c-fuera", allowed: false }),
+    account({ creatorId: "c-login", connection: "login_required" }),
+    account({ creatorId: "c-pausa", paused: true }),
+    account({ creatorId: "c-fallos", consecutiveFailures: 3, lastAttemptAt: "2026-11-28T07:59:00Z" }),
+  ], NOW, HOURS);
+  assert.deepEqual(lines, [
+    "[fanlink:corte] fuera creator=c-fuera motivo=not_allowed",
+    "[fanlink:corte] fuera creator=c-login motivo=blocked estado=active identidad=verified sesion=sí conexion=login_required rechazada=no",
+    "[fanlink:corte] fuera creator=c-pausa motivo=paused",
+  ]);
 });

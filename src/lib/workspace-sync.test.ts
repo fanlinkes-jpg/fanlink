@@ -3,8 +3,8 @@ import { test } from "node:test";
 import { emptyWorkspace, type WorkspaceSlice } from "./access-policy.ts";
 import { conflictNotice, createWorkspaceSaver, mergeWorkspaceFields, type WorkspaceSaveOutcome } from "./workspace-sync.ts";
 
-function slice(patch: Partial<WorkspaceSlice>): WorkspaceSlice {
-  return { ...emptyWorkspace(), ...patch };
+function slice(patch: Record<string, unknown>): WorkspaceSlice {
+  return { ...emptyWorkspace(), ...patch } as WorkspaceSlice;
 }
 
 test("dos campos distintos se quedan los dos y el mismo usuario no ve el aviso", () => {
@@ -15,7 +15,8 @@ test("dos campos distintos se quedan los dos y el mismo usuario no ve el aviso",
   assert.equal(merged.agency, "Dos");
   assert.equal(merged.copilot, false);
   assert.equal(conflictNotice("ana", "ana"), null);
-  assert.equal(conflictNotice("otro", "ana"), "Otra sesión guardó antes. Se muestra la copia del servidor.");
+  // CDF-48: sin aviso amarillo también con otro usuario.
+  assert.equal(conflictNotice("otro", "ana"), null);
   const kept = mergeWorkspaceFields(base, local, remote, false);
   assert.equal(kept.agency, "Dos");
   assert.equal(kept.copilot, false);
@@ -54,4 +55,77 @@ test("un solo guardado vuela y el siguiente usa la versión que devolvió", asyn
   await saver.idle();
   assert.deepEqual(calls, [0, 1]);
   assert.deepEqual(seen, ["primera", "segunda"]);
+});
+
+test("CDF-48: dos personas cambian fichas distintas de la misma lista y se quedan las dos", () => {
+  const ana = { id: "f1", name: "Ana", note: "" };
+  const bea = { id: "f2", name: "Bea", note: "" };
+  const base = slice({ fans: [ana, bea] });
+  const local = slice({ fans: [{ ...ana, note: "vip" }, bea, { id: "f3", name: "Nueva" }] });
+  const remote = slice({ fans: [ana, { ...bea, name: "Beatriz" }] });
+  const merged = mergeWorkspaceFields(base, local, remote, false);
+  assert.deepEqual(merged.fans, [{ ...ana, note: "vip" }, { ...bea, name: "Beatriz" }, { id: "f3", name: "Nueva" }]);
+});
+
+test("CDF-48: misma ficha, campos distintos se mezclan; mismo campo gana el servidor si es otro usuario", () => {
+  const base = slice({ creators: [{ id: "c1", name: "Liz", price: 10 }] });
+  const local = slice({ creators: [{ id: "c1", name: "Liz M", price: 12 }] });
+  const remote = slice({ creators: [{ id: "c1", name: "Liz", price: 15 }] });
+  assert.deepEqual(mergeWorkspaceFields(base, local, remote, false).creators, [{ id: "c1", name: "Liz M", price: 15 }]);
+  assert.deepEqual(mergeWorkspaceFields(base, local, remote, true).creators, [{ id: "c1", name: "Liz M", price: 12 }]);
+});
+
+test("CDF-48: borrar una ficha que el otro editó la conserva; borrar una intacta la quita", () => {
+  const a = { id: "a", v: 1 };
+  const b = { id: "b", v: 1 };
+  const base = slice({ links: [a, b] });
+  const local = slice({ links: [] });
+  const remote = slice({ links: [{ ...a, v: 2 }, b] });
+  assert.deepEqual(mergeWorkspaceFields(base, local, remote, false).links, [{ ...a, v: 2 }]);
+});
+
+test("CDF-48: listas de palabras suman altas y aplican bajas de los dos lados", () => {
+  const base = slice({ stopWords: ["a", "b"] });
+  const local = slice({ stopWords: ["a", "c"] });
+  const remote = slice({ stopWords: ["a", "b", "d"] });
+  assert.deepEqual(mergeWorkspaceFields(base, local, remote, false).stopWords, ["a", "d", "c"]);
+});
+
+test("CDF-48: un cambio local en cola durante el conflicto se mezcla y no pisa al otro usuario", async () => {
+  const fanA = { id: "a", note: "" };
+  const fanB = { id: "b", note: "" };
+  const server = { version: 1, state: slice({ fans: [fanA, fanB] }) };
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let first = true;
+  const applied: WorkspaceSlice[] = [];
+  const saver = createWorkspaceSaver({
+    save: async (input): Promise<WorkspaceSaveOutcome> => {
+      if (first) {
+        first = false;
+        await gate;
+        // Mientras tanto, Lilibeth guardó una nota en el fan b.
+        server.state = slice({ fans: [fanA, { ...fanB, note: "de Lilibeth" }] });
+        server.version = 2;
+      }
+      if (input.expectedVersion !== server.version) {
+        return { ok: false, reason: "conflict", version: server.version, state: server.state, updatedBy: "lili" };
+      }
+      server.state = input.state;
+      server.version += 1;
+      return { ok: true, version: server.version };
+    },
+    userId: () => "ana",
+    apply: (state) => { applied.push(state); },
+    notice: () => assert.fail("no debe haber aviso"),
+    forbid: () => undefined,
+  });
+  saver.reset(1, slice({ fans: [fanA, fanB] }));
+  saver.push(slice({ fans: [{ ...fanA, note: "uno" }, fanB] }));
+  saver.push(slice({ fans: [{ ...fanA, note: "dos" }, fanB] }));
+  release();
+  await saver.idle();
+  await saver.idle();
+  assert.deepEqual(server.state.fans, [{ ...fanA, note: "dos" }, { ...fanB, note: "de Lilibeth" }]);
+  assert.equal(applied.length > 0, true);
 });

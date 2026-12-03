@@ -1618,11 +1618,14 @@ function unreadFlag(record: Record<string, unknown>): boolean | null {
   return null;
 }
 
-/** Leído en CRM cuando OnlyFans lo marca leído; si no trae el campo, usa el visto local. */
+/**
+ * Leído en el CRM si alguien lo vio en el CRM (seenAt) o si OnlyFans lo marca leído.
+ * Visto en el CRM gana aunque OnlyFans siga diciendo no leído: marcar en OnlyFans es
+ * opt-in (FANLINK_NOTIF_MARK_READ) y, sin él, el aviso volvía a salir sin leer en cada recarga.
+ */
 export function notificationOfRead(input: { ofUnread: boolean | null; seenAt: string | null }): boolean {
-  if (input.ofUnread === false) return true;
-  if (input.ofUnread === true) return false;
-  return Boolean(input.seenAt);
+  if (input.seenAt) return true;
+  return input.ofUnread === false;
 }
 
 function threadFromLink(record: Record<string, unknown>): string | null {
