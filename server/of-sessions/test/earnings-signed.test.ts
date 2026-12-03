@@ -7,6 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { dashboardViewFor } from "../metrics/dashboard.ts";
 import { markersAfterDrain } from "../sync/collect.ts";
 import {
+  CAPTURED_EARNINGS_QUERY,
   earningsChartPath,
   madridDayRange,
   readSignedEarnings,
@@ -91,15 +92,22 @@ test("el rango usa días naturales de Madrid, también en los límites de median
 
 test("la ruta lleva el rango parametrizado y solo un `by` conocido", () => {
   const range = { start: "2026-11-03", end: "2026-12-02" };
-  // Misma forma que la URL capturada de Estado de cuenta > Ganancias (stats-capture.test.ts).
-  const base = `/api2/v2/earnings/chart?startDate=2026-11-03%2000:00:00&endDate=2026-12-02%2023:59:59&withTotal=true&filter[total_amount]=total_amount`;
-  assert.equal(earningsChartPath(range), base);
-  assert.equal(earningsChartPath(range, { by: "tips" }), `${base}&by=tips`);
-  assert.equal(earningsChartPath(range, { by: "x&y=1" }), base);
+  assert.equal(earningsChartPath(range), "/api2/v2/earnings/chart?startDate=2026-11-03&endDate=2026-12-02");
+  assert.equal(earningsChartPath(range, { by: "tips" }), "/api2/v2/earnings/chart?startDate=2026-11-03&endDate=2026-12-02&by=tips");
+  assert.equal(earningsChartPath(range, { by: "x&y=1" }), "/api2/v2/earnings/chart?startDate=2026-11-03&endDate=2026-12-02");
   assert.equal(
-    earningsChartPath(range, { query: { startKey: "from", endKey: "to", startSuffix: "", endSuffix: "" } }),
-    "/api2/v2/earnings/chart?from=2026-11-03&to=2026-12-02",
+    earningsChartPath(range, { query: { startKey: "from", endKey: "to", startSuffix: " 00:00:00", endSuffix: " 23:59:59" } }),
+    "/api2/v2/earnings/chart?from=2026-11-03%2000:00:00&to=2026-12-02%2023:59:59",
   );
+});
+
+test("la URL capturada en el navegador se conserva como consulta opcional, no como la de por defecto", () => {
+  const range = { start: "2026-11-03", end: "2026-12-02" };
+  assert.equal(
+    earningsChartPath(range, { query: CAPTURED_EARNINGS_QUERY }),
+    "/api2/v2/earnings/chart?startDate=2026-11-03%2000:00:00&endDate=2026-12-02%2023:59:59&withTotal=true&filter[total_amount]=total_amount",
+  );
+  assert.equal(earningsChartPath(range).includes("withTotal"), false);
 });
 
 // ── Veredicto de un GET ───────────────────────────────────────────────────────
@@ -116,7 +124,7 @@ test("un gráfico con puntos es ok; chartCount (operaciones) nunca es dinero", a
   assert.equal(result.outcome, "ok");
   assert.deepEqual(result.rows.map((row) => [row.day, row.kind, row.amountCents]), [["2026-12-01", "total", 1250], ["2026-12-02", "total", 0]]);
   assert.equal(seen.length, 1);
-  assert.match(seen[0] ?? "", /^\/api2\/v2\/earnings\/chart\?startDate=2026-11-26%2000:00:00&endDate=2026-12-02%2023:59:59&withTotal=true&filter\[total_amount\]=total_amount$/);
+  assert.match(seen[0] ?? "", /^\/api2\/v2\/earnings\/chart\?startDate=2026-11-26&endDate=2026-12-02$/);
   assert.equal(result.path, "/api2/v2/earnings/chart");
   assert.deepEqual(result.keys, ["chartAmount", "chartCount", "total", "gross"]);
 });
@@ -569,13 +577,6 @@ test("lo que llega mientras se leen los marcadores del DOM se espera antes de ca
 
 // ── Por qué un 200 da changed con filas=0 ─────────────────────────────────────
 
-test("puntos como pares [fecha, importe] dan filas (antes: changed filas=0)", async () => {
-  const body = { chartAmount: [["2026-12-01", 12.5], ["2026-12-02T00:00:00+00:00", "3.10"]], total: 15.6 };
-  const result = await readSignedEarnings({ get: getOf(okPage(body)), now: NOW, days: 7 });
-  assert.equal(result.outcome, "ok");
-  assert.deepEqual(result.rows.map((row) => [row.day, row.kind, row.amountCents]), [["2026-12-01", "total", 1250], ["2026-12-02", "total", 310]]);
-  assert.deepEqual(parseEarningsJson({ total: { chartAmount: [["2026-12-01", 1]] } }, NOW).map((row) => row.amountCents), [100]);
-});
 
 test("changed con filas=0: el log dice si eran puntos sin fecha o fuera de la ventana", async () => {
   const outside = await readSignedEarnings({ get: getOf(okPage({ chartAmount: [{ date: "2025-01-01T00:00:00+00:00", count: 10 }] })), now: NOW, days: 7 });

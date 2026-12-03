@@ -53,13 +53,17 @@ export function dashboardViewFor(input: {
   const agencyReads: AgencyEarningsRead[] = owner
     ? reads.map((row) => {
         const account = input.accounts.find((item) => item.creatorId === row.creatorId);
+        const manual = account?.paused === true;
+        const waiting = Boolean(account && pausedAccountIds.has(account.id));
         return {
           transactions: row.transactions,
           earnings: row.earnings,
           earningsSyncedAt: row.earningsSyncedAt,
           lastStatus: row.lastStatus,
           archived: archived.has(row.creatorId),
-          paused: Boolean(account && (pausedAccountIds.has(account.id) || account.paused === true)),
+          paused: manual || waiting,
+          // Espera por límite (sin pausa manual): sigue contando como fallo y deja la cifra «Parcial».
+          waiting: waiting && !manual,
           unavailable: account?.connection === "login_required" || account?.status === "expired",
         };
       })

@@ -310,6 +310,7 @@ function scopedReport(ids: string[], reads: Map<string, CreatorReadView>, period
       earnings: row.earnings ?? [],
       earningsSyncedAt: row.earningsSyncedAt,
       paused: row.paused,
+      waiting: row.waiting,
       unavailable: row.unavailable,
       lastStatus: row.lastStatus,
     })),

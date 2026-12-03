@@ -254,7 +254,12 @@ export function createWorkspaceSaver(deps: {
       base = state;
     },
     push(state: WorkspaceSlice) {
-      if (applying) return;
+      // Durante apply el guardado sigue en vuelo: lo que la pantalla escribió mientras tanto queda en
+      // cola (no se descarta) y lo guarda el bucle de run() al terminar.
+      if (applying) {
+        pending = state;
+        return;
+      }
       if (flight) {
         pending = state;
         return;

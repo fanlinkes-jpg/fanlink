@@ -132,6 +132,8 @@ export type CreatorReadView = {
   lastStatus: "idle" | "ok" | "error";
   /** Cuenta en pausa o desactivada: no deja la cifra de la agencia en «Sin datos» ni «Parcial». */
   paused?: boolean;
+  /** Espera por límite o bloqueo de OnlyFans sin pausa manual: cuenta como fallo («Parcial»). */
+  waiting?: boolean;
   /** Sesión caducada o sin conexión: si no trae datos del periodo, la cifra de la agencia es «Parcial». */
   unavailable?: boolean;
   earnings: CreatorEarningView[] | null;

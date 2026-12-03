@@ -45,6 +45,11 @@ export type AgencyEarningsRead = {
   archived?: boolean;
   /** Cuenta en pausa: no puede dejar la agencia en «Sin datos». */
   paused?: boolean;
+  /**
+   * Espera temporal por límite o bloqueo de OnlyFans (429, firma rechazada…), sin pausa manual.
+   * Sigue sin dejar la agencia en «Sin datos», pero cuenta como fallo: sin datos del periodo, la cifra es «Parcial».
+   */
+  waiting?: boolean;
   /** last_status de la última lectura (p. ej. "error"). */
   lastStatus?: string | null;
   /** Sesión caducada o no disponible (login_required, expired). */
@@ -107,7 +112,7 @@ type PeriodMoney = {
   netCents: number | null;
   byKind: Array<{ kind: string; grossCents: number }>;
   series: Array<{ label: string; grossCents: number; netCents: number | null }>;
-  /** El periodo está cubierto sin huecos: gráfico día a día, o movimientos con historia anterior al inicio. */
+  /** El periodo está cubierto sin huecos: gráfico día a día. Solo con movimientos no se puede saber, y no cuenta. */
   complete: boolean;
 };
 
@@ -119,7 +124,10 @@ function periodMoney(earnings: MetricEarning[], transactions: MetricTx[], start:
     const dayEnd = dayAfter(lastDay);
     const chartEnd = dayEnd.getTime() < end.getTime() ? dayEnd : end;
     const cut = chartCutoff(earnings, lastDay, chartEnd);
-    const later = transactions.filter((row) => inRange(row.occurredAt, cut, end));
+    // Si el corte es la hora de guardado del gráfico, un movimiento justo en ese milisegundo ya pudo entrar en el gráfico:
+    // solo cuenta lo estrictamente posterior. Si el corte es el fin del día del gráfico, ese instante ya es del día siguiente.
+    const stampCut = cut.getTime() < chartEnd.getTime();
+    const later = transactions.filter((row) => inRange(row.occurredAt, cut, end) && (!stampCut || Date.parse(row.occurredAt) > cut.getTime()));
     const grossCents = chartGross(earnings, start, chartEnd) + sum(later, (row) => row.grossCents);
     const chartParts = chartKindBreakdown(earnings, start, chartEnd);
     let byKind: Array<{ kind: string; grossCents: number }>;
@@ -141,7 +149,9 @@ function periodMoney(earnings: MetricEarning[], transactions: MetricTx[], start:
       netCents: periodNet(txs),
       byKind: kindBreakdown(txs),
       series: seriesFrom(txs, start, end),
-      complete: transactions.some((row) => Date.parse(row.occurredAt) < start.getTime()),
+      // Sin gráfico no se sabe si los movimientos guardados tienen huecos (la lectura pasiva capta lo que cargue la página;
+      // un movimiento anterior al inicio no prueba que el periodo esté entero). No es completo: sin %.
+      complete: false,
     };
   }
   return { grossCents: null, netCents: null, byKind: [], series: [], complete: false };
@@ -160,7 +170,7 @@ export function creatorReport(input: {
   const { start, end, previousStart } = bounds(input.now, input.period);
   const current = periodMoney(input.earnings, input.transactions, start, end);
   const previous = periodMoney(input.earnings, input.transactions, previousStart, start);
-  // Sin % si el periodo anterior no está completo: ni gráfico día a día ni movimientos con historia anterior a su inicio.
+  // Sin % si el periodo anterior no está completo (sin gráfico día a día que lo cubra).
   const previousGrossCents = previous.complete ? previous.grossCents : null;
   const previousNetCents = previousGrossCents == null ? null : previous.netCents;
   const activeFans = input.fansSynced ? input.fans.filter((fan) => fan.status === "active").length : null;
@@ -238,9 +248,14 @@ export function agencyEarningsReady(
   return required.every((row) => rowHasEarningsData(now, period, row));
 }
 
-/** Cuenta que falla de verdad (error o sesión no disponible). Borradas, archivadas y en pausa no cuentan como fallo. */
+/**
+ * Cuenta que falla de verdad (error, sesión no disponible o espera por límite).
+ * Borradas, archivadas y en pausa manual no cuentan como fallo.
+ */
 export function readFailing(row: AgencyEarningsRead): boolean {
-  if (row.archived || row.paused) return false;
+  if (row.archived) return false;
+  if (row.waiting === true) return true;
+  if (row.paused) return false;
   return row.unavailable === true || (row.lastStatus ?? "").toLowerCase() === "error";
 }
 

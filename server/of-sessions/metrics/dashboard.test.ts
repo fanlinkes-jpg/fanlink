@@ -443,3 +443,28 @@ test("#6: un estado de cuenta «pausa» suelto no cuenta como pausada; solo la p
   });
   assert.equal(view.dayGrossCents, null);
 });
+
+test("una cuenta en espera por límite (lista de pausas) y sin datos deja la cifra «Parcial»; en pausa manual, no", () => {
+  const now = new Date("2026-11-06T12:00:00.000Z");
+  const reads = [
+    { ...read("c-alba", "Ana", 100, true, "ok"), earnings: [{ day: "2026-11-06", kind: "total", amountCents: 7_000 }] },
+    read("c-nora", "Nora", 100, true, "ok"),
+  ];
+  const accounts = [
+    { id: "acc-alba", creatorId: "c-alba", label: "Alba", status: "active", connection: "live" },
+    { id: "acc-nora", creatorId: "c-nora", label: "Nora", status: "active", connection: "live" },
+  ];
+  const access = { role: "owner" as const, creatorIds: [] };
+  const waiting = dashboardViewFor({ access, accounts, reads, pauses: [{ accountId: "acc-nora", reason: "429" }], now });
+  assert.equal(waiting.dayGrossCents, 7_000);
+  assert.equal(waiting.dayGrossPartial, true);
+  const manual = dashboardViewFor({
+    access,
+    accounts: accounts.map((row) => (row.id === "acc-nora" ? { ...row, paused: true } : row)),
+    reads,
+    pauses: [{ accountId: "acc-nora", reason: "429" }],
+    now,
+  });
+  assert.equal(manual.dayGrossCents, 7_000);
+  assert.equal(manual.dayGrossPartial, false);
+});

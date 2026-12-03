@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agencyEarningsReady, agencyReport, changeRatio, chartCoversPeriod, creatorReport, syncedKindGross } from "./creator-metrics.ts";
+import { agencyEarningsReady, agencyReport, changeRatio, chartCoversPeriod, creatorReport, readFailing, syncedKindGross } from "./creator-metrics.ts";
 
 const NOW = new Date("2026-11-05T18:00:00.000Z");
 
@@ -13,7 +13,7 @@ test("el informe usa transacciones reales y deja el neto vacío si no viene", ()
     transactions: [
       { occurredAt: "2026-11-03T15:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" },
       { occurredAt: "2026-10-20T15:00:00.000Z", grossCents: 500, netCents: null, kind: "subscription" },
-      // Un movimiento anterior al mes pasado demuestra que ese mes estaba leído entero (regla E8).
+      // Un movimiento anterior al mes pasado no prueba que ese mes esté entero (regla E8): sin gráfico, no hay %.
       { occurredAt: "2026-09-15T15:00:00.000Z", grossCents: 100, netCents: null, kind: "tip" },
     ],
     earnings: [],
@@ -25,14 +25,14 @@ test("el informe usa transacciones reales y deja el neto vacío si no viene", ()
   });
   assert.equal(report.grossCents, 1000);
   assert.equal(report.netCents, 800);
-  assert.equal(report.previousGrossCents, 500);
+  assert.equal(report.previousGrossCents, null);
   assert.equal(report.previousNetCents, null);
   assert.equal(report.activeFans, 2);
   assert.equal(report.newFans, 1);
   assert.equal(report.expiredFans, 1);
   assert.equal(report.renewalRatio, 0.5);
   assert.equal(report.arpuCents, 500);
-  assert.equal(changeRatio(report.grossCents, report.previousGrossCents), 1);
+  assert.equal(changeRatio(report.grossCents, report.previousGrossCents), null);
 });
 
 test("sin sincronizar no inventa un cero", () => {
@@ -242,6 +242,19 @@ test("D7: una cuenta en error sin datos deja la cifra de la agencia marcada como
   assert.equal(report.partial, true);
 });
 
+test("una espera por límite (429/firma) sin datos cuenta como fallo: la agencia queda «Parcial»; la pausa manual, no", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const ok = { earnings: [{ day: "2026-12-02", kind: "tip", amountCents: 700 }], earningsSyncedAt: now.toISOString(), lastStatus: "ok" };
+  const waiting = agencyReport({ now, period: "day", reads: [ok, { earnings: [], transactions: [], lastStatus: "ok", paused: true, waiting: true }] });
+  assert.equal(waiting.grossCents, 700);
+  assert.equal(waiting.partial, true);
+  assert.equal(readFailing({ paused: true, waiting: true }), true);
+  const manual = agencyReport({ now, period: "day", reads: [ok, { earnings: [], transactions: [], lastStatus: "ok", paused: true }] });
+  assert.equal(manual.grossCents, 700);
+  assert.equal(manual.partial, false);
+  assert.equal(readFailing({ archived: true, waiting: true }), false);
+});
+
 test("D9: si el mes anterior no está cubierto por completo, no se publica el %", () => {
   const now = new Date("2026-12-02T08:00:00.000Z");
   const zeros = Array.from({ length: 30 }, (_, i) => ({
@@ -353,7 +366,7 @@ test("E8: sin gráfico del mes anterior y con movimientos solo desde el 20 nov, 
   });
   assert.equal(report.previousGrossCents, null);
   assert.equal(changeRatio(report.grossCents, report.previousGrossCents), null);
-  // Con historia anterior a noviembre, noviembre estaba leído entero y el % sí sale.
+  // Un movimiento anterior a noviembre no prueba que noviembre esté entero (pudo haber huecos): tampoco hay %.
   const full = creatorReport({
     now,
     period: "month",
@@ -363,5 +376,59 @@ test("E8: sin gráfico del mes anterior y con movimientos solo desde el 20 nov, 
     transactions: [txAt("2026-11-20T12:00:00.000Z", 1000), txAt("2026-10-05T12:00:00.000Z", 50)],
     fans: [],
   });
-  assert.equal(full.previousGrossCents, 1000);
+  assert.equal(full.previousGrossCents, null);
+  assert.equal(changeRatio(full.grossCents, full.previousGrossCents), null);
+  // Con gráfico día a día de todo noviembre, sí hay %.
+  const novDays = Array.from({ length: 30 }, (_, i) => ({ day: `2026-11-${String(i + 1).padStart(2, "0")}`, kind: "total", amountCents: i === 19 ? 1000 : 0 }));
+  const charted = creatorReport({
+    now,
+    period: "month",
+    earningsSynced: true,
+    fansSynced: false,
+    earnings: [...novDays, { day: "2026-12-01", kind: "total", amountCents: 2000 }],
+    transactions: [],
+    fans: [],
+  });
+  assert.equal(charted.previousGrossCents, 1000);
+});
+
+test("E8: movimientos con un hueco en el mes anterior (y uno anterior a su inicio) no publican %", () => {
+  const now = new Date("2026-12-02T10:00:00.000Z");
+  const report = creatorReport({
+    now,
+    period: "month",
+    earningsSynced: true,
+    fansSynced: false,
+    earnings: [],
+    // Del 3 al 27 de noviembre no hay nada guardado: puede ser un hueco de lectura.
+    transactions: [txAt("2026-10-20T12:00:00.000Z", 50), txAt("2026-11-02T12:00:00.000Z", 100), txAt("2026-11-28T12:00:00.000Z", 100), txAt("2026-12-01T12:00:00.000Z", 300)],
+    fans: [],
+  });
+  assert.equal(report.grossCents, 300);
+  assert.equal(report.previousGrossCents, null);
+});
+
+test("un movimiento con la misma hora que el guardado del gráfico no se suma dos veces; uno 1 ms después, sí", () => {
+  const now = new Date("2026-12-02T18:00:00.000Z");
+  const syncedAt = "2026-12-02T10:00:00.000Z";
+  const earnings = [{ day: "2026-12-02", kind: "total", amountCents: 500, syncedAt }];
+  const same = creatorReport({ now, period: "day", earningsSynced: true, fansSynced: false, earnings, transactions: [txAt(syncedAt, 200)], fans: [] });
+  assert.equal(same.grossCents, 500);
+  const after = creatorReport({ now, period: "day", earningsSynced: true, fansSynced: false, earnings, transactions: [txAt("2026-12-02T10:00:00.001Z", 200)], fans: [] });
+  assert.equal(after.grossCents, 700);
+});
+
+test("sin hora de guardado, un movimiento justo a medianoche del día siguiente al gráfico sí se suma", () => {
+  const now = new Date("2026-12-02T18:00:00.000Z");
+  // Medianoche del 2 dic en Madrid = 23:00 UTC del 1 dic. El gráfico cubre el 1 dic entero.
+  const report = creatorReport({
+    now,
+    period: "week",
+    earningsSynced: true,
+    fansSynced: false,
+    earnings: [{ day: "2026-12-01", kind: "total", amountCents: 500 }],
+    transactions: [txAt("2026-12-01T23:00:00.000Z", 200)],
+    fans: [],
+  });
+  assert.equal(report.grossCents, 700);
 });
