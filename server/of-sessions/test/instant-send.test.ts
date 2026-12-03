@@ -647,6 +647,61 @@ test("si el navegador ya se abrió y vuelve no enviado, queda pendiente de confi
   }
 });
 
+test("el texto normal sin cita sale firmado y no abre el navegador; sin id numérico del fan, navegador", async () => {
+  const db = new PGlite();
+  try {
+    await apply(db);
+    await db.exec("insert into staff_profile (user_id, display_name, role) values ('chatter-a', 'Ana', 'member')");
+    const sql = asSql(db);
+    let opened = 0;
+    const calls: Array<{ fanId: string; replyToMessageId?: string | null }> = [];
+    let answer: { messageId: string | null; reason: string | null; dryRun: boolean } = { messageId: "501", reason: null, dryRun: false };
+    const withSigned: SendChatHooks = {
+      ...hooks(sql, async () => {
+        opened += 1;
+        return { messageId: "b-1", reason: null };
+      }),
+      postSigned: async (posted) => {
+        calls.push({ fanId: posted.fanId, replyToMessageId: posted.replyToMessageId });
+        return answer;
+      },
+    };
+    const sent = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "602036073", threadKey: "602036073", body: "babe", priceCents: null, clientId: crypto.randomUUID(),
+    }, withSigned);
+    assert.deepEqual(sent, { sent: true, reason: null, messageId: "501" });
+    assert.equal(opened, 0);
+    assert.deepEqual(calls, [{ fanId: "602036073", replyToMessageId: null }]);
+
+    answer = { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
+    const pending = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "602036073", threadKey: "602036073", body: "Here is for online fun!", priceCents: null, clientId: crypto.randomUUID(),
+    }, withSigned);
+    assert.equal(pending.reason, "Pendiente de confirmar");
+    assert.equal(opened, 0);
+
+    answer = { messageId: null, reason: "OnlyFans respondió 429", dryRun: false };
+    const refusedId = crypto.randomUUID();
+    const refused = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "602036073", threadKey: "602036073", body: "we can make a videocall", priceCents: null, clientId: refusedId,
+    }, withSigned);
+    assert.equal(refused.sent, false);
+    assert.equal(refused.reason, "OnlyFans respondió 429");
+    assert.equal(opened, 0);
+    const status = await db.query<{ status: string }>("select status from of_chat_outbound where id = $1", [refusedId]);
+    assert.equal(status.rows[0]?.status, "error");
+
+    const browser = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "fan-sin-id", threadKey: "fan-sin-id", body: "hola", priceCents: null, clientId: crypto.randomUUID(),
+    }, withSigned);
+    assert.equal(browser.messageId, "b-1");
+    assert.equal(opened, 1);
+    assert.equal(calls.length, 3);
+  } finally {
+    await db.close();
+  }
+});
+
 function hooks(sql: ReadSql, open: SendChatHooks["open"], flags: NodeJS.ProcessEnv = env): SendChatHooks {
   return { sql, access: { ...access, perms: [...access.perms], creatorIds: [...access.creatorIds] }, account, env: flags, open };
 }

@@ -1,7 +1,8 @@
 /**
  * Transporte del masivo: POST /api2/v2/chats/{fan}/messages, la misma ruta y el mismo cuerpo que el
  * broadcast de fans en línea (onlineMessageBody / buildPpvPost). No inventa una cola de masivos de OnlyFans.
- * Ojo: NO es el envío 1:1 del chat (ese va por Chromium y `of_chat_outbound`). El masivo va firmado desde Node
+ * Ojo: NO es el envío 1:1 del chat (ese guarda en `of_chat_outbound`; su texto sin medios usa este mismo POST
+ * firmado vía deliverTextReplyPost, y los medios del chat siguen por su camino). El masivo va firmado desde Node
  * y su reserva por fan vive en `of_mass_recipient` (estado «enviando» antes del POST, migración 0084).
  *
  * `delivered` solo es true con HTTP 200 y un id de mensaje. Un 200 sin id, un corte de red o el corte de 20 s

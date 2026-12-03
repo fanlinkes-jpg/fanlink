@@ -205,23 +205,27 @@ export function onlineMessageBody(input: {
   return body;
 }
 
-/** POST de un mensaje de texto citado. Sin medios. */
+/**
+ * Texto 1:1 por la API firmada: el mismo POST y el mismo cuerpo que el masivo de texto.
+ * Con cita añade replyToMessageId; sin cita sale como texto normal.
+ */
 export function buildTextReplyPost(input: {
   fanId: string;
   text: string;
   priceCents: number | null;
-  replyToMessageId: string;
+  replyToMessageId?: string | null;
 }): { ok: true; path: string; body: ReturnType<typeof onlineMessageBody> } | { ok: false; reason: string } {
   const fanId = onlineChatId(input.fanId);
   if (!fanId) return { ok: false, reason: "Sin datos" };
-  if (!/^\d{1,18}$/.test(input.replyToMessageId)) return { ok: false, reason: "Sin datos" };
+  const reply = input.replyToMessageId ?? null;
+  if (reply != null && !/^\d{1,18}$/.test(reply)) return { ok: false, reason: "Sin datos" };
   if (input.priceCents != null && input.priceCents > 0) return { ok: false, reason: PPV_NEEDS_MEDIA };
   const text = input.text.replace(/\s+/g, " ").trim();
   const price = input.priceCents != null && input.priceCents > 0 ? input.priceCents / 100 : 0;
   return {
     ok: true,
     path: onlineMessagePath(fanId),
-    body: onlineMessageBody({ text, mediaIds: [], price, replyToMessageId: input.replyToMessageId }),
+    body: onlineMessageBody({ text, mediaIds: [], price, replyToMessageId: reply }),
   };
 }
 
@@ -229,14 +233,20 @@ export async function deliverTextReplyPost(input: {
   fanId: string;
   text: string;
   priceCents: number | null;
-  replyToMessageId: string;
+  replyToMessageId?: string | null;
   dryRun: boolean;
   request: (path: string, body: ReturnType<typeof onlineMessageBody>) => Promise<{ status: number; json: unknown; retryAfterMs: number }>;
 }): Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }> {
   const built = buildTextReplyPost(input);
   if (!built.ok) return { messageId: null, reason: built.reason, dryRun: false };
   if (input.dryRun) return { messageId: null, reason: "Envío en seco", dryRun: true };
-  const response = await input.request(built.path, built.body);
+  let response: { status: number; json: unknown; retryAfterMs: number };
+  try {
+    response = await input.request(built.path, built.body);
+  } catch {
+    // El POST pudo salir (corte, tiempo agotado): no se sabe si llegó. No se reintenta.
+    return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
+  }
   if (response.status === 429 || response.retryAfterMs > 0) {
     return { messageId: null, reason: "OnlyFans respondió 429", dryRun: false };
   }
