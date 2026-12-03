@@ -93,3 +93,11 @@ export function mergeChatSearchHits<T extends { creatorId: string; threadKey: st
   }
   return listed;
 }
+
+/**
+ * La respuesta de la búsqueda en OnlyFans solo vale si la creadora y la consulta escrita siguen siendo las
+ * que se enviaron. Si el chatter siguió escribiendo o cambió de creadora, se descarta.
+ */
+export function searchResponseCurrent(sent: { creator: string; query: string }, now: { creator: string | null; query: string }): boolean {
+  return sent.creator === now.creator && sent.query.trim() === now.query.trim();
+}

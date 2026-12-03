@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canSearchChatsOnOnlyFans, chatFanMatches, chatSearchPath, encodeChatSearchQuery, filterChatFans, foldFanQuery, mergeChatSearchHits } from "./chat-list-search.ts";
+import { canSearchChatsOnOnlyFans, chatFanMatches, chatSearchPath, encodeChatSearchQuery, filterChatFans, foldFanQuery, mergeChatSearchHits, searchResponseCurrent } from "./chat-list-search.ts";
 
 const jose = { creatorId: "jose", fanName: "Juan Pérez", fanHandle: "@juan_p", nickname: "el cliente" };
 const other = { creatorId: "allison", fanName: "Juan Pérez", fanHandle: "@juan_p", nickname: "el cliente" };
@@ -68,4 +68,13 @@ test("CDF-51: un hit de OnlyFans fuera de la bandeja cargada entra con build", (
   assert.deepEqual(merged.map((row) => row.threadKey), ["1", "777"]);
   // Sin build se mantiene el comportamiento anterior: el antiguo se descarta.
   assert.deepEqual(mergeChatSearchHits(local, remote, local, "jose").map((row) => row.threadKey), ["1"]);
+});
+
+test("CDF-51: la respuesta de OnlyFans solo vale si la consulta y la creadora siguen siendo las enviadas", () => {
+  const sent = { creator: "jose", query: " juan " };
+  assert.equal(searchResponseCurrent(sent, { creator: "jose", query: "juan" }), true);
+  assert.equal(searchResponseCurrent(sent, { creator: "jose", query: "juana" }), false);
+  assert.equal(searchResponseCurrent(sent, { creator: "jose", query: "" }), false);
+  assert.equal(searchResponseCurrent(sent, { creator: "allison", query: "juan" }), false);
+  assert.equal(searchResponseCurrent(sent, { creator: null, query: "juan" }), false);
 });

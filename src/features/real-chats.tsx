@@ -12,7 +12,7 @@ import { ChatGalleryPanel } from "@/features/chat-gallery-panel";
 import { ChatFindBar } from "@/features/chat-find-bar";
 import { ChatListSearch } from "@/features/chat-list-search";
 import { findMessages, highlightParts, stepMatch } from "@/lib/chat-find";
-import { canSearchChatsOnOnlyFans, filterChatFans, mergeChatSearchHits } from "@/lib/chat-list-search";
+import { canSearchChatsOnOnlyFans, filterChatFans, mergeChatSearchHits, searchResponseCurrent } from "@/lib/chat-list-search";
 import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
@@ -525,6 +525,8 @@ export function RealChatsPage() {
   const [listEnd, setListEnd] = useState<Record<string, true>>({});
   const [ofNote, setOfNote] = useState<string | null>(null);
   const ofTriedQuery = useRef("");
+  // Creadora y consulta de ahora mismo: la respuesta de una búsqueda vieja se compara con esto, no con lo que vio al salir.
+  const ofSearchLive = useRef<{ creator: string | null; query: string }>({ creator: null, query: "" });
   const [findIndex, setFindIndex] = useState(0);
   const [flashKey, setFlashKey] = useState<string | null>(null);
   const [tagHandle, setTagHandle] = useState<string | null>(null);
@@ -1542,22 +1544,26 @@ export function RealChatsPage() {
     ? mergeChatSearchHits(localHits, ofHits, threads, inboxCreator, (thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)), threadFromSearchHit)
     : visible;
 
+  ofSearchLive.current = { creator: inboxCreator, query: listQuery };
+
   function searchOnOf() {
     const creator = inboxCreator;
     if (!creator || ofBusy || !canSearchChatsOnOnlyFans(listQuery)) return;
+    const sent = { creator, query: listQuery };
+    const current = () => searchResponseCurrent(sent, ofSearchLive.current);
     ofTriedQuery.current = listQuery.trim();
     setOfBusy(true);
     setOfNote(null);
     void searchCreatorChats({ data: { creatorId: creator, query: listQuery } }).then((result) => {
-      if (creator !== inboxCreator) return;
+      if (!current()) return;
       setOfHits(result.hits.filter((hit) => hit.creatorId === creator));
       setOfNote(result.reason ?? (result.hits.length === 0 ? "Sin resultados en OnlyFans." : "Resultados de OnlyFans."));
       if (result.ok && result.hits.length > 0) void refresh();
     }).catch((err: unknown) => {
-      if (creator !== inboxCreator) return;
+      if (!current()) return;
       setOfNote(sessionErrorText(err));
     }).finally(() => {
-      if (creator === inboxCreator) setOfBusy(false);
+      setOfBusy(false);
     });
   }
 

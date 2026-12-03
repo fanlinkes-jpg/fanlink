@@ -129,3 +129,38 @@ test("CDF-48: un cambio local en cola durante el conflicto se mezcla y no pisa a
   assert.deepEqual(server.state.fans, [{ ...fanA, note: "dos" }, { ...fanB, note: "de Lilibeth" }]);
   assert.equal(applied.length > 0, true);
 });
+
+test("CDF-48: lo escrito en pantalla durante el apply de un conflicto queda en cola y se guarda", async () => {
+  const fanA = { id: "a", note: "" };
+  const fanB = { id: "b", note: "" };
+  const server = { version: 2, state: slice({ fans: [fanA, { ...fanB, note: "de Lilibeth" }] }) };
+  const saves: WorkspaceSlice[] = [];
+  let pushedInApply = false;
+  const saver: ReturnType<typeof createWorkspaceSaver> = createWorkspaceSaver({
+    save: async (input): Promise<WorkspaceSaveOutcome> => {
+      saves.push(input.state);
+      if (input.expectedVersion !== server.version) {
+        return { ok: false, reason: "conflict", version: server.version, state: server.state, updatedBy: "lili" };
+      }
+      server.state = input.state;
+      server.version += 1;
+      return { ok: true, version: server.version };
+    },
+    userId: () => "ana",
+    // Igual que session-sync.tsx: la pantalla ya tiene una edición más reciente y se vuelve a empujar durante apply.
+    apply: (state) => {
+      if (pushedInApply) return;
+      pushedInApply = true;
+      const shown = slice({ ...state, fans: [{ ...fanA, note: "escrito durante el guardado" }, ...(state.fans as unknown[]).slice(1)] });
+      saver.push(shown);
+    },
+    notice: () => assert.fail("no debe haber aviso"),
+    forbid: () => undefined,
+  });
+  saver.reset(1, slice({ fans: [fanA, fanB] }));
+  saver.push(slice({ fans: [{ ...fanA, note: "uno" }, fanB] }));
+  await saver.idle();
+  await saver.idle();
+  assert.equal(pushedInApply, true);
+  assert.deepEqual(server.state.fans, [{ ...fanA, note: "escrito durante el guardado" }, { ...fanB, note: "de Lilibeth" }]);
+});

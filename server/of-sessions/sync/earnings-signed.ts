@@ -20,12 +20,16 @@ const ORIGIN = "onlyfans";
 
 /** Nombres del rango en la query. Parametrizable: sin probar contra OnlyFans. */
 export type EarningsChartQuery = { startKey: string; endKey: string; startSuffix: string; endSuffix: string; extra?: string };
+/** Petición por defecto: la misma de b5f1bf4 (solo `startDate`/`endDate` con el día). Sin probar contra OnlyFans. */
+export const DEFAULT_EARNINGS_QUERY: EarningsChartQuery = { startKey: "startDate", endKey: "endDate", startSuffix: "", endSuffix: "" };
+
 /**
- * Igual que la URL capturada de Estado de cuenta > Ganancias:
+ * Igual que la URL capturada en el navegador de Estado de cuenta > Ganancias:
  * `?startDate=2026-10-29%2000:00:00&endDate=2026-11-28%2023:59:59&withTotal=true&filter[total_amount]=total_amount`.
- * Sin probar contra OnlyFans desde el servidor (solo se vio en el navegador).
+ * NO es la petición por defecto: solo se vio en el navegador, nunca desde el servidor. Se conserva como pista
+ * para probarla (`query: CAPTURED_EARNINGS_QUERY`) cuando haya una línea `resultado=changed` del servidor.
  */
-export const DEFAULT_EARNINGS_QUERY: EarningsChartQuery = {
+export const CAPTURED_EARNINGS_QUERY: EarningsChartQuery = {
   startKey: "startDate",
   endKey: "endDate",
   startSuffix: " 00:00:00",

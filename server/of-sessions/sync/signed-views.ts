@@ -317,21 +317,43 @@ export async function searchChatsView(userId: string, input: { creatorId: string
 }
 
 
-/** Offset de OnlyFans por creadora para el scroll de la lista. Arranca en el tope de la lectura de fondo. */
+/** Offset de OnlyFans por creadora para el scroll de la lista (en memoria; se pierde al reiniciar). */
 const chatListOffsets = new Map<string, number>();
+/** Un scroll a la vez por creadora: dos chatters seguidos no leen la misma página ni se pisan el offset. */
+const chatScrollQueue = new Map<string, Promise<unknown>>();
 const CHAT_SCROLL_MAX_PAGES = 3;
+
+type ChatScrollResult = { ok: boolean; added: number; done: boolean; reason: string | null };
+
+/** Para tests: olvida el offset y la cola del scroll. */
+export function resetChatScrollState(): void {
+  chatListOffsets.clear();
+  chatScrollQueue.clear();
+}
 
 /**
  * CDF-51: al bajar la lista, pide a OnlyFans la página siguiente por offset (API firmada, prioridad de
  * usuario, con el hueco de la cuenta). Sin tope de conversaciones. Si una página solo trae hilos ya
  * guardados, sigue hasta CHAT_SCROLL_MAX_PAGES en la misma llamada. Sin probar contra OnlyFans.
+ *
+ * La primera vez por creadora no se salta a ciegas hasta el tope de la lectura de fondo: si esa lectura
+ * se cortó antes, faltarían hilos intermedios. Se comprueba la última página que el fondo debía leer:
+ * si todos sus hilos ya están guardados, el fondo llegó hasta ahí y se sigue desde ese tope; si falta
+ * alguno, se recorre la lista desde el principio hasta el tope (solo esa vez).
  */
-export async function loadMoreChatsSignedView(userId: string, input: { creatorId: string }): Promise<{
-  ok: boolean;
-  added: number;
-  done: boolean;
-  reason: string | null;
-}> {
+export function loadMoreChatsSignedView(userId: string, input: { creatorId: string }): Promise<ChatScrollResult> {
+  const key = parseCreatorId(input.creatorId);
+  const previous = chatScrollQueue.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(() => loadMoreChats(userId, input));
+  const tail = run.catch(() => undefined);
+  chatScrollQueue.set(key, tail);
+  void tail.then(() => {
+    if (chatScrollQueue.get(key) === tail) chatScrollQueue.delete(key);
+  });
+  return run;
+}
+
+async function loadMoreChats(userId: string, input: { creatorId: string }): Promise<ChatScrollResult> {
   const kit = bound();
   const access = await kit.accessFor(userId);
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
@@ -352,24 +374,25 @@ export async function loadMoreChatsSignedView(userId: string, input: { creatorId
   const sql = await kit.sql();
   const knownRows = await sql.query<{ thread_key: string }>("select thread_key from of_chat_thread where creator_id = $1", [creatorId]);
   const known = new Set(knownRows.map((row) => row.thread_key));
-  let offset = chatListOffsets.get(creatorId) ?? Math.max(0, Math.floor(backgroundChatListCap() / CHAT_LIST_PAGE) * CHAT_LIST_PAGE);
   const net = netFetchOf(sessions, account.id, "api2-lectura");
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   let added = 0;
-  for (let pages = 0; pages < CHAT_SCROLL_MAX_PAGES; pages += 1) {
+
+  /** Lee una página y guarda sus hilos. `stop` trae la respuesta final si la lectura no sirve. */
+  const readPage = async (at: number): Promise<{ stop: ChatScrollResult } | { read: Awaited<ReturnType<typeof fetchSignedChatListPage>>; fresh: number }> => {
     const read = await withAccountApiUi(account.id, async () => {
       await awaitAccountGap(account.id, () => Date.now(), sleep, REQUEST_GAP_MS);
-      return fetchSignedChatListPage(state, { fetch: net, now: () => Date.now() }, { offset });
+      return fetchSignedChatListPage(state, { fetch: net, now: () => Date.now() }, { offset: at });
     });
     if (read.sessionRejected) {
       sessions.noteApiSessionRejected(account.id, sessions.sessionGeneration(account.id));
-      return { ok: false, added, done: false, reason: read.reason ?? SESSION_EXPIRED_LABEL };
+      return { stop: { ok: false, added, done: false, reason: read.reason ?? SESSION_EXPIRED_LABEL } };
     }
     if (read.retryAfterMs > 0) {
       noteAccountBlock(account.id, "429");
-      return { ok: false, added, done: false, reason: read.reason };
+      return { stop: { ok: false, added, done: false, reason: read.reason } };
     }
-    if (read.reason) return { ok: false, added, done: false, reason: read.reason };
+    if (read.reason) return { stop: { ok: false, added, done: false, reason: read.reason } };
     if (read.threads.length > 0) {
       // Sin mensajes: el extracto llega en el hilo y no se disparan avisos de mensajes viejos.
       await saveChatRead(sql, creatorId, { threads: read.threads, messages: [], reason: null, jsonPaths: [], list: "head" });
@@ -377,10 +400,35 @@ export async function loadMoreChatsSignedView(userId: string, input: { creatorId
     const fresh = read.threads.filter((thread) => !known.has(thread.threadKey));
     for (const thread of fresh) known.add(thread.threadKey);
     added += fresh.length;
+    return { read, fresh: fresh.length };
+  };
+
+  let offset = chatListOffsets.get(creatorId);
+  let maxPages = CHAT_SCROLL_MAX_PAGES;
+  if (offset === undefined) {
+    const backgroundPages = Math.max(1, Math.ceil(backgroundChatListCap() / CHAT_LIST_PAGE));
+    const lastBackground = (backgroundPages - 1) * CHAT_LIST_PAGE;
+    const probe = await readPage(lastBackground);
+    if ("stop" in probe) return probe.stop;
+    const complete = probe.read.threads.length > 0 && probe.fresh === 0;
+    if (complete) {
+      offset = probe.read.nextOffset > lastBackground ? probe.read.nextOffset : lastBackground + CHAT_LIST_PAGE;
+      chatListOffsets.set(creatorId, offset);
+      if (!probe.read.hasMore) return { ok: true, added, done: true, reason: null };
+    } else {
+      // El fondo no llegó al tope: se recorre desde el principio para no saltar hilos intermedios.
+      offset = 0;
+      maxPages += backgroundPages;
+    }
+  }
+  for (let pages = 0; pages < maxPages; pages += 1) {
+    const page = await readPage(offset);
+    if ("stop" in page) return page.stop;
+    const { read } = page;
     offset = read.nextOffset > offset ? read.nextOffset : offset + CHAT_LIST_PAGE;
     chatListOffsets.set(creatorId, offset);
     if (!read.hasMore) return { ok: true, added, done: true, reason: null };
-    if (fresh.length > 0) break;
+    if (page.fresh > 0) break;
   }
   return { ok: true, added, done: false, reason: null };
 }
