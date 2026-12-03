@@ -6,9 +6,9 @@ import { type SendAccount } from "../send/gate.ts";
 import { canSeeOnlineFans, onlineBroadcastGate, visibleOnlineCreatorIds } from "../send/online-broadcast.ts";
 import type { SessionManager } from "../sessions/session-manager.ts";
 import { accountPause, noteAccountBlock } from "./backoff.ts";
-import { withAccountApiUi } from "./api-list-pace.ts";
+import { awaitAccountGap, REQUEST_GAP_MS, withAccountApiUi } from "./api-list-pace.ts";
 import { markOpenedChat, markOpenRejected, markReadGate } from "./mark-read.ts";
-import { fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
+import { backgroundChatListCap, CHAT_LIST_PAGE, fetchSignedChatListPage, fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
 import { netFetchOf } from "../net/account-net.ts";
 import { loadSignRules } from "./of-sign.ts";
 import { mergeOnlineAccounts, type OnlineFan } from "./online-fans.ts";
@@ -273,7 +273,11 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   } catch {
     return { ok: false, hits: [], reason: "No se pudo leer.", untested: true };
   }
-  const read = await withAccountApiUi(account.id, () => fetchSignedChatSearch(state, { fetch: netFetchOf(sessions, account.id, "api2-lectura"), now: () => Date.now() }, { query: input.query, offset: 0 }));
+  const read = await withAccountApiUi(account.id, () => fetchSignedChatSearch(state, {
+    fetch: netFetchOf(sessions, account.id, "api2-lectura"),
+    now: () => Date.now(),
+    usersGap: () => awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)), REQUEST_GAP_MS),
+  }, { query: input.query, offset: 0 }));
   if (read.sessionRejected) {
     const epoch = sessions.sessionGeneration(account.id);
     sessions.noteApiSessionRejected(account.id, epoch);
@@ -312,3 +316,71 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   return { ok: true, hits, reason: null, untested: true };
 }
 
+
+/** Offset de OnlyFans por creadora para el scroll de la lista. Arranca en el tope de la lectura de fondo. */
+const chatListOffsets = new Map<string, number>();
+const CHAT_SCROLL_MAX_PAGES = 3;
+
+/**
+ * CDF-51: al bajar la lista, pide a OnlyFans la página siguiente por offset (API firmada, prioridad de
+ * usuario, con el hueco de la cuenta). Sin tope de conversaciones. Si una página solo trae hilos ya
+ * guardados, sigue hasta CHAT_SCROLL_MAX_PAGES en la misma llamada. Sin probar contra OnlyFans.
+ */
+export async function loadMoreChatsSignedView(userId: string, input: { creatorId: string }): Promise<{
+  ok: boolean;
+  added: number;
+  done: boolean;
+  reason: string | null;
+}> {
+  const kit = bound();
+  const access = await kit.accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para leer los chats.");
+  }
+  const creatorId = parseCreatorId(input.creatorId);
+  assertCreatorAccess(access, creatorId);
+  const sessions = await kit.sessions();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false, added: 0, done: false, reason: "Sin datos" };
+  if (signedReadsBlocked(account)) return { ok: false, added: 0, done: false, reason: SESSION_EXPIRED_LABEL };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, added: 0, done: false, reason: "No se pudo leer." };
+  }
+  const sql = await kit.sql();
+  const knownRows = await sql.query<{ thread_key: string }>("select thread_key from of_chat_thread where creator_id = $1", [creatorId]);
+  const known = new Set(knownRows.map((row) => row.thread_key));
+  let offset = chatListOffsets.get(creatorId) ?? Math.max(0, Math.floor(backgroundChatListCap() / CHAT_LIST_PAGE) * CHAT_LIST_PAGE);
+  const net = netFetchOf(sessions, account.id, "api2-lectura");
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  let added = 0;
+  for (let pages = 0; pages < CHAT_SCROLL_MAX_PAGES; pages += 1) {
+    const read = await withAccountApiUi(account.id, async () => {
+      await awaitAccountGap(account.id, () => Date.now(), sleep, REQUEST_GAP_MS);
+      return fetchSignedChatListPage(state, { fetch: net, now: () => Date.now() }, { offset });
+    });
+    if (read.sessionRejected) {
+      sessions.noteApiSessionRejected(account.id, sessions.sessionGeneration(account.id));
+      return { ok: false, added, done: false, reason: read.reason ?? SESSION_EXPIRED_LABEL };
+    }
+    if (read.retryAfterMs > 0) {
+      noteAccountBlock(account.id, "429");
+      return { ok: false, added, done: false, reason: read.reason };
+    }
+    if (read.reason) return { ok: false, added, done: false, reason: read.reason };
+    if (read.threads.length > 0) {
+      // Sin mensajes: el extracto llega en el hilo y no se disparan avisos de mensajes viejos.
+      await saveChatRead(sql, creatorId, { threads: read.threads, messages: [], reason: null, jsonPaths: [], list: "head" });
+    }
+    const fresh = read.threads.filter((thread) => !known.has(thread.threadKey));
+    for (const thread of fresh) known.add(thread.threadKey);
+    added += fresh.length;
+    offset = read.nextOffset > offset ? read.nextOffset : offset + CHAT_LIST_PAGE;
+    chatListOffsets.set(creatorId, offset);
+    if (!read.hasMore) return { ok: true, added, done: true, reason: null };
+    if (fresh.length > 0) break;
+  }
+  return { ok: true, added, done: false, reason: null };
+}
