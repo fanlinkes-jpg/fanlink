@@ -4,7 +4,7 @@ import { SfwMedia } from "@/components/sfw-media";
 import { queryVaultMirror } from "@/lib/of-sessions";
 import { VAULT_THUMB_MISSING, vaultMediaSrc } from "@/lib/chat-media";
 import { VAULT_CARD_FRAME, VAULT_CARD_IMAGE } from "@/lib/vault-card-frame";
-import { folderColumnView, type FolderCover } from "@/lib/vault-folder-label";
+import { folderColumnView, VAULT_FOLDER_READ_ERROR, type FolderCover } from "@/lib/vault-folder-label";
 import { folderGridCap, folderGridItems, ignoreStaleVaultView, nextVaultLibrary, sameVaultId, vaultQueryFolderOnCreatorChange } from "@/lib/vault-load";
 import { VAULT_GRID_CLASS } from "@/lib/vault-grid";
 import { vaultSentPill, vaultUsageText } from "@/lib/vault-usage";
@@ -282,7 +282,8 @@ export function VaultBrowser({
                 </button>
               ))}
             </div>
-            {notice && notice !== "Sin datos" ? <p className="px-4 py-2 text-xs text-[#8a5a12]">{notice}</p> : null}
+            {/* CDF-49: mientras sigue la lectura y la rejilla está vacía, no sale el error de carpeta junto a «Cargando…». La animación de carga la hace Diseño. */}
+            {notice && notice !== "Sin datos" && !(reading && grid.length === 0 && notice === VAULT_FOLDER_READ_ERROR) ? <p className="px-4 py-2 text-xs text-[#8a5a12]">{notice}</p> : null}
             <div
               data-vault-grid
               className={VAULT_GRID_CLASS}
