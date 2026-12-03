@@ -5,9 +5,10 @@ import type { LaunchPrompt, LaunchReply, TrackingView, WizardPreview, WizardRequ
 import type { AutoRow } from "../../server/of-sessions/campaigns/auto-message-store.ts";
 import type { AutoMessage } from "@/lib/mass/auto";
 import type { MassReportRow } from "@/lib/mass/report";
+import type { MassUnsendResult } from "../../server/of-sessions/campaigns/mass-unsend.ts";
 import type { MassWizard } from "@/lib/mass/wizard";
 
-export type { AutoRow, LaunchPrompt, LaunchReply, TrackingView, WizardPreview, WizardRequest, MassReportRow };
+export type { AutoRow, LaunchPrompt, LaunchReply, TrackingView, WizardPreview, WizardRequest, MassReportRow, MassUnsendResult };
 
 export const previewWizard = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
@@ -112,6 +113,14 @@ export const cancelMass = createServerFn({ method: "POST" })
   .handler(async ({ context, data }): Promise<{ ok: true }> => {
     const { cancelMassView } = await import("./mass-wizard.server");
     return cancelMassView(context.userId, data);
+  });
+
+export const unsendMass = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { id: string; confirmed: boolean }) => input)
+  .handler(async ({ context, data }): Promise<MassUnsendResult> => {
+    const { unsendMassView } = await import("./mass-wizard.server");
+    return unsendMassView(context.userId, data);
   });
 
 export const copyMassWizard = createServerFn({ method: "POST" })

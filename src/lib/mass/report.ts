@@ -63,6 +63,10 @@ export type MassReportRow = {
   recipients: number;
   canceledBy: string | null;
   canceledAt: string | null;
+  /** Fans en «enviado» con id de mensaje de OnlyFans y aún sin anular: los que «Anular envío» puede retirar. */
+  anulables: number;
+  /** Fans con el mensaje ya retirado en OnlyFans (OnlyFans lo confirmó). */
+  anulados: number;
 };
 
 export type ReportFilter = {
@@ -132,6 +136,28 @@ const CANCELABLE: ReadonlySet<MassReportStatus> = new Set(["borrador", "programa
 /** Cancelar solo para pendientes, programados o en curso. Un masivo ya enviado no se deshace en OnlyFans. */
 export function canCancelReportRow(row: Pick<MassReportRow, "source" | "status">): boolean {
   return row.source === "masivo" && CANCELABLE.has(row.status);
+}
+
+/** «Anular envío»: solo masivos con algún mensaje ya enviado y con su id de OnlyFans guardado. */
+export function canUnsendReportRow(row: Pick<MassReportRow, "source" | "anulables">): boolean {
+  return row.source === "masivo" && row.anulables > 0;
+}
+
+/** Texto de la confirmación de «Anular envío», en español llano. */
+export function unsendConfirmText(row: Pick<MassReportRow, "anulables" | "status">): string {
+  const fans = row.anulables === 1 ? "1 fan" : `${row.anulables} fans`;
+  const stop = row.status === "enviando" || row.status === "pausado" || row.status === "programado"
+    ? " También se para el envío: quienes aún no lo hayan recibido no lo recibirán."
+    : "";
+  return `Se borra en OnlyFans el mensaje que ya recibieron ${fans}. Quien ya lo haya leído lo ha visto. Si ha pasado mucho tiempo, puede que OnlyFans no deje anular alguno; te diremos cuáles.${stop}`;
+}
+
+/** Resumen del resultado de «Anular envío» para el aviso. */
+export function unsendResultText(result: { anulados: number; fallidos: number; pendientes: number }): string {
+  const parts = [`Anulados en OnlyFans: ${result.anulados}.`];
+  if (result.fallidos) parts.push(`No anulados: ${result.fallidos}.`);
+  if (result.pendientes) parts.push(`Faltan ${result.pendientes}: pulsa «Anular envío» otra vez.`);
+  return parts.join(" ");
 }
 
 export function canDuplicateReportRow(row: Pick<MassReportRow, "source">): boolean {

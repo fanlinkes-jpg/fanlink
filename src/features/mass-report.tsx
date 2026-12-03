@@ -4,11 +4,10 @@ import { Link } from "@tanstack/react-router";
 import { Badge, Button, Field, Select } from "@/components/ui";
 import { MassEditor, Modal, TZ } from "@/features/mass-editor";
 import { useCrm } from "@/lib/crm";
-import { cancelMass, copyMassWizard, listMassReport, type MassReportRow } from "@/lib/mass-wizard-api";
+import { cancelMass, copyMassWizard, listMassReport, unsendMass, type MassReportRow } from "@/lib/mass-wizard-api";
+import { MassReportActions } from "@/features/mass-report-actions";
 import { dollars } from "@/lib/ppv-suggest";
 import {
-  canCancelReportRow,
-  canDuplicateReportRow,
   creatorAverage,
   EMPTY_REPORT_FILTER,
   filterReportRows,
@@ -28,6 +27,8 @@ import {
   type ReportSortKey,
   type ReportTab,
   DEFAULT_REPORT_SORT,
+  unsendConfirmText,
+  unsendResultText,
 } from "@/lib/mass/report";
 import { MASS_KIND_LABELS, type MassWizard } from "@/lib/mass/wizard";
 
@@ -60,6 +61,7 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
   const [page, setPage] = useState(1);
   const [openId, setOpenId] = useState<string | null>(focusId);
   const [confirm, setConfirm] = useState<MassReportRow | null>(null);
+  const [unsendRow, setUnsendRow] = useState<MassReportRow | null>(null);
   const [copy, setCopy] = useState<{ creatorId: string; wizard: MassWizard } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -116,6 +118,25 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
       reload();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "No se ha podido cancelar");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function doUnsend() {
+    if (!unsendRow) return;
+    setBusy(true);
+    try {
+      const result = await unsendMass({ data: { id: unsendRow.id, confirmed: true } });
+      const text = unsendResultText(result);
+      const why = result.reason ? ` Motivo: ${result.reason}` : "";
+      const stopped = result.colaParada ? " El envío de los que faltaban se ha parado." : "";
+      if (result.anulados > 0 && result.fallidos === 0) toast.success(`${text}${stopped}`);
+      else toast.error(`${text}${why}${stopped}`);
+      setUnsendRow(null);
+      reload();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "No se ha podido anular");
     } finally {
       setBusy(false);
     }
@@ -236,6 +257,7 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
                 average={creatorAverage(rows, row.creatorId)}
                 onToggle={() => setOpenId(openId === row.id ? null : row.id)}
                 onCancel={() => setConfirm(row)}
+                onUnsend={() => setUnsendRow(row)}
                 onDuplicate={() => void doDuplicate(row)}
               />
             ))}
@@ -256,10 +278,20 @@ export function MassReportScreen({ focusId }: { focusId: string | null }) {
 
       {confirm ? (
         <Modal title="¿Cancelar este masivo?" onClose={() => setConfirm(null)}>
-          <p className="text-sm">Se para el envío. Quienes aún no lo hayan recibido no lo recibirán. Si ya les llegó, no se puede quitar.</p>
+          <p className="text-sm">Se para el envío. Quienes aún no lo hayan recibido no lo recibirán. A quienes ya les llegó lo siguen teniendo; para quitárselo, usa «Anular envío».</p>
           <div className="mt-4 flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setConfirm(null)}>Seguir</Button>
             <Button disabled={busy} onClick={() => void doCancel()}>Cancelar masivo</Button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {unsendRow ? (
+        <Modal title="¿Anular el envío en OnlyFans?" onClose={() => setUnsendRow(null)}>
+          <p className="text-sm">{unsendConfirmText(unsendRow)}</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setUnsendRow(null)}>No, dejarlo</Button>
+            <Button disabled={busy} onClick={() => void doUnsend()}>Sí, anular envío</Button>
           </div>
         </Modal>
       ) : null}
@@ -284,6 +316,7 @@ function ReportRow({
   average,
   onToggle,
   onCancel,
+  onUnsend,
   onDuplicate,
 }: {
   row: MassReportRow;
@@ -292,6 +325,7 @@ function ReportRow({
   average: ReturnType<typeof creatorAverage>;
   onToggle: () => void;
   onCancel: () => void;
+  onUnsend: () => void;
   onDuplicate: () => void;
 }) {
   const sticky = `sticky right-0 z-10 px-3 py-2.5 ${open ? "bg-primary/5" : "bg-white"}`;
@@ -311,15 +345,13 @@ function ReportRow({
         <td className="px-3 py-2.5">{priceLabel(row)}</td>
         <td className="px-3 py-2.5 tabular-nums">{row.enviados}</td>
         <td className={sticky}>
-          <div className="flex flex-wrap justify-end gap-1" onClick={(event) => event.stopPropagation()}>
-            {canCancelReportRow(row) ? <Button variant="soft" onClick={onCancel}>Cancelar</Button> : null}
-            {canDuplicateReportRow(row) ? <Button variant="soft" onClick={onDuplicate}>Duplicar</Button> : null}
+          <MassReportActions row={row} onCancel={onCancel} onUnsend={onUnsend} onDuplicate={onDuplicate}>
             {row.source === "automatico" ? (
               <Link to="/funciones" search={{ tab: "masivos" }} hash="" className="inline-flex h-9 items-center rounded-md bg-raised px-3 text-sm font-medium text-primary hover:bg-raised/80">
                 Abrir automáticos
               </Link>
             ) : null}
-          </div>
+          </MassReportActions>
         </td>
       </tr>
       {open ? (
@@ -371,6 +403,7 @@ function Detail({ row, average }: { row: MassReportRow; average: ReturnType<type
           </ul>
         </div>
       </div>
+      {row.anulados > 0 ? <p className="text-xs text-muted">Anulado en OnlyFans para {row.anulados === 1 ? "1 fan" : `${row.anulados} fans`}.</p> : null}
       {row.status === "cancelado" ? <p className="text-xs text-muted">Cancelado{row.canceledBy ? ` por ${row.canceledBy}` : ""}{row.canceledAt ? ` · ${fmt(row.canceledAt)}` : ""}. Los que faltaban no se enviaron.</p> : null}
     </div>
   );
