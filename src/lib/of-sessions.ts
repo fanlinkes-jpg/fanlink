@@ -459,6 +459,15 @@ export const loadOlderMessages = createServerFn({ method: "POST" })
     return timedServerFn("loadOlderMessages", data.creatorId, () => loadOlderMessagesView(context.userId, data));
   });
 
+/** Al abrir un hilo: pide a OnlyFans su página más reciente y la guarda. Solo lectura. */
+export const refreshOpenThread = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; threadKey: string }) => input)
+  .handler(async ({ context, data }): Promise<{ ok: boolean; saved: number; retryAfterMs: number }> => {
+    const { refreshOpenThreadView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("refreshOpenThread", data.creatorId, () => refreshOpenThreadView(context.userId, data));
+  });
+
 export const readThreadHistory = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; threadKey: string }) => input)
