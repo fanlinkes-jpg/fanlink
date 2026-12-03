@@ -4,7 +4,7 @@ import { domainMatches, isCookieUnexpired, type StorageCookie, type StorageState
 import { backoffDelayMs } from "./backoff.ts";
 import { applyUserDirectory, mergeMessages, mergeThreads, parseChatList, parseChatMessages, parsePreviewMessages, parseUsersDirectory, type ChatMessage, type ChatThread } from "./chats.ts";
 import { usersListPath } from "../../../src/lib/notifications.ts";
-import { chatSearchPath } from "../../../src/lib/chat-list-search.ts";
+import { CHAT_SEARCH_LIMIT, chatSearchPath } from "../../../src/lib/chat-list-search.ts";
 import { olderChatMessagesPath } from "./history.ts";
 import { collectFanSpend } from "./fan-spend.ts";
 import { type AccountApiPriority, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiVault } from "./api-list-pace.ts";
@@ -929,6 +929,108 @@ export function backgroundChatListCap(): number {
   return listCapOf({});
 }
 
+/** Páginas de 10 que junta una búsqueda de la lupa. Tope para no encadenar lecturas sin fin. Sin probar contra OnlyFans. */
+export const CHAT_SEARCH_MAX_PAGES = 5;
+
+type ChatSearchPage = {
+  threads: ChatThread[];
+  hasMore: boolean;
+  nextOffset: number;
+  reason: string | null;
+  sessionRejected: boolean;
+  signatureRejected: boolean;
+  retryAfterMs: number;
+  status: number | null;
+};
+
+function searchHasMore(body: unknown, count: number): boolean {
+  if (!body || typeof body !== "object") return count >= CHAT_SEARCH_LIMIT;
+  const raw = body as Record<string, unknown>;
+  if (raw.hasMore === false || raw.has_more === false) return false;
+  if (raw.hasMore === true || raw.has_more === true) return true;
+  return count >= CHAT_SEARCH_LIMIT;
+}
+
+function searchNextOffset(body: unknown, offset: number): number {
+  if (body && typeof body === "object") {
+    const raw = body as Record<string, unknown>;
+    const cursor = raw.nextOffset ?? raw.next_offset;
+    if (typeof cursor === "number" && Number.isFinite(cursor) && cursor > offset) return Math.floor(cursor);
+  }
+  return offset + CHAT_SEARCH_LIMIT;
+}
+
+async function fillSearchNames(
+  threads: ChatThread[],
+  deps: { fetch: typeof fetch; now: () => number; usersGap?: () => Promise<void> },
+  rules: SignRules,
+  auth: Exclude<ReturnType<typeof sessionForApi>, { reason: string }>,
+): Promise<ChatThread[]> {
+  // CDF-51: sin user en la respuesta, los hilos se guardaban como «Fan» / «Sin datos».
+  const missing = threads.flatMap((thread) => (!thread.fanName && !thread.fanHandle && thread.fanKey ? [thread.fanKey] : []));
+  const usersPath = deps.usersGap ? usersListPath(missing) : null;
+  if (!usersPath || !deps.usersGap) return threads;
+  await deps.usersGap();
+  const users = await getJson(deps.fetch, usersPath, signedHeaders(rules, usersPath, auth, deps.now()), deps.now()).catch(() => null);
+  if (users?.ok) return applyUserDirectory(threads, parseUsersDirectory(users.body));
+  return threads;
+}
+
+async function fetchSignedChatSearchPage(
+  state: StorageStateFile,
+  deps: {
+    fetch: typeof fetch;
+    now: () => number;
+    rules?: SignRules;
+    usersGap?: () => Promise<void>;
+    accountId?: string;
+    sleep?: (ms: number) => Promise<void>;
+  },
+  input: { query: string; offset: number; firstGet?: boolean },
+): Promise<ChatSearchPage> {
+  const offset = Number.isFinite(input.offset) ? Math.max(0, Math.floor(input.offset)) : 0;
+  const path = chatSearchPath(input.query, offset);
+  if (!path) {
+    return { threads: [], hasMore: false, nextOffset: offset, reason: null, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
+  }
+  const auth = sessionForApi(state, deps.now());
+  if ("reason" in auth) {
+    return { threads: [], hasMore: false, nextOffset: offset, reason: auth.reason, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
+  }
+  const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
+  // CDF-49: el primer GET de la lupa iba sin hueco y, al ir como chat, podía pegarse a menos de 1,5 s.
+  if (input.firstGet && deps.accountId && deps.sleep) await awaitAccountGap(deps.accountId, deps.now, deps.sleep, REQUEST_GAP_MS);
+  const page = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now());
+  if (!page.ok) {
+    return {
+      threads: [],
+      hasMore: false,
+      nextOffset: offset,
+      reason: page.reason,
+      sessionRejected: page.sessionRejected,
+      signatureRejected: page.signatureRejected,
+      retryAfterMs: page.retryAfterMs,
+      status: page.status,
+    };
+  }
+  const threads = await fillSearchNames(parseChatList(page.body, auth.userId), deps, rules, auth);
+  return {
+    threads,
+    hasMore: threads.length > 0 && searchHasMore(page.body, threads.length),
+    nextOffset: searchNextOffset(page.body, offset),
+    reason: null,
+    sessionRejected: false,
+    signatureRejected: false,
+    retryAfterMs: 0,
+    status: page.status,
+  };
+}
+
+/**
+ * Búsqueda de la lupa. Pide la página de 10 y, si OnlyFans indica que hay más, sigue por offset
+ * hasta CHAT_SEARCH_MAX_PAGES. Así pueden salir conversaciones antiguas que no caben en la primera página.
+ * Si una página posterior falla, se devuelven las anteriores. Sin probar contra OnlyFans.
+ */
 export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
   fetch: typeof fetch;
   now: () => number;
@@ -943,49 +1045,63 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
   sleep?: (ms: number) => Promise<void>;
 }, input: { query: string; offset?: number }): Promise<{
   threads: ChatThread[];
+  hasMore: boolean;
   reason: string | null;
   sessionRejected: boolean;
   signatureRejected: boolean;
   retryAfterMs: number;
   status: number | null;
 }> {
-  const path = chatSearchPath(input.query, input.offset ?? 0);
-  if (!path) {
-    return { threads: [], reason: null, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
-  }
-  const auth = sessionForApi(state, deps.now());
-  if ("reason" in auth) {
-    return { threads: [], reason: auth.reason, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
-  }
-  const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
-  // CDF-49: el primer GET de la lupa iba sin hueco y, al ir como chat, podía pegarse a menos de 1,5 s.
-  if (deps.accountId && deps.sleep) await awaitAccountGap(deps.accountId, deps.now, deps.sleep, REQUEST_GAP_MS);
-  const page = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now());
-  if (!page.ok) {
-    return {
-      threads: [],
-      reason: page.reason,
-      sessionRejected: page.sessionRejected,
-      signatureRejected: page.signatureRejected,
-      retryAfterMs: page.retryAfterMs,
-      status: page.status,
-    };
-  }
-  let threads = parseChatList(page.body, auth.userId);
-  // CDF-51: sin user en la respuesta, los hilos se guardaban como «Fan» / «Sin datos».
-  const missing = threads.flatMap((thread) => (!thread.fanName && !thread.fanHandle && thread.fanKey ? [thread.fanKey] : []));
-  const usersPath = deps.usersGap ? usersListPath(missing) : null;
-  if (usersPath && deps.usersGap) {
-    await deps.usersGap();
-    const users = await getJson(deps.fetch, usersPath, signedHeaders(rules, usersPath, auth, deps.now()), deps.now()).catch(() => null);
-    if (users?.ok) threads = applyUserDirectory(threads, parseUsersDirectory(users.body));
+  let offset = Number.isFinite(input.offset ?? 0) ? Math.max(0, Math.floor(input.offset ?? 0)) : 0;
+  const collected: ChatThread[] = [];
+  const seen = new Set<string>();
+  let hasMore = false;
+  let status: number | null = null;
+  for (let pages = 0; pages < CHAT_SEARCH_MAX_PAGES; pages += 1) {
+    if (pages > 0 && deps.usersGap) await deps.usersGap();
+    const page = await fetchSignedChatSearchPage(state, deps, { query: input.query, offset, firstGet: pages === 0 });
+    status = page.status ?? status;
+    if (page.reason && page.threads.length === 0) {
+      if (collected.length > 0) {
+        return {
+          threads: collected,
+          hasMore: true,
+          reason: page.reason,
+          sessionRejected: page.sessionRejected,
+          signatureRejected: page.signatureRejected,
+          retryAfterMs: page.retryAfterMs,
+          status,
+        };
+      }
+      return {
+        threads: [],
+        hasMore: false,
+        reason: page.reason,
+        sessionRejected: page.sessionRejected,
+        signatureRejected: page.signatureRejected,
+        retryAfterMs: page.retryAfterMs,
+        status: page.status,
+      };
+    }
+    let fresh = 0;
+    for (const thread of page.threads) {
+      if (seen.has(thread.threadKey)) continue;
+      seen.add(thread.threadKey);
+      collected.push(thread);
+      fresh += 1;
+    }
+    const advanced = page.nextOffset > offset;
+    hasMore = page.hasMore && advanced && fresh > 0;
+    if (!hasMore) break;
+    offset = page.nextOffset;
   }
   return {
-    threads,
+    threads: collected,
+    hasMore,
     reason: null,
     sessionRejected: false,
     signatureRejected: false,
     retryAfterMs: 0,
-    status: page.status,
+    status,
   };
 }
