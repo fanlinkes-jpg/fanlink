@@ -12,6 +12,8 @@ import {
   TRANSLATE_LANGUAGES,
   TranslateError,
   browserHost,
+  downloadDetector,
+  fanLanguageOf,
   isTranslateLanguage,
   languageLabel,
   translateNotice,
@@ -167,7 +169,10 @@ export function ComposerTranslationPanel({
   const own = useComposerLanguage();
   const supported = useTranslatorSupport();
   const detected = useFanLanguage(fanTexts, supported && fanChoice === "auto");
-  const target = fanChoice === "auto" ? detected : fanChoice;
+  // Idioma que encontró el clic en «Traducir mi mensaje» cuando la detección automática aún no tenía.
+  const fanKey = JSON.stringify(fanTexts.slice(-6));
+  const [clicked, setClicked] = useState<{ key: string; language: string } | null>(null);
+  const target = fanChoice === "auto" ? detected ?? (clicked?.key === fanKey ? clicked.language : null) : fanChoice;
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [problem, setProblem] = useState<{ code: TranslateErrorCode; source: string | null; target: string | null } | null>(null);
@@ -175,22 +180,34 @@ export function ComposerTranslationPanel({
   const empty = draft.trim() === "";
 
   async function translate() {
-    if (!target || empty) return;
+    if (empty) return;
     setBusy(true);
     setProblem(null);
     setDone(null);
     setProgress(null);
     try {
-      const result = await translateText(browserHost(), draft, { source: null, fallbackSource: own, target, gesture: true, onProgress: setProgress });
+      let to = target;
+      if (!to) {
+        // CDF-51: sin idioma del fan el botón estaba desactivado y no hacía nada. El clic es el gesto que
+        // Chrome pide para bajar el detector: se baja aquí y se vuelve a mirar en los mensajes del fan.
+        await downloadDetector(browserHost(), setProgress).catch(() => false);
+        to = await fanLanguageOf(browserHost(), fanTexts);
+        if (!to) {
+          setProblem({ code: "detect-failed", source: null, target: null });
+          return;
+        }
+        setClicked({ key: fanKey, language: to });
+      }
+      const result = await translateText(browserHost(), draft, { source: null, fallbackSource: own, target: to, gesture: true, onProgress: setProgress });
       if (result.same) {
-        setDone(`El texto ya está en ${languageLabel(target)}.`);
+        setDone(`El texto ya está en ${languageLabel(to)}.`);
       } else {
         onTranslated(result.text, draft);
-        setDone(`Traducido de ${result.source.toUpperCase()} a ${target.toUpperCase()}.`);
+        setDone(`Traducido de ${result.source.toUpperCase()} a ${to.toUpperCase()}.`);
       }
     } catch (error) {
       const code = error instanceof TranslateError ? error.code : "failed";
-      setProblem({ code, source: error instanceof TranslateError ? error.source : null, target: error instanceof TranslateError ? error.target : target });
+      setProblem({ code, source: error instanceof TranslateError ? error.source : null, target: error instanceof TranslateError ? error.target : target ?? null });
     } finally {
       setBusy(false);
       setProgress(null);
@@ -209,12 +226,12 @@ export function ComposerTranslationPanel({
         </label>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" disabled={!supported || busy || empty || !target} className="rounded border border-[#e6e8ee] px-2 py-1 font-medium text-[#1c2333] disabled:opacity-50" onMouseDown={(event) => event.preventDefault()} onClick={() => void translate()}>
+        <button type="button" disabled={!supported || busy || empty} className="rounded border border-[#e6e8ee] px-2 py-1 font-medium text-[#1c2333] disabled:opacity-50" onMouseDown={(event) => event.preventDefault()} onClick={() => void translate()}>
           {busy ? (progress != null ? `Descargando ${Math.round(progress * 100)} %` : "Traduciendo…") : target ? `Traducir mi mensaje a ${languageLabel(target)}` : "Traducir mi mensaje"}
         </button>
         {canUndo ? <button type="button" className="rounded border border-[#e6e8ee] px-2 py-1" onMouseDown={(event) => event.preventDefault()} onClick={onUndo}>Volver al original</button> : null}
       </div>
-      {supported && !target && fanChoice === "auto" ? <p>No se pudo detectar el idioma del fan todavía. Elígelo en el selector.</p> : null}
+      {supported && !target && fanChoice === "auto" && !problem ? <p>Aún no sé el idioma del fan. Pulsa «Traducir mi mensaje» para detectarlo o elígelo en el selector.</p> : null}
       {done ? <p role="status" className="text-[#1a7f45]">{done}</p> : null}
       {problem ? <TranslateNotice code={problem.code} source={problem.source} target={problem.target} /> : null}
     </div>
