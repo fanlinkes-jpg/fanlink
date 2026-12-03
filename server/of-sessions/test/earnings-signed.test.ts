@@ -91,12 +91,14 @@ test("el rango usa días naturales de Madrid, también en los límites de median
 
 test("la ruta lleva el rango parametrizado y solo un `by` conocido", () => {
   const range = { start: "2026-11-03", end: "2026-12-02" };
-  assert.equal(earningsChartPath(range), "/api2/v2/earnings/chart?startDate=2026-11-03&endDate=2026-12-02");
-  assert.equal(earningsChartPath(range, { by: "tips" }), "/api2/v2/earnings/chart?startDate=2026-11-03&endDate=2026-12-02&by=tips");
-  assert.equal(earningsChartPath(range, { by: "x&y=1" }), "/api2/v2/earnings/chart?startDate=2026-11-03&endDate=2026-12-02");
+  // Misma forma que la URL capturada de Estado de cuenta > Ganancias (stats-capture.test.ts).
+  const base = `/api2/v2/earnings/chart?startDate=2026-11-03%2000:00:00&endDate=2026-12-02%2023:59:59&withTotal=true&filter[total_amount]=total_amount`;
+  assert.equal(earningsChartPath(range), base);
+  assert.equal(earningsChartPath(range, { by: "tips" }), `${base}&by=tips`);
+  assert.equal(earningsChartPath(range, { by: "x&y=1" }), base);
   assert.equal(
-    earningsChartPath(range, { query: { startKey: "from", endKey: "to", startSuffix: " 00:00:00", endSuffix: " 23:59:59" } }),
-    "/api2/v2/earnings/chart?from=2026-11-03%2000%3A00%3A00&to=2026-12-02%2023%3A59%3A59",
+    earningsChartPath(range, { query: { startKey: "from", endKey: "to", startSuffix: "", endSuffix: "" } }),
+    "/api2/v2/earnings/chart?from=2026-11-03&to=2026-12-02",
   );
 });
 
@@ -114,7 +116,7 @@ test("un gráfico con puntos es ok; chartCount (operaciones) nunca es dinero", a
   assert.equal(result.outcome, "ok");
   assert.deepEqual(result.rows.map((row) => [row.day, row.kind, row.amountCents]), [["2026-12-01", "total", 1250], ["2026-12-02", "total", 0]]);
   assert.equal(seen.length, 1);
-  assert.match(seen[0] ?? "", /^\/api2\/v2\/earnings\/chart\?startDate=2026-11-26&endDate=2026-12-02$/);
+  assert.match(seen[0] ?? "", /^\/api2\/v2\/earnings\/chart\?startDate=2026-11-26%2000:00:00&endDate=2026-12-02%2023:59:59&withTotal=true&filter\[total_amount\]=total_amount$/);
   assert.equal(result.path, "/api2/v2/earnings/chart");
   assert.deepEqual(result.keys, ["chartAmount", "chartCount", "total", "gross"]);
 });
@@ -530,7 +532,7 @@ test("el log lleva ruta sin query, estado y claves; nunca valores ni cookies", a
   const body = { chartAmount: [{ date: "2026-12-02", count: 123.45 }], sess: "COOKIE-SECRETA", total: 1 };
   const result: SignedEarningsRead = await readSignedEarnings({ get: getOf(okPage(body)), now: NOW });
   const line = signedEarningsLogLine("c6", result, { written: true, why: "ok" });
-  assert.match(line, /ruta=\/api2\/v2\/earnings\/chart status=200 resultado=ok filas=1 fecha=NNNN-NN-NN claves=chartAmount,sess,total escrito=sí$/);
+  assert.match(line, /ruta=\/api2\/v2\/earnings\/chart status=200 resultado=ok filas=1 puntos=1 fuera=0 fecha=NNNN-NN-NN claves=chartAmount,sess,total escrito=sí$/);
   // Solo el formato de la fecha del primer punto: nunca la fecha real, ni con hora.
   const stamped = await readSignedEarnings({ get: getOf(okPage({ chartAmount: [{ date: "2026-12-01T23:00:00.000Z", count: 9.87 }] })), now: NOW });
   const stampedLine = signedEarningsLogLine("c6", stamped, null);
@@ -563,4 +565,25 @@ test("lo que llega mientras se leen los marcadores del DOM se espera antes de ca
   }, rest);
   assert.equal(failed, null);
   assert.equal(rest.length, 0);
+});
+
+// ── Por qué un 200 da changed con filas=0 ─────────────────────────────────────
+
+test("puntos como pares [fecha, importe] dan filas (antes: changed filas=0)", async () => {
+  const body = { chartAmount: [["2026-12-01", 12.5], ["2026-12-02T00:00:00+00:00", "3.10"]], total: 15.6 };
+  const result = await readSignedEarnings({ get: getOf(okPage(body)), now: NOW, days: 7 });
+  assert.equal(result.outcome, "ok");
+  assert.deepEqual(result.rows.map((row) => [row.day, row.kind, row.amountCents]), [["2026-12-01", "total", 1250], ["2026-12-02", "total", 310]]);
+  assert.deepEqual(parseEarningsJson({ total: { chartAmount: [["2026-12-01", 1]] } }, NOW).map((row) => row.amountCents), [100]);
+});
+
+test("changed con filas=0: el log dice si eran puntos sin fecha o fuera de la ventana", async () => {
+  const outside = await readSignedEarnings({ get: getOf(okPage({ chartAmount: [{ date: "2025-01-01T00:00:00+00:00", count: 10 }] })), now: NOW, days: 7 });
+  assert.equal(outside.outcome, "changed");
+  assert.match(signedEarningsLogLine("c7", outside, null), /resultado=changed filas=0 puntos=1 fuera=1 fecha=NNNN-NN-NNTNN:NN:NN\+NN:NN claves=chartAmount$/);
+  const bare = await readSignedEarnings({ get: getOf(okPage({ chartAmount: [12.5, 0], chartCount: [1, 0], total: 12.5 })), now: NOW, days: 7 });
+  assert.equal(bare.outcome, "changed");
+  assert.match(signedEarningsLogLine("c7", bare, null), /resultado=changed filas=0 puntos=2 fuera=0 claves=chartAmount,chartCount,total$/);
+  const unknown = await readSignedEarnings({ get: getOf(okPage({ list: [] })), now: NOW, days: 7 });
+  assert.match(signedEarningsLogLine("c7", unknown, null), /resultado=changed filas=0 puntos=0 fuera=0 claves=list$/);
 });
