@@ -53,6 +53,7 @@ import { launchNote, plainReason } from "@/lib/mass/runner";
 import { massSendGate } from "@/lib/mass/gates";
 import { massDryRunForced, massPreflight, runMassLaunch, type LaunchEnv, type LaunchOutcome } from "../../server/of-sessions/campaigns/mass-launch.ts";
 import { copyNameOf, type MassReportRow } from "@/lib/mass/report";
+import { unsendMassDraft, type MassUnsendResult } from "../../server/of-sessions/campaigns/mass-unsend.ts";
 
 export type WizardRequest = { creatorId: string; wizard: MassWizard; online?: string[] | null };
 
@@ -346,6 +347,28 @@ export async function cancelMassView(userId: string, input: { id: string }): Pro
   const result = await cancelMassDraft(sql, input.id, { id: access.userId, name: staff[0]?.display_name ?? null });
   if (!result.ok) throw new WorkspaceAccessError(result.reason);
   return { ok: true };
+}
+
+export const UNSEND_DENIED = "Solo la dueña o un admin pueden anular un masivo en OnlyFans.";
+
+/**
+ * «Anular envío»: retira en OnlyFans los mensajes ya enviados de este masivo (fan a fan, ruta de anular del chat).
+ * Si quedan pendientes, para antes la cola del CRM como «Cancelar». Solo cuenta como anulado lo que OnlyFans confirma.
+ */
+export async function unsendMassView(userId: string, input: { id: string; confirmed?: boolean }): Promise<MassUnsendResult> {
+  const { sql, meta, access } = await launcherFor(userId, input.id, UNSEND_DENIED);
+  if (input.confirmed !== true) throw new WorkspaceAccessError("Confirma antes de anular.");
+  const staff = await sql.query<{ display_name: string | null }>("select display_name from staff_profile where user_id = $1", [access.userId]);
+  const by = { id: access.userId, name: staff[0]?.display_name ?? null };
+  const { massUnsendWriter } = await import("@/lib/of-sessions-runtime.server");
+  const writer = await massUnsendWriter(meta.creatorId);
+  return unsendMassDraft(sql, {
+    draftId: input.id,
+    by,
+    unsend: writer.ok ? writer.unsend : null,
+    closedReason: writer.ok ? null : writer.reason,
+    afterUnsent: writer.ok ? ({ messageId }) => writer.markChat(messageId, by.id, by.name ?? "un empleado") : undefined,
+  });
 }
 
 export async function copyWizardView(userId: string, input: { id: string }): Promise<{ creatorId: string; wizard: import("@/lib/mass/wizard").MassWizard }> {

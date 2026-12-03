@@ -79,7 +79,7 @@ import { readChatVaultView as readVaultPage, vaultReadAccessError, type VaultPag
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
 import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
-import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
+import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction, type MessageActionRequest, type MessageActionResult } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
 import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
@@ -2514,6 +2514,50 @@ export async function runChatMessageActionView(
     return { ok: true, reason: null, wrote: true, action: "unsend", unsended: true, unsendedByName, unsendedAt };
   }
   return { ok: wrote.ok, reason: wrote.reason, wrote: wrote.wrote, action: request.action };
+}
+
+/**
+ * «Anular envío» de un masivo: devuelve con qué anular cada mensaje en OnlyFans (la misma ruta y el mismo gate
+ * que «Cancelar envío» del chat: DELETE /api2/v2/messages/{id}, FANLINK_ENABLE_SEND), o el motivo por el que no.
+ * No llama a OnlyFans hasta que se usa `unsend`. No toca sesiones ni variables.
+ */
+export async function massUnsendWriter(creatorId: string): Promise<
+  | { ok: true; unsend: (request: MessageActionRequest) => Promise<MessageActionResult>; markChat: (messageId: string, byId: string, byName: string) => Promise<void> }
+  | { ok: false; reason: string }
+> {
+  try {
+    await assertCreatorNotPaused(creatorId);
+  } catch (error) {
+    if (error instanceof CreatorPausedError) return { ok: false, reason: error.message };
+    throw error;
+  }
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para esta creadora." };
+  const gate = chatSendGate(process.env.FANLINK_ENABLE_SEND, process.env.FANLINK_SEND_ALLOW_ACCOUNTS, sendAccount(account));
+  if (!gate.allowed) return { ok: false, reason: gate.reason };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, reason: "La sesión de OnlyFans no está lista." };
+  }
+  const deps = messageActionDeps(sessions, account.id);
+  const sql = await getSql();
+  return {
+    ok: true,
+    unsend: (request) => withAccountApiUi(account.id, () => writeMessageAction({
+      flag: process.env.FANLINK_ENABLE_SEND,
+      allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+      account: sendAccount(account),
+      state,
+      deps,
+      request,
+    })),
+    markChat: async (messageId, byId, byName) => {
+      await markChatMessageUnsent(sql, { creatorId, messageId, byId, byName, at: new Date().toISOString() });
+    },
+  };
 }
 
 function messageActionDeps(sessions: SessionManager, accountId: string) {

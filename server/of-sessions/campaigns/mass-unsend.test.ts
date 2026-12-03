@@ -1,0 +1,222 @@
+/** «Anular envío» de un masivo en PGlite con fetch simulado. DATOS DE PRUEBA: cuenta, fans e ids inventados. No llama a OnlyFans. */
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
+import type { ReadSql } from "../sync/store.ts";
+import type { StorageStateFile } from "../sessions/storage-state.ts";
+import type { SignRules } from "../sync/of-sign.ts";
+import { messageActionPlan, writeMessageAction } from "../sync/message-actions.ts";
+import { emptyWizard, type MassWizard } from "../../../src/lib/mass/wizard.ts";
+import { listMassReportRows, loadRecipients, readDraftMeta, recordRecipient, saveWizardDraft } from "./mass-wizard-store.ts";
+import { UNSEND_BAD_FAN, UNSEND_NO_MESSAGE_ID, unsendMassDraft, unsendRequestFor, type UnsendWriter } from "./mass-unsend.ts";
+
+const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
+
+async function db(withUnsend = true): Promise<{ pg: PGlite; sql: ReadSql }> {
+  const pg = new PGlite();
+  const files = ["0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql", "0083_masivos_informe.sql", "0084_masivos_reserva.sql"];
+  if (withUnsend) files.push("0085_masivos_anular.sql");
+  for (const file of files) await pg.exec(await readFile(path.join(dir, file), "utf8"));
+  return { pg, sql: { query: async <T>(text: string, params?: unknown[]) => (await pg.query<T>(text, params)).rows } };
+}
+
+const rules: SignRules = {
+  staticParam: "param",
+  format: "1:{}:{:x}:2",
+  checksumIndexes: [0, 1],
+  checksumConstants: [50, 50],
+  checksumConstant: 100,
+  appToken: "token",
+  removeHeaders: ["user-id"],
+};
+const account = { creatorId: "cuenta-prueba", accountId: "a1", handle: "ana", userId: "42", label: "Ana" };
+
+function state(): StorageStateFile {
+  const cookie = (name: string, value: string) => ({ name, value, domain: ".onlyfans.com", path: "/", expires: -1, httpOnly: true, secure: true, sameSite: "Lax" as const });
+  return {
+    cookies: [cookie("auth_id", "42"), cookie("sess", "ok")],
+    origins: [{ origin: "https://onlyfans.com", localStorage: [{ name: "bcTokenSha", value: "huella" }] }],
+  };
+}
+
+/** Writer real (writeMessageAction) con fetch simulado. `reply` decide la respuesta por ruta. */
+function harness(flag: string | undefined, reply: (path: string) => { status: number; payload: unknown } = () => ({ status: 200, payload: { success: true } })) {
+  const calls: Array<{ method: string; path: string; body: unknown }> = [];
+  const deps = {
+    rules,
+    now: () => 1_700_000_000_000,
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      calls.push({ method: (init?.method ?? "GET").toUpperCase(), path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : null });
+      const out = reply(url.pathname);
+      return { status: out.status, ok: out.status >= 200 && out.status < 300, json: async () => out.payload } as unknown as Response;
+    }) as typeof fetch,
+  };
+  const unsend: UnsendWriter = (request) => writeMessageAction({ flag, allowlist: undefined, account, state: state(), deps, request });
+  return { calls, unsend };
+}
+
+const wizard = (): MassWizard => ({
+  ...emptyWizard("general"),
+  name: "Prueba",
+  messages: [{ body: "Hola", vaultIds: [], ppvVaultIds: [], prices: {}, delayMinutes: 0 }],
+});
+
+/** Masivo con fans enviados (con o sin id de OnlyFans) y pendientes. */
+async function seed(sql: ReadSql, sent: Array<{ fanKey: string; messageId: string | null }>, pending: string[] = []): Promise<void> {
+  await saveWizardDraft(sql, {
+    id: "m1", creatorId: "cuenta-prueba", wizard: wizard(),
+    recipients: [...sent.map((item) => item.fanKey), ...pending].map((fanKey) => ({ fanKey, priceCents: null })),
+    createdBy: { id: "u1", name: "Ana" }, scheduledAt: null,
+  });
+  for (const item of sent) {
+    await sql.query("update of_mass_recipient set state = 'enviando' where draft_id = 'm1' and fan_key = $1", [item.fanKey]);
+    assert.equal(await recordRecipient(sql, "m1", item.fanKey, "enviado", null, item.messageId), true);
+  }
+}
+
+const by = { id: "u1", name: "Ana" };
+
+async function unsentAt(sql: ReadSql, fanKey: string): Promise<{ unsent_at: unknown; unsend_error: string | null }> {
+  const rows = await sql.query<{ unsent_at: unknown; unsend_error: string | null }>(
+    "select unsent_at, unsend_error from of_mass_recipient where draft_id = 'm1' and fan_key = $1", [fanKey]);
+  return rows[0]!;
+}
+
+test("el plan de anular es DELETE /api2/v2/messages/{id} con withUserId del fan", () => {
+  const plan = unsendRequestFor({ fanKey: "482191", messageId: "9001" });
+  assert.equal(plan.ok, true);
+  assert.ok(plan.ok);
+  assert.deepEqual(plan.request, { action: "unsend", messageId: "9001", fanId: "482191" });
+  assert.deepEqual(messageActionPlan(plan.request), { ok: true, method: "DELETE", path: "/api2/v2/messages/9001", body: { withUserId: 482191 } });
+  assert.deepEqual(unsendRequestFor({ fanKey: "482191", messageId: null }), { ok: false, reason: UNSEND_NO_MESSAGE_ID });
+  assert.deepEqual(unsendRequestFor({ fanKey: "fan-sin-id", messageId: "9001" }), { ok: false, reason: UNSEND_BAD_FAN });
+  assert.deepEqual(unsendRequestFor({ fanKey: "482191", messageId: "9001/../queue" }), { ok: false, reason: UNSEND_NO_MESSAGE_ID });
+});
+
+test("anula en OnlyFans cada fan enviado con id y solo lo marca cuando OnlyFans confirma", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }, { fanKey: "222", messageId: "9002" }]);
+    const { calls, unsend } = harness("true");
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.deepEqual(calls, [
+      { method: "DELETE", path: "/api2/v2/messages/9001", body: { withUserId: 111 } },
+      { method: "DELETE", path: "/api2/v2/messages/9002", body: { withUserId: 222 } },
+    ]);
+    assert.equal(result.anulados, 2);
+    assert.equal(result.fallidos, 0);
+    assert.equal(result.ok, true);
+    assert.ok((await unsentAt(sql, "111")).unsent_at);
+    // Siguen en «enviado»: salieron de verdad y cuentan en el tope.
+    assert.deepEqual((await loadRecipients(sql, "m1")).map((row) => row.state), ["enviado", "enviado"]);
+    const report = (await listMassReportRows(sql, null))[0]!;
+    assert.equal(report.anulables, 0);
+    assert.equal(report.anulados, 2);
+    // Una segunda pulsación no vuelve a llamar.
+    const again = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(calls.length, 2);
+    assert.equal(again.anulados, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("sin id de mensaje o con fan no numérico no llama a OnlyFans y lo cuenta como no anulado con motivo", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: null }, { fanKey: "fan-sin-id", messageId: "9003" }]);
+    const { calls, unsend } = harness("true");
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(calls.length, 0);
+    assert.equal(result.anulados, 0);
+    assert.equal(result.fallidos, 2);
+    assert.deepEqual(result.failures.sort((a, b) => a.fanKey.localeCompare(b.fanKey)), [
+      { fanKey: "111", reason: UNSEND_NO_MESSAGE_ID },
+      { fanKey: "fan-sin-id", reason: UNSEND_BAD_FAN },
+    ]);
+    assert.equal((await unsentAt(sql, "111")).unsent_at, null);
+    // Sin id no cuenta como anulable para el botón.
+    assert.equal((await listMassReportRows(sql, null))[0]!.anulables, 1);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("si OnlyFans falla o no confirma, no se marca como anulado y se guarda el motivo", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }, { fanKey: "222", messageId: "9002" }, { fanKey: "333", messageId: "9003" }]);
+    const { calls, unsend } = harness("true", (p) => p.endsWith("/9001")
+      ? { status: 400, payload: { error: { message: "Message can not be deleted" } } }
+      : p.endsWith("/9002")
+        ? { status: 200, payload: { success: false } }
+        : { status: 200, payload: { success: true } });
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(calls.length, 3);
+    assert.equal(result.anulados, 1);
+    assert.equal(result.fallidos, 2);
+    assert.equal(result.ok, false);
+    assert.equal((await unsentAt(sql, "111")).unsent_at, null);
+    assert.equal((await unsentAt(sql, "111")).unsend_error, "Message can not be deleted");
+    assert.equal((await unsentAt(sql, "222")).unsent_at, null);
+    assert.ok((await unsentAt(sql, "333")).unsent_at);
+    assert.equal((await listMassReportRows(sql, null))[0]!.anulables, 2);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("con FANLINK_ENABLE_SEND apagado no llama a OnlyFans y no marca nada", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }]);
+    const { calls, unsend } = harness(undefined);
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(calls.length, 0);
+    assert.equal(result.anulados, 0);
+    assert.equal(result.failures[0]?.reason, "Envío real desactivado");
+    assert.equal((await unsentAt(sql, "111")).unsent_at, null);
+    // Sin writer (runtime con gate cerrado o sin sesión): tampoco llama.
+    const closed = await unsendMassDraft(sql, { draftId: "m1", by, unsend: null, closedReason: "Envío real desactivado" });
+    assert.equal(closed.fallidos, 1);
+    assert.equal(closed.reason, "Envío real desactivado");
+  } finally {
+    await pg.close();
+  }
+});
+
+test("si quedan pendientes, anular para la cola del CRM igual que Cancelar", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }], ["222"]);
+    const { unsend } = harness("true");
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(result.colaParada, true);
+    assert.equal(result.anulados, 1);
+    assert.equal((await readDraftMeta(sql, "m1"))?.runState, "cancelado");
+    const states = Object.fromEntries((await loadRecipients(sql, "m1")).map((row) => [row.fanKey, row.state]));
+    assert.deepEqual(states, { "111": "enviado", "222": "omitido" });
+  } finally {
+    await pg.close();
+  }
+});
+
+test("sin la migración 0085 no llama a OnlyFans y el informe sigue leyendo", async () => {
+  const { pg, sql } = await db(false);
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }]);
+    const { calls, unsend } = harness("true");
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(calls.length, 0);
+    assert.match(result.reason ?? "", /0085/);
+    const row = (await listMassReportRows(sql, null))[0]!;
+    assert.equal(row.anulables, 1);
+    assert.equal(row.anulados, 0);
+  } finally {
+    await pg.close();
+  }
+});
