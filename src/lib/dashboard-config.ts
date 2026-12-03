@@ -109,6 +109,7 @@ export type SummaryRead = {
   fans: MetricFan[];
   archived?: boolean;
   paused?: boolean;
+  waiting?: boolean;
   lastStatus?: string | null;
   unavailable?: boolean;
 };
@@ -410,6 +411,7 @@ export function buildSummary(input: {
         earningsSyncedAt: read.earningsSyncedAt,
         archived: read.archived,
         paused: read.paused,
+        waiting: read.waiting,
         lastStatus: read.lastStatus,
         unavailable: read.unavailable,
       }))

@@ -15,6 +15,8 @@ import { MAX_MEDIA, type MassCluster, type MassPiece } from "@/lib/mass/wizard";
 type OfItem = { id: string; title: string; kind: "foto" | "video" | "audio" | "gif" | null };
 
 const PRICE_CLEARED = "Has dejado todos los medios en gratis. El precio se ha quitado.";
+const PRICE_NEEDED_FOR_PAID = "Para dejar este medio de pago, pon un precio de 3 a 200 $. Sigue gratis.";
+const PRICE_NEEDED = "Pon un precio de 3 a 200 $ o cancela. Para quitar el precio, deja todos los medios en gratis.";
 const MIXED_PRICE_WARNING = "Hay precios distintos por tipo de fan. Si guardas, todos quedarán a este precio.";
 
 /**
@@ -185,8 +187,12 @@ export function MassMediaPicker({ creatorId, piece, clusters, onChange }: { crea
           onCancel={() => setPriceFor(null)}
           onSave={(cents) => {
             const target = priceFor;
+            // Vacío o 0 es «gratis» en el chat; en el masivo no hay nada que guardar. El diálogo sigue abierto y se avisa.
+            if (cents == null || cents <= 0) {
+              toast.error(target ? PRICE_NEEDED_FOR_PAID : PRICE_NEEDED);
+              return;
+            }
             setPriceFor(null);
-            if (cents == null || cents <= 0) return;
             if (tiers.length === 0) {
               toast.error("Calcula la audiencia para poner el precio por tipo de fan.");
               return;

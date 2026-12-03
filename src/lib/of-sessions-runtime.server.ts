@@ -1502,7 +1502,7 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
 }
 
 /** `owner`: la dueña o quien tenga el permiso de cifras de agencia (Admin, Supervisor). */
-type ReadFlags = { paused: boolean; unavailable: boolean };
+type ReadFlags = { paused: boolean; unavailable: boolean; waiting: boolean };
 
 /** Pausa (cuenta, creadora o espera por límite) y sesión no disponible de la cuenta de una creadora. */
 function readFlagsOf(
@@ -1510,11 +1510,14 @@ function readFlagsOf(
   creatorId: string,
 ): ReadFlags {
   const account = accounts.find((item) => item.creatorId === creatorId);
-  if (!account) return { paused: isPausedCreator(creatorId), unavailable: false };
+  if (!account) return { paused: isPausedCreator(creatorId), unavailable: false, waiting: false };
+  const manual = isPausedAccount(account.id) || isPausedCreator(creatorId);
   const waiting = listAccountPauses().some((pause) => pause.accountId === account.id);
   return {
-    paused: isPausedAccount(account.id) || isPausedCreator(creatorId) || waiting,
+    paused: manual || waiting,
     unavailable: account.connection === "login_required" || account.status === "expired",
+    // La espera por límite sigue contando como fallo («Parcial»); la pausa manual no.
+    waiting: waiting && !manual,
   };
 }
 
@@ -1530,7 +1533,7 @@ function presentRead(owner: boolean, row: Awaited<ReturnType<typeof listCreatorR
     lastAttemptAt: row.lastAttemptAt,
     consecutiveFailures: row.consecutiveFailures,
     lastStatus: row.lastStatus,
-    ...(flags ? { paused: flags.paused, unavailable: flags.unavailable } : {}),
+    ...(flags ? { paused: flags.paused, unavailable: flags.unavailable, waiting: flags.waiting } : {}),
     earnings: owner
       ? row.earnings.map((item) => ({
           day: item.day,
@@ -1797,7 +1800,7 @@ export async function getDashboardInsightsView(userId: string, request: InsightR
     [ids],
   );
   // Mismas reglas que la agencia en Analítica: una cuenta que falla de verdad y no trae datos del rango deja la cifra «Parcial».
-  // Las archivadas y las pausadas no cuentan como fallo.
+  // Las archivadas y las pausadas a mano no cuentan como fallo; la espera por límite sí.
   const archivedIds = new Set(archived.map((row) => row.creatorId));
   const failingCreatorIds = ids.filter((id) => {
     const flags = readFlagsOf(accounts, id);
@@ -1805,6 +1808,7 @@ export async function getDashboardInsightsView(userId: string, request: InsightR
       archived: archivedIds.has(id),
       paused: flags.paused,
       unavailable: flags.unavailable,
+      waiting: flags.waiting,
       lastStatus: syncRows.find((row) => row.creator_id === id)?.last_status ?? null,
     });
   });
