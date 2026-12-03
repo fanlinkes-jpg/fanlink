@@ -28,8 +28,6 @@ import {
   type OfPromotion,
 } from "@/lib/profile-promotions";
 
-const BLUE = "#3b6cff";
-
 export function ProfilePromotionsPage() {
   const creators = useCrm((s) => s.creators).filter((creator) => creator.id && creator.id !== "all");
   const sharedId = useCrm((s) => s.creatorId);

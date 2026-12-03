@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Bar, BarChart, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Button, Field, Panel, Select } from "@/components/ui";
-import { getDashboardInsights, type DashboardInsightsView } from "@/lib/of-sessions";
+import { getDashboardInsights, readEarningsRangeDiagnostic, type DashboardInsightsView } from "@/lib/of-sessions";
 import { SIN_DATOS, widgetsFor, type DashboardAudience, type DashboardConfig } from "@/lib/dashboard-config";
 import { CHANNEL_LABELS, CHANNELS, CREATOR_COLUMNS, DEFAULT_CREATOR_COLUMNS, dayKey, shiftDay, type Basis, type Channel, type CreatorColumnId, type Granularity, type Kpi } from "@/lib/dashboard-insights";
 import { changeText, columnKind, columnLabel, csvMoney, formatValue, greeting, moveColumn, readColumns, toCsv, WEEKDAY_SHORT, type ValueKind } from "@/lib/dashboard-format";
@@ -84,6 +84,47 @@ export function BasisSelect({ value, onChange }: { value: Basis; onChange: (basi
   );
 }
 
+function EarningsRangeReadButton({ creatorId, from, to }: { creatorId: string; from: string; to: string }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const noteScope = useRef(`${creatorId}\n${from}\n${to}`);
+  useEffect(() => {
+    noteScope.current = `${creatorId}\n${from}\n${to}`;
+    setNote(null);
+  }, [creatorId, from, to]);
+  async function readRange() {
+    if (creatorId === "all" || !creatorId) {
+      setNote("Elige una creadora.");
+      return;
+    }
+    const scope = `${creatorId}\n${from}\n${to}`;
+    setBusy(true);
+    setNote(null);
+    try {
+      const result = await readEarningsRangeDiagnostic({ data: { creatorId, start: from, end: to } });
+      if (noteScope.current !== scope) return;
+      const estado = result.outcome === "ok" ? "Leído"
+        : result.outcome === "empty" ? "Sin ingresos"
+        : result.outcome === "changed" ? "Respuesta distinta"
+        : result.outcome === "pending" ? "Sin datos todavía"
+        : "Sin lectura";
+      const dinero = result.amountCents == null ? "sin importe" : formatCents(result.amountCents);
+      setNote(`${estado} · ${dinero}${result.reason ? ` · ${result.reason}` : ""} · no se guardó nada`);
+    } catch {
+      if (noteScope.current !== scope) return;
+      setNote("No se pudo leer el rango.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button type="button" variant="soft" disabled={busy} onClick={() => void readRange()}>{busy ? "Leyendo…" : "Leer este rango"}</Button>
+      {note ? <p className="text-xs text-muted">{note}</p> : null}
+    </div>
+  );
+}
+
 export function InsightsHeader({
   name,
   filters,
@@ -121,6 +162,7 @@ export function InsightsHeader({
       <SourcesNotice view={view} />
       <div className="flex flex-wrap items-center gap-2" data-testid="insights-filters">
         <DateRangePicker from={filters.from} to={filters.to} max={today} onChange={(range) => onChange({ ...filters, ...range })} />
+        {agency ? <EarningsRangeReadButton creatorId={filters.creatorId} from={filters.from} to={filters.to} /> : null}
         <Select aria-label="Creadora" value={filters.creatorId} onChange={(event) => onChange({ ...filters, creatorId: event.target.value })}>
           <option value="all">Todas las creadoras</option>
           {(view?.creators ?? []).map((creator) => (

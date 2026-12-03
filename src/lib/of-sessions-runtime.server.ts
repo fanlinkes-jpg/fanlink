@@ -1,4 +1,4 @@
-import { EARNINGS_GET_TIMEOUT_MS, earningsDaysFromEnv, readSignedEarnings, resolveSignedEarnings, saveSignedEarnings, shouldReadSignedEarnings, signedEarningsLogLine, signedEarningsWarning } from "../../server/of-sessions/sync/earnings-signed.ts";
+import { EARNINGS_GET_TIMEOUT_MS, earningsDaysFromEnv, earningsRangeAmountCents, explicitEarningsRange, readSignedEarnings, resolveSignedEarnings, saveSignedEarnings, shouldReadSignedEarnings, signedEarningsLogLine, signedEarningsWarning } from "../../server/of-sessions/sync/earnings-signed.ts";
 import { creatorReadLogLine } from "../../server/of-sessions/sync/read-log.ts";
 import { noteOfListsFailure, ofListsRunning, signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
 import { bootNativeIdentity } from "../../server/of-sessions/sessions/native-identity-boot.ts";
@@ -443,6 +443,86 @@ async function syncEarningsSignedQuietly(
   } catch (error) {
     console.info(`[fanlink:ingresos-firmados] creator=${creatorId} estado=error motivo=${errorLogText(error)}`);
   }
+}
+
+export type EarningsRangeDiagnostic = {
+  ok: boolean;
+  creatorId: string;
+  range: { start: string; end: string } | null;
+  outcome: "ok" | "empty" | "changed" | "pending" | null;
+  status: number | null;
+  rows: number;
+  keys: string[];
+  dateFormat: string | null;
+  reason: string | null;
+  amountCents: number | null;
+  written: false;
+};
+
+/**
+ * Lectura de diagnóstico de un rango manual. Un GET firmado. No llama a saveSignedEarnings,
+ * ni a cutStarted/cutFinished/startCutLoop, y no actualiza last_attempt_at ni earnings_synced_at.
+ */
+export async function diagnosticReadEarningsRange(userId: string, input: { creatorId: string; start: string; end: string }): Promise<EarningsRangeDiagnostic> {
+  const access = await accessFor(userId);
+  const creatorId = input.creatorId.trim();
+  const checked = explicitEarningsRange({ start: input.start, end: input.end });
+  const base: EarningsRangeDiagnostic = {
+    ok: false,
+    creatorId,
+    range: checked.ok ? checked.range : null,
+    outcome: null,
+    status: null,
+    rows: 0,
+    keys: [],
+    dateFormat: null,
+    reason: null,
+    amountCents: null,
+    written: false,
+  };
+  if (!canSeeAgencyEarnings(access)) return { ...base, reason: "No tienes permiso para ver ingresos de agencia." };
+  if (process.env.FANLINK_EARNINGS_SIGNED === "false") return { ...base, reason: "La lectura firmada de ingresos está apagada." };
+  if (!checked.ok) return { ...base, reason: checked.reason };
+  if (!creatorId || creatorId === "all") return { ...base, reason: "Elige una creadora." };
+  const sessions = await getOfSessionManager();
+  const accounts = await sessions.listAccounts();
+  const allowed = new Set(creatorIdsForReads(access, accounts, "dashboard"));
+  if (!allowed.has(creatorId)) return { ...base, reason: "No tienes esa cuenta." };
+  const account = accounts.find((item) => item.creatorId === creatorId);
+  if (!account) return { ...base, reason: "No hay sesión de OnlyFans guardada para esta creadora." };
+  if (accountPause(account.id)) return { ...base, reason: "La cuenta está en pausa por OnlyFans." };
+  const state = await sessions.readStorageState(account.id);
+  const rawFetch = sessions.netFetch(account.id, "api2-lectura");
+  const deps = {
+    fetch: ((req: Parameters<typeof rawFetch>[0], init?: Parameters<typeof rawFetch>[1]) =>
+      rawFetch(req, { ...init, signal: AbortSignal.timeout(EARNINGS_GET_TIMEOUT_MS) })) as typeof rawFetch,
+    now: () => Date.now(),
+    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    minGapMs: REQUEST_GAP_MS,
+    accountId: account.id,
+  };
+  const inner = signedGet(state, deps);
+  const raw = await readSignedEarnings({
+    get: (path) => withAccountApi(account.id, () => inner(path), "background"),
+    now: new Date(),
+    range: checked.range,
+  });
+  const sql = await getSql();
+  const result = await resolveSignedEarnings(sql, creatorId, raw);
+  console.info(signedEarningsLogLine(creatorId, result, { written: false, why: "sin-escritura" }));
+  return {
+    ok: result.outcome === "ok" || result.outcome === "empty",
+    creatorId,
+    range: result.range,
+    outcome: result.outcome,
+    status: result.status,
+    rows: result.rows.length,
+    keys: result.keys,
+    dateFormat: result.dateFormat,
+    reason: result.reason,
+    amountCents: earningsRangeAmountCents(result.rows, result.outcome),
+    written: false,
+  };
 }
 
 /**

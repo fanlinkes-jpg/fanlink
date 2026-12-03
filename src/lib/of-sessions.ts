@@ -678,3 +678,11 @@ export const getDashboardInsights = createServerFn({ method: "POST" })
     const { getDashboardInsightsView } = await import("./of-sessions-runtime.server");
     return getDashboardInsightsView(context.userId, data);
   });
+
+export const readEarningsRangeDiagnostic = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; start: string; end: string }) => input)
+  .handler(async ({ context, data }) => {
+    const { diagnosticReadEarningsRange } = await import("./of-sessions-runtime.server");
+    return diagnosticReadEarningsRange(context.userId, data);
+  });

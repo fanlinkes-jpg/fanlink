@@ -155,15 +155,54 @@ export type SignedEarningsRead = {
  * - gráfico reconocido y vacío: `empty` (el único cero real);
  * - 401/403/429/5xx, tiempo agotado, sin cuerpo o forma desconocida: `pending` o `changed`, nunca se escribe ni se borra nada.
  */
+const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
+
+function inclusiveDayCount(start: string, end: string): number {
+  const [ys, ms, ds] = start.split("-").map(Number) as [number, number, number];
+  const [ye, me, de] = end.split("-").map(Number) as [number, number, number];
+  const from = Date.UTC(ys, ms - 1, ds);
+  const to = Date.UTC(ye, me - 1, de);
+  return Math.round((to - from) / 86_400_000) + 1;
+}
+
+/** True si AAAA-MM-DD es un día real del calendario. Date.UTC pasa el 31 de febrero al mes siguiente. */
+function isRealDay(day: string): boolean {
+  const [year, month, date] = day.split("-").map(Number) as [number, number, number];
+  const utc = new Date(Date.UTC(year, month - 1, date));
+  return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 && utc.getUTCDate() === date;
+}
+
+/** Rango manual AAAA-MM-DD. Tope 90 días, ambos incluidos. No lee ni escribe nada. */
+export function explicitEarningsRange(range: { start: string; end: string }): { ok: true; range: { start: string; end: string } } | { ok: false; reason: string } {
+  if (!DAY_KEY.test(range.start) || !DAY_KEY.test(range.end)) return { ok: false, reason: "El rango no es una fecha válida." };
+  if (!isRealDay(range.start) || !isRealDay(range.end)) return { ok: false, reason: "El rango no es una fecha válida." };
+  if (range.start > range.end) return { ok: false, reason: "La fecha desde es posterior a la fecha hasta." };
+  if (inclusiveDayCount(range.start, range.end) > MAX_EARNINGS_DAYS) return { ok: false, reason: "El rango supera 90 días." };
+  return { ok: true, range: { start: range.start, end: range.end } };
+}
+
+/** Importe del rango leído. Si hay filas «total», solo esas, para no sumar también el desglose. Sin filas y lectura vacía: 0. Si la lectura no es fiable: null. */
+export function earningsRangeAmountCents(
+  rows: readonly { kind: string; amountCents: number }[],
+  outcome: "ok" | "empty" | "changed" | "pending" | null,
+): number | null {
+  if (outcome === "empty") return 0;
+  if (outcome !== "ok") return null;
+  const totals = rows.filter((row) => row.kind === "total");
+  const use = totals.length > 0 ? totals : rows;
+  return use.reduce((sum, row) => sum + row.amountCents, 0);
+}
+
 export async function readSignedEarnings(input: {
   get: OfGet;
   now: Date;
   days?: number;
+  range?: { start: string; end: string };
   by?: string | null;
   query?: EarningsChartQuery;
   timeoutMs?: number;
 }): Promise<SignedEarningsRead> {
-  const range = madridDayRange(input.now, input.days ?? DEFAULT_EARNINGS_DAYS);
+  const range = input.range ?? madridDayRange(input.now, input.days ?? DEFAULT_EARNINGS_DAYS);
   const path = earningsChartPath(range, { by: input.by ?? null, query: input.query });
   const base = { rows: [] as EarningRow[], keys: [] as string[], dateFormat: null as string | null, points: 0, outside: 0, range, path: EARNINGS_CHART_PATH, rateLimited: false };
   // El tiempo máximo vive en el fetch (AbortSignal que se crea al salir la petición, ver el runtime), no aquí: así la espera en la
