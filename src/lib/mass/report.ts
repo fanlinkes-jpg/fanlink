@@ -153,10 +153,12 @@ export function unsendConfirmText(row: Pick<MassReportRow, "anulables" | "status
 }
 
 /** Resumen del resultado de «Anular envío» para el aviso. */
-export function unsendResultText(result: { anulados: number; fallidos: number; pendientes: number }): string {
+export function unsendResultText(result: { anulados: number; fallidos: number; pendientes: number; sinId?: number; enCurso?: number }): string {
   const parts = [`Anulados en OnlyFans: ${result.anulados}.`];
   if (result.fallidos) parts.push(`No anulados: ${result.fallidos}.`);
   if (result.pendientes) parts.push(`Faltan ${result.pendientes}: pulsa «Anular envío» otra vez.`);
+  if (result.sinId) parts.push(`Sin id de mensaje de OnlyFans (no se pueden anular desde aquí): ${result.sinId}.`);
+  if (result.enCurso) parts.push(`Otra persona está anulando ${result.enCurso} ahora mismo: espera y mira el informe.`);
   return parts.join(" ");
 }
 

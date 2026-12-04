@@ -122,4 +122,8 @@ test("«Anular envío» solo en masivos con mensajes enviados con id, y textos e
   assert.doesNotMatch(unsendConfirmText(row({ status: "enviado", anulables: 2 })), /se para el envío/);
   assert.match(unsendConfirmText(row({ status: "enviando", anulables: 2 })), /También se para el envío/);
   assert.equal(unsendResultText({ anulados: 2, fallidos: 1, pendientes: 0 }), "Anulados en OnlyFans: 2. No anulados: 1.");
+  assert.equal(
+    unsendResultText({ anulados: 0, fallidos: 0, pendientes: 3, sinId: 2, enCurso: 4 }),
+    "Anulados en OnlyFans: 0. Faltan 3: pulsa «Anular envío» otra vez. Sin id de mensaje de OnlyFans (no se pueden anular desde aquí): 2. Otra persona está anulando 4 ahora mismo: espera y mira el informe.",
+  );
 });

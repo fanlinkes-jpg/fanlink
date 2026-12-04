@@ -12,7 +12,10 @@
  * - Si quedan pendientes, primero para la cola del CRM igual que «Cancelar» (stopMassQueue).
  * - Sin id de mensaje o con un fan no numérico no se llama a OnlyFans: cuenta como no anulado, con motivo.
  * - Solo se marca anulado (unsent_at) cuando OnlyFans confirma. Si falla, se guarda el motivo en unsend_error.
- * - Tope por pulsación (UNSEND_BATCH_MAX): el resto queda para otra pulsación.
+ * - Tope por pulsación (UNSEND_BATCH_MAX): el resto queda para otra pulsación. Los fans que ya fallaron pasan al
+ *   final (los más antiguos primero), así que los que fallan siempre no bloquean a los demás.
+ * - Cada fan se reserva (unsend_claimed_at, caduca a los 2 min) justo antes del DELETE: dos pulsaciones a la vez
+ *   (dos pestañas o dos admins) no repiten el borrado; la segunda ve cuántos están «en curso».
  * El gate de escritura (FANLINK_ENABLE_SEND) lo aplica quien da el `unsend` (writeMessageAction).
  */
 import type { ReadSql } from "../sync/store.ts";
@@ -23,6 +26,9 @@ import { readDraftMeta, recipientHasColumn, stopMassQueue } from "./mass-wizard-
 export const UNSEND_BATCH_MAX = 50;
 
 export const UNSEND_NO_MESSAGE_ID = "Falta el id del mensaje de OnlyFans.";
+/** Cuánto vale la reserva de un fan que alguien está anulando (por si el servidor se cae a mitad). */
+export const UNSEND_CLAIM_MINUTES = 2;
+
 export const UNSEND_BAD_FAN = "El fan no tiene un id numérico de OnlyFans.";
 
 export type UnsendTarget = { fanKey: string; messageId: string | null };
@@ -35,8 +41,12 @@ export type MassUnsendResult = {
   anulados: number;
   /** Fans que no se pudieron anular en esta pulsación. */
   fallidos: number;
-  /** Fans enviados que quedan por intentar (por el tope de la pulsación). */
+  /** Fans con id que quedan por intentar (por el tope de la pulsación): otra pulsación los coge. */
   pendientes: number;
+  /** Fans enviados sin id de mensaje de OnlyFans: no se pueden anular desde aquí, pulsar otra vez no los arregla. */
+  sinId: number;
+  /** Fans que otra persona está anulando ahora mismo (se saltan, no cuentan como fallo). */
+  enCurso: number;
   /** Si se paró la cola del CRM porque quedaban pendientes. */
   colaParada: boolean;
   failures: UnsendFailure[];
@@ -54,20 +64,46 @@ export function unsendRequestFor(target: UnsendTarget): { ok: true; request: Mes
   return { ok: true, request: { action: UNSEND_ACTION, messageId, fanId } };
 }
 
-/** Fans en «enviado» de ese masivo aún sin anular (con o sin id de mensaje). */
+/**
+ * Fans en «enviado» de ese masivo aún sin anular y sin reserva vigente de otra pulsación. Primero los que tienen id de
+ * mensaje; dentro de ellos, los que nunca se intentaron y luego los de intento más antiguo (así rotan).
+ */
 export async function loadUnsendTargets(sql: ReadSql, draftId: string): Promise<UnsendTarget[]> {
   const rows = await sql.query<{ fan_key: string; message_id: string | null }>(
     `select fan_key, message_id from of_mass_recipient
      where draft_id = $1 and state = 'enviado' and unsent_at is null
-     order by (message_id is null), fan_key`,
-    [draftId],
+       and (unsend_claimed_at is null or unsend_claimed_at < now() - make_interval(mins => $2))
+     order by (message_id is null), unsend_tried_at asc nulls first, fan_key`,
+    [draftId, UNSEND_CLAIM_MINUTES],
   );
   return rows.map((row) => ({ fanKey: row.fan_key, messageId: row.message_id }));
 }
 
+async function countClaimed(sql: ReadSql, draftId: string): Promise<number> {
+  const rows = await sql.query<{ n: number | string }>(
+    `select count(*) as n from of_mass_recipient
+     where draft_id = $1 and state = 'enviado' and unsent_at is null and unsend_claimed_at >= now() - make_interval(mins => $2)`,
+    [draftId, UNSEND_CLAIM_MINUTES],
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** Reserva atómica del fan: true solo si esta pulsación es la que lo anula. */
+async function claimFan(sql: ReadSql, draftId: string, fanKey: string): Promise<boolean> {
+  const rows = await sql.query<{ fan_key: string }>(
+    `update of_mass_recipient set unsend_claimed_at = now()
+     where draft_id = $1 and fan_key = $2 and state = 'enviado' and unsent_at is null
+       and (unsend_claimed_at is null or unsend_claimed_at < now() - make_interval(mins => $3))
+     returning fan_key`,
+    [draftId, fanKey, UNSEND_CLAIM_MINUTES],
+  );
+  return rows.length > 0;
+}
+
 async function markUnsent(sql: ReadSql, draftId: string, fanKey: string, by: { id: string; name: string | null }): Promise<void> {
   await sql.query(
-    `update of_mass_recipient set unsent_at = now(), unsent_by_id = $3, unsent_by_name = $4, unsend_error = null
+    `update of_mass_recipient set unsent_at = now(), unsent_by_id = $3, unsent_by_name = $4, unsend_error = null,
+            unsend_tried_at = now(), unsend_claimed_at = null
      where draft_id = $1 and fan_key = $2 and state = 'enviado' and unsent_at is null`,
     [draftId, fanKey, by.id, by.name],
   );
@@ -75,7 +111,7 @@ async function markUnsent(sql: ReadSql, draftId: string, fanKey: string, by: { i
 
 async function markUnsendError(sql: ReadSql, draftId: string, fanKey: string, reason: string): Promise<void> {
   await sql.query(
-    "update of_mass_recipient set unsend_error = $3 where draft_id = $1 and fan_key = $2 and unsent_at is null",
+    "update of_mass_recipient set unsend_error = $3, unsend_tried_at = now(), unsend_claimed_at = null where draft_id = $1 and fan_key = $2 and unsent_at is null",
     [draftId, fanKey, reason.slice(0, 180)],
   );
 }
@@ -96,8 +132,8 @@ export async function unsendMassDraft(
     afterUnsent?: (target: { fanKey: string; messageId: string }) => Promise<void>;
   },
 ): Promise<MassUnsendResult> {
-  const empty = (reason: string): MassUnsendResult => ({ ok: false, anulados: 0, fallidos: 0, pendientes: 0, colaParada: false, failures: [], reason });
-  if (!(await recipientHasColumn(sql, "unsent_at"))) return empty("Falta aplicar la migración 0085 en la base.");
+  const empty = (reason: string): MassUnsendResult => ({ ok: false, anulados: 0, fallidos: 0, pendientes: 0, sinId: 0, enCurso: 0, colaParada: false, failures: [], reason });
+  if (!(await recipientHasColumn(sql, "unsent_at")) || !(await recipientHasColumn(sql, "unsend_claimed_at"))) return empty("Falta aplicar la migración 0085 en la base.");
   const meta = await readDraftMeta(sql, input.draftId);
   if (!meta) return empty("Ese masivo no existe.");
 
@@ -113,11 +149,15 @@ export async function unsendMassDraft(
   }
 
   const targets = await loadUnsendTargets(sql, input.draftId);
+  let enCurso = await countClaimed(sql, input.draftId);
   if (!targets.length) {
-    return { ok: false, anulados: 0, fallidos: 0, pendientes: 0, colaParada, failures: [], reason: "No hay mensajes enviados por anular." };
+    const reason = enCurso ? "Otra persona está anulando este masivo ahora mismo." : "No hay mensajes enviados por anular.";
+    return { ok: false, anulados: 0, fallidos: 0, pendientes: 0, sinId: 0, enCurso, colaParada, failures: [], reason };
   }
   const max = Math.max(1, Math.min(UNSEND_BATCH_MAX, input.max ?? UNSEND_BATCH_MAX));
   const now = targets.slice(0, max);
+  // Sin id de mensaje no hay nada que llamar; se cuentan todos, también los que quedan detrás del tope.
+  const sinId = targets.filter((target) => !numericId(target.messageId)).length;
   const failures: UnsendFailure[] = [];
   let anulados = 0;
   for (const target of now) {
@@ -130,6 +170,11 @@ export async function unsendMassDraft(
     if (!input.unsend) {
       const reason = input.closedReason || "No se puede escribir en OnlyFans ahora.";
       failures.push({ fanKey: target.fanKey, reason });
+      continue;
+    }
+    // Otra pulsación lo cogió entre la lectura y ahora: no se repite el DELETE.
+    if (!(await claimFan(sql, input.draftId, target.fanKey))) {
+      enCurso += 1;
       continue;
     }
     let result: MessageActionResult;
@@ -152,7 +197,9 @@ export async function unsendMassDraft(
     ok: anulados > 0 && failures.length === 0,
     anulados,
     fallidos: failures.length,
-    pendientes: targets.length - now.length,
+    pendientes: targets.slice(max).filter((target) => numericId(target.messageId)).length,
+    sinId,
+    enCurso,
     colaParada,
     failures,
     reason: failures[0]?.reason ?? null,
