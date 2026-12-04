@@ -16,10 +16,13 @@
  *   final (los más antiguos primero), así que los que fallan siempre no bloquean a los demás.
  * - Cada fan se reserva (unsend_claimed_at, caduca a los 2 min) justo antes del DELETE: dos pulsaciones a la vez
  *   (dos pestañas o dos admins) no repiten el borrado; la segunda ve cuántos están «en curso».
- * El gate de escritura (FANLINK_ENABLE_SEND) lo aplica quien da el `unsend` (writeMessageAction).
+ * Interruptores: los mismos que el envío real de masivos (massUnsendGate = massSendGate + FANLINK_MASS_DRY_RUN=false
+ *   exacto). Con la compuerta cerrada no se llama a OnlyFans (gatedUnsendWriter devuelve unsend null). Además,
+ *   el writer del servidor sigue pasando por writeMessageAction (FANLINK_ENABLE_SEND + FANLINK_SEND_ALLOW_ACCOUNTS).
  */
 import type { ReadSql } from "../sync/store.ts";
 import { numericId, UNSEND_ACTION, type MessageActionRequest, type MessageActionResult } from "../sync/message-actions.ts";
+import { massSendGate, type MassEnv, type MassGate } from "../../../src/lib/mass/gates.ts";
 import { readDraftMeta, recipientHasColumn, stopMassQueue } from "./mass-wizard-store.ts";
 
 /** Fans por pulsación: con 1,5 s entre peticiones son unos 75 s como mucho. */
@@ -54,6 +57,38 @@ export type MassUnsendResult = {
 };
 
 export type UnsendWriter = (request: MessageActionRequest) => Promise<MessageActionResult>;
+
+export type MassUnsendEnv = MassEnv & { FANLINK_MASS_DRY_RUN?: string };
+
+export const UNSEND_DRY_RUN_REASON = "FANLINK_MASS_DRY_RUN no es «false»: «Anular envío» no llama a OnlyFans.";
+
+/**
+ * Compuerta de «Anular envío»: la misma que el envío real de masivos (FANLINK_ENABLE_SEND, FANLINK_ENABLE_MASS_SEND=true,
+ * cuenta en FANLINK_MASS_TEST_ACCOUNTS) y además FANLINK_MASS_DRY_RUN exactamente "false". FANLINK_ENABLE_SEND solo no basta.
+ */
+export function massUnsendGate(accountId: string, env: MassUnsendEnv): MassGate {
+  const gate = massSendGate(accountId, env);
+  if (!gate.open) return gate;
+  if (env.FANLINK_MASS_DRY_RUN !== "false") return { open: false, reason: UNSEND_DRY_RUN_REASON };
+  return { open: true };
+}
+
+/**
+ * Envuelve el writer con massUnsendGate. Cerrada: unsend null y el motivo (no se llama a nada).
+ * Abierta: se vuelve a mirar la compuerta en cada fan, justo antes del DELETE.
+ */
+export function gatedUnsendWriter(accountId: string, env: MassUnsendEnv, writer: UnsendWriter): { unsend: UnsendWriter | null; closedReason: string | null } {
+  const gate = massUnsendGate(accountId, env);
+  if (!gate.open) return { unsend: null, closedReason: gate.reason };
+  return {
+    unsend: async (request) => {
+      const now = massUnsendGate(accountId, env);
+      if (!now.open) return { ok: false, reason: now.reason, wrote: false, action: request.action };
+      return writer(request);
+    },
+    closedReason: null,
+  };
+}
 
 /** Petición de anular para un fan, o el motivo por el que no se llama a OnlyFans. */
 export function unsendRequestFor(target: UnsendTarget): { ok: true; request: MessageActionRequest } | { ok: false; reason: string } {
@@ -133,7 +168,7 @@ export async function unsendMassDraft(
   },
 ): Promise<MassUnsendResult> {
   const empty = (reason: string): MassUnsendResult => ({ ok: false, anulados: 0, fallidos: 0, pendientes: 0, sinId: 0, enCurso: 0, colaParada: false, failures: [], reason });
-  if (!(await recipientHasColumn(sql, "unsent_at")) || !(await recipientHasColumn(sql, "unsend_claimed_at"))) return empty("Falta aplicar la migración 0085 en la base.");
+  if (!(await recipientHasColumn(sql, "unsent_at")) || !(await recipientHasColumn(sql, "unsend_claimed_at"))) return empty("Falta aplicar las migraciones 0085 y 0087 en la base.");
   const meta = await readDraftMeta(sql, input.draftId);
   if (!meta) return empty("Ese masivo no existe.");
 
