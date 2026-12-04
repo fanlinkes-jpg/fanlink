@@ -697,6 +697,13 @@ test("el texto normal sin cita sale firmado y no abre el navegador; sin id numé
     assert.equal(browser.messageId, "b-1");
     assert.equal(opened, 1);
     assert.equal(calls.length, 3);
+
+    const tagged = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "602036073", threadKey: "602036073", body: "mira esto", priceCents: null, tagHandle: "otra", clientId: crypto.randomUUID(),
+    }, withSigned);
+    assert.equal(tagged.messageId, "b-1");
+    assert.equal(opened, 2);
+    assert.equal(calls.length, 3);
   } finally {
     await db.close();
   }
