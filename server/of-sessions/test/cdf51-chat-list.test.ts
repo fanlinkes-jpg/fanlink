@@ -119,3 +119,21 @@ test("la búsqueda se corta a las cinco páginas de diez y avisa que hay más", 
   assert.equal(read.threads.length, 50);
   assert.equal(read.hasMore, true);
 });
+
+test("si la red se corta en una página posterior, la búsqueda conserva las anteriores", async () => {
+  const read = await fetchSignedChatSearch(state(), {
+    rules,
+    now: () => 1_700_000_000_000,
+    fetch: (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.includes("/users/list")) return json({});
+      const offset = url.searchParams.get("offset") ?? "0";
+      if (offset !== "0") throw new Error("fetch failed");
+      const list = Array.from({ length: 10 }, (_, i) => bare(String(300 + i)));
+      return json({ list, hasMore: true });
+    }) as typeof fetch,
+  }, { query: "ana" });
+  assert.equal(read.threads.length, 10);
+  assert.equal(read.hasMore, true);
+  assert.equal(read.reason, "No se pudo leer.");
+});

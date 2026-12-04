@@ -1038,7 +1038,32 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
   let status: number | null = null;
   for (let pages = 0; pages < CHAT_SEARCH_MAX_PAGES; pages += 1) {
     if (pages > 0 && deps.usersGap) await deps.usersGap();
-    const page = await fetchSignedChatSearchPage(state, deps, { query: input.query, offset });
+    let page: ChatSearchPage;
+    try {
+      page = await fetchSignedChatSearchPage(state, deps, { query: input.query, offset });
+    } catch {
+      // Corte de red u otra excepción: no tirar las páginas que ya llegaron.
+      if (collected.length > 0) {
+        return {
+          threads: collected,
+          hasMore: true,
+          reason: "No se pudo leer.",
+          sessionRejected: false,
+          signatureRejected: false,
+          retryAfterMs: 0,
+          status,
+        };
+      }
+      return {
+        threads: [],
+        hasMore: false,
+        reason: "No se pudo leer.",
+        sessionRejected: false,
+        signatureRejected: false,
+        retryAfterMs: 0,
+        status,
+      };
+    }
     status = page.status ?? status;
     if (page.reason && page.threads.length === 0) {
       if (collected.length > 0) {

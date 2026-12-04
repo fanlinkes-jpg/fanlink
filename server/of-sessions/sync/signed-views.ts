@@ -318,7 +318,8 @@ export async function searchChatsView(userId: string, input: { creatorId: string
     lastSeenAt: thread.lastSeenAt ?? null,
     spentCents: thread.spentCents,
   }));
-  return { ok: true, hits, reason: read.reason ?? (read.hasMore ? "Hay más resultados en OnlyFans." : null), hasMore: read.hasMore, untested: true };
+  const partial = read.threads.length > 0 && (Boolean(read.reason) || read.hasMore);
+  return { ok: true, hits, reason: partial ? "Hay más resultados en OnlyFans." : null, hasMore: read.hasMore || Boolean(read.reason && read.threads.length > 0), untested: true };
 }
 
 
