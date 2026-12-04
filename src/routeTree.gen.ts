@@ -32,6 +32,7 @@ import { Route as VaultRouteImport } from './routes/vault'
 import { Route as ApiChatLiveRouteImport } from './routes/api/chat-live'
 import { Route as ApiChatMediaRouteImport } from './routes/api/chat-media'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as ApiTranslateRouteImport } from './routes/api/translate'
 import { Route as ApiInvitationRouteImport } from './routes/api/invitation'
 import { Route as ApiPasswordResetRouteImport } from './routes/api/password-reset'
 import { Route as ApiStaffLoginRouteImport } from './routes/api/staff-login'
@@ -159,6 +160,11 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
   path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiTranslateRoute = ApiTranslateRouteImport.update({
+  id: '/api/translate',
+  path: '/api/translate',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiInvitationRoute = ApiInvitationRouteImport.update({
   id: '/api/invitation',
   path: '/api/invitation',
@@ -239,6 +245,7 @@ export interface FileRoutesByFullPath {
   '/api/chat-live': typeof ApiChatLiveRoute
   '/api/chat-media': typeof ApiChatMediaRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/translate': typeof ApiTranslateRoute
   '/api/invitation': typeof ApiInvitationRoute
   '/api/password-reset': typeof ApiPasswordResetRoute
   '/api/staff-login': typeof ApiStaffLoginRoute
@@ -275,6 +282,7 @@ export interface FileRoutesByTo {
   '/api/chat-live': typeof ApiChatLiveRoute
   '/api/chat-media': typeof ApiChatMediaRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/translate': typeof ApiTranslateRoute
   '/api/invitation': typeof ApiInvitationRoute
   '/api/password-reset': typeof ApiPasswordResetRoute
   '/api/staff-login': typeof ApiStaffLoginRoute
@@ -312,6 +320,7 @@ export interface FileRoutesById {
   '/api/chat-live': typeof ApiChatLiveRoute
   '/api/chat-media': typeof ApiChatMediaRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/translate': typeof ApiTranslateRoute
   '/api/invitation': typeof ApiInvitationRoute
   '/api/password-reset': typeof ApiPasswordResetRoute
   '/api/staff-login': typeof ApiStaffLoginRoute
@@ -350,6 +359,7 @@ export interface FileRouteTypes {
     | '/api/chat-live'
     | '/api/chat-media'
     | '/api/health'
+    | '/api/translate'
     | '/api/invitation'
     | '/api/password-reset'
     | '/api/staff-login'
@@ -386,6 +396,7 @@ export interface FileRouteTypes {
     | '/api/chat-live'
     | '/api/chat-media'
     | '/api/health'
+    | '/api/translate'
     | '/api/invitation'
     | '/api/password-reset'
     | '/api/staff-login'
@@ -422,6 +433,7 @@ export interface FileRouteTypes {
     | '/api/chat-live'
     | '/api/chat-media'
     | '/api/health'
+    | '/api/translate'
     | '/api/invitation'
     | '/api/password-reset'
     | '/api/staff-login'
@@ -459,6 +471,7 @@ export interface RootRouteChildren {
   ApiChatLiveRoute: typeof ApiChatLiveRoute
   ApiChatMediaRoute: typeof ApiChatMediaRoute
   ApiHealthRoute: typeof ApiHealthRoute
+  ApiTranslateRoute: typeof ApiTranslateRoute
   ApiInvitationRoute: typeof ApiInvitationRoute
   ApiPasswordResetRoute: typeof ApiPasswordResetRoute
   ApiStaffLoginRoute: typeof ApiStaffLoginRoute
@@ -635,6 +648,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHealthRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/translate': {
+      id: '/api/translate'
+      path: '/api/translate'
+      fullPath: '/api/translate'
+      preLoaderRoute: typeof ApiTranslateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/invitation': {
       id: '/api/invitation'
       path: '/api/invitation'
@@ -739,6 +759,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiChatLiveRoute: ApiChatLiveRoute,
   ApiChatMediaRoute: ApiChatMediaRoute,
   ApiHealthRoute: ApiHealthRoute,
+  ApiTranslateRoute: ApiTranslateRoute,
   ApiInvitationRoute: ApiInvitationRoute,
   ApiPasswordResetRoute: ApiPasswordResetRoute,
   ApiStaffLoginRoute: ApiStaffLoginRoute,

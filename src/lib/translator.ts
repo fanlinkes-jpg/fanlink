@@ -112,7 +112,7 @@ export class TranslateError extends Error {
 export function translateNotice(code: TranslateErrorCode, source: string | null = null, target: string | null = null): string {
   switch (code) {
     case "unsupported":
-      return "La traducción no está disponible en este navegador.";
+      return "La traducción no está disponible ahora mismo. Avisa a tu responsable.";
     case "needs-download":
       return "";
     case "download-failed":
