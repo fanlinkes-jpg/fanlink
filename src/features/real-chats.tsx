@@ -3,7 +3,7 @@ import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
 import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil } from "lucide-react";
+import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, PinOff, X, Search, Star, StickyNote, Pencil } from "lucide-react";
 import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
@@ -37,6 +37,7 @@ import { acceptedVaultPieces, chatVaultCreator, chatVaultOnThreadChange, mergeVa
 import { VAULT_FOLDER_READ_ERROR } from "@/lib/vault-folder-label";
 import { clearOpenThread, peekOpenThread } from "@/lib/open-thread";
 import { useChatFanCards } from "@/lib/use-chat-fan-cards";
+import { useFanCardFits, useFanCardPinned } from "@/lib/use-fan-card-pin";
 import { chatFanCardFor, fanCardTransactions } from "@/lib/chat-fan-cards";
 import { FanInsights } from "@/features/fan-insights";
 import { mergePpvSources } from "@/lib/ppv-timeline";
@@ -511,6 +512,10 @@ export function RealChatsPage() {
   const [onlineSend, setOnlineSend] = useState<{ enabled: boolean; reason: string | null }>({ enabled: false, reason: "Envío a todos desactivado" });
   const [onlineCap, setOnlineCap] = useState(100);
   const [insightsOpen, setInsightsOpen] = useState(false);
+  const chatRootRef = useRef<HTMLDivElement | null>(null);
+  const [fanCardPinned, setFanCardPinned] = useFanCardPinned();
+  const fanCardFits = useFanCardFits(chatRootRef);
+  const fanCardDocked = fanCardPinned && fanCardFits;
   const [insightsTab, setInsightsTab] = useState<"Insights" | "Ventas" | "Notas">("Insights");
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [refreshSpin, setRefreshSpin] = useState(false);
@@ -1800,7 +1805,7 @@ export function RealChatsPage() {
   }
 
   return (
-    <div className="absolute inset-0 flex min-h-0 overflow-hidden bg-white text-[#1c2333]">
+    <div ref={chatRootRef} className="absolute inset-0 flex min-h-0 overflow-hidden bg-white text-[#1c2333]">
       <section className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden border-r border-[#e6e8ee] md:w-[340px] md:shrink-0">
         <div className="shrink-0 space-y-3 border-b border-[#e6e8ee] px-3 py-3">
           <ChatListSearch
@@ -2036,7 +2041,7 @@ export function RealChatsPage() {
                         <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
                         <button type="button" aria-label={isMuted(selected) ? "Activar avisos" : "Silenciar avisos"} aria-pressed={isMuted(selected)} title={isMuted(selected) ? "Avisos silenciados (CRM)" : "Silenciar avisos (CRM)"} className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${isMuted(selected) ? "!text-[#b42318]" : ""}`} onClick={toggleMuted}>{isMuted(selected) ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
                         <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                        <button type="button" aria-label="Nota" title="Nota de la creadora" className="rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => { setInsightsTab("Notas"); setInsightsOpen(true); }}><StickyNote className="h-4 w-4" /></button>
+                        <button type="button" aria-label="Nota" title="Nota de la creadora" className="rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => { setInsightsTab("Notas"); if (!fanCardDocked) setInsightsOpen(true); }}><StickyNote className="h-4 w-4" /></button>
                         <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
                         <button type="button" aria-label={flagFor(selected)?.pinnedAt ? "Desfijar chat" : "Fijar chat"} aria-pressed={Boolean(flagFor(selected)?.pinnedAt)} title="Fijar arriba de la lista (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.pinnedAt ? "!text-[#2456c7]" : ""}`} onClick={() => setFlag({ pinned: !flagFor(selected)?.pinnedAt })}><Pin className="h-4 w-4" fill={flagFor(selected)?.pinnedAt ? "currentColor" : "none"} /></button>
                       </>
@@ -2116,7 +2121,7 @@ export function RealChatsPage() {
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setInsightsTab("Insights"); setInsightsOpen(true); }}>Ficha del fan</button> : null}
+                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setInsightsTab("Insights"); if (fanCardDocked) setFanCardPinned(false); else setInsightsOpen(true); }} aria-pressed={fanCardDocked}>Ficha del fan</button> : null}
                 <button type="button" aria-label="Recargar" title="Recargar" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setRefreshSpin(true); void Promise.resolve(refresh()).finally(() => setTimeout(() => setRefreshSpin(false), 400)); }}><RefreshCw className={`h-4 w-4 ${refreshSpin ? "animate-spin" : ""}`} aria-hidden /></button>
                 <button type="button" aria-label="Menú" title="Menú" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setFanMenu((open) => !open); setRenaming(false); setFanAction(null); setListConfirm(null); setFanActionError(null); }} aria-expanded={fanMenu}><EllipsisVertical className="h-4 w-4" aria-hidden /></button>
               </div>
@@ -2515,13 +2520,47 @@ export function RealChatsPage() {
             </form>
         </div>
       </section>
+      {fanCardDocked ? (
+        <aside aria-label="Ficha del fan fijada" className="hidden h-full min-h-0 w-[320px] shrink-0 flex-col overflow-hidden border-l border-[#e6e8ee] bg-white lg:flex">
+            <div className="flex shrink-0 items-center justify-end gap-1 border-b border-[#e6e8ee] bg-white px-2 py-1">
+              <div className="flex items-center gap-1">
+                <button type="button" aria-label="Soltar ficha" title="Soltar ficha" aria-pressed="true" className="rounded-lg p-1.5 text-[#3b6cff] transition-colors hover:bg-[#eef2ff]" onClick={() => setFanCardPinned(false)}><PinOff className="h-4 w-4" /></button>
+              </div>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              {selected ? (
+                <InsightPane thread={selected} cards={fanCards.fans} crmFans={crmFans} messages={messages} profiles={data?.profiles ?? []} notes={data?.notes ?? []} onNotes={saveNote} onProfile={(profile) => { void saveFanProfile({ data: profile }).then(() => refresh()); }} onCopyDraft={(body, price) => { replaceDraft(body); setDraftPrice(price); setPriceLabel(`$${(price / 100).toFixed(2)}`); }} onCreatorNote={(body) => { if (!selected.fanKey) return; void saveFanNote({ data: { creatorId: selected.creatorId, fanKey: selected.fanKey, body } }).then(() => refresh()); }} initialTab={insightsTab} />
+              ) : (
+                <FanInsights
+                  name={null}
+                  handle={null}
+                  spentCents={null}
+                  tipsCents={null}
+                  status={null}
+                  expiresAt={null}
+                  renewAuto={null}
+                  subPriceCents={null}
+                  notes=""
+                  notesEditable={false}
+                  onNotes={() => undefined}
+                  transactions={[]}
+                  ppvPrices={[]}
+                />
+              )}
+            </div>
+        </aside>
+      ) : null}
       {galleryOpen && selected ? <ChatGalleryPanel messages={messages} onClose={() => setGalleryOpen(false)} onJump={(key) => { setGalleryOpen(false); jumpToMessage(key); }} /> : null}
-      {insightsOpen ? (
+      {insightsOpen && !fanCardDocked ? (
         <div className="fixed inset-0 z-50">
           <button type="button" className="absolute inset-0 bg-black/30" aria-label="Cerrar ficha" onClick={() => setInsightsOpen(false)} />
-          <div role="dialog" aria-label="Ficha del fan" className="absolute inset-y-0 right-0 flex w-[min(100%,380px)] min-h-0 flex-col bg-white shadow-xl">
-            <div className="flex shrink-0 items-center justify-end border-b border-[#e6e8ee] bg-white px-2 py-1">
-              <button type="button" aria-label="Cerrar" className="rounded px-2 py-1 text-sm" onClick={() => setInsightsOpen(false)}>X</button>
+          <div role="dialog" aria-label="Ficha del fan" className="absolute inset-x-0 bottom-0 flex max-h-[88dvh] min-h-0 flex-col overflow-hidden rounded-t-2xl bg-white shadow-xl md:inset-x-auto md:inset-y-0 md:right-0 md:max-h-none md:w-[min(100%,380px)] md:rounded-none">
+            <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-[#d9dde6] md:hidden" aria-hidden />
+            <div className="flex shrink-0 items-center justify-end gap-1 border-b border-[#e6e8ee] bg-white px-2 py-1">
+              <div className="flex items-center gap-1">
+                {fanCardFits ? <button type="button" aria-label="Fijar ficha a la derecha" title="Fijar a la derecha" aria-pressed="false" className="rounded-lg p-1.5 text-[#6d7585] transition-colors hover:bg-[#f1f4fa] hover:text-[#3b6cff]" onClick={() => { setFanCardPinned(true); setInsightsOpen(false); }}><Pin className="h-4 w-4" /></button> : null}
+                <button type="button" aria-label="Cerrar" className="rounded-lg p-1.5 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => setInsightsOpen(false)}><X className="h-4 w-4" /></button>
+              </div>
             </div>
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {selected ? (
