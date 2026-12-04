@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { notificationSyncState, countFanlinkUnread, listNotificationRows, markNotificationPage, markNotificationsSeen, notificationPageFor, saveNotificationRead } from "../sync/notification-store.ts";
+import { notificationSyncState, countFanlinkUnread, countUnseenByTab, listNotificationRows, markNotificationPage, markNotificationsSeen, notificationPageFor, saveNotificationRead } from "../sync/notification-store.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -697,6 +697,48 @@ test("el total y los chats de OnlyFans se guardan, se mezclan sin perder claves 
     const third = await notificationSyncState(sql, "3zk7kbr");
     assert.equal(third.counts?.tags, 0);
     assert.equal(third.chatUnread, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("vista en el CRM sale de Todo y de su categoría, baja los dos contadores y no borra el historial", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      counts: { all: 40, subscriptions: 0, purchases: 0, tips: 30, tags: 0, comments: 0, mentions: 0, likes: 10, promotions: 0, onlyfans: 0 },
+      items: [
+        item("tip1", "tip", "2026-11-05T12:00:00.000Z"),
+        item("tip2", "tip", "2026-11-05T11:00:00.000Z"),
+        item("like1", "like", "2026-11-05T10:00:00.000Z"),
+      ],
+    });
+    const before = await countUnseenByTab(sql, "c-alba", "chatter", "member");
+    assert.equal(before.all, 3);
+    assert.equal(before.tips, 2);
+    assert.equal(before.likes, 1);
+    await markNotificationsSeen(sql, "c-alba", "chatter", ["tip1"]);
+    const after = await countUnseenByTab(sql, "c-alba", "chatter", "member");
+    // Bajan a la vez Todo y Propinas; el resto no cambia. No es el contador de OnlyFans (40/30).
+    assert.equal(after.all, 2);
+    assert.equal(after.tips, 1);
+    assert.equal(after.likes, 1);
+    const access = { userId: "chatter", role: "member" as const, creatorIds: ["c-alba"] };
+    const todo = await notificationPageFor(sql, access, "c-alba", null, "all", true);
+    assert.deepEqual(todo.items.map((row) => row.key), ["tip2", "like1"]);
+    const tips = await notificationPageFor(sql, access, "c-alba", null, "tips", true);
+    assert.deepEqual(tips.items.map((row) => row.key), ["tip2"]);
+    assert.equal(tips.unseenCounts?.all, 2);
+    assert.equal(tips.unseenCounts?.tips, 1);
+    // Otra sesión del mismo usuario ve lo mismo; otro chatter conserva su propio visto.
+    const other = await countUnseenByTab(sql, "c-alba", "otro", "member");
+    assert.equal(other.all, 3);
+    // El historial sigue guardado.
+    const history = await listNotificationRows(sql, "c-alba", "chatter", { role: "member" });
+    assert.deepEqual(history.rows.map((row) => row.key).sort(), ["like1", "tip1", "tip2"]);
+    assert.notEqual(history.rows.find((row) => row.key === "tip1")?.seenAt, null);
   } finally {
     await pg.close();
   }

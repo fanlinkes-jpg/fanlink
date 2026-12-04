@@ -27,6 +27,7 @@ import {
   notesForCreator,
   noticeFace,
   noticesForOfTab,
+  panelNoticeRows,
   ofListType,
   ofTabListNote,
   ofNoticeTotal,
@@ -689,4 +690,14 @@ test("CDF-50: la campanita ordena por la fecha real del aviso, lo más nuevo arr
     { tab: "all", text: "", from: "", to: "" },
   );
   assert.deepEqual(out.rows.map((item) => item.key), ["nuevo", "medio", "viejo", "sinfecha"]);
+});
+
+test("el panel quita la vista de Todo y de su categoría, salvo la marcada con el panel abierto", () => {
+  const row = (key: string, kind: "tip" | "like", seen: boolean) => ({ creatorId: "c-alba", key, kind, seen, ofType: null });
+  const rows = [row("tip1", "tip", true), row("tip2", "tip", false), row("like1", "like", false)];
+  assert.deepEqual(panelNoticeRows(rows, "c-alba", "all").map((r) => r.key), ["tip2", "like1"]);
+  assert.deepEqual(panelNoticeRows(rows, "c-alba", "tips").map((r) => r.key), ["tip2"]);
+  const kept = new Set(["c-alba:tip1"]);
+  assert.deepEqual(panelNoticeRows(rows, "c-alba", "all", kept).map((r) => r.key), ["tip1", "tip2", "like1"]);
+  assert.deepEqual(panelNoticeRows(rows, "c-alba", "tips", kept).map((r) => r.key), ["tip1", "tip2"]);
 });

@@ -99,6 +99,22 @@ export function kindsForTab(tab: NotificationTab): NotificationKind[] {
  * Todo enseña todos los avisos de la creadora, una vez por clave.
  * El resto, solo los de su type. Sin type, los de su kind. Ninguno en dos pestañas.
  */
+/**
+ * Lista del panel de notificaciones del chat, para Todo y para cada categoría (las dos salen de aquí).
+ * Una notificación vista en el CRM sale de las dos pestañas a la vez; el historial guardado no se toca.
+ * `kept` (claves `creatorId:key`) son las que el chatter marcó con el panel abierto: siguen a la vista
+ * hasta cerrarlo, para que no desaparezcan bajo el cursor.
+ */
+export function panelNoticeRows<T extends { creatorId: string; key: string; kind: NotificationKind; seen: boolean; ofType?: string | null }>(
+  rows: readonly T[],
+  creatorId: string | null,
+  tab: NotificationTab,
+  kept: ReadonlySet<string> = new Set(),
+): T[] {
+  const visible = notesForCreator(rows, creatorId).filter((item) => !isOwnerOnlyKind(item.kind) && (!item.seen || kept.has(`${item.creatorId}:${item.key}`)));
+  return noticesForOfTab(visible, tab);
+}
+
 export function noticesForOfTab<T extends { ofType?: string | null; kind?: NotificationKind | null; key?: string }>(rows: readonly T[], tab: NotificationTab): T[] {
   const seen = new Set<string>();
   const out: T[] = [];
