@@ -9,14 +9,17 @@ import {
   kindsForTab,
   notificationLabels,
   notificationOfRead,
+  noticeTab,
   ofListType,
   ofNoticeTotal,
   tabOf,
   NOTIFICATION_KINDS,
   NOTIFICATION_PAGE_SIZE,
+  NOTIFICATION_TABS,
   NOTIFICATION_RETENTION_DAYS,
   type ParsedNotification,
   type NotificationCounts,
+  type NotificationKind,
   type NotificationRecord,
   type NotificationTab,
 } from "../../../src/lib/notifications.ts";
@@ -184,7 +187,7 @@ export async function listNotificationRows(
   sql: NotificationSql,
   creatorId: string,
   userId: string,
-  options: { limit?: number; cursor?: string | null; role?: "owner" | "member"; tab?: NotificationTab | null } = {},
+  options: { limit?: number; cursor?: string | null; role?: "owner" | "member"; tab?: NotificationTab | null; unseenOnly?: boolean } = {},
 ): Promise<NotificationPage> {
   const limit = Math.min(100, Math.max(1, options.limit ?? NOTIFICATION_PAGE_SIZE));
   const cursor = decodeNotificationCursor(options.cursor);
@@ -252,6 +255,7 @@ export async function listNotificationRows(
       and s.user_id = $2
      where n.creator_id = $1
        and n.kind = any($3::text[])
+     ${options.unseenOnly ? UNSEEN_SQL : ""}
      ${tabSql}
      ${cursorSql}
      order by n.occurred_at desc nulls last, n.notification_key desc
@@ -357,6 +361,7 @@ export async function notificationPageFor(
   creatorId: string,
   cursor?: string | null,
   tab?: NotificationTab | null,
+  unseenOnly = false,
 ) {
   if (!canReadCreatorNotifications(access, creatorId)) {
     return {
@@ -368,15 +373,18 @@ export async function notificationPageFor(
       motivo: null as string | null,
       status: null as number | null,
       fanlinkUnread: null as number | null,
+      unseenCounts: null as NotificationCounts | null,
     };
   }
-  const [page, sync, fanlinkUnread] = await Promise.all([
-    listNotificationRows(sql, creatorId, access.userId, { cursor, role: access.role, tab }),
+  const [page, sync, fanlinkUnread, unseenCounts] = await Promise.all([
+    listNotificationRows(sql, creatorId, access.userId, { cursor, role: access.role, tab, unseenOnly }),
     notificationSyncState(sql, creatorId),
     countFanlinkUnread(sql, creatorId, access.userId, access.role),
+    countUnseenByTab(sql, creatorId, access.userId, access.role),
   ]);
   return {
     role: access.role,
+    unseenCounts: unseenCounts as NotificationCounts | null,
     syncedAt: sync.ok ? sync.syncedAt : null,
     counts: sync.counts,
     motivo: sync.motivo,
@@ -459,6 +467,43 @@ async function fanlinkBubble(
     [creatorId],
   );
   return stored.length > 0 ? unread : null;
+}
+
+/** Sin visto del CRM de ese usuario y sin isRead de OnlyFans. Misma regla que countFanlinkUnread. */
+const UNSEEN_SQL = "and s.seen_at is null and n.of_unread is distinct from false";
+
+/**
+ * No vistas por pestaña según el visto del CRM de ese usuario (of_notification_seen), no los
+ * unread_counts de OnlyFans. Todo cuenta el total; cada pestaña, con la regla de noticeTab.
+ */
+export async function countUnseenByTab(
+  sql: NotificationSql,
+  creatorId: string,
+  userId: string,
+  role: "owner" | "member",
+): Promise<NotificationCounts> {
+  const kinds = role === "member" ? chatterVisibleKinds() : [...NOTIFICATION_KINDS];
+  const rows = await sql.query<{ kind: string; of_type: string | null; n: string | number }>(
+    `select n.kind, n.of_type, count(*)::int as n
+     from of_notification n
+     left join of_notification_seen s
+       on s.creator_id = n.creator_id
+      and s.notification_key = n.notification_key
+      and s.user_id = $2
+     where n.creator_id = $1
+       and n.kind = any($3::text[])
+       ${UNSEEN_SQL}
+     group by n.kind, n.of_type`,
+    [creatorId, userId, kinds],
+  );
+  const counts = Object.fromEntries(NOTIFICATION_TABS.map((tab) => [tab, 0])) as NotificationCounts;
+  for (const row of rows) {
+    const n = Number(row.n) || 0;
+    counts.all = (counts.all ?? 0) + n;
+    const tab = noticeTab({ ofType: row.of_type, kind: row.kind as NotificationKind });
+    if (tab && tab !== "all") counts[tab] = (counts[tab] ?? 0) + n;
+  }
+  return counts;
 }
 
 /** No leídas de Fanlink en toda la cuenta, no solo la página cargada. */

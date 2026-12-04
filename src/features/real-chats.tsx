@@ -17,7 +17,7 @@ import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
 import { ensureNoticeTab, listCreatorNotifications, markCreatorNotificationsRead, type NotificationListItem } from "@/lib/of-notifications";
-import { NOTIFICATION_TABS, TAB_LABEL, isOwnerOnlyKind, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, noticesForOfTab, notificationOpensChat, ofTabListNote, tabOf, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
+import { NOTIFICATION_TABS, TAB_LABEL, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, notificationOpensChat, panelNoticeRows, tabOf, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
 import { NotificationFanCard } from "@/features/notification-card";
 import { PurchaseMessageDialog } from "@/features/purchase-message-dialog";
 import { purchaseComposeDraft } from "@/lib/purchase-detail";
@@ -122,8 +122,12 @@ function threadFromSearchHit(hit: {
   };
 }
 
-function panelNotes(rows: NoteRow[] | null, creatorId: string | null, tab: NotificationTab): NoteRow[] {
-  return noticesForOfTab(notesForCreator(rows ?? [], creatorId).filter((item) => !isOwnerOnlyKind(item.kind)), tab);
+function panelNotes(rows: NoteRow[] | null, creatorId: string | null, tab: NotificationTab, kept: ReadonlySet<string> = new Set()): NoteRow[] {
+  return panelNoticeRows(rows ?? [], creatorId, tab, kept);
+}
+
+function noteKey(item: { creatorId: string; key: string }): string {
+  return `${item.creatorId}:${item.key}`;
 }
 
 function noteBadge(counts: NotificationCounts | null, tab: NotificationTab): string {
@@ -564,6 +568,9 @@ export function RealChatsPage() {
   const [noteCursor, setNoteCursor] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteRow[] | null>(null);
   const [noteCounts, setNoteCounts] = useState<NotificationCounts | null>(null);
+  // Vistas con el panel abierto: se quedan a la vista hasta cerrarlo.
+  const [keptNotes, setKeptNotes] = useState<ReadonlySet<string>>(() => new Set());
+  const keptRef = useRef<ReadonlySet<string>>(new Set());
   const [noteNotice, setNoteNotice] = useState<string | null>(null);
   const [purchaseNote, setPurchaseNote] = useState<NoteRow | null>(null);
   const notesButton = useRef<HTMLButtonElement>(null);
@@ -680,7 +687,7 @@ export function RealChatsPage() {
     }
     const pages = await Promise.all(ids.map(async (id) => {
       try {
-        const page = await listCreatorNotifications({ data: { creatorId: id, tab, cursor } });
+        const page = await listCreatorNotifications({ data: { creatorId: id, tab, cursor, unseen: true } });
         return { id, page };
       } catch {
         return { id, page: null };
@@ -694,30 +701,36 @@ export function RealChatsPage() {
       currentCreatorId: notesLive.current.creatorId,
       currentTab: notesLive.current.tab,
     })) return;
-    setNoteCounts(pages.length === 1 ? pages[0]?.page?.counts ?? null : null);
+    // Pastillas: no vistas según el visto del CRM, no el contador de OnlyFans.
+    setNoteCounts(pages.length === 1 ? pages[0]?.page?.unseenCounts ?? null : null);
     setNoteCursor(pages.length === 1 ? pages[0]?.page?.nextCursor ?? null : null);
     const notices = pages.flatMap((entry) => entry.page?.sessionNotice ? [entry.page.sessionNotice] : []);
     setNoteNotice(notices.length > 0 ? notices.join(" · ") : null);
     const incoming = pages.flatMap((entry) => entry.page?.items.map((item) => ({ ...item, creatorId: entry.id })) ?? [])
       .sort((left, right) => (right.occurredAt ?? "").localeCompare(left.occurredAt ?? ""));
-    setNotes((current) => cursor ? [...(current ?? []), ...incoming] : incoming);
+    setNotes((current) => {
+      if (cursor) return [...(current ?? []), ...incoming];
+      // La página trae solo no vistas: las marcadas con el panel abierto se conservan hasta cerrarlo.
+      const keep = (current ?? []).filter((item) => item.seen && keptRef.current.has(noteKey(item)) && !incoming.some((row) => noteKey(row) === noteKey(item)));
+      return [...incoming, ...keep].sort((left, right) => (right.occurredAt ?? "").localeCompare(left.occurredAt ?? ""));
+    });
     if (tab === "tags" && !cursor && notesOpenRef.current && tagsMarkedFor.current !== creator) {
       const unreadOf = pages[0]?.page?.counts?.tags ?? 0;
-      if (unreadOf > 0 || incoming.some((item) => !item.seen)) {
+      if (unreadOf > 0) {
         tagsMarkedFor.current = creator;
         markTagsTab(creator, incoming);
       }
     }
   }
 
-  /** Abrir Etiquetas es verlas: el cliente web de OnlyFans marca el type `tags` al cargar la pestaña. */
-  function markTagsTab(creator: string, rows: NoteRow[]) {
-    const keys = rows.filter((item) => item.kind === "tag" && item.creatorId === creator).map((item) => item.key);
-    setNotes((current) => current?.map((item) => (item.creatorId === creator && item.kind === "tag" ? { ...item, seen: true } : item)) ?? current);
-    void markCreatorNotificationsRead({ data: { creatorId: creator, keys, tab: "tags" } }).then((result) => {
+  /**
+   * El cliente web de OnlyFans marca el type `tags` al cargar la pestaña (solo con FANLINK_NOTIF_MARK_READ).
+   * No pone el visto del CRM: las filas siguen hasta que el chatter hace clic.
+   */
+  function markTagsTab(creator: string, _rows: NoteRow[]) {
+    void markCreatorNotificationsRead({ data: { creatorId: creator, keys: [], tab: "tags" } }).then((result) => {
       if (creator !== notesLive.current.creatorId) return;
-      if (result.counts) setNoteCounts(result.counts);
-      else if (!result.markOnOnlyfans) setNoteCounts((current) => (current ? { ...current, tags: 0 } : current));
+      if (result.unseenCounts) setNoteCounts(result.unseenCounts);
     }).catch(() => undefined);
   }
 
@@ -744,8 +757,10 @@ export function RealChatsPage() {
   function markNotes(rows: NoteRow[]) {
     const unread = rows.filter((item) => !item.seen);
     if (unread.length === 0) return;
-    const chosen = new Set(unread.map((item) => `${item.creatorId}:${item.key}`));
-    setNotes((current) => current?.map((item) => (chosen.has(`${item.creatorId}:${item.key}`) ? { ...item, seen: true } : item)) ?? current);
+    const chosen = new Set(unread.map((item) => noteKey(item)));
+    keptRef.current = new Set([...keptRef.current, ...chosen]);
+    setKeptNotes(keptRef.current);
+    setNotes((current) => current?.map((item) => (chosen.has(noteKey(item)) ? { ...item, seen: true } : item)) ?? current);
     const groups = new Map<string, string[]>();
     for (const item of unread) {
       const list = groups.get(item.creatorId) ?? [];
@@ -754,19 +769,20 @@ export function RealChatsPage() {
     }
     for (const [id, keys] of groups) {
       void markCreatorNotificationsRead({ data: { creatorId: id, keys } }).then((result) => {
-        if (result.counts && id === inboxCreator) setNoteCounts(result.counts);
+        // Bajan a la vez Todo y la categoría: el recuento sale del visto guardado en el servidor.
+        if (result.unseenCounts && id === notesLive.current.creatorId) setNoteCounts(result.unseenCounts);
       }).catch(() => undefined);
     }
   }
 
-  // Verla es leerla: con el panel abierto, lo que sigue a la vista 2 s se marca leído.
+  // Ya no se marca sola a los 2 s: solo el clic del chatter en la notificación (o abrir su chat) la marca.
+  // Al cerrar el panel, las marcadas salen de Todo y de su categoría.
   useEffect(() => {
-    if (!notesOpen || !notes) return;
-    const unread = panelNotes(notes, inboxCreator, noteFilter).filter((item) => !item.seen);
-    if (unread.length === 0) return;
-    const timer = window.setTimeout(() => markNotes(unread), 2_000);
-    return () => window.clearTimeout(timer);
-  }, [notesOpen, notes, noteFilter, inboxCreator]);
+    if (notesOpen) return;
+    if (keptRef.current.size === 0) return;
+    keptRef.current = new Set();
+    setKeptNotes(keptRef.current);
+  }, [notesOpen]);
 
   function placeNotes() {
     const rect = notesButton.current?.getBoundingClientRect();
@@ -1859,14 +1875,11 @@ export function RealChatsPage() {
                     <button type="button" aria-label="Actualizar notificaciones" className="grid h-8 w-8 place-items-center rounded-full text-[#6d7585] hover:bg-[#f4f7ff]" onClick={() => void loadNotes()}><RefreshCw className="h-4 w-4" /></button>
                   </div>
                   <NoteTabRow filter={noteFilter} counts={noteCounts} onSelect={(id) => { setNoteFilter(id); if (inboxCreator) void ensureNoticeTab({ data: { creatorId: inboxCreator, tab: id } }).catch(() => undefined); void loadNotes(id, null); }} />
-                  {ofTabListNote({ tab: noteFilter, unread: noteCounts?.[noteFilter] ?? null, listed: panelNotes(notes, inboxCreator, noteFilter).length }) ? (
-                    <p className="px-4 pb-2 text-[11px] text-[#6d7585]">{ofTabListNote({ tab: noteFilter, unread: noteCounts?.[noteFilter] ?? null, listed: panelNotes(notes, inboxCreator, noteFilter).length })}</p>
-                  ) : null}
                   <ul className="min-h-0 flex-1 divide-y divide-[#eceff3] overflow-y-auto px-4">
                     {noteNotice ? <li className="py-6 text-sm text-[#8a5a12]">{noteNotice}</li> : null}
                     {notes == null && !noteNotice ? <li className="py-6 text-sm text-[#6d7585]">Sin datos</li> : null}
-                    {notes != null && !noteNotice && panelNotes(notes, inboxCreator, noteFilter).length === 0 ? <li className="py-6 text-sm text-[#6d7585]">Sin notificaciones</li> : null}
-                    {panelNotes(notes, inboxCreator, noteFilter).map((item) => {
+                    {notes != null && !noteNotice && panelNotes(notes, inboxCreator, noteFilter, keptNotes).length === 0 ? <li className="py-6 text-sm text-[#6d7585]">Sin notificaciones</li> : null}
+                    {panelNotes(notes, inboxCreator, noteFilter, keptNotes).map((item) => {
                       const thread = notesForCreator(data?.threads ?? [], inboxCreator).find((row) => row.creatorId === item.creatorId && (
                         (item.threadKey != null && row.threadKey === item.threadKey)
                         || (item.fanKey != null && (row.fanKey === item.fanKey || row.threadKey === item.fanKey || row.fanHandle?.replace(/^@/, "") === item.fanKey))
