@@ -114,7 +114,7 @@ export function paymentLabel(message: { fromFan: boolean; priceCents: number | n
 export function authorLabel(name: string | null, automatic: boolean | null): string {
   if (automatic) return "Mensaje automático";
   const clean = name?.replace(/\s+/g, " ").trim() ?? "";
-  if (!clean) return "Cuenta";
+  if (!clean) return "Desde la cuenta";
   return clean;
 }
 

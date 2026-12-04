@@ -31,16 +31,17 @@ export function bubblePriceLabel(message: { priceCents: number | null; purchased
 export const BUBBLE_MAX_PERCENT = 70;
 export const BUBBLE_MEDIA_MAX_PX = 380;
 
-export type PricePill = { money: string; state: "pagado" | "no pagado" | "sin datos"; label: string };
+export type PricePill = { money: string; state: "pagado" | "no pagado" | "sin datos"; label: string; hint: string };
 
 /** Pastilla del pie: precio y estado del PPV. Null si el mensaje no tiene precio. */
 export function pricePill(message: { priceCents: number | null; purchased: boolean | null }): PricePill | null {
   if (message.priceCents == null || message.priceCents <= 0) return null;
   const money = `$${(message.priceCents / 100).toFixed(2)}`;
-  if (message.purchased == null) return { money, state: "sin datos", label: "Sin datos" };
+  // OnlyFans no siempre dice si se compró: se avisa sin culpar a nadie y sin inventar.
+  if (message.purchased == null) return { money, state: "sin datos", label: "Sin confirmar", hint: "OnlyFans aún no ha dicho si se ha comprado" };
   return message.purchased
-    ? { money, state: "pagado", label: "Pagado" }
-    : { money, state: "no pagado", label: "No pagado" };
+    ? { money, state: "pagado", label: "Comprado", hint: "El fan lo ha desbloqueado" }
+    : { money, state: "no pagado", label: "Sin comprar", hint: "El fan aún no lo ha desbloqueado" };
 }
 
 export type BubbleTag = { name: string | null; username: string | null };

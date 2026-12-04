@@ -32,7 +32,7 @@ test("el formato, la mención y el precio no se inventan", () => {
   assert.equal(paymentLabel({ fromFan: true, priceCents: 500, purchased: true }), null);
   assert.equal(authorLabel("Elena", false), "Elena");
   assert.equal(authorLabel("  operador local  ", false), "operador local");
-  assert.equal(authorLabel(null, false), "Cuenta");
+  assert.equal(authorLabel(null, false), "Desde la cuenta");
 });
 
 test("guardar precio no marca vista previa si hay varias piezas, solo si el chatter la dejó", () => {

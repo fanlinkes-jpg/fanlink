@@ -28,8 +28,8 @@ test("un masivo de otra creadora usa el mismo carrusel y el mismo precio", () =>
 import { bubbleText, mediaTags, pricePill, readState, tagLine } from "./chat-bubble.ts";
 
 test("la pastilla del pie dice precio y estado, y no existe sin precio", () => {
-  assert.deepEqual(pricePill({ priceCents: 1999, purchased: false }), { money: "$19.99", state: "no pagado", label: "No pagado" });
-  assert.equal(pricePill({ priceCents: 1999, purchased: true })?.label, "Pagado");
+  assert.deepEqual(pricePill({ priceCents: 1999, purchased: false }), { money: "$19.99", state: "no pagado", label: "Sin comprar", hint: "El fan aún no lo ha desbloqueado" });
+  assert.equal(pricePill({ priceCents: 1999, purchased: true })?.label, "Comprado");
   assert.equal(pricePill({ priceCents: 1999, purchased: null })?.state, "sin datos");
   assert.equal(pricePill({ priceCents: 0, purchased: null }), null);
   assert.equal(pricePill({ priceCents: null, purchased: false }), null);

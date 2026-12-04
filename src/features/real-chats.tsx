@@ -3,7 +3,7 @@ import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
 import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil } from "lucide-react";
+import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, LockOpen, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil } from "lucide-react";
 import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
@@ -312,7 +312,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   const hasBubble = slides.length > 0 || message.body || pill != null;
   // Con autor, la hora, el doble check y el nombre van debajo de la burbuja, como en Infloww.
   const caption = !message.fromFan && Boolean(message.authorName?.trim());
-  const footer = pill != null || (!caption && Boolean(who || when || read != null));
+  const footer = !caption && Boolean(who || when || read != null);
   const auto = useAutoTranslate();
   const mode = useTranslateMode();
   const target = useComposerLanguage();
@@ -332,7 +332,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
     <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} ${message.unsended ? "opacity-60" : ""}`} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
       <div className={`group relative inline-flex max-w-full items-start gap-1 ${message.fromFan ? "" : "flex-row-reverse"}`}>
       {hasBubble ? (
-      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${message.unsended ? "italic text-[#6d7585]" : ""} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
+      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${pill ? "border border-[#dbe5ff] bg-[linear-gradient(180deg,#ffffff_0%,#f5f8ff_100%)] shadow-[0_10px_28px_-16px_rgba(59,108,255,0.45)]" : message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${message.unsended ? "italic text-[#6d7585]" : ""} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
         {message.replyBody ? <MessageReplyQuote body={message.replyBody} /> : null}
         {slides.length > 0 ? (
           <MessageMedia
@@ -343,8 +343,23 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
             priceLabel={pill ? `${pill.money} · ${pill.label}` : null}
           />
         ) : null}
+        {pill ? (
+          <div className={`flex items-center gap-3 px-4 pt-3.5 ${!tags && !text.title && text.paragraphs.length === 0 && !footer ? "pb-3.5" : ""}`} data-ppv={pill.state}>
+            <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${pill.state === "pagado" ? "bg-[#e6f6ec] text-[#13693a]" : "bg-gradient-to-br from-[#7b5cff] to-[#3b6cff] text-white shadow-[0_6px_14px_-6px_rgba(59,108,255,0.7)]"}`}>
+              {pill.state === "pagado" ? <LockOpen className="h-[18px] w-[18px]" aria-hidden /> : <Lock className="h-[18px] w-[18px]" aria-hidden />}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#3b6cff]">PPV</p>
+              <p className="font-['Sora'] text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#111827]">{pill.money}</p>
+            </div>
+            <span title={pill.hint} className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${pill.state === "pagado" ? "bg-[#e6f6ec] text-[#13693a] ring-[#bfe5cd]" : pill.state === "no pagado" ? "bg-[#f1f3f7] text-[#475066] ring-[#e1e5ec]" : "bg-white text-[#6d7585] ring-[#e1e5ec]"}`}>
+              {pill.state === "pagado" ? <Check className="h-3 w-3" aria-hidden /> : pill.state === "sin datos" ? <Clock className="h-3 w-3" aria-hidden /> : null}
+              {pill.label}
+            </span>
+          </div>
+        ) : null}
         {tags ? (
-          <p className="flex items-center gap-1.5 bg-[#d3e4ff]/70 px-4 py-1.5 text-xs text-[#2456c7]" title={tags}>
+          <p className={`flex items-center gap-1.5 px-4 text-xs ${pill ? "pt-2 text-[#7a8496]" : "bg-[#d3e4ff]/70 py-1.5 text-[#2456c7]"}`} title={tags}>
             <AtSign className="h-3.5 w-3.5 shrink-0" aria-hidden />
             <span className="shrink-0 font-medium">Etiquetas</span>
             <span className="truncate">· {tags}</span>
@@ -375,11 +390,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
         ) : null}
         {footer ? (
           <div className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 pb-2.5 text-[11px] text-[#7a8496] ${text.title || text.paragraphs.length > 0 ? "" : "pt-2.5"}`}>
-            {pill ? (
-              <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold ring-1 ring-inset ${pill.state === "pagado" ? "bg-[#e6f6ec] text-[#13693a] ring-[#bfe5cd]" : pill.state === "no pagado" ? "bg-[#fff3e0] text-[#9a5b00] ring-[#f6dcae]" : "bg-[#f1f3f7] text-[#6d7585] ring-[#e1e5ec]"}`}>
-                {pill.money}{" "}<span className="font-medium opacity-80">· {pill.label}</span>
-              </span>
-            ) : <span />}
+            <span />
             {caption ? null : (
               <span className="ml-auto inline-flex items-center gap-1.5">
                 {who ? <span>{who}</span> : null}
