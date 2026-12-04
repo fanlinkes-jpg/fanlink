@@ -1,4 +1,5 @@
 import { ppvSendProblem } from "../../../src/lib/composer-tools.ts";
+import { redactRejectBody, rejectReason } from "./reject-body.ts";
 import { onlineChatId, onlineMessageBody, onlineMessagePath } from "./online-broadcast.ts";
 
 export { ppvSendProblem };
@@ -53,7 +54,7 @@ export async function deliverPpvPost(input: {
   previewIds: readonly string[];
   replyToMessageId?: string | null;
   dryRun: boolean;
-  request: (path: string, body: PpvApiBody) => Promise<{ status: number; json: unknown; retryAfterMs: number }>;
+  request: (path: string, body: PpvApiBody) => Promise<{ status: number; json: unknown; retryAfterMs: number; errorText?: string }>;
   log?: (line: string) => void;
 }): Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }> {
   const built = buildPpvPost(input);
@@ -68,8 +69,8 @@ export async function deliverPpvPost(input: {
     return { messageId: null, reason: "OnlyFans respondió 429", dryRun: false };
   }
   if (response.status < 200 || response.status >= 300) {
-    (input.log ?? console.info)(`[fanlink:send] ppv rechazado status=${response.status}`);
-    return { messageId: null, reason: "No se envió", dryRun: false };
+    (input.log ?? console.info)(`[fanlink:send] ppv rechazado status=${response.status} cuerpo=${redactRejectBody(response.errorText) || "-"}`);
+    return { messageId: null, reason: rejectReason(response.errorText) ?? "No se envió", dryRun: false };
   }
   const messageId = messageIdOf(response.json);
   if (!messageId) return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
