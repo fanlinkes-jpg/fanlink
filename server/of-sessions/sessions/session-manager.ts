@@ -61,7 +61,7 @@ import { hasLiveCookies } from "./site.ts";
 import { collectCreatorRead, type CollectedRead } from "../sync/collect.ts";
 import type { TxCursor } from "../sync/parse.ts";
 import { accountPause, noteAccountBlock, pauseWaitReason } from "../sync/backoff.ts";
-import { type AccountApiPriority, chatPaceOf, planChatPull, rememberChatPace, withAccountApi, withAccountApiUi } from "../sync/api-list-pace.ts";
+import { type AccountApiPriority, chatPaceOf, planChatPull, rememberChatPace, withAccountApi, withAccountApiChat, withAccountApiUi } from "../sync/api-list-pace.ts";
 import { fetchSignedChats, fetchSignedUsersMe, type SignedChatOptions } from "../sync/of-chat-api.ts";
 import { applySignedRead, identityPatchFromRead, sessionRejectionConfirmed, signedReadsBlocked, successfulLoginPatch, SESSION_EXPIRED_LABEL, type SessionConfirmProbe } from "../sync/session-link.ts";
 import { collectChats, type CollectedChats } from "../sync/collect-chats.ts";
@@ -895,7 +895,7 @@ export class SessionManager {
 
   private readThroughPace(accountId: string, part: "all" | "list", openThreadKeys: string[], openBrowser: boolean, priority: AccountApiPriority): Promise<CollectedChats> {
     const empty: CollectedChats = { threads: [], messages: [], reason: null, jsonPaths: [] };
-    const queue = priority === "ui" ? withAccountApiUi : withAccountApi;
+    const queue = priority === "chat" ? withAccountApiChat : priority === "ui" ? withAccountApiUi : withAccountApi;
     return queue(accountId, async () => {
       const account = await this.options.store.get(accountId);
       if (account.identityState === "mismatch") {

@@ -620,7 +620,7 @@ export function kickInboxWatch(): void {
       if (!account || !shouldReadApiList(account, false)) return false;
       const pause = accountPause(accountId);
       if (pause) return { ok: false, waitMs: Math.max(200, pause.until - Date.now()) };
-      const read = await sessions.readPacedChats(accountId, "all", openThreadKeys, "ui");
+      const read = await sessions.readPacedChats(accountId, "all", openThreadKeys, "chat");
       if (read.reason?.includes("espera el ritmo")) return true;
       return finishApiRead(account, read);
     },
@@ -860,7 +860,7 @@ async function pullOlder(sessions: SessionManager, accountId: string, creatorId:
     fanKey: null,
     accountUserId: accountUserId ?? "",
     oldestMessageId: cursor,
-  }), options?.priority ?? "ui");
+  }), options?.priority ?? "chat");
   if (page.retryAfterMs > 0) {
     noteAccountBlock(accountId, "429");
     return { status: "wait", hasMore: true, retryAfterMs: page.retryAfterMs };
