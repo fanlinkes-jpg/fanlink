@@ -215,6 +215,17 @@ export function VaultBrowser({
   const openFolder = lists.find((folder) => sameVaultId(folder.id, openFolderId));
   const grid = folderGrid(items, pageItems, openFolderId, thumbPage.listId, folderGridCap(openFolder));
   const folderName = lists.find((folder) => sameVaultId(folder.id, query.folderId))?.name ?? "Todos los medios";
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef(onMore);
+  moreRef.current = onMore;
+  // Si la rejilla aún no tiene scroll (pantalla grande o pocas piezas por página), nunca llega el onScroll:
+  // se pide la página siguiente hasta llenar el hueco. loadOfVault ignora la llamada si ya no hay más (offset -1).
+  useEffect(() => {
+    if (layout !== "of" || reading || !ready || !moreRef.current) return;
+    const el = gridRef.current;
+    if (!el || grid.length === 0) return;
+    if (el.scrollHeight <= el.clientHeight + 160) moreRef.current();
+  }, [layout, reading, ready, grid.length]);
   if (layout === "of") {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white text-[#1c2333]">
@@ -286,6 +297,7 @@ export function VaultBrowser({
             {notice && notice !== "Sin datos" && !(reading && grid.length === 0 && notice === VAULT_FOLDER_READ_ERROR) ? <p className="px-4 py-2 text-xs text-[#8a5a12]">{notice}</p> : null}
             <div
               data-vault-grid
+              ref={gridRef}
               className={VAULT_GRID_CLASS}
               onScroll={(event) => {
                 const el = event.currentTarget;
@@ -344,6 +356,7 @@ export function VaultBrowser({
                 </div>
                 );
               })}
+              {reading && grid.length > 0 ? <p role="status" className="col-span-full py-3 text-center text-xs text-[#6b7388]">Cargando más…</p> : null}
             </div>
           </section>
         </div>

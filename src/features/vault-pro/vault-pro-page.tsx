@@ -157,6 +157,7 @@ function VaultProScreen({
   const [adding, setAdding] = useState<null | { mode: "subir" } | { mode: "boveda"; items: Card[] }>(null);
   const [reload, setReload] = useState(0);
   const sentinel = useRef<HTMLDivElement | null>(null);
+  const scroller = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const handle = setTimeout(() => setDebounced(text), 250);
@@ -219,10 +220,12 @@ function VaultProScreen({
     if (!node) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) setShown((value) => value + PAGE);
-    }, { rootMargin: "600px" });
+    }, { root: scroller.current, rootMargin: "600px" });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [items.length, view]);
+    // El scroll vive en el contenedor interno, no en la ventana: root = ese contenedor.
+    // Con `shown` en las dependencias se vuelve a observar tras cada tanda (el sentinel se desmonta y vuelve a montar).
+  }, [items.length, view, shown]);
 
   const itemStats = useMemo(() => new Map<string, VaultStat>((stats?.items ?? []).map((row) => [row.itemId, row])), [stats]);
   const listStats = useMemo(() => new Map<string, VaultStat>((stats?.lists ?? []).map((row) => [row.listId, row])), [stats]);
@@ -381,7 +384,7 @@ function VaultProScreen({
 
           {notice ? <p className="mx-4 mt-3 rounded-lg border border-[#f3e2b8] bg-[#fff9ec] px-3 py-2 text-xs text-[#8a5a12]">{notice}</p> : null}
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-28 pt-3">
+          <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-4 pb-28 pt-3">
             {loading && items.length === 0 ? (
               <SkeletonGrid />
             ) : visible.length === 0 ? (
