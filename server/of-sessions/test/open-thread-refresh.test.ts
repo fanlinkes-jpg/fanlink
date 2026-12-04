@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
-import { listThreadHistory, markHistory, saveChatRead } from "../sync/chat-store.ts";
+import { messageSignature, listThreadHistory, markHistory, saveChatRead, storedMessageSignatures, threadHasStoredMessages } from "../sync/chat-store.ts";
 import type { ChatMessage } from "../sync/chats.ts";
 import { fetchOlderChatPage, type SignedChatDeps } from "../sync/of-chat-api.ts";
-import { refreshOpenThread, type OpenThreadPage } from "../sync/open-thread-refresh.ts";
+import { openThreadRefreshEnabled, pruneTimes, refreshOpenThread, validOpenThreadKey, type OpenThreadPage, type OpenThreadRefreshDeps } from "../sync/open-thread-refresh.ts";
 import type { SignRules } from "../sync/of-sign.ts";
 import type { ReadSql } from "../sync/store.ts";
 
@@ -46,50 +46,182 @@ test("la página reciente va sin cursor de histórico y solo con GET", async () 
   assert.equal(page.messages.find((message) => message.body.includes("video call"))?.fromFan, false);
 });
 
-test("guarda solo los mensajes del hilo pedido y no repite antes de 15 s", async () => {
-  let fetches = 0;
+/** Dependencias en memoria: `db` hace de base de datos (clave → firma). */
+function memDeps(pages: Array<Partial<OpenThreadPage> & { messages: ChatMessage[] }>, db = new Map<string, string>(), extra: Partial<OpenThreadRefreshDeps> = {}) {
+  const calls: Array<string | null> = [];
   const saved: ChatMessage[][] = [];
-  const lastAt = new Map<string, number>();
-  let now = 1_000_000;
-  const deps = {
-    now: () => now,
-    lastAt,
-    fetchRecent: async (): Promise<OpenThreadPage> => {
-      fetches += 1;
-      return { messages: [msg("a", FAN, true), msg("b", "otro", true)], retryAfterMs: 0, status: 200, reason: null };
+  const deps: OpenThreadRefreshDeps = {
+    now: () => now.value,
+    lastAt: new Map(),
+    changedAt: new Map(),
+    fetchPage: async (cursor) => {
+      calls.push(cursor);
+      const page = pages[calls.length - 1] ?? { messages: [] };
+      return { retryAfterMs: 0, status: 200, reason: null, hasMore: false, cursor: null, ...page };
     },
-    save: async (messages: ChatMessage[]) => {
+    stored: async (keys) => new Map(keys.filter((key) => db.has(key)).map((key) => [key, db.get(key)!] as const)),
+    hasStored: async () => db.size > 0,
+    save: async (messages) => {
       saved.push(messages);
+      for (const message of messages) db.set(message.messageKey, messageSignature(message));
     },
+    ...extra,
   };
+  return { deps, calls, saved, db };
+}
+const now = { value: 1_000_000 };
+
+test("guarda solo los mensajes del hilo pedido y no repite antes de 15 s", async () => {
+  now.value = 1_000_000;
+  const { deps, calls, saved } = memDeps([{ messages: [msg("a", FAN, true), msg("b", "otro", true)] }, { messages: [] }, { messages: [] }]);
   const first = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
-  assert.deepEqual(first, { status: "saved", saved: 1, retryAfterMs: 0 });
+  assert.equal(first.status, "saved");
+  assert.equal(first.saved, 1);
   assert.deepEqual(saved[0]!.map((message) => message.messageKey), ["a"]);
-  now += 5_000;
+  now.value += 5_000;
   const again = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
   assert.equal(again.status, "recent");
-  assert.equal(fetches, 1);
-  now += 11_000;
+  assert.equal(calls.length, 1);
+  now.value += 11_000;
   await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
-  assert.equal(fetches, 2);
+  assert.equal(calls.length, 2);
+});
+
+test("reserva 1: más de una página nueva sigue hacia atrás hasta enlazar con lo guardado", async () => {
+  now.value = 2_000_000;
+  const db = new Map<string, string>();
+  const old = msg("800", FAN, true, "ya guardado");
+  db.set("800", messageSignature(old));
+  const page = (ids: number[], extra: Partial<OpenThreadPage> = {}) => ({ messages: ids.map((id) => msg(String(id), FAN, true, `m${id}`)), hasMore: true, cursor: String(ids[ids.length - 1]), ...extra });
+  const { deps, calls, saved } = memDeps([
+    page([830, 829, 828, 827, 826, 825, 824, 823, 822, 821]),
+    page([820, 819, 818, 817, 816, 815, 814, 813, 812, 811]),
+    { messages: [msg("810", FAN, true, "m810"), old], hasMore: true, cursor: "800" },
+    page([1]),
+  ], db);
+  const got = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  assert.deepEqual(calls, [null, "821", "811"], "pide la reciente y baja por el cursor del más antiguo");
+  assert.equal(got.status, "saved");
+  assert.equal(got.saved, 21, "guarda las 20 de las dos primeras páginas más la 810; 800 ya estaba igual");
+  assert.equal(saved[0]!.some((message) => message.messageKey === "800"), false);
+  assert.equal(saved[0]!.length, 21);
+});
+
+test("reserva 1: con tope de páginas, y sin nada guardado basta la reciente", async () => {
+  now.value = 3_000_000;
+  const never = (n: number) => ({ messages: [msg(String(1000 - n), FAN, true)], hasMore: true, cursor: String(1000 - n) });
+  const capped = memDeps([never(1), never(2), never(3), never(4), never(5), never(6), never(7)], new Map([["1", "x"]]), { maxPages: 3 });
+  await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, capped.deps);
+  assert.equal(capped.calls.length, 3, "tope de páginas");
+  const empty = memDeps([never(1), never(2)]);
+  await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, empty.deps);
+  assert.equal(empty.calls.length, 1, "hilo sin nada guardado: solo la página reciente");
+});
+
+test("reserva 1: un fallo en una página posterior no guarda nada a medias", async () => {
+  now.value = 4_000_000;
+  const db = new Map([["1", "x"]]);
+  const { deps, saved } = memDeps([
+    { messages: [msg("20", FAN, true)], hasMore: true, cursor: "20" },
+    { messages: [], status: 429, retryAfterMs: 30_000, reason: "429" },
+  ], db);
+  const got = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  assert.equal(got.status, "wait");
+  assert.equal(got.retryAfterMs, 30_000);
+  assert.deepEqual(saved, []);
+});
+
+test("reserva 2: dos pasadas con los mismos mensajes cuentan 0 la segunda y no avisan de cambio", async () => {
+  now.value = 5_000_000;
+  const page = { messages: [msg("a", FAN, true), msg("b", FAN, false), msg("c", FAN, true)] };
+  const { deps, saved } = memDeps([page, page, { messages: [page.messages[0]!, { ...page.messages[1]!, seen: true }, page.messages[2]!] }]);
+  const first = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  assert.equal(first.saved, 3);
+  const changedAt = first.changedAt;
+  assert.notEqual(changedAt, null);
+  now.value += 20_000;
+  const second = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  assert.equal(second.saved, 0);
+  assert.equal(second.status, "empty");
+  assert.equal(second.changedAt, changedAt, "sin novedades no cambia la marca");
+  assert.equal(saved.length, 1);
+  now.value += 20_000;
+  const third = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  assert.equal(third.saved, 1, "un mensaje que cambió (visto) sí cuenta");
+  assert.equal(third.changedAt! > changedAt!, true);
+});
+
+test("reserva 3: interruptor por variable de entorno y una sola petición por hilo entre pestañas", async () => {
+  assert.equal(openThreadRefreshEnabled({}), true);
+  assert.equal(openThreadRefreshEnabled({ FANLINK_OPEN_THREAD_REFRESH: "1" }), true);
+  for (const off of ["0", "off", "false", "no", " OFF "]) assert.equal(openThreadRefreshEnabled({ FANLINK_OPEN_THREAD_REFRESH: off }), false);
+  now.value = 6_000_000;
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let fetches = 0;
+  const { deps } = memDeps([], new Map(), {
+    fetchPage: async () => {
+      fetches += 1;
+      await gate;
+      return { messages: [msg("a", FAN, true)], retryAfterMs: 0, status: 200, reason: null };
+    },
+  });
+  const tabA = refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  const tabB = refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  const other = await tabB;
+  assert.equal(other.status, "recent");
+  release();
+  assert.equal((await tabA).status, "saved");
+  assert.equal(fetches, 1);
+});
+
+test("baja: threadKey no numérico (..) no hace ninguna petición", async () => {
+  assert.equal(validOpenThreadKey(FAN), true);
+  for (const bad of ["..", "../x", "12/3", "", "1 2", "abc", "1".repeat(21)]) assert.equal(validOpenThreadKey(bad), false);
+  const { deps, calls } = memDeps([{ messages: [msg("a", "..", true)] }]);
+  const got = await refreshOpenThread({ creatorId: "c1", threadKey: ".." }, deps);
+  assert.equal(got.status, "failed");
+  assert.equal(calls.length, 0);
+});
+
+test("baja: el mapa de tiempos tiene límite y caducidad", async () => {
+  const map = new Map<string, number>();
+  for (let i = 0; i < 20; i += 1) map.set(`k${i}`, i < 5 ? 0 : 1_000_000);
+  pruneTimes(map, 1_000_000 + 10, 10, 60_000);
+  assert.equal(map.size <= 10, true);
+  assert.equal(map.has("k0"), false, "lo caducado se olvida");
+  const big = new Map<string, number>();
+  for (let i = 0; i < 30; i += 1) big.set(`k${i}`, 1_000_000 + i);
+  pruneTimes(big, 1_000_100, 10, 60_000);
+  assert.equal(big.size, 10);
+  assert.equal(big.has("k29"), true, "se conservan las más recientes");
+  const live = memDeps([{ messages: [msg("a", FAN, true)] }]);
+  for (let i = 0; i < 600; i += 1) live.deps.lastAt.set(`c1:${i + 1000}`, now.value);
+  await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, live.deps);
+  assert.equal(live.deps.lastAt.size <= 500, true);
 });
 
 test("un 429 deja la espera y no guarda; un 401 avisa de la sesión", async () => {
   const saves: number[] = [];
   let rejected = 0;
+  const base = memDeps([]);
   const wait = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, {
+    ...base.deps,
     now: () => 0,
     lastAt: new Map(),
-    fetchRecent: async () => ({ messages: [], retryAfterMs: 30_000, status: 429, reason: "429" }),
+    fetchPage: async () => ({ messages: [], retryAfterMs: 30_000, status: 429, reason: "429" }),
     save: async (messages) => {
       saves.push(messages.length);
     },
   });
-  assert.deepEqual(wait, { status: "wait", saved: 0, retryAfterMs: 30_000 });
+  assert.equal(wait.status, "wait");
+  assert.equal(wait.retryAfterMs, 30_000);
+  assert.equal(wait.saved, 0);
   const denied = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, {
+    ...base.deps,
     now: () => 0,
     lastAt: new Map(),
-    fetchRecent: async () => ({ messages: [], retryAfterMs: 0, status: 401, reason: "401" }),
+    fetchPage: async () => ({ messages: [], retryAfterMs: 0, status: 401, reason: "401" }),
     save: async (messages) => {
       saves.push(messages.length);
     },
@@ -120,6 +252,9 @@ test("caso Bert: entran fan y respuesta de Infloww, sin duplicar, sin borrar his
       ('ana-babe', 'c1', '${FAN}', '${FAN}', 'ana', 'babe', '2026-12-03T20:20:00.000Z')
   `);
 
+  // Un error previo de la lista de chats: un refresco correcto del hilo no debe borrarlo.
+  await db.exec("insert into of_sync_state (creator_id, origin, chat_last_attempt_at, chat_failures, chat_status, chat_reason) values ('c1', 'onlyfans', now(), 2, 'error', 'redirigido a login') on conflict (creator_id) do update set chat_status = 'error', chat_failures = 2, chat_reason = 'redirigido a login'");
+
   const calls: Array<{ url: string; method: string }> = [];
   const respond = () => json(200, {
     list: [
@@ -129,17 +264,31 @@ test("caso Bert: entran fan y respuesta de Infloww, sin duplicar, sin borrar his
     ],
     hasMore: true,
   });
-  const run = (now: number) => refreshOpenThread({ creatorId: "c1", threadKey: FAN }, {
-    now: () => now,
+  const events: Array<{ fanKey: string | null; excerpt: string }> = [];
+  const run = (at: number) => refreshOpenThread({ creatorId: "c1", threadKey: FAN }, {
+    now: () => at,
     lastAt: new Map(),
-    fetchRecent: () => fetchOlderChatPage(state(), deps(calls, respond), { threadKey: FAN, fanKey: FAN, accountUserId: CREATOR_OF_ID, oldestMessageId: null }),
+    fetchPage: (cursor) => fetchOlderChatPage(state(), deps(calls, respond), { threadKey: FAN, fanKey: FAN, accountUserId: CREATOR_OF_ID, oldestMessageId: cursor }),
+    stored: (keys) => storedMessageSignatures(sql, "c1", FAN, keys),
+    hasStored: () => threadHasStoredMessages(sql, "c1", FAN),
     save: async (messages) => {
-      await saveChatRead(sql, "c1", { threads: [], messages, reason: null, jsonPaths: [] });
+      const got = await saveChatRead(sql, "c1", { threads: [], messages, reason: null, jsonPaths: [], syncState: "keep" });
+      events.push(...got);
     },
   });
-  assert.equal((await run(1)).saved, 3);
-  assert.equal((await run(100_000)).saved, 3);
+  const firstRun = await run(1);
+  assert.equal(firstRun.saved, 3);
+  assert.equal(calls.length > 1, true, "ninguna de las 3 estaba guardada: baja a la página anterior hasta el cierre");
+  assert.equal(events.length, 1, "el mensaje nuevo del fan genera su evento de aviso");
+  assert.equal(events[0]!.excerpt, "We can make some content");
+  const secondRun = await run(100_000);
+  assert.equal(secondRun.saved, 0, "mismos mensajes: nada nuevo");
+  assert.equal(secondRun.status, "empty");
+  assert.equal(events.length, 1, "sin evento repetido");
   assert.equal(calls.every((call) => call.method === "GET"), true);
+  const syncState = await db.query<{ chat_status: string; chat_failures: number; chat_reason: string }>("select chat_status, chat_failures, chat_reason from of_sync_state where creator_id = 'c1'");
+  assert.equal(syncState.rows[0]?.chat_status, "error", "el refresco no borra el error previo de sincronización");
+  assert.equal(syncState.rows[0]?.chat_reason, "redirigido a login");
 
   const stored = await listThreadHistory(sql, "c1", FAN);
   assert.equal(stored.done, true, "el histórico antiguo sigue cerrado");

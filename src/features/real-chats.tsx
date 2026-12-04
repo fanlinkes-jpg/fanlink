@@ -220,7 +220,7 @@ function FanLink({ item, href, copied, onCopy }: { item: string; href: string | 
   );
 }
 
-/** Mientras un hilo sigue abierto y visible, se vuelve a pedir su página reciente. El servidor limita a una cada 15 s por hilo. */
+/** Mientras un hilo sigue abierto y visible, se vuelve a pedir su página reciente. El servidor limita a una cada 15 s por hilo (entre todas las pestañas) y FANLINK_OPEN_THREAD_REFRESH=0 lo apaga. */
 const OPEN_THREAD_REFRESH_MS = 45_000;
 const CHAT_MARKS_KEY = "fanlink.chat.marks";
 
@@ -1093,9 +1093,16 @@ export function RealChatsPage() {
       if (stop) return;
       setThreadHistory((current) => keepThread(current, key, page.messages as NonNullable<CreatorChatList["messages"]>, page.done));
     }).catch(() => undefined);
-    // Primero lo guardado; después la página reciente de OnlyFans (venga de donde venga el mensaje) y se vuelve a leer.
+    // Primero lo guardado; después la página reciente de OnlyFans (venga de donde venga el mensaje).
+    // Solo se vuelve a leer y a refrescar la lista si entró algo nuevo o cambiado: ya sea por esta
+    // petición (saved) o porque otra pestaña lo guardó en el servidor (changedAt).
+    let seenChange: number | null = null;
     const pullRecent = () => refreshOpenThread({ data: { creatorId, threadKey } }).then(async (got) => {
-      if (stop || got.saved <= 0) return;
+      if (stop) return;
+      const previous = seenChange;
+      if (got.changedAt != null) seenChange = Math.max(seenChange ?? 0, got.changedAt);
+      const fromOtherTab = previous != null && got.changedAt != null && got.changedAt > previous;
+      if (got.saved <= 0 && !fromOtherTab) return;
       await readStored();
       void refresh();
     }).catch(() => undefined);
