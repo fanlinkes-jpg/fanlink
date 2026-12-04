@@ -1,9 +1,11 @@
-import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
 import { useCrm } from "@/lib/crm";
 import { adoptStaffDisplayName, loadWorkspace, saveWorkspace, snapshot, type SharedSlice } from "@/lib/workspace";
 import { createWorkspaceSaver, mergeWorkspaceFields, registerWorkspaceReload, sameWorkspaceValue } from "@/lib/workspace-sync";
 import { friendlyError, isTransientError, workspacePollMs } from "@/lib/user-error";
+import { dropCreatorsFromCache, readWorkspaceSnapshot, saveWorkspaceSnapshot } from "@/lib/cache-runtime";
 
 const LEGACY_KEY = "fanlink-management-v2";
 
@@ -31,8 +33,23 @@ function dropLegacy(): void {
  */
 const PLACEHOLDER_NAMES = new Set(["Operador local", "Miembro"]);
 
+function isHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+/** Creadoras que estaban en pantalla y ya no vienen del servidor (acceso retirado o borradas). */
+function removedCreators(before: ReadonlyArray<{ id: string }>, after: ReadonlyArray<{ id: string }>): string[] {
+  const keep = new Set(after.map((creator) => creator.id));
+  return before.map((creator) => creator.id).filter((id) => id && !keep.has(id));
+}
+
 export function SessionSync() {
   const user = useCurrentUser();
+  const queryClient = useQueryClient();
+  const hydrateRef = useRef<((userId: string) => void) | null>(null);
+  // Id de la sesión (el mismo que abre la base local). La copia se guarda y se lee con este id.
+  const authUserRef = useRef<string | null>(null);
+  authUserRef.current = user?.id ?? null;
   const storedName = useCrm((state) => state.teamAccess?.displayName ?? null);
   useEffect(() => {
     const name = user?.displayName?.trim() ?? "";
@@ -57,6 +74,36 @@ export function SessionSync() {
     let pullFailures = 0;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Copia local pintada al abrir (sin Splash). Hasta la primera lectura buena del servidor nada se guarda:
+    // la pantalla es solo lectura de hecho, y esa lectura la sustituye entera.
+    let hydrated = false;
+    let firstPullDone = false;
+    // Pestaña oculta: el sondeo se aparca y se retoma al volver (una lectura al momento).
+    let parked = false;
+    const rememberSnapshot = () => {
+      saveWorkspaceSnapshot(() => {
+        const access = useCrm.getState().teamAccess;
+        const state = saver.baseState();
+        const userId = authUserRef.current;
+        if (!userId || !access?.userId || !state || !firstPullDone) return null;
+        return { userId, version: saver.knownVersion(), state: state as unknown as Record<string, unknown>, access };
+      });
+    };
+    const forgetRemoved = (next: ReadonlyArray<{ id: string }>) => {
+      if (!ready && !hydrated) return;
+      const gone = removedCreators(useCrm.getState().creators, next);
+      if (gone.length > 0) void dropCreatorsFromCache(queryClient, gone);
+    };
+    hydrateRef.current = (userId: string) => {
+      if (hydrated || firstPullDone) return;
+      void readWorkspaceSnapshot<SharedSlice, ReturnType<typeof useCrm.getState>["teamAccess"]>(userId).then((snap) => {
+        if (!snap || stop || firstPullDone || hydrated || authUserRef.current !== userId) return;
+        hydrated = true;
+        applying = true;
+        useCrm.setState({ ...snap.state, teamAccess: snap.access, workspaceReady: true });
+        applying = false;
+      }).catch(() => undefined);
+    };
     const saver = createWorkspaceSaver({
       save: (input) => saveWorkspace({ data: { state: input.state as SharedSlice, expectedVersion: input.expectedVersion } }),
       userId: () => {
@@ -75,6 +122,7 @@ export function SessionSync() {
         });
         saver.reset(version, state);
         applying = false;
+        rememberSnapshot();
         if (!sameWorkspaceValue(shown, state) && !sameWorkspaceValue(screen, localBase)) saver.push(shown);
       },
       notice: (message) => {
@@ -117,12 +165,21 @@ export function SessionSync() {
       }
       if (stop) return;
       pullFailures = 0;
+      const firstPull = !firstPullDone;
+      firstPullDone = true;
+      if (remote.state) forgetRemoved(remote.state.creators ?? []);
       useCrm.setState({ teamAccess: remote.access });
       if (connectivityNotice) {
         connectivityNotice = false;
         useCrm.setState({ workspaceNotice: null });
       }
       if (!remote.state || remote.version === 0) {
+        // El servidor no tiene copia (base nueva): lo pintado de la copia local no vale.
+        if (hydrated && firstPull) {
+          applying = true;
+          useCrm.setState(useCrm.getInitialState(), true);
+          applying = false;
+        }
         const legacy = readLegacy();
         dropLegacy();
         if (legacy && saver.knownVersion() === 0) {
@@ -143,6 +200,7 @@ export function SessionSync() {
       }
       dropLegacy();
       if (remote.version === saver.knownVersion() && ready) return;
+      // Primera lectura tras pintar la copia local: el servidor manda, sin mezclar nada de la copia.
       // CDF-48: con un guardado en vuelo, el propio guardado mezcla al volver; no se pisa la pantalla.
       if (ready && saver.busy()) return;
       const known = saver.baseState();
@@ -160,16 +218,29 @@ export function SessionSync() {
       saver.reset(remote.version, remote.state);
       applying = false;
       ready = true;
+      rememberSnapshot();
       if (unsaved && !sameWorkspaceValue(shown, remote.state)) saver.push(shown);
     }
 
     const schedulePull = () => {
       pollTimer = setTimeout(() => {
+        if (isHidden()) {
+          parked = true;
+          return;
+        }
         void pull().finally(() => {
           if (!stop) schedulePull();
         });
       }, workspacePollMs(pullFailures));
     };
+    const resume = () => {
+      if (stop || !parked || isHidden()) return;
+      parked = false;
+      void pull().finally(() => {
+        if (!stop) schedulePull();
+      });
+    };
+    document.addEventListener("visibilitychange", resume);
     void pull().finally(() => {
       if (!stop) schedulePull();
     });
@@ -184,12 +255,19 @@ export function SessionSync() {
     });
     return () => {
       stop = true;
+      hydrateRef.current = null;
+      document.removeEventListener("visibilitychange", resume);
       registerWorkspaceReload(null);
       unsub();
       if (pollTimer) clearTimeout(pollTimer);
       clearTimeout(timer);
     };
-  }, []);
+  }, [queryClient]);
+  // La copia local solo se pinta cuando el servidor ya dijo quién es (nunca la de otra persona).
+  const userId = user?.id ?? null;
+  useEffect(() => {
+    if (userId) hydrateRef.current?.(userId);
+  }, [userId]);
 
   return null;
 }

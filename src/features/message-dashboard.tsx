@@ -86,7 +86,7 @@ export function MessageDashboard() {
   // «Hay mensajes nuevos»: consulta ligera (1 fila) cada minuto con los mismos filtros.
   useEffect(() => {
     const timer = setInterval(() => {
-      if (!meta) return;
+      if (!meta || document.visibilityState === "hidden") return;
       void getMessageDashboard({ data: toQuery(applied, 0, 1) })
         .then((view) => setFresh(Math.max(view.total - meta.total, 0)))
         .catch(() => undefined);
