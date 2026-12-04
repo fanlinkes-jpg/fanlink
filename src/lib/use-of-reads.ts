@@ -1,51 +1,50 @@
-import { useCallback, useEffect, useState } from "react";
-import { listCreatorReads, setSyncInterval, syncCreatorRead, type CreatorReadView } from "@/lib/of-sessions";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useState } from "react";
+import { cacheKeys } from "@/lib/cache-keys";
+import { creatorReadsOptions } from "@/lib/cache-queries";
+import { setSyncInterval, syncCreatorRead, type CreatorReadView } from "@/lib/of-sessions";
 import { sessionErrorText } from "@/lib/use-creator-sessions";
 
+const NO_CREATORS: CreatorReadView[] = [];
+
+/**
+ * Lecturas de OnlyFans por creadora. Compartidas en memoria entre pantallas (una petición aunque haya
+ * varios componentes); no se guardan en disco porque traen la lista completa de fans y transacciones.
+ */
 export function useOfReads(scope: "dashboard" | "chat" = "dashboard") {
-  const [creators, setCreators] = useState<CreatorReadView[]>([]);
-  const [role, setRole] = useState<"owner" | "member" | null>(null);
+  const client = useQueryClient();
+  const query = useQuery({ ...creatorReadsOptions(scope), refetchInterval: 15_000 });
   const [pendingId, setPendingId] = useState<string | null>(null);
-  const [intervalMin, setIntervalMin] = useState(30);
-  const [chatIntervalMin, setChatIntervalMin] = useState(2);
-  const [runningCreatorIds, setRunningCreatorIds] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{ text: string; at: number } | null>(null);
+  const result = query.data;
+  const creators = result?.creators ?? NO_CREATORS;
+  const error = actionError && actionError.at > query.dataUpdatedAt
+    ? actionError.text
+    : query.error ? sessionErrorText(query.error) : null;
+  const { refetch } = query;
 
   const refresh = useCallback(async () => {
-    try {
-      const result = await listCreatorReads({ data: { scope } });
-      setCreators(result.creators);
-      setRole(result.role);
-      setIntervalMin(result.intervalMin);
-      setChatIntervalMin(result.chatIntervalMin);
-      setRunningCreatorIds(result.runningCreatorIds);
-      setError(null);
-    } catch (err) {
-      setError(sessionErrorText(err));
-    }
-  }, [scope]);
-
-  useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), 15_000);
-    return () => clearInterval(timer);
-  }, [refresh]);
+    await refetch({ cancelRefetch: false });
+  }, [refetch]);
 
   const saveInterval = useCallback(async (minutes: number, chatMinutes: number) => {
     const saved = await setSyncInterval({ data: { minutes, chatMinutes } });
-    setIntervalMin(saved.intervalMin);
-    setChatIntervalMin(saved.chatIntervalMin);
-  }, []);
+    // La respuesta del servidor es la verdad; se aplica en las dos vistas (panel y chat).
+    for (const each of ["dashboard", "chat"] as const) {
+      client.setQueryData(cacheKeys.creatorReads(each), (old: typeof result) =>
+        old ? { ...old, intervalMin: saved.intervalMin, chatIntervalMin: saved.chatIntervalMin } : old);
+    }
+  }, [client]);
 
   const sync = useCallback(
     async (creatorId: string) => {
       setPendingId(creatorId);
-      setError(null);
+      setActionError(null);
       try {
         await syncCreatorRead({ data: { creatorId } });
         await refresh();
       } catch (err) {
-        setError(sessionErrorText(err));
+        setActionError({ text: sessionErrorText(err), at: Date.now() });
       } finally {
         setPendingId(null);
       }
@@ -54,5 +53,17 @@ export function useOfReads(scope: "dashboard" | "chat" = "dashboard") {
   );
 
   const byCreator = new Map(creators.map((creator) => [creator.creatorId, creator]));
-  return { creators, byCreator, role, pendingId, intervalMin, chatIntervalMin, runningCreatorIds, error, refresh, sync, saveInterval };
+  return {
+    creators,
+    byCreator,
+    role: result?.role ?? null,
+    pendingId,
+    intervalMin: result?.intervalMin ?? 30,
+    chatIntervalMin: result?.chatIntervalMin ?? 2,
+    runningCreatorIds: result?.runningCreatorIds ?? [],
+    error,
+    refresh,
+    sync,
+    saveInterval,
+  };
 }
