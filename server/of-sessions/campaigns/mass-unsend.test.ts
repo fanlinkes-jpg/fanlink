@@ -220,3 +220,99 @@ test("sin la migración 0085 no llama a OnlyFans y el informe sigue leyendo", as
     await pg.close();
   }
 });
+
+test("los fans que fallan siempre pasan al final: no bloquean a los que no se han intentado", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }, { fanKey: "222", messageId: "9002" }, { fanKey: "333", messageId: "9003" }]);
+    const { calls, unsend } = harness("true", (p) => p.endsWith("/9003")
+      ? { status: 200, payload: { success: true } }
+      : { status: 400, payload: { error: { message: "Message can not be deleted" } } });
+    // Tope 2: la primera pulsación intenta 111 y 222 (fallan) y deja 333 para la siguiente.
+    const first = await unsendMassDraft(sql, { draftId: "m1", by, unsend, max: 2 });
+    assert.deepEqual(calls.map((call) => call.path), ["/api2/v2/messages/9001", "/api2/v2/messages/9002"]);
+    assert.equal(first.anulados, 0);
+    assert.equal(first.fallidos, 2);
+    assert.equal(first.pendientes, 1);
+    // La segunda empieza por el que nunca se intentó (333), aunque 111 y 222 sigan primeros por fan_key; luego el intento más antiguo (111).
+    const second = await unsendMassDraft(sql, { draftId: "m1", by, unsend, max: 2 });
+    assert.equal(calls[2]?.path, "/api2/v2/messages/9003");
+    assert.equal(second.anulados, 1);
+    assert.equal(second.fallidos, 1);
+    assert.equal(second.pendientes, 1);
+    assert.ok((await unsentAt(sql, "333")).unsent_at);
+    // Los que fallaron rotan por intento más antiguo: no se quedan siempre los mismos delante (222, luego 111).
+    const third = await unsendMassDraft(sql, { draftId: "m1", by, unsend, max: 1 });
+    assert.equal(third.fallidos, 1);
+    assert.equal(third.pendientes, 1);
+    assert.deepEqual(calls.slice(2).map((call) => call.path), ["/api2/v2/messages/9003", "/api2/v2/messages/9001", "/api2/v2/messages/9002"]);
+    const fourth = await unsendMassDraft(sql, { draftId: "m1", by, unsend, max: 1 });
+    assert.equal(calls[5]?.path, "/api2/v2/messages/9001");
+    assert.equal(fourth.pendientes, 1);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("los fans sin id de mensaje se cuentan aparte aunque queden detrás del tope", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }, { fanKey: "222", messageId: "9002" }, { fanKey: "333", messageId: null }, { fanKey: "444", messageId: null }]);
+    const { calls, unsend } = harness("true");
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend, max: 1 });
+    assert.equal(calls.length, 1);
+    assert.equal(result.anulados, 1);
+    // «Faltan N» solo cuenta los que otra pulsación sí puede anular; los sin id van en su propio número.
+    assert.equal(result.pendientes, 1);
+    assert.equal(result.sinId, 2);
+    assert.equal(result.fallidos, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("dos pulsaciones a la vez no repiten el DELETE de un fan", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }, { fanKey: "222", messageId: "9002" }]);
+    const { calls, unsend } = harness("true");
+    // Cada DELETE tarda: la otra pulsación tiene tiempo de leer y de intentar el mismo fan.
+    const slow: UnsendWriter = async (request) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return unsend(request);
+    };
+    const [a, b] = await Promise.all([
+      unsendMassDraft(sql, { draftId: "m1", by, unsend: slow }),
+      unsendMassDraft(sql, { draftId: "m1", by: { id: "u2", name: "Beto" }, unsend: slow }),
+    ]);
+    assert.deepEqual(calls.map((call) => call.path).sort(), ["/api2/v2/messages/9001", "/api2/v2/messages/9002"]);
+    assert.equal(a.anulados + b.anulados, 2);
+    assert.equal(a.fallidos + b.fallidos, 0);
+    assert.ok(a.enCurso + b.enCurso >= 1);
+    assert.equal((await listMassReportRows(sql, null))[0]!.anulados, 2);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("un fan reservado por otra pulsación se salta y se avisa; la reserva caduca", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }]);
+    const { calls, unsend } = harness("true");
+    await sql.query("update of_mass_recipient set unsend_claimed_at = now() where draft_id = 'm1' and fan_key = '111'");
+    const busy = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(calls.length, 0);
+    assert.equal(busy.enCurso, 1);
+    assert.equal(busy.fallidos, 0);
+    assert.match(busy.reason ?? "", /Otra persona/);
+    assert.equal((await unsentAt(sql, "111")).unsent_at, null);
+    // Si el servidor se cayó a mitad, a los 2 minutos se puede volver a intentar.
+    await sql.query("update of_mass_recipient set unsend_claimed_at = now() - interval '3 minutes' where draft_id = 'm1' and fan_key = '111'");
+    const retry = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(calls.length, 1);
+    assert.equal(retry.anulados, 1);
+  } finally {
+    await pg.close();
+  }
+});
