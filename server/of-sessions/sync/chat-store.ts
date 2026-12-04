@@ -51,6 +51,8 @@ export async function saveChatRead(
     list?: "full" | "head" | "none";
     /** Momento en que empezó la lectura. Una lista anterior a marcar leído no repone el número. */
     startedAt?: string;
+    /** `keep`: no toca el estado de sincronización (un refresco de un hilo no borra un error previo de la lista). */
+    syncState?: "write" | "keep";
     /** false en historial: no avisa de mensajes viejos que se acaban de guardar. */
     alerts?: boolean;
   },
@@ -253,7 +255,7 @@ export async function saveChatRead(
         [event.id, event.creatorId, event.fanKey, event.fanName, event.excerpt, event.sentAt],
       );
     }
-    await sql.query(
+    if (read.syncState !== "keep") await sql.query(
       `insert into of_sync_state (
          creator_id, origin, chat_synced_at, chat_last_attempt_at, chat_failures, chat_status, chat_reason
        ) values ($1, $2, $3, $4, $5, $6, $7)
@@ -273,6 +275,45 @@ export async function saveChatRead(
     }
   }
   return events;
+}
+
+/** Lo que decide si un mensaje ya guardado cambió: texto, precio, compra y visto. */
+export function messageSignature(message: { body: string; priceCents: number | null; purchased: boolean | null; seen: boolean | null }): string {
+  const body = (message.body || " ").trim();
+  return JSON.stringify([body, message.priceCents ?? null, message.purchased ?? null, message.seen ?? null]);
+}
+
+/** Firma de lo guardado para esas claves de un hilo. Una clave que no aparece no está guardada. */
+export async function storedMessageSignatures(
+  sql: ReadSql,
+  creatorId: string,
+  threadKey: string,
+  keys: string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (keys.length === 0) return out;
+  const rows = await sql.query<{ message_key: string; body: string | null; price_cents: number | string | null; purchased: boolean | null; seen: boolean | null }>(
+    "select message_key, body, price_cents, purchased, seen from of_chat_message where creator_id = $1 and thread_key = $2 and message_key = any($3::text[])",
+    [creatorId, threadKey, keys],
+  );
+  for (const row of rows) {
+    out.set(row.message_key, messageSignature({
+      body: row.body ?? "",
+      priceCents: row.price_cents == null ? null : Number(row.price_cents),
+      purchased: row.purchased ?? null,
+      seen: row.seen ?? null,
+    }));
+  }
+  return out;
+}
+
+/** Hay algún mensaje guardado de ese hilo. */
+export async function threadHasStoredMessages(sql: ReadSql, creatorId: string, threadKey: string): Promise<boolean> {
+  const rows = await sql.query<{ one: number }>(
+    "select 1 as one from of_chat_message where creator_id = $1 and thread_key = $2 limit 1",
+    [creatorId, threadKey],
+  );
+  return rows.length > 0;
 }
 
 /** Rellena nombre, foto y gasto cuando la lista de chats venía sin la ficha. No pisa un dato que ya existe. */
