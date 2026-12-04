@@ -187,10 +187,6 @@ export async function sendChatMessageView(
   }
   prepared.vaultPieces?.splice(0, prepared.vaultPieces.length, ...planned.pieces);
   let browserOpened = false;
-  /** El texto salió (o pudo salir) por la API firmada: no es un navegador abierto. */
-  let signedText = false;
-  /** El PPV salió por la API firmada: si el request se corta, puede haber salido. */
-  let apiPosted = false;
   let confirmedId: string | null = null;
   let stopLease: () => void = () => undefined;
   try {
@@ -239,7 +235,6 @@ export async function sendChatMessageView(
           return { messageId: null, reason: PPV_NEEDS_MEDIA };
         }
         if (planned.pieces.length > 0 && prepared.postPpv) {
-          apiPosted = true;
           const posted = await prepared.postPpv({
             fanId: fanKey ?? threadKey,
             text: body,
@@ -262,7 +257,6 @@ export async function sendChatMessageView(
         const signedFanId = /^[0-9]{1,20}$/.test(fanTarget ?? "") ? fanTarget : null;
         const plainText = planned.pieces.length === 0 && !(priceCents != null && priceCents > 0) && !input.tagHandle;
         if (prepared.postSigned && (replyToMessageId || (plainText && signedFanId))) {
-          signedText = true;
           const posted = await prepared.postSigned({
             fanId: fanTarget,
             text: body,
@@ -314,7 +308,9 @@ export async function sendChatMessageView(
   } catch (error) {
     if (error instanceof OutboundClaimError) throw error;
     if (confirmedId) return { sent: true, reason: null, messageId: confirmedId };
-    if (browserOpened || apiPosted || signedText) {
+    // Un throw de postPpv/postSigned es de antes del POST (p. ej. las reglas de firma):
+    // el corte del propio POST ya lo devuelven ellos como «Pendiente de confirmar».
+    if (browserOpened) {
       await markOutboundAwaiting(sql, id).catch(() => undefined);
       return { sent: false, reason: "Pendiente de confirmar", messageId: null };
     }

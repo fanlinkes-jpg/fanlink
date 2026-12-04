@@ -46,3 +46,16 @@ test("PPV y texto rechazados anotan el cuerpo limpio y el motivo de OnlyFans", a
   assert.match(lines[1] ?? "", /texto rechazado status=403 cuerpo=-/);
   assert.ok(lines.every((line) => !line.includes(secret)));
 });
+
+test("un PPV cuyo POST se corta queda pendiente; el texto igual", async () => {
+  const ppv = await deliverPpvPost({
+    fanId: "7", text: "x", priceCents: 4000, mediaIds: ["501"], previewIds: [], dryRun: false,
+    request: async () => { throw new Error("socket hang up"); },
+  });
+  assert.equal(ppv.reason, "Pendiente de confirmar");
+  const text = await deliverTextReplyPost({
+    fanId: "7", text: "x", priceCents: null, replyToMessageId: "123", dryRun: false,
+    request: async () => { throw new Error("socket hang up"); },
+  });
+  assert.equal(text.reason, "Pendiente de confirmar");
+});

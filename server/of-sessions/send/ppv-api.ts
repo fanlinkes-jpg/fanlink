@@ -64,7 +64,13 @@ export async function deliverPpvPost(input: {
     (input.log ?? console.info)(`[fanlink:send] dry-run ${line}`);
     return { messageId: null, reason: DRY_RUN_REASON, dryRun: true };
   }
-  const response = await input.request(built.path, built.body);
+  let response: Awaited<ReturnType<typeof input.request>>;
+  try {
+    response = await input.request(built.path, built.body);
+  } catch {
+    // El POST pudo salir (corte, tiempo agotado): no se sabe si llegó. No se reintenta.
+    return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
+  }
   if (response.status === 429 || response.retryAfterMs > 0) {
     return { messageId: null, reason: "OnlyFans respondió 429", dryRun: false };
   }

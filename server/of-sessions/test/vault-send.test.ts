@@ -187,7 +187,7 @@ test("el historial solo anota las piezas adjuntadas y dos envíos iguales no sal
   }
 });
 
-test("un PPV que la API rechaza es un error, no «Pendiente de confirmar»; sin id o con el request cortado sí queda pendiente", async () => {
+test("un PPV que la API rechaza es un error, no «Pendiente de confirmar»; sin id sí queda pendiente; sin reglas de firma es error", async () => {
   const db = new PGlite();
   try {
     await apply(db, SEND_FILES);
@@ -221,11 +221,21 @@ test("un PPV que la API rechaza es un error, no «Pendiente de confirmar»; sin 
     assert.equal(noId.reason, "Pendiente de confirmar");
     assert.deepEqual(await status("sin id"), { status: "pending", error_reason: "Pendiente de confirmar" });
 
-    const cut = await sendChatMessageView("chatter-a", input("cortado"),
-      withPpv(async () => { throw new Error("socket hang up"); }));
-    assert.equal(cut.sent, false);
-    assert.equal(cut.reason, "Pendiente de confirmar");
-    assert.deepEqual(await status("cortado"), { status: "pending", error_reason: "Pendiente de confirmar" });
+    // Las reglas de firma fallan antes del POST: no salió, es un error reintentable.
+    const unsigned = await sendChatMessageView("chatter-a", input("sin reglas"),
+      withPpv(async () => { throw new Error("No se pudieron leer las reglas de firma"); }));
+    assert.equal(unsigned.sent, false);
+    assert.notEqual(unsigned.reason, "Pendiente de confirmar");
+    assert.equal((await status("sin reglas"))?.status, "error");
+    const textUnsigned = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "texto sin reglas", priceCents: null,
+    }, {
+      ...hooks(sql, async () => { opened += 1; return { messageId: null, reason: null }; }),
+      postSigned: async () => { throw new Error("No se pudieron leer las reglas de firma"); },
+    });
+    assert.equal(textUnsigned.sent, false);
+    assert.notEqual(textUnsigned.reason, "Pendiente de confirmar");
+    assert.equal((await status("texto sin reglas"))?.status, "error");
 
     const ok = await sendChatMessageView("chatter-a", input("bien"),
       withPpv(async () => ({ messageId: "9001", reason: null, dryRun: false })));
