@@ -68,6 +68,7 @@ export async function deliverPpvPost(input: {
     return { messageId: null, reason: "OnlyFans respondió 429", dryRun: false };
   }
   if (response.status < 200 || response.status >= 300) {
+    (input.log ?? console.info)(`[fanlink:send] ppv rechazado status=${response.status}`);
     return { messageId: null, reason: "No se envió", dryRun: false };
   }
   const messageId = messageIdOf(response.json);

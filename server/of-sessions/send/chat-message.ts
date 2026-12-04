@@ -189,6 +189,8 @@ export async function sendChatMessageView(
   let browserOpened = false;
   /** El texto salió (o pudo salir) por la API firmada: no es un navegador abierto. */
   let signedText = false;
+  /** El PPV salió por la API firmada: si el request se corta, puede haber salido. */
+  let apiPosted = false;
   let confirmedId: string | null = null;
   let stopLease: () => void = () => undefined;
   try {
@@ -237,6 +239,7 @@ export async function sendChatMessageView(
           return { messageId: null, reason: PPV_NEEDS_MEDIA };
         }
         if (planned.pieces.length > 0 && prepared.postPpv) {
+          apiPosted = true;
           const posted = await prepared.postPpv({
             fanId: fanKey ?? threadKey,
             text: body,
@@ -273,7 +276,6 @@ export async function sendChatMessageView(
         return prepared.open();
       },
     });
-    if (result.opened && !signedText) browserOpened = true;
     if (result.reason === "Envío en seco") {
       await markOutboundDryRun(sql, id);
       await releaseSendClaim(sql, claimKey, id);
@@ -299,7 +301,9 @@ export async function sendChatMessageView(
       }
       return { sent: true, reason: null, messageId: result.messageId };
     }
-    if (result.awaitingId || (result.opened && !signedText && !beforeSendClick(result.reason))) {
+    // Pendiente solo si pudo salir: la API sin id, o el navegador que llegó a pulsar Send.
+    // Un rechazo de la API (400, 429, sin vista previa) o un fallo antes de enviar es un error claro.
+    if (result.awaitingId || (browserOpened && !beforeSendClick(result.reason))) {
       await markOutboundAwaiting(sql, id);
       return { sent: false, reason: "Pendiente de confirmar", messageId: null };
     }
@@ -310,7 +314,7 @@ export async function sendChatMessageView(
   } catch (error) {
     if (error instanceof OutboundClaimError) throw error;
     if (confirmedId) return { sent: true, reason: null, messageId: confirmedId };
-    if (browserOpened) {
+    if (browserOpened || apiPosted || signedText) {
       await markOutboundAwaiting(sql, id).catch(() => undefined);
       return { sent: false, reason: "Pendiente de confirmar", messageId: null };
     }
