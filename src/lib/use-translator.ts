@@ -3,12 +3,10 @@ import {
   TranslateError,
   browserHost,
   downloadWaiting,
-  fanLanguageOf,
-  translateMany,
-  translatorSupported,
   warmUpInGesture,
   type TranslateErrorCode,
 } from "./translator.ts";
+import { anyTranslator, checkServer, fanLanguageAuto, onServerStatus, translateManyAuto } from "./translate-client.ts";
 
 /**
  * Estado compartido: los mensajes y el compositor se enteran de que algo cambió (un clic que permite
@@ -32,8 +30,13 @@ export function useTranslatorVersion(): number {
   return useSyncExternalStore(subscribe, () => version, () => 0);
 }
 
+// El traductor del servidor manda; cuando se sabe si tiene clave, todo se vuelve a pintar.
+onServerStatus(emit);
+if (typeof window !== "undefined") void checkServer();
+
+/** Hay traductor: el del servidor (Google) o, solo si el servidor no tiene clave, el de Chrome. */
 export function useTranslatorSupport(): boolean {
-  return useSyncExternalStore(subscribe, () => translatorSupported(browserHost()), () => false);
+  return useSyncExternalStore(subscribe, () => anyTranslator(), () => false);
 }
 
 let waitingForGesture = false;
@@ -86,7 +89,7 @@ export function useTranslated(input: {
     }
     let stop = false;
     setState((current) => (current.state === "done" ? current : { state: "loading", progress: null }));
-    translateMany(browserHost(), input.texts, {
+    translateManyAuto(input.texts, {
       source: input.source ?? null,
       fallbackSource: input.fallbackSource ?? null,
       target: input.target,
@@ -121,7 +124,7 @@ export function useFanLanguage(fanTexts: readonly string[], active: boolean): st
       return;
     }
     let stop = false;
-    void fanLanguageOf(browserHost(), fanTexts).then((found) => {
+    void fanLanguageAuto(fanTexts).then((found) => {
       retryOnNextGesture();
       if (!stop) setLanguage(found);
     });

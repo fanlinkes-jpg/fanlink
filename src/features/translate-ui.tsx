@@ -13,14 +13,13 @@ import {
   TranslateError,
   browserHost,
   downloadDetector,
-  fanLanguageOf,
   isTranslateLanguage,
   languageLabel,
   translateNotice,
-  translateText,
   type TranslateErrorCode,
 } from "@/lib/translator";
 import { useFanLanguage, useTranslatorSupport } from "@/lib/use-translator";
+import { fanLanguageAuto, serverConfigured, translateTextAuto } from "@/lib/translate-client";
 
 /** Spinner pequeño de un mensaje mientras se traduce o se descarga el modelo la primera vez. */
 export function TranslateSpinner({ progress }: { progress: number | null }) {
@@ -190,15 +189,15 @@ export function ComposerTranslationPanel({
       if (!to) {
         // CDF-51: sin idioma del fan el botón estaba desactivado y no hacía nada. El clic es el gesto que
         // Chrome pide para bajar el detector: se baja aquí y se vuelve a mirar en los mensajes del fan.
-        await downloadDetector(browserHost(), setProgress).catch(() => false);
-        to = await fanLanguageOf(browserHost(), fanTexts);
+        if (serverConfigured() !== true) await downloadDetector(browserHost(), setProgress).catch(() => false);
+        to = await fanLanguageAuto(fanTexts);
         if (!to) {
           setProblem({ code: "detect-failed", source: null, target: null });
           return;
         }
         setClicked({ key: fanKey, language: to });
       }
-      const result = await translateText(browserHost(), draft, { source: null, fallbackSource: own, target: to, gesture: true, onProgress: setProgress });
+      const result = await translateTextAuto(draft, { source: null, fallbackSource: own, target: to, gesture: true, onProgress: setProgress });
       if (result.same) {
         setDone(`El texto ya está en ${languageLabel(to)}.`);
       } else {
