@@ -71,7 +71,7 @@ import { chatIntervalMinFromEnv } from "../../server/of-sessions/sync/chats.ts";
 import { chatIntervalMinutes, inboxIsOpen, activeThreadWatches } from "../../server/of-sessions/sync/live.ts";
 import { openWatchContext, runInboxWatch } from "../../server/of-sessions/sync/inbox-watch.ts";
 import { pickAccountWatch } from "../../server/of-sessions/sync/watch-plan.ts";
-import { ensureHistoryThread, listChatMeta, listChats, listOpenHistory, listPendingOutbounds, listRecentMatches, listThreadHistory, markChatList, markHistory, markOutboundAwaiting, noteHistoryCursor, recordOutbound, saveChatRead, saveFanCards } from "../../server/of-sessions/sync/chat-store.ts";
+import { ensureHistoryThread, listChatMeta, listChats, listOpenHistory, listPendingOutbounds, listRecentMatches, listThreadHistory, markChatList, markHistory, markOutboundAwaiting, noteHistoryCursor, recordOutbound, saveChatRead, saveFanCards, storedMessageSignatures, threadHasStoredMessages } from "../../server/of-sessions/sync/chat-store.ts";
 import { historyAdvance, historyCandidates, historyLoopEnabled, historyPerMinute, listPageDone, nextHistoryThread } from "../../server/of-sessions/sync/history.ts";
 import { captureChatListPage } from "../../server/of-sessions/sync/history-scroll.ts";
 import { openWorkPage } from "../../server/of-sessions/sessions/work-page.ts";
@@ -79,7 +79,7 @@ import { type VaultFile } from "../../server/of-sessions/sync/vault-listen.ts";
 import { readChatVaultView as readVaultPage, vaultReadAccessError, type VaultPageResult, type VaultReadDeps, type VaultReadPurpose } from "../../server/of-sessions/sync/vault-read.ts";
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
-import { refreshOpenThread } from "../../server/of-sessions/sync/open-thread-refresh.ts";
+import { openThreadRefreshEnabled, refreshOpenThread, validOpenThreadKey } from "../../server/of-sessions/sync/open-thread-refresh.ts";
 import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
 import { readSessionMediaBytes as readUnsentMediaBytes } from "../../server/of-sessions/sync/media-bytes.ts";
 import { keepUnsentThumbs } from "../../server/of-sessions/sync/unsend-media.ts";
@@ -2654,35 +2654,40 @@ export async function readThreadHistoryView(userId: string, input: { creatorId: 
 }
 
 const openThreadRefreshAt = new Map<string, number>();
+const openThreadChangedAt = new Map<string, number>();
 
 /**
  * Al abrir un hilo: GET firmado de la página MÁS RECIENTE de esa conversación
- * (sin cursor) y upsert en la base. Trae lo que llegó por OnlyFans, Infloww o
- * automáticos aunque la escucha en vivo no tuviera ese hilo. No toca el
- * histórico antiguo, no borra y no envía. Pasa por el ritmo de la cuenta.
+ * (sin cursor) y upsert en la base; si desde lo último guardado llegó más de
+ * una página, sigue hacia atrás hasta enlazar (con tope). Trae lo que llegó por
+ * OnlyFans, Infloww o automáticos aunque la escucha en vivo no tuviera ese hilo.
+ * No toca el histórico antiguo, no borra y no envía. Pasa por el ritmo de la
+ * cuenta. FANLINK_OPEN_THREAD_REFRESH=0 lo apaga.
  */
-export async function refreshOpenThreadView(userId: string, input: { creatorId: string; threadKey: string }): Promise<{ ok: boolean; saved: number; retryAfterMs: number }> {
+export async function refreshOpenThreadView(userId: string, input: { creatorId: string; threadKey: string }): Promise<{ ok: boolean; saved: number; retryAfterMs: number; changedAt: number | null }> {
   const access = await accessFor(userId);
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
   assertCreatorAccess(access, input.creatorId);
   const threadKey = input.threadKey.trim().slice(0, 40);
-  if (!threadKey) return { ok: false, saved: 0, retryAfterMs: 0 };
+  if (!openThreadRefreshEnabled()) return { ok: true, saved: 0, retryAfterMs: 0, changedAt: null };
+  if (!validOpenThreadKey(threadKey)) return { ok: false, saved: 0, retryAfterMs: 0, changedAt: null };
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
-  if (!account || account.identityState === "mismatch" || signedReadsBlocked(account)) return { ok: false, saved: 0, retryAfterMs: 0 };
+  if (!account || account.identityState === "mismatch" || signedReadsBlocked(account)) return { ok: false, saved: 0, retryAfterMs: 0, changedAt: null };
   await assertCreatorNotPaused(input.creatorId);
   const pause = accountPause(account.id);
-  if (pause) return { ok: false, saved: 0, retryAfterMs: Math.max(200, pause.until - Date.now()) };
+  if (pause) return { ok: false, saved: 0, retryAfterMs: Math.max(200, pause.until - Date.now()), changedAt: null };
   const sql = await getSql();
   const epoch = sessions.sessionGeneration(account.id);
   const got = await refreshOpenThread({ creatorId: input.creatorId, threadKey }, {
     now: () => Date.now(),
     lastAt: openThreadRefreshAt,
-    fetchRecent: async () => {
+    changedAt: openThreadChangedAt,
+    fetchPage: async (cursor) => {
       const state = await sessions.readStorageState(account.id);
-      return withAccountApi(account.id, () => fetchOlderChatPage(state, {
+      const page = await withAccountApi(account.id, () => fetchOlderChatPage(state, {
         fetch: sessions.netFetch(account.id, "api2-lectura"),
         now: () => Date.now(),
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -2693,17 +2698,29 @@ export async function refreshOpenThreadView(userId: string, input: { creatorId: 
         // Igual que la escucha en vivo: el hilo de OnlyFans es el id del fan.
         fanKey: threadKey,
         accountUserId: account.identityUserId ?? "",
-        oldestMessageId: null,
+        oldestMessageId: cursor,
       }), "ui");
+      return page;
     },
+    stored: (keys) => storedMessageSignatures(sql, input.creatorId, threadKey, keys),
+    hasStored: () => threadHasStoredMessages(sql, input.creatorId, threadKey),
     save: async (messages) => {
-      await saveChatRead(sql, input.creatorId, { threads: [], messages, reason: null, jsonPaths: [] });
+      // Sin tocar el estado de la lista: un refresco correcto no borra un error previo de sincronización.
+      const events = await saveChatRead(sql, input.creatorId, { threads: [], messages, reason: null, jsonPaths: [], syncState: "keep" });
+      if (events.length === 0) return;
+      // Un mensaje nuevo del fan avisa igual que en la sync normal.
+      const names = await sql.query<{ fan_name: string | null }>(
+        "select fan_name from of_chat_thread where creator_id = $1 and thread_key = $2",
+        [input.creatorId, threadKey],
+      );
+      const fanName = names[0]?.fan_name ?? null;
+      await deliverFanAlerts(sql, events.map((event) => ({ ...event, fanName: event.fanName ?? fanName })));
     },
     onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
   });
   if (got.status === "wait") noteAccountBlock(account.id, "429");
-  console.info(`[fanlink:chat] hilo abierto creator=${input.creatorId} estado=${got.status} guardados=${got.saved}`);
-  return { ok: got.status === "saved" || got.status === "empty" || got.status === "recent", saved: got.saved, retryAfterMs: got.retryAfterMs };
+  console.info(`[fanlink:chat] hilo abierto creator=${input.creatorId} estado=${got.status} nuevos=${got.saved}`);
+  return { ok: got.status === "saved" || got.status === "empty" || got.status === "recent", saved: got.saved, retryAfterMs: got.retryAfterMs, changedAt: got.changedAt };
 }
 
 export async function loadMoreChatsView(userId: string, input: { creatorId: string }): Promise<{ ok: boolean; added?: number; done?: boolean; reason?: string | null }> {
