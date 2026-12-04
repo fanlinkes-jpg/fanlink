@@ -2,6 +2,7 @@ import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-r
 import { AuthProvider } from "@/lib/auth/provider";
 import { ErrorRetryReset } from "@/lib/error-component";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
+import { QueryProvider } from "@/components/query-provider";
 import appCss from "../styles.css?url";
 
 const APP_NAME = "Fanlink CRM";
@@ -32,7 +33,9 @@ export const Route = createRootRoute({
         <PreviewHostBridge />
         <ErrorRetryReset />
         <AuthProvider>
-          <Outlet />
+          <QueryProvider>
+            <Outlet />
+          </QueryProvider>
         </AuthProvider>
         <Scripts />
       </body>
