@@ -79,6 +79,8 @@ import { readChatVaultView as readVaultPage, vaultReadAccessError, type VaultPag
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
 import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
+import { readSessionMediaBytes as readUnsentMediaBytes } from "../../server/of-sessions/sync/media-bytes.ts";
+import { keepUnsentThumbs } from "../../server/of-sessions/sync/unsend-media.ts";
 import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
@@ -2431,6 +2433,8 @@ export async function runChatMessageActionView(
       byName: unsendedByName,
       at: unsendedAt,
     });
+    // Sin esperar: la miniatura se guarda en segundo plano para que /api/chat-media la siga sirviendo.
+    void keepUnsentThumbs(sql, { creatorId: input.creatorId, messageKey: request.messageId }, (target) => readUnsentMediaBytes(input.creatorId, target)).catch(() => 0);
     return { ok: true, reason: null, wrote: true, action: "unsend", unsended: true, unsendedByName, unsendedAt };
   }
   return { ok: wrote.ok, reason: wrote.reason, wrote: wrote.wrote, action: request.action };

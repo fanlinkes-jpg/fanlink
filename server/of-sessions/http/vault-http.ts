@@ -101,6 +101,8 @@ export async function handleChatMedia(request: Request, deps: {
   findMedia: (creatorId: string, threadKey: string, messageKey: string, index: number) => Promise<{ url: string | null } | null>;
   fetchBytes: (url: string, range?: string | null) => Promise<MediaBytes | null>;
   log?: (line: string) => void;
+  /** Miniatura guardada al anular (of_chat_media_kept). */
+  kept?: (creatorId: string, messageKey: string, index: number) => Promise<{ body: Uint8Array; contentType: string } | null>;
 }): Promise<Response> {
   const actor = await deps.session();
   if (!actor) return new Response("Unauthorized", { status: 401 });
@@ -114,8 +116,13 @@ export async function handleChatMedia(request: Request, deps: {
   if (mediaLine) deps.log?.(mediaLine);
   if (!creatorId || !messageKey || !Number.isInteger(index) || index < 0) return new Response("Sin datos", { status: 404 });
   if (!creatorAllowed(actor, creatorId)) return new Response("Sin datos", { status: 403 });
+  const kept = deps.kept && url.searchParams.get("variant") === "preview" ? await deps.kept(creatorId, messageKey, index) : null;
+  if (kept) return thumbResponse(kept);
   const row = await deps.findMedia(creatorId, threadKey, messageKey, index);
-  return streamMedia(row?.url ?? null, request.headers.get("range"), deps.fetchBytes);
+  const streamed = await streamMedia(row?.url ?? null, request.headers.get("range"), deps.fetchBytes);
+  if (streamed.ok || !deps.kept || request.headers.get("range")) return streamed;
+  const fallback = url.searchParams.get("variant") === "preview" ? null : await deps.kept(creatorId, messageKey, index);
+  return fallback ? thumbResponse(fallback) : streamed;
 }
 
 export async function handleVaultMedia(request: Request, deps: {

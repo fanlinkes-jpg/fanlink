@@ -5,6 +5,7 @@ import { ensureStaff } from "@/lib/workspace-store";
 import { handleChatMedia } from "../../../server/of-sessions/http/vault-http.ts";
 import { readSessionMediaBytes } from "../../../server/of-sessions/sync/media-bytes.ts";
 import { decodeMedia } from "../../../server/of-sessions/sync/history.ts";
+import { readKeptThumb } from "../../../server/of-sessions/sync/unsend-media.ts";
 import { scopedCreatorIds } from "../../../server/of-sessions/http/vault-accounts.ts";
 
 export const Route = createFileRoute("/api/chat-media")({
@@ -29,6 +30,7 @@ export const Route = createFileRoute("/api/chat-media")({
               const url = variant === "preview" ? (item?.preview ?? item?.full ?? null) : (item?.full ?? item?.preview ?? null);
               return { url };
             },
+            kept: (creator, messageKey, index) => readKeptThumb(sql, creator, messageKey, index),
             fetchBytes: (target, range) => readSessionMediaBytes(creatorId, target, range),
             log: (line) => {
               console.info(line);
