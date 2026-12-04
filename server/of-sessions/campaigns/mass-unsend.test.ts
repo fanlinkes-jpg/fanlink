@@ -11,14 +11,14 @@ import type { SignRules } from "../sync/of-sign.ts";
 import { messageActionPlan, writeMessageAction } from "../sync/message-actions.ts";
 import { emptyWizard, type MassWizard } from "../../../src/lib/mass/wizard.ts";
 import { listMassReportRows, loadRecipients, readDraftMeta, recordRecipient, saveWizardDraft } from "./mass-wizard-store.ts";
-import { UNSEND_BAD_FAN, UNSEND_NO_MESSAGE_ID, unsendMassDraft, unsendRequestFor, type UnsendWriter } from "./mass-unsend.ts";
+import { UNSEND_BAD_FAN, UNSEND_DRY_RUN_REASON, UNSEND_NO_MESSAGE_ID, gatedUnsendWriter, massUnsendGate, unsendMassDraft, unsendRequestFor, type UnsendWriter } from "./mass-unsend.ts";
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
 
 async function db(withUnsend = true): Promise<{ pg: PGlite; sql: ReadSql }> {
   const pg = new PGlite();
   const files = ["0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql", "0083_masivos_informe.sql", "0084_masivos_reserva.sql"];
-  if (withUnsend) files.push("0085_masivos_anular.sql");
+  if (withUnsend) files.push("0085_masivos_anular.sql", "0087_masivos_anular_reserva.sql");
   for (const file of files) await pg.exec(await readFile(path.join(dir, file), "utf8"));
   return { pg, sql: { query: async <T>(text: string, params?: unknown[]) => (await pg.query<T>(text, params)).rows } };
 }
@@ -312,6 +312,120 @@ test("un fan reservado por otra pulsación se salta y se avisa; la reserva caduc
     const retry = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
     assert.equal(calls.length, 1);
     assert.equal(retry.anulados, 1);
+  } finally {
+    await pg.close();
+  }
+});
+
+const BASE_FILES = ["0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql", "0083_masivos_informe.sql", "0084_masivos_reserva.sql"];
+
+/** La 0085 tal como quedó en 937c6e3 (con unsend_tried_at y unsend_claimed_at), ya aplicada en alguna base. */
+const OLD_0085 = `alter table of_mass_recipient add column if not exists unsent_at timestamptz;
+alter table of_mass_recipient add column if not exists unsent_by_id text;
+alter table of_mass_recipient add column if not exists unsent_by_name text;
+alter table of_mass_recipient add column if not exists unsend_error text;
+alter table of_mass_recipient add column if not exists unsend_tried_at timestamptz;
+alter table of_mass_recipient add column if not exists unsend_claimed_at timestamptz;`;
+
+async function columns(pg: PGlite): Promise<string[]> {
+  const rows = await pg.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_name = 'of_mass_recipient' and column_name like 'unsen%' order by column_name");
+  return rows.rows.map((row) => row.column_name);
+}
+
+const ALL_UNSEND_COLS = ["unsend_claimed_at", "unsend_error", "unsend_tried_at", "unsent_at", "unsent_by_id", "unsent_by_name"];
+
+test("migración: base con la 0085 vieja (con las dos columnas) recibe la 0087 sin error y anula", async () => {
+  const pg = new PGlite();
+  try {
+    for (const file of BASE_FILES) await pg.exec(await readFile(path.join(dir, file), "utf8"));
+    await pg.exec(OLD_0085);
+    await pg.exec(await readFile(path.join(dir, "0087_masivos_anular_reserva.sql"), "utf8"));
+    await pg.exec(await readFile(path.join(dir, "0087_masivos_anular_reserva.sql"), "utf8"));
+    assert.deepEqual(await columns(pg), ALL_UNSEND_COLS);
+    const sql: ReadSql = { query: async <T>(text: string, params?: unknown[]) => (await pg.query<T>(text, params)).rows };
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }]);
+    const { calls, unsend } = harness("true");
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(calls.length, 1);
+    assert.equal(result.anulados, 1);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("migración: la 0085 nueva ya no trae las columnas de reserva; sin la 0087 no llama a OnlyFans", async () => {
+  const pg = new PGlite();
+  try {
+    for (const file of [...BASE_FILES, "0085_masivos_anular.sql"]) await pg.exec(await readFile(path.join(dir, file), "utf8"));
+    assert.deepEqual(await columns(pg), ["unsend_error", "unsent_at", "unsent_by_id", "unsent_by_name"]);
+    const sql: ReadSql = { query: async <T>(text: string, params?: unknown[]) => (await pg.query<T>(text, params)).rows };
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }]);
+    const { calls, unsend } = harness("true");
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend });
+    assert.equal(calls.length, 0);
+    assert.match(result.reason ?? "", /0087/);
+    await pg.exec(await readFile(path.join(dir, "0087_masivos_anular_reserva.sql"), "utf8"));
+    assert.deepEqual(await columns(pg), ALL_UNSEND_COLS);
+  } finally {
+    await pg.close();
+  }
+});
+
+const JOSE = "11111111-2222-4333-8444-555555555555";
+const OTRA = "99999999-2222-4333-8444-555555555555";
+const OPEN_ENV = { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_MASS_TEST_ACCOUNTS: JOSE, FANLINK_MASS_DRY_RUN: "false" };
+
+test("compuerta: abierta solo con masivo encendido, cuenta de prueba y FANLINK_MASS_DRY_RUN=false exacto", () => {
+  assert.deepEqual(massUnsendGate(JOSE, OPEN_ENV), { open: true });
+  assert.equal(massUnsendGate(JOSE, { FANLINK_ENABLE_SEND: "true" }).open, false);
+  assert.equal(massUnsendGate(OTRA, OPEN_ENV).open, false);
+  assert.equal(massUnsendGate(JOSE, { ...OPEN_ENV, FANLINK_ENABLE_MASS_SEND: undefined }).open, false);
+  assert.equal(massUnsendGate(JOSE, { ...OPEN_ENV, FANLINK_ENABLE_SEND: undefined }).open, false);
+  for (const dry of [undefined, "", "true", "TRUE", "False", "0", "no"]) {
+    assert.deepEqual(massUnsendGate(JOSE, { ...OPEN_ENV, FANLINK_MASS_DRY_RUN: dry }), { open: false, reason: UNSEND_DRY_RUN_REASON });
+  }
+});
+
+for (const [name, accountId, env] of [
+  ["otra cuenta (fuera de FANLINK_MASS_TEST_ACCOUNTS)", OTRA, OPEN_ENV],
+  ["masivo apagado (FANLINK_ENABLE_MASS_SEND)", JOSE, { ...OPEN_ENV, FANLINK_ENABLE_MASS_SEND: "false" }],
+  ["solo FANLINK_ENABLE_SEND=true", JOSE, { FANLINK_ENABLE_SEND: "true" }],
+  ["FANLINK_MASS_DRY_RUN=true", JOSE, { ...OPEN_ENV, FANLINK_MASS_DRY_RUN: "true" }],
+  ["FANLINK_MASS_DRY_RUN sin definir", JOSE, { ...OPEN_ENV, FANLINK_MASS_DRY_RUN: undefined }],
+] as const) {
+  test(`compuerta cerrada (${name}): ningún DELETE`, async () => {
+    const { pg, sql } = await db();
+    try {
+      await seed(sql, [{ fanKey: "111", messageId: "9001" }, { fanKey: "222", messageId: "9002" }]);
+      const { calls, unsend } = harness("true");
+      const guarded = gatedUnsendWriter(accountId, env, unsend);
+      assert.equal(guarded.unsend, null);
+      const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend: guarded.unsend, closedReason: guarded.closedReason });
+      assert.equal(calls.length, 0);
+      assert.equal(result.anulados, 0);
+      assert.equal((await unsentAt(sql, "111")).unsent_at, null);
+    } finally {
+      await pg.close();
+    }
+  });
+}
+
+test("compuerta abierta con la cuenta de prueba: sale el DELETE; si se cierra a mitad, no sale ninguno más", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }, { fanKey: "222", messageId: "9002" }]);
+    const env: Record<string, string | undefined> = { ...OPEN_ENV };
+    const { calls, unsend } = harness("true");
+    const guarded = gatedUnsendWriter(JOSE, env, async (request) => {
+      const out = await unsend(request);
+      env.FANLINK_MASS_DRY_RUN = "true";
+      return out;
+    });
+    assert.ok(guarded.unsend);
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend: guarded.unsend });
+    assert.equal(calls.filter((call) => call.method === "DELETE").length, 1);
+    assert.equal(result.anulados, 1);
   } finally {
     await pg.close();
   }
