@@ -187,6 +187,56 @@ test("el historial solo anota las piezas adjuntadas y dos envíos iguales no sal
   }
 });
 
+test("un PPV que la API rechaza es un error, no «Pendiente de confirmar»; sin id o con el request cortado sí queda pendiente", async () => {
+  const db = new PGlite();
+  try {
+    await apply(db, SEND_FILES);
+    await db.exec(`insert into staff_profile (user_id, display_name, role) values ('chatter-a', 'Ana', 'member')`);
+    await db.exec(`insert into of_vault_item (creator_id, item_key, title, folder, list_name) values ('9ikis52', '501', 'playa', 'Playa', 'Playa')`);
+    const sql = asSql(db);
+    const input = (body: string) => ({
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body, priceCents: 4000, vaultItemIds: ["501"],
+    });
+    const status = async (body: string) => (await db.query<{ status: string; error_reason: string | null }>(
+      "select status, error_reason from of_chat_outbound where body = $1", [body])).rows[0];
+    let opened = 0;
+    const withPpv = (postPpv: NonNullable<SendChatHooks["postPpv"]>): SendChatHooks => ({
+      ...hooks(sql, async () => { opened += 1; return { messageId: null, reason: null }; }),
+      postPpv,
+    });
+
+    const rejected = await sendChatMessageView("chatter-a", input("rechazado"),
+      withPpv(async () => ({ messageId: null, reason: "No se envió", dryRun: false })));
+    assert.equal(rejected.sent, false);
+    assert.equal(rejected.reason, "No se envió");
+    assert.deepEqual(await status("rechazado"), { status: "error", error_reason: "No se envió" });
+
+    const limited = await sendChatMessageView("chatter-a", input("limite"),
+      withPpv(async () => ({ messageId: null, reason: "OnlyFans respondió 429", dryRun: false })));
+    assert.equal(limited.reason, "OnlyFans respondió 429");
+    assert.equal((await status("limite"))?.status, "error");
+
+    const noId = await sendChatMessageView("chatter-a", input("sin id"),
+      withPpv(async () => ({ messageId: null, reason: "Pendiente de confirmar", dryRun: false })));
+    assert.equal(noId.reason, "Pendiente de confirmar");
+    assert.deepEqual(await status("sin id"), { status: "pending", error_reason: "Pendiente de confirmar" });
+
+    const cut = await sendChatMessageView("chatter-a", input("cortado"),
+      withPpv(async () => { throw new Error("socket hang up"); }));
+    assert.equal(cut.sent, false);
+    assert.equal(cut.reason, "Pendiente de confirmar");
+    assert.deepEqual(await status("cortado"), { status: "pending", error_reason: "Pendiente de confirmar" });
+
+    const ok = await sendChatMessageView("chatter-a", input("bien"),
+      withPpv(async () => ({ messageId: "9001", reason: null, dryRun: false })));
+    assert.equal(ok.sent, true);
+    assert.equal((await status("bien"))?.status, "sent");
+    assert.equal(opened, 0);
+  } finally {
+    await db.close();
+  }
+});
+
 test("dos pestañas no abren el navegador dos veces", async () => {
   const db = new PGlite();
   try {
