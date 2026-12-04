@@ -8,6 +8,9 @@ import { GROK_PROVIDERS, authEnabled, signIn, signOut } from "./client";
 import { hasGateSessionMarker } from "./gate-session-marker";
 import { resolveSignInGateState } from "./sign-in-gate";
 import { useCurrentUser, useCurrentUserState } from "./use-current-user";
+import { DeviceCacheToggle } from "@/components/device-cache-toggle";
+import { clearClientCache } from "@/lib/cache-runtime";
+import { getQueryClient } from "@/lib/query-client";
 
 const subscribeToNothing = () => () => {};
 const noGateSessionOnServer = () => false;
@@ -141,6 +144,8 @@ export function UserButton() {
         return;
       }
       if (!isDevFallback) {
+        // Antes de salir: fuera la caché local de esta persona (memoria, disco y otras pestañas).
+        await clearClientCache(getQueryClient());
         const response = await fetch("/api/staff-login", { method: "DELETE" });
         if (!response.ok) throw new Error("No se ha podido cerrar la sesión.");
       }
@@ -164,6 +169,8 @@ export function UserButton() {
               <p className="truncate font-display text-sm font-semibold text-fg">{label}</p>
               {email ? <p className="truncate text-xs text-muted">{email}</p> : null}
             </div>
+            <div className="mx-2 my-1 border-t border-line" />
+            <DeviceCacheToggle />
             <div className="mx-2 my-1 border-t border-line" />
             {canLeave ? (
               <>
