@@ -112,16 +112,40 @@ export function VaultProPage() {
   const creatorId = useCrm((s) => s.creatorId);
   const setCreator = useCrm((s) => s.setCreator);
   const options = creators.filter((creator) => creator.id && creator.id !== "all");
-  const current = options.find((creator) => creator.id === creatorId) ?? options[0] ?? null;
+  const selected = options.find((creator) => creator.id === creatorId) ?? null;
 
-  if (!current) {
+  if (options.length === 0) {
     return (
       <div className="p-6">
         <div className="rounded-2xl border border-[#e7eaf0] bg-white p-10 text-center text-sm text-[#6b7385]">Sin creadoras conectadas. Conecta una cuenta para ver su bóveda.</div>
       </div>
     );
   }
-  return <VaultProScreen key={current.id} creator={current} creators={options} onCreator={setCreator} />;
+  if (!selected) {
+    return (
+      <div className="p-6">
+        <div className="mx-auto max-w-lg rounded-2xl border border-[#e7eaf0] bg-white p-8 text-center">
+          <h2 className="font-display text-xl font-semibold tracking-tight text-[#141a2a]">Vault Pro</h2>
+          <p className="mt-3 text-sm text-[#6b7385]">La columna izquierda está en «Todas». Elige una creadora antes de abrir su bóveda.</p>
+          <ul className="mt-5 space-y-1 text-left">
+            {options.map((creator) => (
+              <li key={creator.id}>
+                <button
+                  type="button"
+                  onClick={() => setCreator(creator.id)}
+                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-[#f5f7fb]"
+                >
+                  <CreatorMark name={creator.name} hue={creator.hue} size="md" />
+                  <span className="min-w-0 flex-1 truncate font-medium text-[#141a2a]">{creator.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    );
+  }
+  return <VaultProScreen key={selected.id} creator={selected} creators={options} onCreator={setCreator} />;
 }
 
 function VaultProScreen({

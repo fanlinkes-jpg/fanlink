@@ -8,6 +8,7 @@ import {
   isOwnerOnlyKind,
   kindsForTab,
   notificationLabels,
+  crmUnreadCountsByTab,
   notificationOfRead,
   ofListType,
   ofNoticeTotal,
@@ -368,12 +369,14 @@ export async function notificationPageFor(
       motivo: null as string | null,
       status: null as number | null,
       fanlinkUnread: null as number | null,
+      crmCounts: null as NotificationCounts | null,
     };
   }
-  const [page, sync, fanlinkUnread] = await Promise.all([
+  const [page, sync, fanlinkUnread, crmCounts] = await Promise.all([
     listNotificationRows(sql, creatorId, access.userId, { cursor, role: access.role, tab }),
     notificationSyncState(sql, creatorId),
     countFanlinkUnread(sql, creatorId, access.userId, access.role),
+    countCrmUnreadByTab(sql, creatorId, access.userId, access.role),
   ]);
   return {
     role: access.role,
@@ -382,6 +385,7 @@ export async function notificationPageFor(
     motivo: sync.motivo,
     status: sync.status,
     fanlinkUnread: await fanlinkBubble(sql, creatorId, sync, fanlinkUnread),
+    crmCounts,
     nextCursor: page.nextCursor,
     items: page.rows.flatMap((row) => {
       const labels = notificationLabels(row, access.role);
@@ -459,6 +463,44 @@ async function fanlinkBubble(
     [creatorId],
   );
   return stored.length > 0 ? unread : null;
+}
+
+/** No vistas del CRM por pestaña, en todo lo guardado, no solo la página cargada. */
+export async function countCrmUnreadByTab(
+  sql: NotificationSql,
+  creatorId: string,
+  userId: string,
+  role: "owner" | "member",
+): Promise<NotificationCounts> {
+  // El panel del chat oculta agency y other para todos los roles, también para la dueña.
+  void role;
+  const kinds = chatterVisibleKinds();
+  const rows = await sql.query<{ notification_key: string; kind: string; of_type: string | null; seen_at: Date | string | null; of_unread: boolean | string | null }>(
+    `select n.notification_key, n.kind, n.of_type, s.seen_at, n.of_unread
+     from of_notification n
+     left join of_notification_seen s
+       on s.creator_id = n.creator_id
+      and s.notification_key = n.notification_key
+      and s.user_id = $2
+     where n.creator_id = $1
+       and n.kind = any($3::text[])
+       and s.seen_at is null
+       and n.of_unread is distinct from false`,
+    [creatorId, userId, kinds],
+  );
+  return crmUnreadCountsByTab(rows.flatMap((row) => {
+    const kind = asKind(row.kind);
+    if (!kind) return [];
+    return [{
+      key: row.notification_key,
+      kind,
+      ofType: row.of_type,
+      seen: notificationOfRead({
+        ofUnread: row.of_unread == null ? null : row.of_unread === true || row.of_unread === "t" || row.of_unread === "true",
+        seenAt: asIso(row.seen_at),
+      }),
+    }];
+  }));
 }
 
 /** No leídas de Fanlink en toda la cuenta, no solo la página cargada. */
