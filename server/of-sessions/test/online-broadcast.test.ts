@@ -13,6 +13,7 @@ import {
   clearOnlineBroadcastPace,
   onlineChatId,
   buildTextReplyPost,
+  deliverTextReplyPost,
   onlineMessageBody,
   onlineMessagePath,
   onlineRecipients,
@@ -489,4 +490,42 @@ test("el cuerpo de un mensaje citado incluye replyToMessageId y no aparece si fa
   const priced = buildTextReplyPost({ fanId: "2", text: "hola", priceCents: 500, replyToMessageId: "9001" });
   assert.equal(priced.ok, false);
   if (!priced.ok) assert.equal(priced.reason, "PPV: añade al menos un medio de la bóveda.");
+});
+
+test("el texto 1:1 sin cita va por el mismo POST que el masivo de texto, sin replyToMessageId", async () => {
+  const built = buildTextReplyPost({ fanId: "602036073", text: "babe", priceCents: null });
+  assert.equal(built.ok, true);
+  if (built.ok) {
+    assert.equal(built.path, "/api2/v2/chats/602036073/messages");
+    assert.deepEqual(built.body, onlineMessageBody({ text: "babe", mediaIds: [], price: 0 }));
+    assert.equal("replyToMessageId" in built.body, false);
+  }
+  assert.equal(buildTextReplyPost({ fanId: "2", text: "hola", priceCents: null, replyToMessageId: "x" }).ok, false);
+  const paths: string[] = [];
+  const ok = await deliverTextReplyPost({
+    fanId: "2", text: "hola", priceCents: null, dryRun: false,
+    request: async (path) => {
+      paths.push(path);
+      return { status: 200, json: { id: 77 }, retryAfterMs: 0 };
+    },
+  });
+  assert.deepEqual(ok, { messageId: "77", reason: null, dryRun: false });
+  const noId = await deliverTextReplyPost({
+    fanId: "2", text: "hola", priceCents: null, dryRun: false,
+    request: async () => ({ status: 200, json: {}, retryAfterMs: 0 }),
+  });
+  assert.equal(noId.reason, "Pendiente de confirmar");
+  const cut = await deliverTextReplyPost({
+    fanId: "2", text: "hola", priceCents: null, dryRun: false,
+    request: async () => {
+      throw new Error("socket hang up");
+    },
+  });
+  assert.equal(cut.reason, "Pendiente de confirmar");
+  const refused = await deliverTextReplyPost({
+    fanId: "2", text: "hola", priceCents: null, dryRun: false,
+    request: async () => ({ status: 400, json: null, retryAfterMs: 0 }),
+  });
+  assert.equal(refused.reason, "No se envió");
+  assert.deepEqual(paths, ["/api2/v2/chats/2/messages"]);
 });

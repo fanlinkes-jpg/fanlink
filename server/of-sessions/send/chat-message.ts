@@ -93,7 +93,7 @@ export type SendChatHooks = {
   open: () => Promise<{ messageId: string | null; reason: string | null; awaitingId?: boolean; attachedIds?: string[] }>;
   postPpv?: (input: { fanId: string; text: string; priceCents: number | null; mediaIds: string[]; previewIds: string[]; replyToMessageId?: string | null }) => Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }>;
   /** Texto (y respuesta citada) por la API firmada, el mismo cliente que el masivo en línea. */
-  postSigned?: (input: { fanId: string; text: string; priceCents: number | null; replyToMessageId: string }) => Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }>;
+  postSigned?: (input: { fanId: string; text: string; priceCents: number | null; replyToMessageId?: string | null }) => Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }>;
   /** Lo rellena el envío real, solo con ids ya comprobados, justo antes de abrir OnlyFans. */
   vaultPieces?: VaultSendPiece[];
 };
@@ -187,6 +187,8 @@ export async function sendChatMessageView(
   }
   prepared.vaultPieces?.splice(0, prepared.vaultPieces.length, ...planned.pieces);
   let browserOpened = false;
+  /** El texto salió (o pudo salir) por la API firmada: no es un navegador abierto. */
+  let signedText = false;
   let confirmedId: string | null = null;
   let stopLease: () => void = () => undefined;
   try {
@@ -251,9 +253,15 @@ export async function sendChatMessageView(
             attachedIds: posted.messageId ? planned.pieces.map((piece) => piece.id) : [],
           };
         }
-        if (replyToMessageId && prepared.postSigned) {
+        // Texto sin medios y sin precio: POST firmado /api2/v2/chats/{fan}/messages, como el masivo de texto.
+        // Con cita lleva replyToMessageId. Sin id numérico del fan, o con etiqueta @, sigue el navegador.
+        const fanTarget = fanKey ?? threadKey;
+        const signedFanId = /^[0-9]{1,20}$/.test(fanTarget ?? "") ? fanTarget : null;
+        const plainText = planned.pieces.length === 0 && !(priceCents != null && priceCents > 0) && !input.tagHandle;
+        if (prepared.postSigned && (replyToMessageId || (plainText && signedFanId))) {
+          signedText = true;
           const posted = await prepared.postSigned({
-            fanId: fanKey ?? threadKey,
+            fanId: fanTarget,
             text: body,
             priceCents,
             replyToMessageId,
@@ -265,7 +273,7 @@ export async function sendChatMessageView(
         return prepared.open();
       },
     });
-    if (result.opened) browserOpened = true;
+    if (result.opened && !signedText) browserOpened = true;
     if (result.reason === "Envío en seco") {
       await markOutboundDryRun(sql, id);
       await releaseSendClaim(sql, claimKey, id);
@@ -291,7 +299,7 @@ export async function sendChatMessageView(
       }
       return { sent: true, reason: null, messageId: result.messageId };
     }
-    if (result.awaitingId || (result.opened && !beforeSendClick(result.reason))) {
+    if (result.awaitingId || (result.opened && !signedText && !beforeSendClick(result.reason))) {
       await markOutboundAwaiting(sql, id);
       return { sent: false, reason: "Pendiente de confirmar", messageId: null };
     }
