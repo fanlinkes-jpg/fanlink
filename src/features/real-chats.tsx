@@ -344,7 +344,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
           />
         ) : null}
         {pill ? (
-          <div className={`flex items-center gap-3 px-4 pt-3.5 ${!tags && !text.title && text.paragraphs.length === 0 && !footer ? "pb-3.5" : ""}`} data-ppv={pill.state}>
+          <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-3.5 ${!tags && !text.title && text.paragraphs.length === 0 && !footer ? "pb-3.5" : ""}`} data-ppv={pill.state}>
             <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${pill.state === "pagado" ? "bg-[#e6f6ec] text-[#13693a]" : "bg-gradient-to-br from-[#7b5cff] to-[#3b6cff] text-white shadow-[0_6px_14px_-6px_rgba(59,108,255,0.7)]"}`}>
               {pill.state === "pagado" ? <LockOpen className="h-[18px] w-[18px]" aria-hidden /> : <Lock className="h-[18px] w-[18px]" aria-hidden />}
             </span>
@@ -352,7 +352,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
               <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#3b6cff]">PPV</p>
               <p className="font-['Sora'] text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#111827]">{pill.money}</p>
             </div>
-            <span title={pill.hint} className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${pill.state === "pagado" ? "bg-[#e6f6ec] text-[#13693a] ring-[#bfe5cd]" : pill.state === "no pagado" ? "bg-[#f1f3f7] text-[#475066] ring-[#e1e5ec]" : "bg-white text-[#6d7585] ring-[#e1e5ec]"}`}>
+            <span title={pill.hint} className={`ml-auto inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ring-1 ring-inset ${pill.state === "pagado" ? "bg-[#e6f6ec] text-[#13693a] ring-[#bfe5cd]" : pill.state === "no pagado" ? "bg-[#f1f3f7] text-[#475066] ring-[#e1e5ec]" : "bg-white text-[#6d7585] ring-[#e1e5ec]"}`}>
               {pill.state === "pagado" ? <Check className="h-3 w-3" aria-hidden /> : pill.state === "sin datos" ? <Clock className="h-3 w-3" aria-hidden /> : null}
               {pill.label}
             </span>
