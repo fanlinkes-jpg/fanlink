@@ -1504,7 +1504,7 @@ export function RealChatsPage() {
     void searchCreatorChats({ data: { creatorId: creator, query: listQuery } }).then((result) => {
       if (creator !== inboxCreator) return;
       setOfHits(result.hits.filter((hit) => hit.creatorId === creator));
-      setOfNote(result.reason ?? (result.hits.length === 0 ? "Sin resultados en OnlyFans. Sin probar en real." : "Resultados de OnlyFans. Sin probar en real."));
+      setOfNote(result.reason ?? (result.hits.length === 0 ? "No hay fans con ese nombre en OnlyFans." : null));
       if (result.ok && result.hits.length > 0) void refresh();
     }).catch((err: unknown) => {
       if (creator !== inboxCreator) return;
