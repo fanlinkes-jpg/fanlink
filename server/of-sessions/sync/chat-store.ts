@@ -307,6 +307,28 @@ export async function storedMessageSignatures(
   return out;
 }
 
+/** Cursor del hueco abierto del hilo (refresco al abrir), o null si no hay. */
+export async function readOpenGap(sql: ReadSql, creatorId: string, threadKey: string): Promise<string | null> {
+  const rows = await sql.query<{ cursor: string }>(
+    "select cursor from of_chat_open_gap where creator_id = $1 and thread_key = $2",
+    [creatorId, threadKey],
+  );
+  return rows[0]?.cursor ?? null;
+}
+
+/** Guarda el cursor del hueco del hilo; `null` lo cierra. */
+export async function writeOpenGap(sql: ReadSql, creatorId: string, threadKey: string, cursor: string | null): Promise<void> {
+  if (cursor == null) {
+    await sql.query("delete from of_chat_open_gap where creator_id = $1 and thread_key = $2", [creatorId, threadKey]);
+    return;
+  }
+  await sql.query(
+    `insert into of_chat_open_gap (creator_id, thread_key, cursor) values ($1, $2, $3)
+     on conflict (creator_id, thread_key) do update set cursor = excluded.cursor, updated_at = now()`,
+    [creatorId, threadKey, cursor],
+  );
+}
+
 /** Hay algún mensaje guardado de ese hilo. */
 export async function threadHasStoredMessages(sql: ReadSql, creatorId: string, threadKey: string): Promise<boolean> {
   const rows = await sql.query<{ one: number }>(

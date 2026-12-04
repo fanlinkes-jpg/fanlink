@@ -659,6 +659,8 @@ export function RealChatsPage() {
   const savedRange = useRef<Range | null>(null);
   const olderLock = useRef(false);
   const [olderBusy, setOlderBusy] = useState(false);
+  /** Hilo (`creador:hilo`) al que aún le faltan mensajes por traer de OnlyFans. */
+  const [openGap, setOpenGap] = useState<string | null>(null);
   const [threadHistory, setThreadHistory] = useState<Record<string, { done: boolean; messages: NonNullable<CreatorChatList["messages"]> }>>({});
   const listLock = useRef(false);
   const pendingRef = useRef(pendingOut);
@@ -1162,8 +1164,14 @@ export function RealChatsPage() {
     // Solo se vuelve a leer y a refrescar la lista si entró algo nuevo o cambiado: ya sea por esta
     // petición (saved) o porque otra pestaña lo guardó en el servidor (changedAt).
     let seenChange: number | null = null;
-    const pullRecent = () => refreshOpenThread({ data: { creatorId, threadKey } }).then(async (got) => {
+    let followUp: number | undefined;
+    // Solo la apertura del hilo es de una persona que espera; los refrescos siguientes van de fondo en el servidor.
+    const pullRecent = (first = false) => refreshOpenThread({ data: { creatorId, threadKey, first } }).then(async (got) => {
       if (stop) return;
+      // Si quedan mensajes por traer entre lo guardado y lo reciente, se avisa y se sigue pronto (el servidor limita a una petición cada 15 s).
+      setOpenGap((current) => (got.gap ? key : current === key ? null : current));
+      window.clearTimeout(followUp);
+      if (got.gap) followUp = window.setTimeout(() => { if (!stop && document.visibilityState === "visible") void pullRecent(); }, 16_000);
       const previous = seenChange;
       if (got.changedAt != null) seenChange = Math.max(seenChange ?? 0, got.changedAt);
       const fromOtherTab = previous != null && got.changedAt != null && got.changedAt > previous;
@@ -1171,13 +1179,14 @@ export function RealChatsPage() {
       await readStored();
       void refresh();
     }).catch(() => undefined);
-    void readStored().then(() => pullRecent());
+    void readStored().then(() => pullRecent(true));
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void pullRecent();
     }, OPEN_THREAD_REFRESH_MS);
     return () => {
       stop = true;
       window.clearInterval(timer);
+      window.clearTimeout(followUp);
     };
   }, [selected?.creatorId, selected?.threadKey]);
   useEffect(() => {
@@ -2249,7 +2258,7 @@ export function RealChatsPage() {
               </div>
             ) : null}
             <div className="relative min-h-0 flex-1">
-            {olderBusy ? <p className="pointer-events-none absolute inset-x-0 top-2 z-10 text-center text-xs text-[#6d7585]">Cargando mensajes anteriores…</p> : null}
+            {olderBusy ? <p className="pointer-events-none absolute inset-x-0 top-2 z-10 text-center text-xs text-[#6d7585]">Cargando mensajes anteriores…</p> : openGap != null && openGap === openThread ? <p role="status" className="pointer-events-none absolute inset-x-0 top-2 z-10 text-center text-xs text-[#6d7585]">Trayendo mensajes que faltan de esta conversación…</p> : null}
             <ol ref={threadBox} data-thread-scroll style={{ scrollBehavior: "auto" }} {...stickBottom.intent} onLoadCapture={stickBottom.follow} onLoadedMetadataCapture={stickBottom.follow} className="h-full space-y-4 overflow-y-auto [overflow-anchor:none] bg-[#fbfcfe] px-[max(1rem,calc((100%-760px)/2))] py-6" onScroll={(event) => {
               const node = event.currentTarget;
               stickBottom.noteScroll(node);
