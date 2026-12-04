@@ -463,7 +463,7 @@ export const loadOlderMessages = createServerFn({ method: "POST" })
 export const refreshOpenThread = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; threadKey: string }) => input)
-  .handler(async ({ context, data }): Promise<{ ok: boolean; saved: number; retryAfterMs: number }> => {
+  .handler(async ({ context, data }): Promise<{ ok: boolean; saved: number; retryAfterMs: number; changedAt: number | null }> => {
     const { refreshOpenThreadView, timedServerFn } = await import("./of-sessions-runtime.server");
     return timedServerFn("refreshOpenThread", data.creatorId, () => refreshOpenThreadView(context.userId, data));
   });
