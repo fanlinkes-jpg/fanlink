@@ -186,13 +186,13 @@ export type NotificationPage = {
 export async function listNotificationRows(
   sql: NotificationSql,
   creatorId: string,
-  userId: string,
+  _userId: string, // El visto es compartido: no filtra por usuario.
   options: { limit?: number; cursor?: string | null; role?: "owner" | "member"; tab?: NotificationTab | null; unseenOnly?: boolean } = {},
 ): Promise<NotificationPage> {
   const limit = Math.min(100, Math.max(1, options.limit ?? NOTIFICATION_PAGE_SIZE));
   const cursor = decodeNotificationCursor(options.cursor);
   const kinds = options.role === "member" ? chatterVisibleKinds() : [...NOTIFICATION_KINDS];
-  const params: unknown[] = [creatorId, userId, kinds];
+  const params: unknown[] = [creatorId, kinds];
   let tabSql = "";
   const tab = options.tab && options.tab !== "all" ? options.tab : null;
   if (tab) {
@@ -249,12 +249,15 @@ export async function listNotificationRows(
             n.fan_handle, n.avatar_url, n.fan_lists, n.renew_auto, n.fan_seen_at, n.post_ref,
             n.post_link, n.post_text, n.of_type${await hasNotificationColumn(sql, "message_ref") ? ", n.message_ref" : ""}
      from of_notification n
-     left join of_notification_seen s
-       on s.creator_id = n.creator_id
-      and s.notification_key = n.notification_key
-      and s.user_id = $2
+     left join lateral (
+       select x.seen_at, x.user_id as seen_by
+       from of_notification_seen x
+       where x.creator_id = n.creator_id and x.notification_key = n.notification_key
+       order by x.seen_at asc
+       limit 1
+     ) s on true
      where n.creator_id = $1
-       and n.kind = any($3::text[])
+       and n.kind = any($2::text[])
      ${options.unseenOnly ? UNSEEN_SQL : ""}
      ${tabSql}
      ${cursorSql}
@@ -473,28 +476,32 @@ async function fanlinkBubble(
 const UNSEEN_SQL = "and s.seen_at is null and n.of_unread is distinct from false";
 
 /**
- * No vistas por pestaña según el visto del CRM de ese usuario (of_notification_seen), no los
+ * No vistas por pestaña según el visto compartido del CRM (of_notification_seen): una notificación
+ * vista por cualquier usuario cuenta como vista para todos los de esa creadora. No son los
  * unread_counts de OnlyFans. Todo cuenta el total; cada pestaña, con la regla de noticeTab.
  */
 export async function countUnseenByTab(
   sql: NotificationSql,
   creatorId: string,
-  userId: string,
+  _userId: string,
   role: "owner" | "member",
 ): Promise<NotificationCounts> {
   const kinds = role === "member" ? chatterVisibleKinds() : [...NOTIFICATION_KINDS];
   const rows = await sql.query<{ kind: string; of_type: string | null; n: string | number }>(
     `select n.kind, n.of_type, count(*)::int as n
      from of_notification n
-     left join of_notification_seen s
-       on s.creator_id = n.creator_id
-      and s.notification_key = n.notification_key
-      and s.user_id = $2
+     left join lateral (
+       select x.seen_at, x.user_id as seen_by
+       from of_notification_seen x
+       where x.creator_id = n.creator_id and x.notification_key = n.notification_key
+       order by x.seen_at asc
+       limit 1
+     ) s on true
      where n.creator_id = $1
-       and n.kind = any($3::text[])
+       and n.kind = any($2::text[])
        ${UNSEEN_SQL}
      group by n.kind, n.of_type`,
-    [creatorId, userId, kinds],
+    [creatorId, kinds],
   );
   const counts = Object.fromEntries(NOTIFICATION_TABS.map((tab) => [tab, 0])) as NotificationCounts;
   for (const row of rows) {
@@ -510,22 +517,25 @@ export async function countUnseenByTab(
 export async function countFanlinkUnread(
   sql: NotificationSql,
   creatorId: string,
-  userId: string,
+  _userId: string,
   role: "owner" | "member",
 ): Promise<number> {
   const kinds = role === "member" ? chatterVisibleKinds() : [...NOTIFICATION_KINDS];
   const rows = await sql.query<{ n: string | number }>(
     `select count(*)::int as n
      from of_notification n
-     left join of_notification_seen s
-       on s.creator_id = n.creator_id
-      and s.notification_key = n.notification_key
-      and s.user_id = $2
+     left join lateral (
+       select x.seen_at, x.user_id as seen_by
+       from of_notification_seen x
+       where x.creator_id = n.creator_id and x.notification_key = n.notification_key
+       order by x.seen_at asc
+       limit 1
+     ) s on true
      where n.creator_id = $1
-       and n.kind = any($3::text[])
+       and n.kind = any($2::text[])
        and s.seen_at is null
        and n.of_unread is distinct from false`,
-    [creatorId, userId, kinds],
+    [creatorId, kinds],
   );
   return Number(rows[0]?.n ?? 0);
 }

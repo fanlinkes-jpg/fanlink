@@ -40,8 +40,9 @@ test("guardar no borra lo ya leído y no inventa un cuerpo", async () => {
     assert.equal(second?.kind, "ppv");
     assert.equal(second?.body, null);
     assert.equal(second?.seenAt, null);
+    // El visto es compartido: otra persona de la creadora también la ve como vista.
     const otherPerson = (await listNotificationRows(sql, "c-alba", "chatter")).rows.find((row) => row.key === "n1");
-    assert.equal(otherPerson?.seenAt, null);
+    assert.ok(otherPerson?.seenAt);
   } finally {
     await pg.close();
   }
@@ -732,13 +733,46 @@ test("vista en el CRM sale de Todo y de su categoría, baja los dos contadores y
     assert.deepEqual(tips.items.map((row) => row.key), ["tip2"]);
     assert.equal(tips.unseenCounts?.all, 2);
     assert.equal(tips.unseenCounts?.tips, 1);
-    // Otra sesión del mismo usuario ve lo mismo; otro chatter conserva su propio visto.
+    // El visto es compartido: otro chatter de la misma creadora también la deja de ver.
     const other = await countUnseenByTab(sql, "c-alba", "otro", "member");
-    assert.equal(other.all, 3);
+    assert.equal(other.all, 2);
     // El historial sigue guardado.
     const history = await listNotificationRows(sql, "c-alba", "chatter", { role: "member" });
     assert.deepEqual(history.rows.map((row) => row.key).sort(), ["like1", "tip1", "tip2"]);
     assert.notEqual(history.rows.find((row) => row.key === "tip1")?.seenAt, null);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("dos chatters: uno marca la notificación y al otro le desaparece y le baja el contador", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      items: [item("tip1", "tip", "2026-11-05T12:00:00.000Z"), item("tip2", "tip", "2026-11-05T11:00:00.000Z")],
+    });
+    const ana = { userId: "ana", role: "member" as const, creatorIds: ["c-alba"] };
+    const bea = { userId: "bea", role: "member" as const, creatorIds: ["c-alba"] };
+    const beforeBea = await notificationPageFor(sql, bea, "c-alba", null, "tips", true);
+    assert.deepEqual(beforeBea.items.map((row) => row.key), ["tip1", "tip2"]);
+    assert.equal(beforeBea.unseenCounts?.tips, 2);
+    await markNotificationPage(sql, ana, "c-alba", ["tip1"]);
+    const afterBea = await notificationPageFor(sql, bea, "c-alba", null, "tips", true);
+    assert.deepEqual(afterBea.items.map((row) => row.key), ["tip2"]);
+    assert.equal(afterBea.unseenCounts?.tips, 1);
+    assert.equal(afterBea.unseenCounts?.all, 1);
+    const todoBea = await notificationPageFor(sql, bea, "c-alba", null, "all", true);
+    assert.deepEqual(todoBea.items.map((row) => row.key), ["tip2"]);
+    assert.equal(await countFanlinkUnread(sql, "c-alba", "bea", "member"), 1);
+    // Se guarda quién la vio y cuándo, solo como dato.
+    const seen = await pg.query<{ user_id: string }>("select user_id from of_notification_seen where notification_key = 'tip1'");
+    assert.deepEqual(seen.rows.map((row) => row.user_id), ["ana"]);
+    // Que bea la marque después no la duplica en la lista ni la devuelve.
+    await markNotificationPage(sql, bea, "c-alba", ["tip1"]);
+    const all = await listNotificationRows(sql, "c-alba", "bea", { role: "member" });
+    assert.equal(all.rows.filter((row) => row.key === "tip1").length, 1);
   } finally {
     await pg.close();
   }
