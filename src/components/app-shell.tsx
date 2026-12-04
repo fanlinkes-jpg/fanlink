@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { DashboardMoneyIcon } from "@/components/icons/dashboard-money-icon";
-import { AppSidebar, useSidebarExpanded } from "@/components/app-sidebar";
+import { AppSidebar, useCreatorRailExpanded, useSidebarExpanded } from "@/components/app-sidebar";
 import { Toaster } from "sonner";
 import { LiveAlerts } from "@/features/live-alerts";
 import { FanlinkLogo } from "@/components/brand/FanlinkLogo";
@@ -250,6 +250,7 @@ function ShellFrame({
   };
   const hideTip = () => setTip(null);
   const [expanded, toggleSidebar] = useSidebarExpanded();
+  const [railExpanded, toggleRail] = useCreatorRailExpanded();
 
   return (
     <div className="flex h-dvh max-h-dvh min-h-0 overflow-hidden bg-bg text-fg">
@@ -308,7 +309,7 @@ function ShellFrame({
           <HeaderTools devMode={teamAccess.devMode} displayName={teamAccess.displayName} />
         </header>
         <main className={cn("flex min-h-0 flex-1", creatorRail ? "overflow-hidden" : bleed ? "flex-col overflow-hidden" : "flex-col overflow-auto pb-16 md:pb-0")}>
-          {creatorRail ? <CreatorRail /> : null}
+          {creatorRail ? <CreatorRail expanded={railExpanded} onToggle={toggleRail} onShowTip={showTip} onHideTip={hideTip} /> : null}
           <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", creatorRail && !bleed ? "overflow-auto pb-16 md:pb-0" : undefined)}>
             {workspaceNotice && <p className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-800">{workspaceNotice}</p>}
             <div className={bleed ? "relative min-h-0 flex-1 overflow-hidden" : creatorRail ? "min-h-0" : "shrink-0"}>
