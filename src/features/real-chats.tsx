@@ -3,7 +3,7 @@ import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
 import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil } from "lucide-react";
+import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
 import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
@@ -329,10 +329,11 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
     ? { title: text.title ? done.texts[0] ?? null : null, paragraphs: done.texts.slice(text.title ? 1 : 0) }
     : text;
   return (
-    <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} ${message.unsended ? "opacity-60" : ""}`} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
+    <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} `} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
       <div className={`group relative inline-flex max-w-full items-start gap-1 ${message.fromFan ? "" : "flex-row-reverse"}`}>
       {hasBubble ? (
-      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${message.unsended ? "italic text-[#6d7585]" : ""} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
+      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.unsended ? "border border-dashed border-[#b9c6e4] bg-[#f5f7fc] text-[#5b6478] shadow-none" : message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
+        <div className={message.unsended ? "flex flex-col opacity-75 saturate-[.55]" : "contents"} data-unsended-content={message.unsended ? "1" : undefined}>
         {message.replyBody ? <MessageReplyQuote body={message.replyBody} /> : null}
         {slides.length > 0 ? (
           <MessageMedia
@@ -391,6 +392,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
             )}
           </div>
         ) : null}
+        </div>
       </div>
       ) : null}
       {onMenuAction ? (
@@ -408,9 +410,17 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
         </div>
       ) : null}
       {message.unsended ? (
-        <p data-testid="message-unsended" className={`${message.fromFan ? "" : "ml-auto text-right"} mt-1 max-w-[70%] px-1 text-[12px] italic text-[#6d7585]`}>
-          Mensaje anulado por {message.unsendedByName?.trim() || "un empleado"}
-        </p>
+        <div className={`${message.fromFan ? "" : "flex justify-end"} mt-1.5`}>
+          <p data-testid="message-unsended" className="inline-flex max-w-[85%] items-center gap-2 rounded-full border border-[#dfe5f3] bg-white py-1 pl-1 pr-3 text-left text-[12px] leading-tight text-[#4b5468] shadow-[0_1px_2px_rgba(29,36,51,0.06)]">
+            <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#7b5cff] to-[#3b6cff] text-white" aria-hidden>
+              <Undo2 className="h-3 w-3" />
+            </span>
+            <span className="min-w-0 truncate">
+              <span className="font-semibold text-[#1d2433]">Retirado</span> por {message.unsendedByName?.trim() || "un empleado"}
+              {message.unsendedAt ? <span className="text-[#7a8496]"> · {madridClock(message.unsendedAt)}</span> : null}
+            </span>
+          </p>
+        </div>
       ) : null}
     </li>
   );
