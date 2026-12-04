@@ -6,7 +6,7 @@ import { applyUserDirectory, mergeMessages, mergeThreads, parseChatList, parseCh
 import { usersListPath } from "../../../src/lib/notifications.ts";
 import { CHAT_SEARCH_LIMIT, chatSearchPath } from "../../../src/lib/chat-list-search.ts";
 import { olderChatMessagesPath } from "./history.ts";
-import { collectFanSpend } from "./fan-spend.ts";
+import { collectFanSpend, userSpendPath } from "./fan-spend.ts";
 import { type AccountApiPriority, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiVault } from "./api-list-pace.ts";
 import { accountPause } from "./backoff.ts";
 import { pauseVaultRate, VAULT_RATE_CAP_MS } from "./vault-pace.ts";
@@ -960,6 +960,9 @@ function searchNextOffset(body: unknown, offset: number): number {
   return offset + CHAT_SEARCH_LIMIT;
 }
 
+/** Tope de fichas sueltas (GET /users/{id}) por página de la lupa cuando /users/list no devuelve el nombre. */
+const SEARCH_NAME_LOOKUPS = 5;
+
 async function fillSearchNames(
   threads: ChatThread[],
   deps: { fetch: typeof fetch; now: () => number; usersGap?: () => Promise<void> },
@@ -967,13 +970,25 @@ async function fillSearchNames(
   auth: Exclude<ReturnType<typeof sessionForApi>, { reason: string }>,
 ): Promise<ChatThread[]> {
   // CDF-51: sin user en la respuesta, los hilos se guardaban como «Fan» / «Sin datos».
-  const missing = threads.flatMap((thread) => (!thread.fanName && !thread.fanHandle && thread.fanKey ? [thread.fanKey] : []));
-  const usersPath = deps.usersGap ? usersListPath(missing) : null;
+  const unnamed = (rows: ChatThread[]) => rows.flatMap((thread) => (!thread.fanName && !thread.fanHandle && thread.fanKey ? [thread.fanKey] : []));
+  const usersPath = deps.usersGap ? usersListPath(unnamed(threads)) : null;
   if (!usersPath || !deps.usersGap) return threads;
+  let named = threads;
   await deps.usersGap();
   const users = await getJson(deps.fetch, usersPath, signedHeaders(rules, usersPath, auth, deps.now()), deps.now()).catch(() => null);
-  if (users?.ok) return applyUserDirectory(threads, parseUsersDirectory(users.body));
-  return threads;
+  if (users?.ok) named = applyUserDirectory(named, parseUsersDirectory(users.body));
+  // Si /users/list falla o no trae al fan, se pide su ficha (GET /users/{id}, la misma ruta que ya lee el gasto).
+  // Sin probar contra OnlyFans.
+  for (const id of unnamed(named).slice(0, SEARCH_NAME_LOOKUPS)) {
+    const path = userSpendPath(id);
+    if (!path) continue;
+    await deps.usersGap();
+    const card = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now()).catch(() => null);
+    if (!card?.ok) continue;
+    const people = parseUsersDirectory(card.body).filter((user) => user.id === id);
+    if (people.length > 0) named = applyUserDirectory(named, people);
+  }
+  return named;
 }
 
 async function fetchSignedChatSearchPage(

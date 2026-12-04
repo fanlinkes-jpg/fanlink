@@ -160,3 +160,54 @@ test("si la red se corta en una página posterior, la búsqueda conserva las ant
   assert.equal(read.hasMore, true);
   assert.equal(read.reason, "No se pudo leer.");
 });
+
+test("la búsqueda pide la ficha del fan si /users/list no trae su nombre (captura «Fan / Sin datos»)", async () => {
+  const urls: string[] = [];
+  const read = await fetchSignedChatSearch(state(), {
+    rules,
+    now: () => 1_700_000_000_000,
+    usersGap: async () => undefined,
+    fetch: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes("/users/list")) return json({});
+      if (url.endsWith("/api2/v2/users/777")) return json({ id: 777, name: "Andresy", username: "andresy_fan" });
+      return json({ list: [bare("777")], hasMore: false });
+    }) as typeof fetch,
+  }, { query: "andresy" });
+  const row = read.threads.find((thread) => thread.fanKey === "777");
+  assert.equal(row?.fanName, "Andresy");
+  assert.equal(row?.fanHandle, "andresy_fan");
+  assert.equal(urls.some((url) => url.endsWith("/api2/v2/users/777")), true);
+});
+
+test("la búsqueda también completa el nombre si /users/list falla con error de red", async () => {
+  const read = await fetchSignedChatSearch(state(), {
+    rules,
+    now: () => 1_700_000_000_000,
+    usersGap: async () => undefined,
+    fetch: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/users/list")) throw new Error("fetch failed");
+      if (url.endsWith("/api2/v2/users/777")) return json({ id: 777, name: "Andresy", username: "andresy_fan" });
+      return json({ list: [bare("777")], hasMore: false });
+    }) as typeof fetch,
+  }, { query: "andresy" });
+  assert.equal(read.threads[0]?.fanName, "Andresy");
+});
+
+test("la búsqueda no pide más de cinco fichas sueltas por página", async () => {
+  let cards = 0;
+  await fetchSignedChatSearch(state(), {
+    rules,
+    now: () => 1_700_000_000_000,
+    usersGap: async () => undefined,
+    fetch: (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.includes("/users/list")) return json({});
+      if (/\/users\/\d+$/.test(url.pathname)) { cards += 1; return json({}); }
+      return json({ list: Array.from({ length: 10 }, (_, i) => bare(String(900 + i))), hasMore: false });
+    }) as typeof fetch,
+  }, { query: "ana" });
+  assert.equal(cards, 5);
+});
