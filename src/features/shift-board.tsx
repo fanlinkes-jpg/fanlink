@@ -58,7 +58,9 @@ export function ShiftBoard({ compact = false }: { compact?: boolean } = {}) {
 
   useEffect(() => {
     void reload();
-    const tick = window.setInterval(() => void reload(), 60_000);
+    const tick = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") void reload();
+    }, 60_000);
     return () => window.clearInterval(tick);
   }, [reload]);
 

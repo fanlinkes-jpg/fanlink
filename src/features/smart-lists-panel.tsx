@@ -112,6 +112,7 @@ export function SmartListsPanel() {
     }
     wasReading.current = true;
     const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       void loadFanLists({ data: { creatorId, refresh: false } }).then(setView).catch(() => undefined);
     }, 4_000);
     return () => window.clearInterval(timer);
