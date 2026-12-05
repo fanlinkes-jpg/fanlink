@@ -16,32 +16,31 @@ const src = path.join(root, "src");
 const HARNESS = `
   import { useState } from "react";
   import { createRoot } from "react-dom/client";
-  import { ComposerTranslationPanel, TranslateControl } from "@/features/translate-ui";
+  import { ComposerTranslation, TranslateControl } from "@/features/translate-ui";
   import { setFanChoice, useFanChoice } from "@/lib/ui-prefs";
   const fanTexts = ["Hi baby, how are you today?", "I really love your pictures"];
-  let sent = 0;
+  export const sentTexts = [];
   function Harness() {
     const [draft, setDraft] = useState("");
-    const [before, setBefore] = useState(null);
     const fanChoice = useFanChoice();
     return (
       <div>
         <TranslateControl />
         <input aria-label="borrador" value={draft} onChange={(event) => setDraft(event.target.value)} />
-        <button type="button" aria-label="enviar" onClick={() => { sent += 1; }}>Enviar</button>
-        <ComposerTranslationPanel
+        <ComposerTranslation
           draft={draft}
           fanTexts={fanTexts}
           fanChoice={fanChoice}
           onFanChoice={setFanChoice}
-          onTranslated={(text, original) => { setBefore(original); setDraft(text); }}
-          canUndo={before != null}
-          onUndo={() => { setDraft(before); setBefore(null); }}
+          onUse={(text) => setDraft(text)}
+          onSend={(text) => { sentTexts.push(text); }}
+          sendBlocked={null}
+          canUndo={false}
+          onUndo={() => undefined}
         />
       </div>
     );
   }
-  export const sentCount = () => sent;
   export function mount(container) { const root = createRoot(container); root.render(<Harness />); return root; }
 `;
 
@@ -111,9 +110,10 @@ async function until<T>(read: () => T | null | undefined | false, label: string,
   }
 }
 
-test("[simulada] el botón de traducir lo escrito: no está muerto con el cuadro vacío, traduce al idioma del fan, lo deja en el cuadro para revisar y no envía nada", async () => {
+test("[simulada] lo que escribes se traduce al idioma del fan, un 429 pasajero no se ve, el idioma se define arriba y nada se envía solo", async () => {
   const { restore, document, window } = installDom();
   const requests: Array<{ mode?: string; texts: string[]; target?: string }> = [];
+  let busyOnce = true;
   Object.defineProperty(globalThis, "fetch", {
     configurable: true,
     writable: true,
@@ -123,55 +123,38 @@ test("[simulada] el botón de traducir lo escrito: no está muerto con el cuadro
       const body = JSON.parse(init!.body!) as { mode?: string; texts: string[]; target?: string };
       requests.push(body);
       if (body.mode === "detect") return reply({ languages: body.texts.map(() => ({ language: "en", confidence: 0.95 })) });
+      if (busyOnce) {
+        busyOnce = false;
+        return { ok: false, status: 429, json: async () => ({ error: "ritmo" }) };
+      }
       return reply({ texts: body.texts.map((text) => `[${body.target}] ${text}`), sources: body.texts.map(() => "es"), source: "es", same: false });
     },
   });
   const built = await bundleHarness();
   let mounted: { unmount(): void } | null = null;
   try {
-    const mod = await import(pathToFileURL(built.file).href) as { mount: (container: Element) => { unmount(): void }; sentCount: () => number };
+    const mod = await import(pathToFileURL(built.file).href) as { mount: (container: Element) => { unmount(): void }; sentTexts: string[] };
     const container = document.createElement("div");
     document.body.appendChild(container);
     mounted = mod.mount(container);
-
-    const translateButton = () => [...document.querySelectorAll("button")].find((b) => /^Traducir mi mensaje/.test(b.textContent ?? "")) as HTMLButtonElement | undefined;
     const draftBox = () => document.querySelector("input[aria-label='borrador']") as HTMLInputElement;
+    const shown = () => document.querySelector("[data-translation-text]")?.textContent ?? null;
     const type = async (value: string) => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(draftBox(), value);
       draftBox().dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
       await act(() => undefined);
     };
 
-    // 1. Con el cuadro vacío el botón se puede pulsar y explica qué falta, sin llamar a nadie.
-    await until(() => translateButton(), "botón Traducir mi mensaje");
-    await until(() => document.body.textContent?.includes("Detectado: Inglés"), "idioma detectado");
-    assert.equal(translateButton()!.disabled, false, "con el cuadro vacío no está gris");
-    assert.equal(translateButton()!.textContent, "Traducir mi mensaje a Inglés");
-    const before = requests.filter((r) => r.mode !== "detect").length;
-    await act(() => translateButton()!.click());
-    assert.match(document.body.textContent ?? "", /Escribe tu mensaje en el cuadro/);
-    assert.equal(requests.filter((r) => r.mode !== "detect").length, before, "vacío: no se pide traducción");
-    assert.equal(draftBox().value, "");
-
-    // 2. Con texto: traduce al idioma detectado del fan y lo deja en el cuadro, sin enviarlo.
+    // 1. El primer intento da 429 («ocupado»); el cliente repite solo y el chatter nunca ve el aviso.
+    await until(() => draftBox(), "cuadro de escribir");
     await type("Hola cariño, ¿cómo estás?");
-    assert.doesNotMatch(document.body.textContent ?? "", /Escribe tu mensaje en el cuadro/);
-    await act(() => translateButton()!.click());
-    await until(() => draftBox().value === "[en] Hola cariño, ¿cómo estás?", "texto traducido en el cuadro");
-    const sent = requests.filter((r) => r.mode !== "detect").at(-1)!;
-    assert.deepEqual(sent.texts, ["Hola cariño, ¿cómo estás?"]);
-    assert.equal(sent.target, "en");
-    assert.match(document.body.textContent ?? "", /Traducido a Inglés\. Revísalo y envíalo cuando quieras/);
-    assert.equal(mod.sentCount(), 0, "no se envía solo");
+    await until(() => shown() === "[en] Hola cariño, ¿cómo estás?", "traducción al idioma detectado del fan", 8000);
+    assert.doesNotMatch(document.body.textContent ?? "", /ocupado/i, "un 429 pasajero no llega a la pantalla");
+    assert.ok(requests.filter((r) => r.mode !== "detect").length >= 2, "se repitió la petición");
+    assert.deepEqual(mod.sentTexts, [], "no se envía solo");
 
-    // 3. Volver al original.
-    const undo = [...document.querySelectorAll("button")].find((b) => b.textContent === "Volver al original") as HTMLButtonElement;
-    await act(() => undo.click());
-    assert.equal(draftBox().value, "Hola cariño, ¿cómo estás?");
-
-    // 4. El idioma se define arriba, en el menú del traductor, y el panel lo usa en vez del detectado.
-    const arrow = document.querySelector("button[aria-label='Ajustes de traducción']") as HTMLButtonElement;
-    await act(() => arrow.click());
+    // 2. El idioma se define arriba, en el menú del traductor, y la traducción lo usa en vez del detectado.
+    await act(() => (document.querySelector("button[aria-label='Ajustes de traducción']") as HTMLButtonElement).click());
     const menu = await until(() => document.querySelector("[role='dialog'][aria-label='Traducir mensajes de fans']"), "menú del traductor");
     const fanSelect = menu.querySelector("select[aria-label='Idioma al que escribo a los fans']") as HTMLSelectElement;
     assert.ok(fanSelect, "el menú tiene el idioma al que se traduce lo que escribo");
@@ -180,12 +163,17 @@ test("[simulada] el botón de traducir lo escrito: no está muerto con el cuadro
       fanSelect.value = "pt";
       fanSelect.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
     });
-    await until(() => translateButton()?.textContent === "Traducir mi mensaje a Portugués", "botón con el idioma elegido arriba");
-    await act(() => translateButton()!.click());
-    await until(() => draftBox().value === "[pt] Hola cariño, ¿cómo estás?", "traducido al idioma elegido arriba");
-    assert.equal(mod.sentCount(), 0);
+    await until(() => shown() === "[pt] Hola cariño, ¿cómo estás?", "traducido al idioma elegido arriba");
+    assert.equal(document.querySelector("button[aria-label='Idioma de destino de la traducción']")?.textContent, "Portugués");
+    assert.deepEqual(mod.sentTexts, []);
 
-    // 5. «Traducir la conversación» del menú y el botón de encendido de arriba son el mismo interruptor.
+    // 3. Enviar traducción solo lo hace el clic explícito del chatter.
+    const sendButton = [...document.querySelectorAll("button")].find((b) => b.textContent === "Enviar traducción") as HTMLButtonElement;
+    assert.equal(sendButton.disabled, false);
+    await act(() => sendButton.click());
+    assert.deepEqual(mod.sentTexts, ["[pt] Hola cariño, ¿cómo estás?"]);
+
+    // 4. «Traducir la conversación» del menú y el botón de encendido de arriba son el mismo interruptor.
     const power = document.querySelector("button[aria-label='Traducción automática']") as HTMLButtonElement;
     const inMenu = menu.querySelector("button[role='switch'][aria-label='Traducir la conversación']") as HTMLButtonElement;
     assert.ok(inMenu);
@@ -199,7 +187,6 @@ test("[simulada] el botón de traducir lo escrito: no está muerto con el cuadro
     assert.ok(menu.querySelector("select[aria-label='Idioma de destino']"));
   } finally {
     mounted?.unmount();
-    // Deja correr lo que React tenía pendiente antes de quitar el DOM falso.
     await new Promise((resolve) => setTimeout(resolve, 150));
     restore();
     rmSync(built.dir, { recursive: true, force: true });

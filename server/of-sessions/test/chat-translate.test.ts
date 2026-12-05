@@ -122,22 +122,24 @@ test("traductor: automática, icono por mensaje, descarga con clic y compositor 
     assert.match(await page.locator("[data-message-id='f3']").innerText(), /^I miss you so much/m);
     assert.equal(await page.locator("[data-message-id='f3']").innerText().then((t) => t.includes("[es]")), false);
 
-    // Compositor: traduce al idioma del fan (detectado: inglés) y lo deja en el cuadro, sin enviar.
-    await page.getByRole("button", { name: "Translation", exact: true }).click();
-    await page.getByRole("region", { name: "Panel Translation" }).waitFor();
-    assert.equal(await page.getByRole("button", { name: /Traducir mi mensaje/ }).isDisabled(), false, "el botón no está gris con el cuadro vacío");
-    await page.getByRole("button", { name: /Traducir mi mensaje/ }).click();
-    await page.getByText(/Escribe tu mensaje en el cuadro/).waitFor();
-    assert.equal(await page.getByRole("textbox", { name: "Mensaje" }).innerText(), "", "sin texto no se traduce nada");
-    await page.getByRole("textbox", { name: "Mensaje" }).fill("Hola guapo, ¿qué tal estás hoy?");
-    await page.getByRole("combobox", { name: "Lengua del fan" }).selectOption("auto");
-    await page.getByRole("button", { name: "Traducir mi mensaje a Inglés" }).click();
-    await page.getByText(/Traducido a Inglés\. Revísalo y envíalo cuando quieras/).waitFor();
-    assert.equal(await page.getByText(/no se envía solo|Chrome|gratis/i).count(), 0);
-    assert.equal(await page.getByRole("textbox", { name: "Mensaje" }).innerText(), "[en] Hola guapo, ¿qué tal estás hoy?");
+    // Compositor: con el traductor activo y texto escrito, sale la traducción en vivo debajo del cuadro, sin enviar.
+    const box = page.getByRole("textbox", { name: "Mensaje" });
+    assert.equal(await page.locator("[data-composer-translation]").count(), 0, "sin texto no hay traducción");
+    await box.fill("Hola guapo, ¿qué tal estás hoy?");
+    const live = page.locator("[data-composer-translation]");
+    await live.locator("[data-translation-text]").filter({ hasText: "[en] Hola guapo, ¿qué tal estás hoy?" }).waitFor({ timeout: 10_000 });
+    assert.equal(await box.innerText(), "Hola guapo, ¿qué tal estás hoy?", "el cuadro sigue con el original");
     assert.equal(await page.locator("[data-message-id]").count(), 4, "no se ha enviado nada: los mensajes son los mismos");
+    await live.getByRole("button", { name: "Usar traducción" }).click();
+    assert.equal(await box.innerText(), "[en] Hola guapo, ¿qué tal estás hoy?");
+    assert.equal(await live.getByRole("button", { name: "Enviar traducción" }).count(), 0, "tras usarla la traducción se oculta");
     await page.getByRole("button", { name: "Volver al original" }).click();
-    assert.equal(await page.getByRole("textbox", { name: "Mensaje" }).innerText(), "Hola guapo, ¿qué tal estás hoy?");
+    assert.equal(await box.innerText(), "Hola guapo, ¿qué tal estás hoy?");
+    await box.fill("");
+    await box.fill("Hola otra vez");
+    await live.locator("[data-translation-text]").filter({ hasText: "[en] Hola otra vez" }).waitFor({ timeout: 10_000 });
+    await live.getByRole("button", { name: "Ocultar traducción" }).click();
+    assert.equal(await page.locator("[data-composer-translation]").count(), 0, "la X oculta la traducción de este mensaje");
 
     // La preferencia se guarda: tras recargar sigue activa y ocultando el original. Con el gesto ya caducado, la
     // descarga espera al primer pointerdown o keydown de la página y se lanza sola, sin ningún aviso.
@@ -186,8 +188,9 @@ test("traductor: sin la API del navegador el aviso es claro y no dice Sin datos"
     await page.keyboard.press("Escape");
     await fanMessage.getByRole("button", { name: "Traducir mensaje" }).click();
     await fanMessage.getByText(/La traducción no está disponible ahora mismo. Avisa a tu responsable./).waitFor();
-    await page.getByRole("button", { name: "Translation", exact: true }).click();
-    const panel = page.getByRole("region", { name: "Panel Translation" });
+    await page.getByRole("switch", { name: "Traducción automática" }).click();
+    await page.getByRole("textbox", { name: "Mensaje" }).fill("Hola");
+    const panel = page.locator("[data-composer-translation]");
     await panel.getByText(/La traducción no está disponible/).waitFor();
     assert.equal(await panel.getByText(/Sin datos/).count(), 0);
     await page.close();

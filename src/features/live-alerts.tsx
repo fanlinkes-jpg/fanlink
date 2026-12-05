@@ -160,7 +160,7 @@ export function LiveAlerts() {
         {unread > 0 ? <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-[#e5484d] px-1 text-center text-[10px] font-semibold leading-4 text-white" data-testid="live-alerts-unread">{unread}</span> : null}
       </button>
       {open ? (
-        <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl border border-[#e6e8ee] bg-white p-3 text-sm text-[#1c2333] shadow-lg" data-testid="live-alerts-panel">
+        <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl max-md:fixed max-md:inset-x-2 max-md:top-[76px] max-md:mt-0 max-md:max-h-[calc(100dvh-140px)] max-md:w-auto max-md:overflow-y-auto border border-[#e6e8ee] bg-white p-3 text-sm text-[#1c2333] shadow-lg" data-testid="live-alerts-panel">
           <p className="font-semibold">Avisos</p>
           <p className="mb-2 text-xs text-[#6d7585]">Se leen cada 20 s de lo que el CRM sincroniza de OnlyFans. Solo de tus creadoras.</p>
           <div className="space-y-1">
