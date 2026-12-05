@@ -90,9 +90,10 @@ test("agencia y desconocido no pasan a un tipo que vea el chatter", async () => 
       reason: null,
       items: [item("ag", "tip", "2026-11-05T10:00:00.000Z"), item("un", "like", "2026-11-05T09:00:00.000Z")],
     });
-    const rows = (await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" })).rows;
-    assert.equal(rows.find((row) => row.key === "ag")?.kind, "agency");
-    assert.equal(rows.find((row) => row.key === "un")?.kind, "other");
+    const stored = await pg.query<{ notification_key: string; kind: string }>("select notification_key, kind from of_notification");
+    assert.equal(stored.rows.find((row) => row.notification_key === "ag")?.kind, "agency");
+    assert.equal(stored.rows.find((row) => row.notification_key === "un")?.kind, "other");
+    assert.equal((await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" })).rows.length, 0);
   } finally {
     await pg.close();
   }
@@ -662,7 +663,7 @@ test("la dueña no cuenta avisos de agencia: el panel tampoco los muestra", asyn
     const owner = await countUnseenByTab(sql, "c-alba", "dueña", "owner");
     assert.equal(owner.all, 1);
     assert.equal(owner.tips, 1);
-    assert.equal(owner.onlyfans, null);
+    assert.equal(owner.onlyfans, 0);
     const access = { userId: "dueña", role: "owner" as const, creatorIds: ["c-alba"] };
     const page = await notificationPageFor(sql, access, "c-alba", null, "all", true);
     assert.equal(page.unseenCounts?.all, 1);
@@ -767,10 +768,11 @@ test("el total y los chats de OnlyFans se guardan, se mezclan sin perder claves 
     assert.equal(first.counts?.tags, 9);
     assert.equal(first.counts?.promotions, 1);
     assert.equal(first.chatUnread, 6);
-    // Dos avisos locales sin leer no cambian el badge: manda el 10 de OnlyFans.
+    // El badge y la campana usan las no vistas del CRM (2), no el 10 de OnlyFans.
     const access = { userId: "dueña", role: "owner" as const, creatorIds: ["3zk7kbr"] };
     const page = await notificationPageFor(sql, access, "3zk7kbr", null);
-    assert.equal(page.fanlinkUnread, 10);
+    assert.equal(page.fanlinkUnread, 2);
+    assert.equal(page.unseenCounts?.all, 2);
     assert.equal(page.counts?.tags, 9);
     // Una lectura que solo trae el total y no trae chats ni el resto no borra lo anterior.
     await saveNotificationRead(sql, "3zk7kbr", {
@@ -881,3 +883,77 @@ test("dos chatters: uno marca la notificación y al otro le sigue en la lista, m
     await pg.close();
   }
 });
+
+test("12 avisos de agencia y 2 propinas: la dueña ve las 2 propinas, no una página vacía", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      items: [
+        ...Array.from({ length: 12 }, (_, i) => item(`ag${i}`, "agency", `2026-11-05T12:${String(i).padStart(2, "0")}:00.000Z`)),
+        item("tip1", "tip", "2026-11-05T10:00:00.000Z"),
+        item("tip2", "tip", "2026-11-05T09:00:00.000Z"),
+      ],
+    });
+    const access = { userId: "dueña", role: "owner" as const, creatorIds: ["c-alba"] };
+    const page = await notificationPageFor(sql, access, "c-alba", null, "all", false, 10);
+    assert.deepEqual(page.items.map((row) => row.key), ["tip1", "tip2"]);
+    assert.equal(page.nextCursor, null);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("si la cuenta sincronizó, las pestañas sin avisos son 0; si no, Sin datos", async () => {
+  const { pg, sql } = await database();
+  try {
+    const access = { userId: "dueña", role: "owner" as const, creatorIds: ["c-alba"] };
+    const never = await notificationPageFor(sql, access, "c-alba");
+    assert.equal(never.unseenCounts?.all, null);
+    assert.equal(never.unseenCounts?.tips, null);
+    assert.equal(never.fanlinkUnread, null);
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      status: 200,
+      motivo: "ok",
+      reason: null,
+      items: [item("tip1", "tip", "2026-11-05T10:00:00.000Z")],
+    });
+    const ok = await notificationPageFor(sql, access, "c-alba");
+    assert.equal(ok.unseenCounts?.all, 1);
+    assert.equal(ok.unseenCounts?.tips, 1);
+    assert.equal(ok.unseenCounts?.likes, 0);
+    assert.equal(ok.unseenCounts?.onlyfans, 0);
+    assert.equal(ok.fanlinkUnread, 1);
+    await saveNotificationRead(sql, "c-alba", { captured: false, motivo: "no se pudo leer", reason: "no se pudo leer", status: 500, items: [] });
+    const failed = await notificationPageFor(sql, access, "c-alba");
+    assert.equal(failed.unseenCounts?.all, null);
+    assert.equal(failed.fanlinkUnread, null);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("el panel pide como mucho 10 por pestaña, no deja cargar más y no las marca vistas", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      items: Array.from({ length: 15 }, (_, i) => item(`tip${String(i).padStart(2, "0")}`, "tip", `2026-11-05T12:${String(i).padStart(2, "0")}:00.000Z`)),
+    });
+    const access = { userId: "chatter", role: "member" as const, creatorIds: ["c-alba"] };
+    const page = await notificationPageFor(sql, access, "c-alba", null, "tips", false, 10);
+    assert.equal(page.items.length, 10);
+    assert.equal(page.nextCursor, null);
+    assert.equal(page.items.every((row) => row.seen === false), true);
+    const stored = await listNotificationRows(sql, "c-alba", "chatter", { role: "member", tab: "tips", limit: 50 });
+    assert.equal(stored.rows.length, 15);
+    assert.equal(stored.rows.every((row) => row.seenAt == null), true);
+    assert.equal(page.unseenCounts?.tips, 15);
+  } finally {
+    await pg.close();
+  }
+});
+
