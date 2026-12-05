@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { chatterReason, createChatSendSession, REAL_SEND_OFF_REASON, SEND_INFLIGHT_MS, SEND_WAIT_MS, sendDeadline, type ComposerSend } from "./chat-send-session.ts";
+
+/** sendDeadline y el tope de vuelo hacen unref: sin un handle referenciado, node:test cancela el archivo. */
+const keepEventLoop = setTimeout(() => undefined, 120_000);
+after(() => clearTimeout(keepEventLoop));
+
 
 const draft: ComposerSend = {
   body: "hola",
