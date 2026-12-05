@@ -166,7 +166,8 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
     [creatorId, fanIds],
   ).catch(() => [] as Array<{ fan_key: string; spent_cents: number | null }>);
   const knownSpend = new Map(known.map((row) => [row.fan_key, row.spent_cents]));
-  return withAccountApiUi(account.id, async () => runVisibleFanSpend({
+  return runVisibleFanSpend({
+    lane: (run) => withAccountApiUi(account.id, run),
     accountId: account.id,
     creatorId,
     fanIds,
@@ -181,7 +182,7 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
     log: (line) => console.info(line),
     onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
     onBlock: (reason) => noteAccountBlock(account.id, reason),
-  }));
+  });
 }
 
 export async function markChatOpenedView(userId: string, input: { creatorId: string; threadKey: string }): Promise<{ marked: boolean }> {

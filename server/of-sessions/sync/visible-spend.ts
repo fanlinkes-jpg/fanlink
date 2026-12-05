@@ -48,6 +48,11 @@ export async function runVisibleFanSpend(input: {
   log?: (line: string) => void;
   onSessionRejected?: () => Promise<void> | void;
   onBlock?: (reason: "400" | "429") => void;
+  /**
+   * Carril de la cuenta para UNA petición. Cada GET entra y sale por separado: un envío o una lectura
+   * de una persona que llegue en medio pasa entre dos fans en vez de esperar a los diez.
+   */
+  lane?: <T>(run: () => Promise<T>) => Promise<T>;
 }): Promise<VisibleSpendResult> {
   const fanIds = [...new Set(input.fanIds.filter((id) => /^\d{1,20}$/.test(id)))].slice(0, 10);
   const cardIds = new Set((input.cardIds ?? []).filter((id) => /^\d{1,20}$/.test(id)));
@@ -60,24 +65,27 @@ export async function runVisibleFanSpend(input: {
     refreshList: false,
     now: input.now(),
     log: input.log,
-    request: async (path) => {
-      // Todos los GET (también los /users/{id}) respetan el hueco por cuenta: lastRequestAt reserva el turno.
-      await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
-      const response = await input.fetch(`https://onlyfans.com${path}`, {
-        method: "GET",
-        headers: signedHeaders(input.rules, path, input.auth, input.now()),
-      });
-      const retryHeader = response.headers.get("retry-after");
-      let body: unknown = null;
-      if (response.ok) body = await response.json().catch(() => null);
-      else await response.body?.cancel().catch(() => undefined);
-      return {
-        ok: response.ok,
-        status: response.status,
-        body,
-        retryAfterMs: response.status === 429 ? retryHeaderMs(retryHeader) : 0,
-        sessionRejected: response.status === 401,
+    request: (path) => {
+      const once = async () => {
+        // Todos los GET (también los /users/{id}) respetan el hueco por cuenta: lastRequestAt reserva el turno.
+        await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
+        const response = await input.fetch(`https://onlyfans.com${path}`, {
+          method: "GET",
+          headers: signedHeaders(input.rules, path, input.auth, input.now()),
+        });
+        const retryHeader = response.headers.get("retry-after");
+        let body: unknown = null;
+        if (response.ok) body = await response.json().catch(() => null);
+        else await response.body?.cancel().catch(() => undefined);
+        return {
+          ok: response.ok,
+          status: response.status,
+          body,
+          retryAfterMs: response.status === 429 ? retryHeaderMs(retryHeader) : 0,
+          sessionRejected: response.status === 401,
+        };
       };
+      return input.lane ? input.lane(once) : once();
     },
   });
   if (result.stopped?.sessionRejected) await input.onSessionRejected?.();

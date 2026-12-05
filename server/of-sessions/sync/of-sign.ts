@@ -71,6 +71,41 @@ export async function loadSignRules(fetchImpl: typeof fetch, now: number): Promi
   return inflight;
 }
 
+/** Cuánto antes de caducar se vuelve a pedir la regla en segundo plano. */
+export const RULES_WARM_MARGIN_MS = 10 * 60_000;
+
+/**
+ * Pide la regla de firma en segundo plano antes de que caduque, para que un envío o una lectura
+ * no paguen la descarga. Un fallo deja la regla guardada y no hace ruido.
+ */
+export async function warmSignRules(fetchImpl: typeof fetch, now: number): Promise<boolean> {
+  if (cached && now - cached.at < RULES_TTL_MS - RULES_WARM_MARGIN_MS) return false;
+  if (cached && failedAt != null && now - failedAt < RULES_RETRY_MS) return false;
+  if (!inflight) {
+    inflight = downloadSignRules(fetchImpl, now).finally(() => {
+      inflight = null;
+    });
+  }
+  try {
+    await inflight;
+    // Si la descarga falló, downloadSignRules devuelve la regla guardada y `cached.at` no cambia.
+    return cached?.at === now;
+  } catch {
+    return false;
+  }
+}
+
+export function startSignRulesWarmer(fetchImpl: typeof fetch, options: { everyMs?: number; now?: () => number } = {}): () => void {
+  const now = options.now ?? Date.now;
+  const tick = () => {
+    void warmSignRules(fetchImpl, now()).catch(() => undefined);
+  };
+  tick();
+  const timer = setInterval(tick, options.everyMs ?? 60_000);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
 async function downloadSignRules(fetchImpl: typeof fetch, now: number): Promise<SignRules> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), RULES_TIMEOUT_MS);
