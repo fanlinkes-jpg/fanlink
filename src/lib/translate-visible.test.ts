@@ -156,7 +156,7 @@ test("[simulada] con 80 mensajes, apagado no pide nada; encendido, abrir pide ex
 
     // 0. Apagado arriba (por defecto): con 80 mensajes abiertos no se pide NADA, ni traducción ni detección.
     assert.equal(posts, 0, "apagado: 0 peticiones");
-    assert.deepEqual(asked, []);
+    assert.equal(asked.length, 0);
     assert.equal(document.querySelector("[data-i='m79']")!.getAttribute("data-state"), "idle");
     mod.setAutoTranslate(true);
     await settle(400);
