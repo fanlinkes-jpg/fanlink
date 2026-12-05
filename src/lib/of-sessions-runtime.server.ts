@@ -133,7 +133,7 @@ import {
   writeSyncIntervalMin,
 } from "../../server/of-sessions/sync/store.ts";
 
-export { sendChatMessageView } from "../../server/of-sessions/send/chat-message.ts";
+export { sendChatMessageView, rejectedChatSend } from "../../server/of-sessions/send/chat-message.ts";
 
 const globalRef = globalThis as typeof globalThis & {
   __ofSessionManager__?: Promise<SessionManager>;

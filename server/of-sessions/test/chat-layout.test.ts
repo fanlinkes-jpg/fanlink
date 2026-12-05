@@ -198,8 +198,60 @@ test("el menú ••• de un envío fallido muestra Reintentar, Descartar y Re
     await menu.getByRole("menuitem", { name: "Descartar" }).waitFor();
     await menu.getByRole("menuitem", { name: "Recuperar" }).waitFor();
     assert.equal(await menu.getByRole("menuitem", { name: "Marcar como revisado" }).count(), 0);
-    await page.getByRole("button", { name: "Cerrar menú del envío" }).click();
+    await menu.getByRole("menuitem", { name: "Recuperar" }).click();
     await menu.waitFor({ state: "hidden" });
+    const box = page.getByRole("textbox", { name: "Mensaje" });
+    await box.waitFor();
+    assert.equal((await box.innerText()).trim(), "hola, esto no salió");
+  } finally {
+    await browser.close().catch(() => undefined);
+    server.kill("SIGTERM");
+  }
+});
+
+test("la server fn de envío devuelve un 4xx tipado, no Pendiente, tras la serialización real", { timeout: 120_000 }, async () => {
+  const port = await freePort();
+  const server = await startDev(port);
+  const browser = await chromium.launch();
+  try {
+    await waitForServer(`http://127.0.0.1:${port}/mensajes`);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await stubInbox(page);
+    await page.goto(`http://127.0.0.1:${port}/mensajes`, { waitUntil: "domcontentloaded" });
+    await page.getByText("Fan de prueba").first().waitFor();
+    const outcome = await page.evaluate(async ({ sessionsUrl, transportUrl }) => {
+      const { sendChatMessage } = await import(/* @vite-ignore */ sessionsUrl);
+      const { chatSendFromClientResult } = await import(/* @vite-ignore */ transportUrl);
+      try {
+        const result = await sendChatMessage({
+          data: {
+            creatorId: "3zk7kbr",
+            fanKey: "fan",
+            threadKey: "t1",
+            body: "",
+            priceCents: null,
+          },
+        });
+        const mapped = chatSendFromClientResult(result);
+        return { threw: false, result, mapped };
+      } catch (error) {
+        return {
+          threw: true,
+          name: error instanceof Error ? error.name : "",
+          message: error instanceof Error ? error.message : String(error),
+          status: error && typeof error === "object" && "status" in error ? (error as { status?: unknown }).status : undefined,
+        };
+      }
+    }, { sessionsUrl: "/src/lib/of-sessions.ts", transportUrl: "/src/lib/chat-send-transport.ts" });
+    assert.equal(outcome.threw, false, `la server fn no debe lanzar: ${JSON.stringify(outcome)}`);
+    const result = outcome.result as { rejected?: boolean; httpStatus?: number; reason?: string; sent?: boolean };
+    assert.equal(result.sent, false);
+    assert.equal(result.rejected, true);
+    assert.equal(result.httpStatus, 400);
+    assert.equal(result.reason, "Escribe un mensaje.");
+    assert.equal(outcome.mapped?.sent, false);
+    assert.equal(outcome.mapped?.reason, "Escribe un mensaje.");
+    assert.notEqual(outcome.mapped?.reason, "Pendiente de confirmar");
   } finally {
     await browser.close().catch(() => undefined);
     server.kill("SIGTERM");

@@ -164,7 +164,9 @@ test("el historial solo anota las piezas adjuntadas y dos envíos iguales no sal
       return { messageId: "2", reason: null, attachedIds: ["libre", "otra"] };
     }));
     assert.equal(again.sent, false);
-    assert.equal(again.reason, "Ya se está enviando");
+    assert.equal(again.reason, "Pendiente de confirmar");
+    assert.equal(again.rejected, true);
+    assert.equal(again.httpStatus, 409);
     assert.equal(opened, 1);
     assert.equal(await count(db, "of_chat_outbound"), 1);
     const failed = await sendChatMessageView("chatter-a", {
@@ -309,7 +311,9 @@ test("dos pestañas no abren el navegador dos veces", async () => {
       return { messageId: "2", reason: null, attachedIds: ["libre"] };
     }));
     assert.equal(second.sent, false);
-    assert.equal(second.reason, "Ya se está enviando");
+    assert.equal(second.reason, "Pendiente de confirmar");
+    assert.equal(second.rejected, true);
+    assert.equal(second.httpStatus, 409);
     assert.equal(opened, 1);
     release();
     const done = await first;

@@ -74,13 +74,16 @@ test("un rechazo explícito de OnlyFans sigue yendo a error con el motivo", asyn
   assert.equal(session.getJobs()[0]?.reason, "OnlyFans dice: Wrong price");
 });
 
-test("un 4xx del transporte real pasa a error con el motivo, no a Pendiente", async () => {
-  const error = Object.assign(new Error("No tienes permiso para escribir."), { name: "WorkspaceAccessError", status: 403 });
+test("un 4xx tipado de la server fn pasa a error con el motivo, no a Pendiente", async () => {
   const session = createChatSendSession({
     uuid: () => "id-1",
-    transport: createChatSendTransport(async () => {
-      throw error;
-    }),
+    transport: createChatSendTransport(async () => ({
+      sent: false,
+      rejected: true,
+      reason: "No tienes permiso para escribir.",
+      httpStatus: 403,
+      messageId: null,
+    })),
     waitMs: 20,
   });
   session.submit({ ...draft, realSend: true, now: 1_000 });
@@ -94,4 +97,54 @@ test("un 4xx del transporte real pasa a error con el motivo, no a Pendiente", as
   );
   assert.equal(actions.retry, true);
   assert.equal(actions.review, false);
+});
+
+test("un [401] Unauthorized del middleware, ya serializado, pasa a error en español", async () => {
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    transport: createChatSendTransport(async () => {
+      throw new Error("[401] Unauthorized");
+    }),
+    waitMs: 20,
+  });
+  session.submit({ ...draft, realSend: true, now: 1_000 });
+  await session.whenIdle();
+  assert.equal(session.getJobs()[0]?.state, "error");
+  assert.equal(session.getJobs()[0]?.reason, "Tu sesión ha caducado. Vuelve a entrar.");
+});
+
+test("un 409 de ya enviado se marca enviado; un busy o sellado se pinta pendiente, sin Reintentar", async () => {
+  let posts = 0;
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    transport: createChatSendTransport(async () => {
+      posts += 1;
+      return { sent: false, rejected: true, reason: "Ya salió", httpStatus: 409, messageId: "of-9" };
+    }),
+    waitMs: 20,
+  });
+  session.submit({ ...draft, realSend: true, now: 1_000 });
+  await session.whenIdle();
+  assert.equal(session.getJobs()[0]?.state, "sent");
+  assert.equal(session.getJobs()[0]?.messageId, "of-9");
+  assert.equal(posts, 1);
+
+  const busy = createChatSendSession({
+    uuid: () => "id-2",
+    transport: createChatSendTransport(async () => {
+      posts += 1;
+      return { sent: false, rejected: true, reason: "Pendiente de confirmar", httpStatus: 409, messageId: null };
+    }),
+    waitMs: 20,
+  });
+  busy.submit({ ...draft, realSend: true, now: 2_000 });
+  await busy.whenIdle();
+  assert.equal(busy.getJobs()[0]?.state, "awaiting");
+  assert.equal(busy.getJobs()[0]?.reason, "Pendiente de confirmar");
+  assert.equal(busy.getJobs()[0]?.retryable, false);
+  const before = posts;
+  busy.retry("id-2");
+  await busy.whenIdle();
+  assert.equal(posts, before, "no se reintenta un envío busy/409");
+  assert.equal(busy.getJobs()[0]?.state, "awaiting");
 });

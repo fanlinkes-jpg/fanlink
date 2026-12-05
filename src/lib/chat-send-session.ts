@@ -32,6 +32,7 @@ export type SendTransportResult = {
   sent: boolean;
   reason: string | null;
   messageId: string | null;
+  retry?: boolean;
 };
 
 export type SendTransport = (job: OutboundSend) => Promise<SendTransportResult>;
@@ -146,18 +147,18 @@ export function createChatSendSession(options?: {
   function applyTransportResult(clientId: string, result: SendTransportResult) {
     const current = jobs.find((item) => item.clientId === clientId);
     if (!current || current.state === "sent") return;
-    if (result.sent && result.messageId) {
-      patch(clientId, { state: "sent", messageId: result.messageId, reason: null });
+    if (result.sent) {
+      patch(clientId, { state: "sent", messageId: result.messageId, reason: null, retryable: undefined });
       releaseHold(clientId);
       return;
     }
     if (result.reason === "Pendiente de confirmar") {
-      patch(clientId, { state: "awaiting", reason: result.reason });
+      patch(clientId, { state: "awaiting", reason: result.reason, retryable: false });
       releaseHold(clientId);
       return;
     }
     // Rechazo tardío de OnlyFans: sent:false con motivo. Una excepción no llega aquí.
-    patch(clientId, { state: "error", reason: chatterReason(result.reason) });
+    patch(clientId, { state: "error", reason: chatterReason(result.reason), retryable: result.retry !== false });
   }
 
   async function deliver(job: OutboundSend) {
@@ -289,7 +290,7 @@ export function createChatSendSession(options?: {
     retry(clientId: string, source?: OutboundSend) {
       const local = jobs.find((job) => job.clientId === clientId);
       if (local) {
-        if (local.state !== "error") return;
+        if (local.state !== "error" || local.retryable === false) return;
         patch(clientId, { state: "queued", reason: null });
         pump();
         return;
@@ -357,6 +358,7 @@ function unrefTimer(timer: unknown): void {
 export function sendDeadline(ms: number): { signal: AbortSignal; done: () => void } {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
+  unrefTimer(timer);
   return {
     signal: controller.signal,
     done: () => clearTimeout(timer),

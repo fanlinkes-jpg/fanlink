@@ -26,6 +26,8 @@ export type OutboundSend = SendJob & {
   reason: string | null;
   tagHandle: string | null;
   replyToMessageId?: string | null;
+  /** false: un 409 de ya enviado / sellado no ofrece Reintentar. */
+  retryable?: boolean;
 };
 
 export type ComposerDraft = {

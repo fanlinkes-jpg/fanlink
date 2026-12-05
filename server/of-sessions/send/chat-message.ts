@@ -1,4 +1,5 @@
 import { creatorIdsForChats, WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
+import type { ChatSendRejected, ChatSendViewResult } from "../../../src/lib/chat-send-result.ts";
 import { chatSendGate, publicSendReason, type SendAccount } from "./gate.ts";
 import { deliverChatSend, sendLimitFromEnv } from "./deliver.ts";
 import { claimSend, releaseSendClaim, sendClaimKey } from "./claim.ts";
@@ -51,13 +52,55 @@ function startLease(sql: SendChatHooks["sql"], id: string, claimKey: string): ()
   return () => clearInterval(timer);
 }
 
+export type OutboundClaimCode = "forbidden" | "already_sent" | "awaiting" | "sealed" | "conflict";
+
 export class OutboundClaimError extends Error {
   readonly status: 403 | 409;
-  constructor(status: 403 | 409, message?: string) {
+  readonly code: OutboundClaimCode;
+  readonly messageId: string | null;
+  constructor(status: 403 | 409, message?: string, extras?: { code?: OutboundClaimCode; messageId?: string | null }) {
     super(message ?? (status === 403 ? "No es tuyo" : "No se puede reenviar"));
     this.name = "OutboundClaimError";
     this.status = status;
+    this.code = extras?.code ?? (status === 403 ? "forbidden" : "sealed");
+    this.messageId = extras?.messageId ?? null;
   }
+}
+
+export function rejectedChatSend(error: unknown): ChatSendRejected | null {
+  if (error instanceof WorkspaceAccessError) {
+    const forbidden = /permiso|no es tuyo|no tienes acceso/i.test(error.message);
+    return {
+      sent: false,
+      rejected: true,
+      reason: error.message || (forbidden ? "No tienes permiso para enviar." : "No se pudo enviar."),
+      httpStatus: forbidden ? 403 : 400,
+      messageId: null,
+    };
+  }
+  if (error instanceof OutboundClaimError) {
+    if (error.status === 403) {
+      return {
+        sent: false,
+        rejected: true,
+        reason: error.message || "No es tuyo",
+        httpStatus: 403,
+        messageId: null,
+      };
+    }
+    return {
+      sent: false,
+      rejected: true,
+      reason: error.code === "already_sent" ? "Ya salió" : "Pendiente de confirmar",
+      httpStatus: 409,
+      messageId: error.messageId,
+    };
+  }
+  return null;
+}
+
+function busySend(): ChatSendViewResult {
+  return { sent: false, rejected: true, reason: "Pendiente de confirmar", httpStatus: 409, messageId: null };
 }
 
 /** Vacío es «sin id». Cualquier otra cosa que no sea un uuid se rechaza. */
@@ -115,7 +158,21 @@ export async function sendChatMessageView(
   userId: string,
   input: SendInput,
   hooks?: SendChatHooks,
-): Promise<{ sent: boolean; reason: string | null; messageId: string | null }> {
+): Promise<ChatSendViewResult> {
+  try {
+    return await sendChatMessageBody(userId, input, hooks);
+  } catch (error) {
+    const rejected = rejectedChatSend(error);
+    if (rejected) return rejected;
+    throw error;
+  }
+}
+
+async function sendChatMessageBody(
+  userId: string,
+  input: SendInput,
+  hooks?: SendChatHooks,
+): Promise<ChatSendViewResult> {
   const clientId = parseClientId(input.clientId);
   const prepared = hooks ?? await loadProductionHooks(userId, input);
   const access = prepared.access;
@@ -132,7 +189,7 @@ export async function sendChatMessageView(
   const sql = prepared.sql;
   await expireStuckPending(sql);
   const replay = await replayOf(sql, clientId, access.userId, input.creatorId, input.threadKey);
-  if (replay === "busy") return { sent: false, reason: "Ya se está enviando", messageId: null };
+  if (replay === "busy") return busySend();
   const body = replay ? replay.body : typedBody;
   const priceCents = replay ? replay.priceCents : input.priceCents;
   const fanKey = replay ? replay.fanKey : input.fanKey;
@@ -179,11 +236,11 @@ export async function sendChatMessageView(
     vaultItemIds,
   });
   if (replay && !(await reopenOutboundError(sql, replay.id, access.userId, creatorId, threadKey))) {
-    throw new OutboundClaimError(409);
+    throw new OutboundClaimError(409, "No se puede reenviar", { code: "sealed" });
   }
   if (!(await claimSend(sql, claimKey, id))) {
-    if (replay) await markOutboundError(sql, id, "Ya se está enviando");
-    return { sent: false, reason: "Ya se está enviando", messageId: null };
+    if (replay) await markOutboundAwaiting(sql, id);
+    return busySend();
   }
   prepared.vaultPieces?.splice(0, prepared.vaultPieces.length, ...planned.pieces);
   let browserOpened = false;
@@ -207,7 +264,7 @@ export async function sendChatMessageView(
       if (!inserted) {
         await releaseSendClaim(sql, claimKey, id);
         await rejectForeign(sql, id, access.userId, creatorId, threadKey);
-        return { sent: false, reason: "Ya se está enviando", messageId: null };
+        return busySend();
       }
       if (vaultItemIds.length > 0) await recordOutboundMedia(sql, id, creatorId, vaultItemIds);
     }
@@ -387,19 +444,34 @@ async function replayOf(
   const row = await readOutboundClaim(sql, clientId);
   if (!row) return null;
   if (row.authorId !== authorId) throw new OutboundClaimError(403);
-  if (row.creatorId !== creatorId || (row.threadKey ?? "") !== threadKey) throw new OutboundClaimError(409);
-  if (sealedOutbound(row)) throw new OutboundClaimError(409);
+  if (row.creatorId !== creatorId || (row.threadKey ?? "") !== threadKey) {
+    throw new OutboundClaimError(409, "No se puede reenviar", { code: "conflict" });
+  }
+  if (sealedOutbound(row)) throw sealedClaim(row);
   if (row.status !== "error") return "busy";
   return row;
+}
+
+
+function sealedClaim(row: Pick<OutboundClaimRow, "status" | "errorReason" | "ofMessageKey" | "matchedMessageKey">): OutboundClaimError {
+  const messageId = row.ofMessageKey ?? row.matchedMessageKey ?? null;
+  if (row.status === "sent" || messageId) {
+    return new OutboundClaimError(409, "No se puede reenviar", { code: "already_sent", messageId });
+  }
+  if (row.errorReason === "Pendiente de confirmar") {
+    return new OutboundClaimError(409, "Pendiente de confirmar", { code: "awaiting" });
+  }
+  return new OutboundClaimError(409, "No se puede reenviar", { code: "sealed" });
 }
 
 async function rejectForeign(sql: ReadSql, id: string, authorId: string, creatorId: string, threadKey: string): Promise<void> {
   const row = await readOutboundClaim(sql, id);
   if (!row) return;
   if (row.authorId !== authorId) throw new OutboundClaimError(403);
-  if (row.creatorId !== creatorId || (row.threadKey ?? "") !== threadKey || sealedOutbound(row)) {
-    throw new OutboundClaimError(409);
+  if (row.creatorId !== creatorId || (row.threadKey ?? "") !== threadKey) {
+    throw new OutboundClaimError(409, "No se puede reenviar", { code: "conflict" });
   }
+  if (sealedOutbound(row)) throw sealedClaim(row);
 }
 
 /** El navegador no elige la pieza. Un título suelto no se pulsa. */
