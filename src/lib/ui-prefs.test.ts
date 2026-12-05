@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mediaBlurred, readComposerLanguage, readSfw, readTranslateAuto, readTranslateMode, writeComposerLanguage, writeSfw, writeTranslateAuto, writeTranslateMode } from "./ui-prefs.ts";
+import { readFanChoice, writeFanChoice, mediaBlurred, readComposerLanguage, readSfw, readTranslateAuto, readTranslateMode, writeComposerLanguage, writeSfw, writeTranslateAuto, writeTranslateMode } from "./ui-prefs.ts";
 
 function memory() {
   const box = new Map<string, string>();
@@ -50,4 +50,16 @@ test("el idioma admite la lista amplia, y la traducción automática y su modo s
   writeTranslateMode(storage, "u1", "replace");
   assert.equal(readTranslateMode(storage, "u1"), "replace");
   assert.equal(readTranslateMode(storage, "u2"), "below");
+});
+
+test("el idioma al que se traduce lo que escribo se define arriba, es por usuario y por defecto es el detectado", () => {
+  const storage = memory();
+  assert.equal(readFanChoice(storage, "u1"), "auto");
+  writeFanChoice(storage, "u1", "en");
+  assert.equal(readFanChoice(storage, "u1"), "en");
+  assert.equal(readFanChoice(storage, "u2"), "auto");
+  writeFanChoice(storage, "u1", "auto");
+  assert.equal(readFanChoice(storage, "u1"), "auto");
+  storage.setItem("fanlink.ui.u1.translate.fan", "klingon");
+  assert.equal(readFanChoice(storage, "u1"), "auto", "un valor raro vuelve a auto");
 });

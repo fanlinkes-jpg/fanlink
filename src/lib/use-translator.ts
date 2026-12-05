@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   TranslateError,
   browserHost,
@@ -60,6 +60,10 @@ function retryOnNextGesture(): void {
   document.addEventListener("keydown", run, true);
 }
 
+/** Reintentos de un mensaje tras un fallo del servidor, cada 8 s, antes de enseñar el aviso. */
+export const AUTO_RETRIES = 3;
+export const AUTO_RETRY_MS = 8_000;
+
 export type TranslatedState =
   | { state: "idle" }
   | { state: "loading"; progress: number | null }
@@ -82,12 +86,17 @@ export function useTranslated(input: {
   const tick = useTranslatorVersion();
   const [state, setState] = useState<TranslatedState>({ state: "idle" });
   const key = JSON.stringify([input.texts, input.target, input.source ?? null, input.fallbackSource ?? null]);
+  // Un fallo del servidor (ocupado, corte) se reintenta solo, tras los reintentos del cliente, y mientras
+  // tanto el mensaje sigue «traduciendo»: el aviso solo sale cuando falla de verdad varias veces seguidas.
+  const [again, setAgain] = useState(0);
+  const attempts = useRef({ key: "", count: 0 });
   useEffect(() => {
     if (!input.enabled || input.texts.every((text) => !text.trim())) {
       setState({ state: "idle" });
       return;
     }
     let stop = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     setState((current) => (current.state === "done" ? current : { state: "loading", progress: null }));
     translateManyAuto(input.texts, {
       source: input.source ?? null,
@@ -102,14 +111,22 @@ export function useTranslated(input: {
       if (stop) return;
       const code = error instanceof TranslateError ? error.code : "failed";
       if (code === "needs-download") retryOnNextGesture();
+      if (attempts.current.key !== key) attempts.current = { key, count: 0 };
+      if ((code === "rate-limit" || code === "failed") && attempts.current.count < AUTO_RETRIES) {
+        attempts.current.count += 1;
+        setState({ state: "loading", progress: null });
+        retryTimer = setTimeout(() => setAgain((value) => value + 1), AUTO_RETRY_MS);
+        return;
+      }
       setState({ state: "error", code, source: error instanceof TranslateError ? error.source : null, target: error instanceof TranslateError ? error.target : null });
     });
     return () => {
       stop = true;
+      if (retryTimer) clearTimeout(retryTimer);
     };
-    // `key` resume texts, target y origen. `tick` reintenta cuando acaba una descarga.
+    // `key` resume texts, target y origen. `tick` reintenta cuando acaba una descarga; `again`, tras un fallo del servidor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, input.enabled, tick]);
+  }, [key, input.enabled, tick, again]);
   return state;
 }
 
