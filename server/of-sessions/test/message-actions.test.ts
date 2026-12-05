@@ -14,6 +14,7 @@ import {
   normalizeMessageActionRequest,
   normalizeReportReasons,
   ofActionAccepted,
+  ofUnsendAlreadyGone,
   ofErrorText,
   publicOfActionReason,
   readReportReasons,
@@ -362,4 +363,108 @@ test("ofActionAccepted y el motivo público no filtran secretos", () => {
   assert.equal(ofActionAccepted(400, { error: { message: "no" } }), false);
   assert.equal(ofErrorText({ error: { message: "sess=abc token" } }), null);
   assert.equal(publicOfActionReason(400, { error: { message: "Nope" } }, "fallback"), "Nope");
+});
+
+test("anular: sin evidencia del cuerpo real, un HTML o null no confirma y un 204 o un objeto JSON sí (sin probar contra OnlyFans)", () => {
+  // Otras acciones siguen igual: un 200 sin objeto no se rechaza (p. ej. un like).
+  assert.equal(ofActionAccepted(200, null), true);
+  assert.equal(ofActionAccepted(200, "<html></html>"), true);
+  // Anular: opción segura.
+  assert.equal(ofActionAccepted(200, null, "unsend"), false);
+  assert.equal(ofActionAccepted(200, "<html></html>", "unsend"), false);
+  assert.equal(ofActionAccepted(200, [], "unsend"), false);
+  assert.equal(ofActionAccepted(200, { success: true }, "unsend"), true);
+  assert.equal(ofActionAccepted(200, {}, "unsend"), true);
+  assert.equal(ofActionAccepted(200, { success: false }, "unsend"), false);
+  assert.equal(ofActionAccepted(204, null, "unsend"), true);
+  assert.equal(ofActionAccepted(204, "<html></html>", "unsend"), true);
+  assert.equal(ofUnsendAlreadyGone(404), true);
+  assert.equal(ofUnsendAlreadyGone(200), false);
+  assert.equal(ofUnsendAlreadyGone(400), false);
+});
+
+
+test("un 200 con cuerpo vacío o no JSON no confirma anular; un 204 sí (sin probar contra OnlyFans)", async () => {
+  const request = { action: "unsend" as const, messageId: "9", fanId: "2" };
+  const empty = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: {
+      rules,
+      now: () => 1_700_000_000_000,
+      fetch: (async () => ({ status: 200, ok: true, json: async () => { throw new Error("vacío"); } }) as unknown as Response) as typeof fetch,
+    },
+    request,
+  });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.wrote, false);
+
+  const html = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: {
+      rules,
+      now: () => 1_700_000_000_000,
+      fetch: (async () => ({ status: 200, ok: true, json: async () => "<html>login</html>" }) as unknown as Response) as typeof fetch,
+    },
+    request,
+  });
+  assert.equal(html.ok, false);
+  assert.equal(html.wrote, false);
+
+  const noContent = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: harness(204, null).deps,
+    request,
+  });
+  assert.equal(noContent.ok, true);
+  assert.equal(noContent.wrote, true);
+});
+
+test("si anular se reintenta y OnlyFans responde 404, cuenta como hecho: el mensaje ya no existe", async () => {
+  const gone = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: harness(404, { error: { message: "Not Found" } }).deps,
+    request: { action: "unsend", messageId: "9", fanId: "2" },
+  });
+  assert.equal(gone.ok, true);
+  assert.equal(gone.wrote, true);
+  // Un like u otra acción no se da por hecha con un 404.
+  const like = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: harness(404, null).deps,
+    request: { action: "like", messageId: "9", fanId: "2" },
+  });
+  assert.equal(like.ok, false);
+  assert.equal(like.wrote, false);
+});
+
+test("un fetch que no respeta la señal también suelta el turno al agotar el tope y no se da por hecha", async () => {
+  const hungFetch = (async () => new Promise<Response>(() => undefined)) as typeof fetch;
+  const started = Date.now();
+  const result = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: { rules, now: () => 1_700_000_000_000, fetch: hungFetch },
+    request: { action: "unsend", messageId: "9", fanId: "2" },
+    timeoutMs: 60,
+  });
+  assert.ok(Date.now() - started < 2_000, "no se queda colgada");
+  assert.equal(result.ok, false);
+  assert.equal(result.wrote, false);
 });

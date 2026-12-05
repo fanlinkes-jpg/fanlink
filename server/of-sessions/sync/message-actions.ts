@@ -261,14 +261,32 @@ export function publicOfActionReason(status: number | null, data: unknown, fallb
   return (fallback || "OnlyFans no ha aceptado la acción.").slice(0, 180);
 }
 
-/** El cliente web de OnlyFans solo da la acción por hecha si success no es false. */
-export function ofActionAccepted(status: number | null, data: unknown): boolean {
+/**
+ * El cliente web de OnlyFans solo da la acción por hecha si success no es false (leído en el JS público
+ * de OnlyFans, módulos citados al inicio de este archivo). Eso no dice qué cuerpo trae un DELETE de
+ * mensaje correcto: en el repo no hay captura, fixture sacado de OnlyFans ni log de servidor de esa
+ * respuesta. Sin esa evidencia, para anular se usa la opción segura, sin probar contra OnlyFans:
+ * un 204 o un objeto JSON confirma; un HTML, un null o un 200 sin objeto no.
+ */
+export type OfActionKind = "default" | "unsend";
+
+export function ofActionAccepted(status: number | null, data: unknown, kind: OfActionKind = "default"): boolean {
   if (status == null || status < 200 || status >= 300) return false;
-  if (!data || typeof data !== "object" || Array.isArray(data)) return true;
+  if (kind === "unsend") {
+    if (status === 204) return true;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  } else if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return true;
+  }
   const row = data as Record<string, unknown>;
   if (row.success === false) return false;
   if (row.error != null && row.success !== true) return false;
   return true;
+}
+
+/** Reintento de anular: el mensaje ya no está en OnlyFans (404). No hay en el código otro equivalente. Sin probar contra OnlyFans el cuerpo de ese 404. */
+export function ofUnsendAlreadyGone(status: number | null): boolean {
+  return status === 404;
 }
 
 /**
@@ -302,6 +320,7 @@ async function call(
   method: "GET" | "POST" | "PUT" | "DELETE",
   body: Record<string, unknown> | null,
   timeoutMs = MESSAGE_ACTION_TIMEOUT_MS,
+  kind: OfActionKind = "default",
 ): Promise<{ ok: boolean; status: number | null; reason: string | null; data: unknown }> {
   const auth = sessionForApi(state, deps.now());
   if ("reason" in auth) return { ok: false, status: null, reason: "La sesión de OnlyFans no está lista.", data: null };
@@ -313,14 +332,13 @@ async function call(
   let response: Response;
   let data: unknown = null;
   try {
-    response = await deps.fetch(`https://onlyfans.com${path}`, {
+    // El tope cubre la petición y el cuerpo, también si fetch o json() no respetan la señal.
+    response = await raceAbort(deps.fetch(`https://onlyfans.com${path}`, {
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
       signal,
-    });
-    // El tope cubre también el cuerpo: un 200 con el cuerpo colgado no puede dar la acción por hecha.
-    // El fetch real rechaza al abortar; se compite con la señal por si el cuerpo no la respeta.
+    }), signal);
     try {
       data = await raceAbort(response.json(), signal);
     } catch {
@@ -330,6 +348,10 @@ async function call(
   } catch (error) {
     if (signal.aborted) return { ok: false, status: null, reason: MESSAGE_ACTION_TIMEOUT_REASON, data: null };
     throw error;
+  }
+  // Si el tope se agotó y OnlyFans sí lo aplicó, el reintento ve que el mensaje ya no existe.
+  if (kind === "unsend" && ofUnsendAlreadyGone(response.status)) {
+    return { ok: true, status: response.status, reason: null, data };
   }
   if (response.status === 401) return { ok: false, status: 401, reason: "OnlyFans ha rechazado la sesión. Pulsa Reconectar.", data };
   if (response.status === 429) return { ok: false, status: 429, reason: "OnlyFans pide esperar. Inténtalo en unos minutos.", data };
@@ -341,7 +363,7 @@ async function call(
       data,
     };
   }
-  if (!ofActionAccepted(response.status, data)) {
+  if (!ofActionAccepted(response.status, data, kind)) {
     return {
       ok: false,
       status: response.status,
@@ -367,7 +389,8 @@ export async function writeMessageAction(input: {
   if (!gate.allowed) return { ok: false, reason: gate.reason, wrote: false, action: input.request.action };
   const plan = messageActionPlan(input.request);
   if (!plan.ok) return { ok: false, reason: plan.reason, wrote: false, action: input.request.action };
-  const page = await call(input.state, input.deps, plan.path, plan.method, plan.body, input.timeoutMs);
+  const kind: OfActionKind = input.request.action === UNSEND_ACTION ? "unsend" : "default";
+  const page = await call(input.state, input.deps, plan.path, plan.method, plan.body, input.timeoutMs, kind);
   return { ok: page.ok, reason: page.reason, wrote: page.ok, action: input.request.action };
 }
 
