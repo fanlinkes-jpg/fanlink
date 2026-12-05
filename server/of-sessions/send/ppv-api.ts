@@ -1,5 +1,5 @@
 import { ppvSendProblem } from "../../../src/lib/composer-tools.ts";
-import { redactRejectBody, rejectReason } from "./reject-body.ts";
+import { rejectLogLine, rejectReason } from "./reject-body.ts";
 import { onlineChatId, onlineMessageBody, onlineMessagePath } from "./online-broadcast.ts";
 
 export { ppvSendProblem };
@@ -72,10 +72,15 @@ export async function deliverPpvPost(input: {
     return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
   }
   if (response.status === 429 || response.retryAfterMs > 0) {
+    (input.log ?? console.info)(`[fanlink:send] ppv rechazado ${rejectLogLine(response.status, response.errorText)}`);
     return { messageId: null, reason: "OnlyFans respondió 429", dryRun: false };
   }
+  if (response.status >= 500) {
+    (input.log ?? console.info)(`[fanlink:send] ppv rechazado ${rejectLogLine(response.status, response.errorText)}`);
+    return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
+  }
   if (response.status < 200 || response.status >= 300) {
-    (input.log ?? console.info)(`[fanlink:send] ppv rechazado status=${response.status} cuerpo=${redactRejectBody(response.errorText) || "-"}`);
+    (input.log ?? console.info)(`[fanlink:send] ppv rechazado ${rejectLogLine(response.status, response.errorText)}`);
     return { messageId: null, reason: rejectReason(response.errorText) ?? "No se envió", dryRun: false };
   }
   const messageId = messageIdOf(response.json);

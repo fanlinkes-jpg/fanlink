@@ -1,5 +1,5 @@
 import { ONLINE_FAN_CAP } from "../../../src/lib/online-fan-row.ts";
-import { redactRejectBody, rejectReason } from "./reject-body.ts";
+import { rejectLogLine, rejectReason } from "./reject-body.ts";
 import { PPV_NEEDS_MEDIA } from "../../../src/lib/composer-tools.ts";
 import type { SignRules } from "../sync/of-sign.ts";
 import { readJsonBody } from "../sync/of-sign.ts";
@@ -250,10 +250,15 @@ export async function deliverTextReplyPost(input: {
     return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
   }
   if (response.status === 429 || response.retryAfterMs > 0) {
+    (input.log ?? console.info)(`[fanlink:send] texto rechazado ${rejectLogLine(response.status, response.errorText)}`);
     return { messageId: null, reason: "OnlyFans respondió 429", dryRun: false };
   }
+  if (response.status >= 500) {
+    (input.log ?? console.info)(`[fanlink:send] texto rechazado ${rejectLogLine(response.status, response.errorText)}`);
+    return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
+  }
   if (response.status < 200 || response.status >= 300) {
-    (input.log ?? console.info)(`[fanlink:send] texto rechazado status=${response.status} cuerpo=${redactRejectBody(response.errorText) || "-"}`);
+    (input.log ?? console.info)(`[fanlink:send] texto rechazado ${rejectLogLine(response.status, response.errorText)}`);
     return { messageId: null, reason: rejectReason(response.errorText) ?? "No se envió", dryRun: false };
   }
   const messageId = textReplyIdOf(response.json);

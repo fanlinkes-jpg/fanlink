@@ -8,6 +8,8 @@ import { chromium } from "playwright";
 import { claimSend, sendClaimKey } from "../send/claim.ts";
 import { composeChat } from "../send/compose.ts";
 import { sendChatMessageView, type SendChatHooks } from "../send/chat-message.ts";
+import { deliverPpvPost } from "../send/ppv-api.ts";
+import { deliverTextReplyPost } from "../send/online-broadcast.ts";
 import { attachmentsConfirmed, planVaultPieces, vaultPieceReady } from "../send/vault-piece.ts";
 import type { ReadSql } from "../sync/store.ts";
 import { startFixture } from "./fixture-site.ts";
@@ -18,7 +20,7 @@ const SEND_FILES = ["0007_of_reads.sql", "0008_sync_schedule.sql", "0009_of_chat
 
 const account = { id: "acc-9", creatorId: "9ikis52", identityHandle: "bigpoppa1111", identityUserId: "42", identityState: "ok", label: "Prueba" };
 const access = { userId: "chatter-a", role: "member" as const, perms: ["mensajes"], creatorIds: ["9ikis52"] };
-const env = { FANLINK_ENABLE_SEND: "true", FANLINK_SEND_ALLOW_ACCOUNTS: "9ikis52,@bigpoppa1111" };
+const env = { FANLINK_SEND_PER_MINUTE: "30", FANLINK_ENABLE_SEND: "true", FANLINK_SEND_ALLOW_ACCOUNTS: "9ikis52,@bigpoppa1111" };
 
 test("se adjunta por id aunque el título falte o se repita, y el título solo no basta", () => {
   const mirror = [
@@ -242,6 +244,41 @@ test("un PPV que la API rechaza es un error, no «Pendiente de confirmar»; sin 
     assert.equal(ok.sent, true);
     assert.equal((await status("bien"))?.status, "sent");
     assert.equal(opened, 0);
+  } finally {
+    await db.close();
+  }
+});
+
+test("POST cortado (socket hang up) por sendChatMessageView: PPV y texto quedan pendientes, sin abrir el navegador y sin segundo POST", async () => {
+  const db = new PGlite();
+  try {
+    await apply(db, SEND_FILES);
+    await db.exec(`insert into staff_profile (user_id, display_name, role) values ('chatter-a', 'Ana', 'member')`);
+    await db.exec(`insert into of_vault_item (creator_id, item_key, title, folder, list_name) values ('9ikis52', '501', 'playa', 'Playa', 'Playa')`);
+    const sql = asSql(db);
+    let opened = 0;
+    let posts = 0;
+    const cut = async () => { posts += 1; throw new Error("socket hang up"); };
+    const base: SendChatHooks = { ...hooks(sql, async () => { opened += 1; return { messageId: null, reason: null }; }) };
+    const status = async (body: string) => (await db.query<{ status: string; error_reason: string | null }>(
+      "select status, error_reason from of_chat_outbound where body = $1", [body])).rows[0];
+
+    const ppv = await sendChatMessageView("chatter-a",
+      { creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "ppv cortado", priceCents: 4000, vaultItemIds: ["501"] },
+      { ...base, postPpv: (p) => deliverPpvPost({ ...p, dryRun: false, request: cut }) });
+    assert.equal(ppv.sent, false);
+    assert.equal(ppv.reason, "Pendiente de confirmar");
+    assert.deepEqual(await status("ppv cortado"), { status: "pending", error_reason: "Pendiente de confirmar" });
+
+    const text = await sendChatMessageView("chatter-a",
+      { creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "texto cortado", priceCents: null },
+      { ...base, postSigned: (p) => deliverTextReplyPost({ ...p, dryRun: false, request: cut }) });
+    assert.equal(text.sent, false);
+    assert.equal(text.reason, "Pendiente de confirmar");
+    assert.deepEqual(await status("texto cortado"), { status: "pending", error_reason: "Pendiente de confirmar" });
+
+    assert.equal(posts, 2, "un POST por envío, ninguno reintentado");
+    assert.equal(opened, 0, "no vuelve al navegador");
   } finally {
     await db.close();
   }
