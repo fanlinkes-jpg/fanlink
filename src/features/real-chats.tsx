@@ -1055,12 +1055,14 @@ export function RealChatsPage() {
     const params = new URLSearchParams();
     if (selected?.creatorId) params.set("creatorId", selected.creatorId);
     if (selected?.threadKey) params.set("threadKey", selected.threadKey);
+    // El aviso en directo solo mira la creadora de la bandeja: lo de otra cuenta no recarga esta.
+    if (inboxCreator) params.set("scope", inboxCreator);
     const source = new EventSource(`/api/chat-live?${params.toString()}`);
     source.addEventListener("chats", () => {
       void refresh();
     });
     return () => source.close();
-  }, [selected?.creatorId, selected?.threadKey]);
+  }, [selected?.creatorId, selected?.threadKey, inboxCreator]);
   useEffect(() => {
     const onLeave = (event: BeforeUnloadEvent) => {
       if (!chatSendSession.shouldWarn()) return;

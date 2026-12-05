@@ -42,3 +42,24 @@ export function chatIntervalMinutes(storedMin: number, _inboxOpen = false): numb
 export function liveCursorChanged(previous: string | null, next: string | null): boolean {
   return next != null && next !== previous;
 }
+
+type CursorSql = { query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]> };
+
+/**
+ * Último cambio guardado de una creadora (mensajes, hilos y notas). Sin creadora, el de todas.
+ * Un cambio en otra cuenta ya no despierta la bandeja de esta.
+ */
+export async function readLiveCursor(sql: CursorSql, creatorId: string | null): Promise<string | null> {
+  const scoped = creatorId != null && creatorId !== "";
+  const where = scoped ? " where creator_id = $1" : "";
+  const params = scoped ? [creatorId] : [];
+  const rows = await sql.query<{ cursor: string | null }>(
+    `select greatest(
+       (select max(synced_at) from of_chat_message${where}),
+       (select max(synced_at) from of_chat_thread${where}),
+       (select max(updated_at) from of_fan_note${where})
+     )::text as cursor`,
+    params,
+  );
+  return rows[0]?.cursor ?? null;
+}
