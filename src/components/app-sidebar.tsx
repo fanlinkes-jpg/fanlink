@@ -78,13 +78,14 @@ function OnlyFansMark({ className }: { className?: string }) {
   );
 }
 
-function UnreadBadge({ text, inline }: { text: string; inline?: boolean }) {
+/** Plegado, el globo va en la esquina de arriba a la derecha del icono, pequeño y con borde del color del fondo, para que el icono se vea entero. */
+function UnreadBadge({ text, inline, active }: { text: string; inline?: boolean; active?: boolean }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#ff5a7a] px-1 text-[10px] font-bold leading-none text-white",
-        inline ? "shrink-0" : "absolute -right-0.5 -top-0.5 ring-2 ring-surface",
+        "grid place-items-center rounded-full bg-[#ff5a7a] font-bold leading-none text-white",
+        inline ? "h-[18px] min-w-[18px] shrink-0 px-1 text-[10px]" : cn("absolute left-[13px] -top-[7px] h-4 min-w-4 px-[3px] text-[10px] ring-2", active ? "ring-raised" : "ring-surface"),
       )}
     >
       {text}
@@ -122,7 +123,7 @@ function NavItem({
     <>
       <span className={cn("relative grid shrink-0 place-items-center", expanded ? "h-5 w-5" : "h-5 w-5")}>
         <Icon className="h-5 w-5" />
-        {!expanded && badge ? <UnreadBadge text={badge} /> : null}
+        {!expanded && badge ? <UnreadBadge text={badge} active={active} /> : null}
       </span>
       {expanded ? (
         <>

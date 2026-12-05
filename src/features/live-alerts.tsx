@@ -7,29 +7,11 @@ import { useCrm } from "@/lib/crm";
 import { writeInboxCreator } from "@/lib/inbox-scope";
 import { rememberOpenThread } from "@/lib/open-thread";
 import { ALERT_KINDS, ALERT_LABELS, ALERT_PREFS_KEY, alertTitle, freshAlerts, parseAlertPrefs, summarizeAlerts, type AlertEvent, type AlertPrefs } from "@/lib/live-alerts";
+import { playAlertSound, unlockAlertSound } from "@/lib/alert-sound";
 
 const POLL_MS = 20_000;
 const POLL_HIDDEN_MS = 60_000;
 const RECENT_MAX = 15;
-
-function beep() {
-  try {
-    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.frequency.value = 880;
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.25);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.25);
-    setTimeout(() => void ctx.close(), 400);
-  } catch {
-    // Sin audio: el aviso sigue saliendo en pantalla.
-  }
-}
 
 /** Registro del service worker (public/sw.js). Sin él, los avisos del sistema salen igual con la pestaña abierta. */
 async function systemWorker(): Promise<ServiceWorkerRegistration | null> {
@@ -60,6 +42,21 @@ export function LiveAlerts() {
   const seen = useRef(new Set<string>());
   const worker = useRef<ServiceWorkerRegistration | null>(null);
   const since = useRef<string | null>(null);
+
+  useEffect(() => {
+    const onGesture = () => { void unlockAlertSound(); };
+    window.addEventListener("pointerdown", onGesture);
+    window.addEventListener("keydown", onGesture);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void unlockAlertSound();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("pointerdown", onGesture);
+      window.removeEventListener("keydown", onGesture);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
 
   function nameOf(creatorId: string): string {
     return creators.find((creator) => creator.id === creatorId)?.name ?? "";
@@ -110,7 +107,7 @@ export function LiveAlerts() {
         if (fresh.length === 0) return;
         setRecent((current) => [...fresh.reverse(), ...current].slice(0, RECENT_MAX));
         setUnread((count) => count + fresh.length);
-        if (prefsRef.current.sound) beep();
+        if (prefsRef.current.sound) playAlertSound(true);
         for (const item of summarizeAlerts(fresh.slice().reverse())) {
           toast(item.title, item.event ? { description: nameOf(item.event.creatorId) || undefined, action: { label: "Abrir chat", onClick: () => openChat(item.event!) } } : undefined);
           if (prefsRef.current.system && typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -163,7 +160,7 @@ export function LiveAlerts() {
         {unread > 0 ? <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-[#e5484d] px-1 text-center text-[10px] font-semibold leading-4 text-white" data-testid="live-alerts-unread">{unread}</span> : null}
       </button>
       {open ? (
-        <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl border border-[#e6e8ee] bg-white p-3 text-sm text-[#1c2333] shadow-lg" data-testid="live-alerts-panel">
+        <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl max-md:fixed max-md:inset-x-2 max-md:top-[76px] max-md:mt-0 max-md:max-h-[calc(100dvh-140px)] max-md:w-auto max-md:overflow-y-auto border border-[#e6e8ee] bg-white p-3 text-sm text-[#1c2333] shadow-lg" data-testid="live-alerts-panel">
           <p className="font-semibold">Avisos</p>
           <p className="mb-2 text-xs text-[#6d7585]">Se leen cada 20 s de lo que el CRM sincroniza de OnlyFans. Solo de tus creadoras.</p>
           <div className="space-y-1">
@@ -174,7 +171,11 @@ export function LiveAlerts() {
               </label>
             ))}
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked={prefs.sound} onChange={(event) => update({ ...prefs, sound: event.target.checked })} />
+              <input type="checkbox" checked={prefs.sound} onChange={(event) => {
+                const sound = event.target.checked;
+                update({ ...prefs, sound });
+                if (sound) void unlockAlertSound().then(() => { playAlertSound(true, { force: true }); });
+              }} />
               Sonido
             </label>
             <label className="flex items-center gap-2">

@@ -136,9 +136,9 @@ test("el panel real del chat monta VaultBrowser con tarjetas cuadradas", async (
     await page.getByText("Fan de prueba").first().waitFor();
     await page.getByRole("button", { name: "Add from media vault", exact: true }).click();
     const panel = page.getByRole("region", { name: "Panel Add from media vault" });
-    await panel.getByText("B/G LA DUCHA").waitFor();
-    await panel.getByText("4 fotos · 2 vídeos").waitFor();
-    await panel.getByText("22 fotos · 18 vídeos").waitFor();
+    await panel.getByText("B/G LA DUCHA").filter({ visible: true }).waitFor();
+    await panel.getByText("4 fotos · 2 vídeos").filter({ visible: true }).waitFor();
+    await panel.getByText("22 fotos · 18 vídeos").filter({ visible: true }).waitFor();
     const box = await panel.locator("[data-vault-card]").first().boundingBox();
     assert.ok(box, "VaultBrowser no pintó tarjetas");
     assert.ok(box.height >= 80, `alto ${box.height}`);
@@ -420,7 +420,7 @@ async function openVaultPanel(page: Page, port: number): Promise<void> {
   });
   await page.getByText("Fan de prueba").first().waitFor();
   await page.getByRole("button", { name: "Add from media vault", exact: true }).click();
-  await page.getByRole("region", { name: "Panel Add from media vault" }).getByText("B/G LA DUCHA").waitFor();
+  await page.getByRole("region", { name: "Panel Add from media vault" }).getByText("B/G LA DUCHA").filter({ visible: true }).waitFor();
 }
 
 function chatList() {
