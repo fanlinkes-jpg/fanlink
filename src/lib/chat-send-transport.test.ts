@@ -7,6 +7,7 @@ import { tagHttpStatusError } from "./auth/middleware.ts";
 import { rejectedChatSend } from "../../server/of-sessions/send/chat-message.ts";
 import { OutboundClaimError } from "../../server/of-sessions/send/chat-message.ts";
 import {
+  CROSS_SITE_BLOCKED_REASON,
   CROSS_SITE_REASON,
   UNAUTHORIZED_REASON,
   looksTechnical,
@@ -26,7 +27,7 @@ class UnauthorizedError extends Error {
 class CrossSiteRequestError extends Error {
   readonly status = 403;
   constructor() {
-    super(CROSS_SITE_REASON);
+    super(CROSS_SITE_BLOCKED_REASON);
     this.name = "CrossSiteRequestError";
   }
 }
@@ -103,7 +104,7 @@ test("un 401 del middleware llega como [401] Unauthorized tras ShallowErrorPlugi
 test("un CrossSite del middleware llega etiquetado y se muestra en español; looksTechnical no lo filtra", async () => {
   assert.equal(looksTechnical(CROSS_SITE_REASON), false);
   const tagged = thrownTagged(new CrossSiteRequestError());
-  assert.equal(tagged.message, `[403] ${CROSS_SITE_REASON}`);
+  assert.equal(tagged.message, `[403] ${CROSS_SITE_BLOCKED_REASON}`);
   const back = await startRoundTrip(tagged);
   const result = chatSendFromThrown(back);
   assert.equal(result.reason, CROSS_SITE_REASON);
@@ -124,7 +125,14 @@ test("un 409 already_sent serializado se trata como enviado; un 409 sellado o bu
   const asSealed = chatSendFromClientResult(sealed);
   assert.equal(asSealed.sent, false);
   assert.equal(asSealed.retry, false);
-  assert.equal(asSealed.reason, "Pendiente de confirmar");
+  assert.equal(asSealed.reason, "Este envío ya no se puede repetir.");
+
+  const conflict = await startRoundTrip(rejectedChatSend(new OutboundClaimError(409, "No se puede reenviar", { code: "conflict" }))!);
+  const asConflict = chatSendFromClientResult(conflict);
+  assert.equal(asConflict.sent, false);
+  assert.equal(asConflict.retry, false);
+  assert.equal(asConflict.reason, "Este envío no corresponde a este hilo.");
+  assert.notEqual(asConflict.reason, "Pendiente de confirmar");
 
   const busy = chatSendFromClientResult({
     sent: false,
@@ -173,4 +181,34 @@ test("runChatSendTransport aplica la misma regla al resultado tipado y al corte"
 
   const ok = await createChatSendTransport(async () => ({ sent: true, reason: null, messageId: "m-1" }))(job);
   assert.deepEqual(ok, { sent: true, reason: null, messageId: "m-1" });
+});
+
+test("el 403 Forbidden de texto plano del CSRF de TanStack Start se pinta en español, no Pendiente", async () => {
+  const { createCsrfMiddleware } = await import("@tanstack/react-start");
+  const csrf = createCsrfMiddleware();
+  const request = new Request("http://127.0.0.1/_serverFn/sendChatMessage", {
+    method: "POST",
+    headers: { "Sec-Fetch-Site": "cross-site", Origin: "https://evil.example" },
+  });
+  const run = csrf.options.server as unknown as (ctx: { request: Request; next: () => Promise<Response> }) => Promise<Response>;
+  const response = await run({
+    request,
+    next: async () => {
+      throw new Error("el CSRF no debería dejar pasar la petición");
+    },
+  });
+  assert.equal(response instanceof Response, true, "el middleware devuelve la Response del framework");
+  assert.equal(response.status, 403);
+  assert.equal((response.headers.get("content-type") ?? "").includes("text/plain"), true);
+  const clone = response.clone();
+  const textBody = await response.text();
+  assert.equal(textBody, "Forbidden");
+  // Como hace @tanstack/start-client-core serverFnFetcher: `throw new Error(await response.text())`.
+  const fromError = chatSendFromThrown(new Error(textBody));
+  assert.equal(fromError.reason, CROSS_SITE_REASON);
+  assert.equal(fromError.retry, false);
+  assert.notEqual(fromError.reason, "Pendiente de confirmar");
+  const fromResponse = chatSendFromThrown(clone);
+  assert.equal(fromResponse.reason, CROSS_SITE_REASON);
+  assert.equal(fromResponse.retry, false);
 });

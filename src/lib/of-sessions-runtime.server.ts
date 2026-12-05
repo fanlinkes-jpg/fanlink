@@ -2014,7 +2014,7 @@ export async function saveFanFlagView(
 export async function recordChatOutboundView(
   userId: string,
   input: { creatorId: string; fanKey: string | null; threadKey: string | null; body: string; priceCents: number | null; ofMessageKey: string | null; scheduledAt?: string | null },
-): Promise<{ ok: true; sent: false }> {
+): Promise<{ ok: true; sent: false; id: string }> {
   const access = await accessFor(userId);
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
@@ -2022,8 +2022,9 @@ export async function recordChatOutboundView(
   assertCreatorAccess(access, input.creatorId);
   const body = input.body.replace(/\s+/g, " ").trim();
   if (!body) throw new WorkspaceAccessError("Escribe un mensaje.");
+  const id = crypto.randomUUID();
   await recordOutbound(await getSql(), {
-    id: crypto.randomUUID(),
+    id,
     creatorId: input.creatorId,
     threadKey: input.threadKey,
     fanKey: input.fanKey,
@@ -2034,7 +2035,7 @@ export async function recordChatOutboundView(
     ofMessageKey: input.ofMessageKey,
     scheduledAt: input.scheduledAt ?? null,
   });
-  return { ok: true, sent: false };
+  return { ok: true, sent: false, id };
 }
 
 export async function discardChatOutboundView(userId: string, input: { clientId: string }): Promise<{ ok: true }> {

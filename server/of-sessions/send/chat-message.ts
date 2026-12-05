@@ -88,10 +88,17 @@ export function rejectedChatSend(error: unknown): ChatSendRejected | null {
         messageId: null,
       };
     }
+    const reason = error.code === "already_sent"
+      ? "Ya salió"
+      : error.code === "awaiting"
+        ? "Pendiente de confirmar"
+        : error.code === "conflict"
+          ? "Este envío no corresponde a este hilo."
+          : "Este envío ya no se puede repetir.";
     return {
       sent: false,
       rejected: true,
-      reason: error.code === "already_sent" ? "Ya salió" : "Pendiente de confirmar",
+      reason,
       httpStatus: 409,
       messageId: error.messageId,
     };

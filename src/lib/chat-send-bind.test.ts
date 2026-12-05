@@ -153,3 +153,30 @@ test("un 409 de ya enviado se marca enviado; un busy o sellado se pinta pendient
   assert.equal(posts, before, "no se reintenta un envío busy/409");
   assert.equal(busy.getJobs()[0]?.state, "awaiting");
 });
+
+test("un 409 de conflicto pasa a error claro, sin Reintentar ni Pendiente", async () => {
+  let posts = 0;
+  const session = createChatSendSession({
+    uuid: () => "id-3",
+    transport: createChatSendTransport(async () => {
+      posts += 1;
+      return {
+        sent: false,
+        rejected: true,
+        reason: "Este envío no corresponde a este hilo.",
+        httpStatus: 409,
+        messageId: null,
+      };
+    }),
+    waitMs: 20,
+  });
+  session.submit({ ...draft, realSend: true, now: 3_000 });
+  await session.whenIdle();
+  assert.equal(session.getJobs()[0]?.state, "error");
+  assert.equal(session.getJobs()[0]?.reason, "Este envío no corresponde a este hilo.");
+  assert.equal(session.getJobs()[0]?.retryable, false);
+  const before = posts;
+  session.retry("id-3");
+  await session.whenIdle();
+  assert.equal(posts, before, "no se reintenta un 409 de conflicto");
+});

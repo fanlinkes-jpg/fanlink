@@ -1,5 +1,5 @@
 import { getRequest } from "@tanstack/react-start/server";
-import { CROSS_SITE_REASON } from "../chat-send-result.ts";
+import { CROSS_SITE_BLOCKED_REASON } from "../cross-site-reason.ts";
 
 /**
  * Fetch-Metadata sibling isolation — **server-only** (`.server.ts` suffix).
@@ -26,7 +26,7 @@ import { CROSS_SITE_REASON } from "../chat-send-result.ts";
 export class CrossSiteRequestError extends Error {
   readonly status = 403;
   constructor() {
-    super(CROSS_SITE_REASON);
+    super(CROSS_SITE_BLOCKED_REASON);
     this.name = "CrossSiteRequestError";
   }
 }

@@ -252,9 +252,86 @@ test("la server fn de envío devuelve un 4xx tipado, no Pendiente, tras la seria
     assert.equal(outcome.mapped?.sent, false);
     assert.equal(outcome.mapped?.reason, "Escribe un mensaje.");
     assert.notEqual(outcome.mapped?.reason, "Pendiente de confirmar");
+
+    const conflict = await page.evaluate(async ({ sessionsUrl, transportUrl }) => {
+      const { sendChatMessage, recordChatOutbound } = await import(/* @vite-ignore */ sessionsUrl);
+      const { chatSendFromClientResult } = await import(/* @vite-ignore */ transportUrl);
+      const recorded = await recordChatOutbound({
+        data: {
+          creatorId: "3zk7kbr",
+          fanKey: "fan",
+          threadKey: "t1",
+          body: "hola previo",
+          priceCents: null,
+          ofMessageKey: null,
+        },
+      }) as { ok?: boolean; id?: string };
+      const result = await sendChatMessage({
+        data: {
+          creatorId: "3zk7kbr",
+          fanKey: "fan",
+          threadKey: "otro",
+          body: "hola",
+          priceCents: null,
+          clientId: recorded.id,
+        },
+      });
+      return { recorded, result, mapped: chatSendFromClientResult(result) };
+    }, { sessionsUrl: "/src/lib/of-sessions.ts", transportUrl: "/src/lib/chat-send-transport.ts" });
+    const conflictResult = conflict.result as { rejected?: boolean; httpStatus?: number; reason?: string; sent?: boolean };
+    assert.equal(conflict.recorded?.ok, true, `recordChatOutbound: ${JSON.stringify(conflict.recorded)}`);
+    assert.equal(conflictResult.sent, false);
+    assert.equal(conflictResult.rejected, true);
+    assert.equal(conflictResult.httpStatus, 409);
+    assert.equal(conflictResult.reason, "Este envío no corresponde a este hilo.");
+    assert.notEqual(conflictResult.reason, "Pendiente de confirmar");
+    assert.equal(conflict.mapped?.sent, false);
+    assert.equal(conflict.mapped?.reason, "Este envío no corresponde a este hilo.");
+    assert.equal(conflict.mapped?.retry, false);
   } finally {
     await browser.close().catch(() => undefined);
     server.kill("SIGTERM");
+  }
+
+  const authPort = await freePort();
+  const authServer = await startDev(authPort, { auth: true });
+  const authBrowser = await chromium.launch();
+  try {
+    await waitForServer(`http://127.0.0.1:${authPort}/`);
+    const page = await authBrowser.newPage({ viewport: { width: 1280, height: 720 } });
+    await page.goto(`http://127.0.0.1:${authPort}/`, { waitUntil: "domcontentloaded" });
+    const unauthorized = await page.evaluate(async ({ sessionsUrl, transportUrl }) => {
+      const { sendChatMessage } = await import(/* @vite-ignore */ sessionsUrl);
+      const { chatSendFromThrown } = await import(/* @vite-ignore */ transportUrl);
+      try {
+        const result = await sendChatMessage({
+          data: {
+            creatorId: "3zk7kbr",
+            fanKey: "fan",
+            threadKey: "t1",
+            body: "hola",
+            priceCents: null,
+          },
+        });
+        return { threw: false, result };
+      } catch (error) {
+        const mapped = chatSendFromThrown(error);
+        return {
+          threw: true,
+          name: error instanceof Error ? error.name : "",
+          message: error instanceof Error ? error.message : String(error),
+          mapped,
+        };
+      }
+    }, { sessionsUrl: "/src/lib/of-sessions.ts", transportUrl: "/src/lib/chat-send-transport.ts" });
+    assert.equal(unauthorized.threw, true, `el 401 debe llegar como Error: ${JSON.stringify(unauthorized)}`);
+    assert.equal((unauthorized.message ?? "").includes("[401]"), true, `mensaje serializado: ${unauthorized.message}`);
+    assert.equal(unauthorized.mapped?.sent, false);
+    assert.equal(unauthorized.mapped?.reason, "Tu sesión ha caducado. Vuelve a entrar.");
+    assert.equal(/\[401\]|Unauthorized/i.test(unauthorized.mapped?.reason ?? ""), false);
+  } finally {
+    await authBrowser.close().catch(() => undefined);
+    authServer.kill("SIGTERM");
   }
 });
 
@@ -270,12 +347,12 @@ function freePort(): Promise<number> {
   });
 }
 
-async function startDev(port: number): Promise<ChildProcess> {
+async function startDev(port: number, options?: { auth?: boolean }): Promise<ChildProcess> {
   await assertDevPortFree();
   const dataDir = await privatePgliteDir();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    VITE_AUTH_ENABLED: "false",
+    VITE_AUTH_ENABLED: options?.auth ? "true" : "false",
     FANLINK_PGLITE_DIR: dataDir,
     FANLINK_HISTORY_ENABLED: "false",
     FANLINK_SYNC_ENABLED: "false",

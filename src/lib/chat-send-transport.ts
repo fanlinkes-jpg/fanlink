@@ -75,9 +75,12 @@ export function chatSendFromClientResult(result: ChatSendViewResult): SendTransp
       if (result.messageId || result.reason === "Ya salió") {
         return { sent: true, reason: null, messageId: result.messageId, retry: false };
       }
+      if (result.reason === "Pendiente de confirmar") {
+        return { sent: false, reason: "Pendiente de confirmar", messageId: null, retry: false };
+      }
       return {
         sent: false,
-        reason: result.reason || "Pendiente de confirmar",
+        reason: result.reason || "Este envío ya no se puede repetir.",
         messageId: null,
         retry: false,
       };
@@ -97,6 +100,17 @@ export function chatSendFromClientResult(result: ChatSendViewResult): SendTransp
  * `[403] …` tras ShallowErrorPlugin; se parsea con /^\\[(\\d{3})\\]/.
  */
 export function chatSendFromThrown(error: unknown): SendTransportResult {
+  if (typeof Response !== "undefined" && error instanceof Response) {
+    if (error.status === 403) {
+      return { sent: false, reason: CROSS_SITE_REASON, messageId: null, retry: false };
+    }
+    if (error.status === 401) {
+      return { sent: false, reason: UNAUTHORIZED_REASON, messageId: null };
+    }
+    if (error.status >= 500) {
+      return { sent: false, reason: "Pendiente de confirmar", messageId: null };
+    }
+  }
   if (isCutWithoutResponse(error)) {
     return { sent: false, reason: "Pendiente de confirmar", messageId: null };
   }
@@ -111,19 +125,22 @@ export function chatSendFromThrown(error: unknown): SendTransportResult {
         sent: false,
         reason: reasonFromTagged(tagged.status, tagged.rest),
         messageId: null,
-        ...(tagged.status === 409 ? { retry: false } : {}),
+        ...(tagged.status === 409 || tagged.status === 403 ? { retry: false } : {}),
       };
     }
   }
-  if (isCrossSiteMessage(message) && !looksTechnical(message)) {
-    return { sent: false, reason: CROSS_SITE_REASON, messageId: null };
+  if (message === "Unauthorized") {
+    return { sent: false, reason: UNAUTHORIZED_REASON, messageId: null };
+  }
+  if (isCrossSiteMessage(message)) {
+    return { sent: false, reason: CROSS_SITE_REASON, messageId: null, retry: false };
   }
   return { sent: false, reason: "Pendiente de confirmar", messageId: null };
 }
 
 function reasonFromTagged(status: number, rest: string): string {
   if (status === 401 || rest === "Unauthorized") return UNAUTHORIZED_REASON;
-  if (isCrossSiteMessage(rest)) return CROSS_SITE_REASON;
+  if (isCrossSiteMessage(rest) || rest === "Forbidden") return CROSS_SITE_REASON;
   const cleaned = rest.trim();
   if (cleaned && cleaned !== "No se envió" && cleaned !== "Unauthorized" && !looksTechnical(cleaned)) {
     return cleaned;

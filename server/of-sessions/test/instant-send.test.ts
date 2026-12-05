@@ -143,13 +143,17 @@ test("un chatter no reutiliza el clientId de otro, ni de otra creadora u otro hi
     assert.equal(rejected4.sent, false);
     assert.equal(rejected4.rejected, true);
     assert.equal(rejected4.httpStatus, 409);
+    assert.equal(rejected4.reason, "Este envío no corresponde a este hilo.");
     assert.equal((rejected4.reason ?? "").includes("secreto"), false);
+    assert.notEqual(rejected4.reason, "Pendiente de confirmar");
     const rejected5 = await sendChatMessageView("chatter-a", {
         creatorId: "otra", fanKey: "7", threadKey: "7", body: "secreto del otro", priceCents: null, clientId,
       }, hooks(sql, open));
     assert.equal(rejected5.sent, false);
     assert.equal(rejected5.rejected, true);
     assert.equal(rejected5.httpStatus, 409);
+    assert.equal(rejected5.reason, "Este envío no corresponde a este hilo.");
+    assert.notEqual(rejected5.reason, "Pendiente de confirmar");
     assert.equal(opened, 1);
     const row = await db.query<{ author_id: string; body: string; status: string; creator_id: string; thread_key: string }>(
       "select author_id, body, status, creator_id, thread_key from of_chat_outbound where id = $1",
@@ -518,6 +522,7 @@ test("un pending sin lease pasa a Pendiente de confirmar y no se reintenta", asy
     assert.equal(rejected9.sent, false);
     assert.equal(rejected9.rejected, true);
     assert.equal(rejected9.httpStatus, 409);
+    assert.equal(rejected9.reason, "Pendiente de confirmar");
     assert.equal(opened, 0);
     const still = await db.query<{ status: string; error_reason: string | null }>(
       "select status, error_reason from of_chat_outbound where id = $1",

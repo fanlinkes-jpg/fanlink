@@ -1,7 +1,8 @@
 import { chatterReason } from "./chat-send-session.ts";
+import { CROSS_SITE_BLOCKED_REASON, CROSS_SITE_REASON } from "./cross-site-reason.ts";
 
-/** Motivo para el chatter si la petición viene de otra página. Sin jerga técnica. */
-export const CROSS_SITE_REASON = "No se puede enviar desde otra página. Recarga e inténtalo de nuevo.";
+export { CROSS_SITE_BLOCKED_REASON, CROSS_SITE_REASON };
+
 export const UNAUTHORIZED_REASON = "Tu sesión ha caducado. Vuelve a entrar.";
 
 /** Resultado tipado cuando la server fn captura un 4xx y no lanza. */
@@ -28,7 +29,13 @@ export function isChatSendRejected(
 }
 
 export function isCrossSiteMessage(message: string): boolean {
-  return message === CROSS_SITE_REASON || /cross-site request blocked/i.test(message);
+  const text = message.trim();
+  return (
+    text === CROSS_SITE_REASON
+    || text === CROSS_SITE_BLOCKED_REASON
+    || text === "Forbidden"
+    || /cross-site request blocked/i.test(text)
+  );
 }
 
 /** El cliente parsea un Error del middleware: `[401] Unauthorized`. */
@@ -53,7 +60,7 @@ export function friendlyReason(status: number, message: string): string {
   if (status === 401) return UNAUTHORIZED_REASON;
   if (isCrossSiteMessage(message) || isCrossSiteMessage(cleaned)) return CROSS_SITE_REASON;
   if (status === 403) return "No tienes permiso para enviar.";
-  if (status === 409) return "Pendiente de confirmar";
+  if (status === 409) return "Este envío ya no se puede repetir.";
   if (status === 429) return "Espera un momento y vuelve a intentarlo.";
   if (status === 404) return "No se encontró el envío.";
   return "No se pudo enviar.";
