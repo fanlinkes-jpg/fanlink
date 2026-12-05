@@ -2354,7 +2354,7 @@ export function RealChatsPage() {
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433] max-md:inline-flex max-md:items-center max-md:gap-1 max-md:border max-md:border-[#d8deea] max-md:text-[#1d2433]" onClick={() => openInsights("Insights")}><Info className="h-3.5 w-3.5 md:hidden" aria-hidden />Ficha del fan</button> : null}
+                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433] max-md:inline-flex max-md:items-center max-md:gap-1 max-md:border max-md:border-[#d8deea] max-md:text-[#1d2433]" onClick={() => openInsights("Insights")}><Info className="h-3.5 w-3.5 md:hidden" aria-hidden /><span className="max-[380px]:sr-only">Ficha del fan</span></button> : null}
                 <button type="button" aria-label="Recargar" title="Recargar" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setRefreshSpin(true); void Promise.resolve(refresh()).finally(() => setTimeout(() => setRefreshSpin(false), 400)); }}><RefreshCw className={`h-4 w-4 ${refreshSpin ? "animate-spin" : ""}`} aria-hidden /></button>
                 <button type="button" aria-label="Menú" title="Menú" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setFanMenu((open) => !open); setRenaming(false); setFanAction(null); setListConfirm(null); setFanActionError(null); }} aria-expanded={fanMenu}><EllipsisVertical className="h-4 w-4" aria-hidden /></button>
               </div>
@@ -3165,7 +3165,7 @@ function ComposerPanelBody({
 
 function ToolButton({ label, title, onClick, children, active = false }: { label: string; title: string; onClick: () => void; children: ReactNode; active?: boolean }) {
   return (
-    <button type="button" aria-label={label} title={title} aria-pressed={active} onClick={onClick} className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${active ? "bg-[#e7f0ff] text-[#2456c7]" : "text-[#1c2333] hover:bg-[#f3f4f6]"}`}>
+    <button type="button" aria-label={label} title={title} aria-pressed={active} onClick={onClick} className={`grid h-9 w-9 max-[380px]:w-8 shrink-0 place-items-center rounded-lg ${active ? "bg-[#e7f0ff] text-[#2456c7]" : "text-[#1c2333] hover:bg-[#f3f4f6]"}`}>
       {children}
     </button>
   );

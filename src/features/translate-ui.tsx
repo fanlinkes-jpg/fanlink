@@ -184,7 +184,7 @@ export function ComposerTranslation({
 }) {
   const own = useComposerLanguage();
   const supported = useTranslatorSupport();
-  const detected = useFanLanguage(fanTexts, supported && fanChoice === "auto");
+  const detected = useFanLanguage(fanTexts, supported);
   const target = fanChoice === "auto" ? detected : fanChoice;
   const fanKey = JSON.stringify(fanTexts.slice(-6));
   const [hidden, setHidden] = useState(false);
