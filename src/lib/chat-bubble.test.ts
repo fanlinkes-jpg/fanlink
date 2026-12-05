@@ -69,6 +69,8 @@ test("una propina solo se detecta si el mensaje es del fan, también con miles",
   assert.deepEqual(tipOf({ fromFan: true, eventKind: null, eventCents: null, body: "I sent you a $1,000.00 tip" }), { money: "$1000.00" });
   assert.deepEqual(tipOf({ fromFan: true, eventKind: null, eventCents: null, body: "I sent you a $1,000 tip" }), { money: "$1000.00" });
   assert.deepEqual(tipOf({ fromFan: true, eventKind: "propina", eventCents: 100000, body: null }), { money: "$1000.00" });
+  // Mensaje en vivo sin texto (body ""): sigue siendo propina, y real-chats.tsx lo pinta porque hasBubble cuenta la propina.
+  assert.deepEqual(tipOf({ fromFan: true, eventKind: "propina", eventCents: 2500, body: "" }), { money: "$25.00" });
 });
 
 test("tipOf no marca un mensaje que no es una propina del fan", () => {

@@ -321,7 +321,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   const marked = (value: string) => find && find.query
     ? highlightParts(value, find.query).map((part, index) => part.hit ? <mark key={index} className="rounded bg-[#ffe58f] px-0.5">{part.text}</mark> : <span key={index}>{part.text}</span>)
     : value;
-  const hasBubble = slides.length > 0 || message.body || pill != null;
+  const hasBubble = slides.length > 0 || message.body || pill != null || tip != null;
   // Con autor, la hora, el doble check y el nombre van debajo de la burbuja, como en Infloww.
   const caption = !message.fromFan && Boolean(message.authorName?.trim());
   const footer = pill != null || (!caption && Boolean(who || when || read != null));
