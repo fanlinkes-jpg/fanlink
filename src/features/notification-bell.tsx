@@ -6,7 +6,6 @@ import {
   notificationBellCount,
   NOTIFICATION_TABS,
   TAB_LABEL,
-  PANEL_NOTICE_PAGE_SIZE,
   SIN_DATOS,
   type NotificationCounts,
   type NotificationRecord,
@@ -58,7 +57,7 @@ export function NotificationBell({
     let stop = false;
     async function pull() {
       try {
-        const data = await listCreatorNotifications({ data: { creatorId, limit: PANEL_NOTICE_PAGE_SIZE } });
+        const data = await listCreatorNotifications({ data: { creatorId } });
         if (stop) return;
         setItems(data.items);
         setSyncedAt(data.syncedAt);

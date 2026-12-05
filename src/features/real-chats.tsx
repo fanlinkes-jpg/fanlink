@@ -17,7 +17,7 @@ import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
 import { ensureNoticeTab, listCreatorNotifications, markCreatorNotificationsRead, type NotificationListItem } from "@/lib/of-notifications";
-import { NOTIFICATION_TABS, TAB_LABEL, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, notificationOpensChat, panelNoticeRows, PANEL_NOTICE_PAGE_SIZE, tabOf, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
+import { NOTIFICATION_TABS, TAB_LABEL, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, notificationOpensChat, panelNoticeRows, tabOf, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
 import { NotificationFanCard } from "@/features/notification-card";
 import { PurchaseMessageDialog } from "@/features/purchase-message-dialog";
 import { purchaseComposeDraft } from "@/lib/purchase-detail";
@@ -747,7 +747,7 @@ export function RealChatsPage() {
     }
     const pages = await Promise.all(ids.map(async (id) => {
       try {
-        const page = await listCreatorNotifications({ data: { creatorId: id, tab, cursor, limit: PANEL_NOTICE_PAGE_SIZE } });
+        const page = await listCreatorNotifications({ data: { creatorId: id, tab } });
         return { id, page };
       } catch {
         return { id, page: null };
