@@ -3,7 +3,7 @@ import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
 import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
+import { AtSign, Gift, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
 import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { openThreadGapBanner } from "../../server/of-sessions/sync/open-thread-banner.ts";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
@@ -65,7 +65,7 @@ import { FanSpendLabel } from "@/lib/fan-spend-label";
 import { useInboxSelection } from "@/lib/inbox-selection";
 import { useStickToBottom } from "@/features/use-stick-to-bottom";
 import { MessageMedia, type MessageSlide } from "@/features/message-media";
-import { bubbleBlocks, bubbleText, mediaTags, pricePill, readState, tagLine } from "@/lib/chat-bubble";
+import { bubbleBlocks, bubbleText, mediaTags, pricePill, readState, tagLine, tipOf } from "@/lib/chat-bubble";
 import { withDateSeparators } from "@/lib/chat-dates";
 import { MessageActionMenu, MessageReplyQuote, MessageReportDialog, MessageUnsendDialog, ReplyComposeBar } from "@/features/message-action-menu";
 import { replyBarTitle, replyQuoteText, type MessageMenuAction, type ReplyTarget } from "@/lib/message-actions";
@@ -313,6 +313,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   });
   const who = message.fromFan ? "" : message.authorName ? authorLabel(message.authorName, false) : authorLabel(null, message.automatic);
   const pill = pricePill(message);
+  const tip = tipOf(message);
   const tags = tagLine(mediaTags(message.media));
   const text = bubbleText(message.body, slides.length > 0 || pill != null);
   const when = message.sentAt ? madridClock(message.sentAt) : "";
@@ -343,9 +344,18 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
     <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} `} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
       <div className={`group relative inline-flex max-w-full items-start gap-1 ${message.fromFan ? "" : "flex-row-reverse"}`}>
       {hasBubble ? (
-      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.unsended ? "border border-dashed border-[#b9c6e4] bg-[#f5f7fc] text-[#5b6478] shadow-none" : message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
+      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.unsended ? "border border-dashed border-[#b9c6e4] bg-[#f5f7fc] text-[#5b6478] shadow-none" : tip ? "w-[min(78%,300px)] border border-[#dcd3ff] bg-[linear-gradient(160deg,#ffffff_0%,#f5f2ff_55%,#eef2ff_100%)] shadow-[0_10px_28px_-14px_rgba(91,76,255,0.45)]" : message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
         <div className={message.unsended ? "flex flex-col opacity-75 saturate-[.55]" : "contents"} data-unsended-content={message.unsended ? "1" : undefined}>
         {message.replyBody ? <MessageReplyQuote body={message.replyBody} /> : null}
+        {tip ? (
+          <div className="flex items-center gap-3 px-4 pt-4" data-tip="1">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-[#7b5cff] to-[#3b6cff] text-white shadow-[0_6px_14px_-6px_rgba(59,108,255,0.7)]"><Gift className="h-5 w-5" aria-hidden /></span>
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5b4cff]">Propina</p>
+              {tip.money ? <p className="font-['Sora'] text-[26px] font-semibold leading-tight tracking-[-0.02em] text-[#111827]">{tip.money}</p> : null}
+            </div>
+          </div>
+        ) : null}
         {slides.length > 0 ? (
           <MessageMedia
             ids={{ creatorId: message.creatorId, threadKey: message.threadKey, messageKey: message.messageKey }}

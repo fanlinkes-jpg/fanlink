@@ -93,3 +93,11 @@ export function readState(message: { fromFan: boolean; seen?: boolean | null }):
   if (message.seen === false) return "enviado";
   return null;
 }
+
+/** Propina: por el evento de la API (eventKind) o, si no viene, por el texto de OnlyFans «I sent you a $25.00 tip». */
+export function tipOf(message: { body: string | null; eventKind?: "compra" | "propina" | null; eventCents?: number | null }): { money: string | null } | null {
+  const match = (message.body ?? "").match(/sent you a \$(\d+(?:[.,]\d{1,2})?) tip/i);
+  if (message.eventKind !== "propina" && !match) return null;
+  const cents = message.eventCents ?? (match?.[1] ? Math.round(Number(match[1].replace(",", ".")) * 100) : null);
+  return { money: cents != null ? `$${(cents / 100).toFixed(2)}` : null };
+}
