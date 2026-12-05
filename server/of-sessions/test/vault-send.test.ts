@@ -8,6 +8,7 @@ import { chromium } from "playwright";
 import { claimSend, sendClaimKey } from "../send/claim.ts";
 import { composeChat } from "../send/compose.ts";
 import { sendChatMessageView, type SendChatHooks } from "../send/chat-message.ts";
+import { DUPLICATE_IN_FLIGHT_REASON } from "../../../src/lib/chat-send-result.ts";
 import { deliverPpvPost } from "../send/ppv-api.ts";
 import { deliverTextReplyPost } from "../send/online-broadcast.ts";
 import { attachmentsConfirmed, planVaultPieces, vaultPieceReady } from "../send/vault-piece.ts";
@@ -164,7 +165,8 @@ test("el historial solo anota las piezas adjuntadas y dos envíos iguales no sal
       return { messageId: "2", reason: null, attachedIds: ["libre", "otra"] };
     }));
     assert.equal(again.sent, false);
-    assert.equal(again.reason, "Pendiente de confirmar");
+    assert.equal(again.reason, DUPLICATE_IN_FLIGHT_REASON);
+    assert.notEqual(again.reason, "Pendiente de confirmar");
     assert.equal(again.rejected, true);
     assert.equal(again.httpStatus, 409);
     assert.equal(opened, 1);
@@ -311,7 +313,8 @@ test("dos pestañas no abren el navegador dos veces", async () => {
       return { messageId: "2", reason: null, attachedIds: ["libre"] };
     }));
     assert.equal(second.sent, false);
-    assert.equal(second.reason, "Pendiente de confirmar");
+    assert.equal(second.reason, DUPLICATE_IN_FLIGHT_REASON);
+    assert.notEqual(second.reason, "Pendiente de confirmar");
     assert.equal(second.rejected, true);
     assert.equal(second.httpStatus, 409);
     assert.equal(opened, 1);

@@ -5,6 +5,9 @@ export { CROSS_SITE_BLOCKED_REASON, CROSS_SITE_REASON };
 
 export const UNAUTHORIZED_REASON = "Tu sesión ha caducado. Vuelve a entrar.";
 
+/** Mismo texto con un clientId nuevo mientras el anterior sigue en la ventana anti-duplicado. Sin segundo POST. */
+export const DUPLICATE_IN_FLIGHT_REASON = "Ya hay un envío igual en curso";
+
 /** Resultado tipado cuando la server fn captura un 4xx y no lanza. */
 export type ChatSendRejected = {
   sent: false;
