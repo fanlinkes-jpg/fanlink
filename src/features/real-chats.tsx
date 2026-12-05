@@ -66,7 +66,8 @@ import { rowSpendCents } from "@/lib/row-spend";
 import { FanSpendLabel } from "@/lib/fan-spend-label";
 import { useInboxSelection } from "@/lib/inbox-selection";
 import { ChatListMenu, ChatListSelectionBar } from "@/features/chat-list-menu";
-import { chatListKeeps, DEFAULT_CHAT_LIST_VIEW, readChatListView, writeChatListView, type ChatListView } from "@/lib/chat-list-view";
+import { chatListKeeps, DEFAULT_CHAT_LIST_VIEW, ofUnreadForView, readChatListView, threadsForCounts, writeChatListView, type ChatListView } from "@/lib/chat-list-view";
+import { markInBatches } from "@/lib/mark-batches";
 import { useStickToBottom } from "@/features/use-stick-to-bottom";
 import { MessageMedia, type MessageSlide } from "@/features/message-media";
 import { bubbleBlocks, bubbleText, mediaTags, pricePill, readState, tagLine, tipOf } from "@/lib/chat-bubble";
@@ -987,9 +988,9 @@ export function RealChatsPage() {
   const countedThreads = threads.filter((thread) => !sessionRows.some((row) => row.creatorId === thread.creatorId && accountFigure(row, 0) === SESSION_EXPIRED_LABEL));
   const pills = inboxPillCounts({
     status: viewBlocked ? "error" : error ? "error" : data ? "ready" : "loading",
-    threads: viewBlocked ? [] : countedThreads,
+    threads: viewBlocked ? [] : threadsForCounts(countedThreads, listView, isMuted),
     messages: viewBlocked ? null : data ? accountMessages : null,
-    ofUnread: viewBlocked || !inboxCreator ? null : data?.ofChatUnread?.find((row) => row.creatorId === inboxCreator)?.count ?? null,
+    ofUnread: viewBlocked || !inboxCreator ? null : ofUnreadForView(listView, data?.ofChatUnread?.find((row) => row.creatorId === inboxCreator)?.count ?? null),
   });
   const tipped = tipThreads(accountMessages, threads);
   const inbox = useInboxSelection({
@@ -1709,7 +1710,7 @@ export function RealChatsPage() {
   function markPickedRead() {
     const creator = inboxCreator;
     if (!creator || picked.length === 0) return;
-    markListRead(() => markChatsRead({ data: { creatorId: creator, threadKeys: picked } }), () => { setPicked([]); setSelecting(false); });
+    markListRead(() => markInBatches(picked, (batch) => markChatsRead({ data: { creatorId: creator, threadKeys: batch } })), () => { setPicked([]); setSelecting(false); });
   }
 
   function chooseThread(thread: { creatorId: string; threadKey: string }) {

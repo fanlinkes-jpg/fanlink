@@ -387,7 +387,7 @@ Menú del icono de orden junto al texto «Más recientes primero» (estilo Inflo
 
 - **Orden y filtros** se aplican en el navegador sobre los chats ya cargados y se recuerdan por navegador. No añaden peticiones a OnlyFans ni tocan el scroll que carga más chats. «Más antiguos primero» ordena lo cargado, no pide `order=old` a OnlyFans (sin hacer, ver el PR).
 - **Seleccionar → «Marcar como leídos»** manda, de uno en uno y con el hueco normal de la cuenta, el mismo `POST /api2/v2/chats/{id}/mark-as-read` de 5b (mismo flag `FANLINK_CHAT_MARK_READ=true`). Máximo 50 por vez. Se corta al primer 401 o 429.
-- **«Marcar todo como leído»** es una escritura real: `POST /api2/v2/chats/mark-as-read` sin cuerpo, firmado. Va apagado salvo que además de `FANLINK_CHAT_MARK_READ=true` la cuenta esté en `FANLINK_MARK_ALL_READ_ACCOUNTS` (ids de creadora separados por coma; no hay comodín). Solo se prueba con Jose Vicente:
+- **«Marcar todo como leído»** es una escritura real: `POST /api2/v2/chats/mark-as-read` sin cuerpo, firmado. Va apagado salvo que además de `FANLINK_CHAT_MARK_READ=true` la cuenta esté en `FANLINK_MARK_ALL_READ_ACCOUNTS` (ids de creadora separados por coma; no hay comodín). La misma lista vale para marcar una selección de chats (el cliente la manda en tandas de 50; esa vía usa además `FANLINK_SEND_ALLOW_ACCOUNTS`). Solo se prueba con Jose Vicente:
 
 ```bash
 export FANLINK_CHAT_MARK_READ=true

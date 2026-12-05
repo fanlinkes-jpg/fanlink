@@ -311,11 +311,14 @@ export async function markAllChatsReadView(userId: string, input: { creatorId: s
   return { ok: false, marked: 0, reason: "No se pudo marcar todo como leído. Inténtalo otra vez." };
 }
 
-/** Marca como leídos los chats elegidos de una creadora, de uno en uno por la ruta de abrir un chat. Máximo `MARK_SELECTION_MAX`. */
+/** Marca como leídos los chats elegidos de una creadora, de uno en uno por la ruta de abrir un chat. Máximo `MARK_SELECTION_MAX` por llamada; el cliente manda tandas de ese tamaño (`markInBatches`). */
 export async function markChatsReadView(userId: string, input: { creatorId: string; threadKeys: string[] }): Promise<MarkChatsReadReply> {
   const kit = bound();
   const creatorId = parseCreatorId(input.creatorId);
-  if (!markReadGate(process.env.FANLINK_CHAT_MARK_READ, process.env.FANLINK_SEND_ALLOW_ACCOUNTS).allowed) {
+  // Marcar una selección también es una escritura en bloque: mismo permiso que «marcar todo» (flag + cuenta en la lista) y además la puerta de siempre de abrir un chat.
+  const allowed = markAllReadGate(process.env.FANLINK_CHAT_MARK_READ, process.env.FANLINK_MARK_ALL_READ_ACCOUNTS, creatorId).allowed
+    && markReadGate(process.env.FANLINK_CHAT_MARK_READ, process.env.FANLINK_SEND_ALLOW_ACCOUNTS).allowed;
+  if (!allowed) {
     const access = await kit.accessFor(userId);
     if (access.role !== "owner" && !access.perms.includes("mensajes")) throw new WorkspaceAccessError("No tienes permiso para escribir.");
     assertCreatorAccess(access, creatorId);
@@ -350,7 +353,7 @@ export async function markChatsReadView(userId: string, input: { creatorId: stri
   const rest = result.failed + (result.stoppedBy ? result.skipped : 0);
   if (rest === 0) return { ok: true, marked: result.marked, reason: null };
   const reason = result.stoppedBy === "limit"
-    ? `Se marcaron ${result.marked} chats. El máximo por vez es ${MARK_SELECTION_MAX}.`
+    ? `Se marcaron ${result.marked} chats; esta tanda admite hasta ${MARK_SELECTION_MAX}. Manda el resto en otra tanda.`
     : result.stoppedBy === "pause"
       ? "OnlyFans pide esperar un poco. Los demás chats quedaron sin marcar."
       : "Algunos chats no se pudieron marcar. Inténtalo otra vez.";

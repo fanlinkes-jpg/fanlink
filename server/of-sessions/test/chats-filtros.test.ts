@@ -11,6 +11,7 @@ import { mergeThreads, parseChatList } from "../sync/chats.ts";
 import { signedHeaders } from "../sync/of-chat-api.ts";
 import { clearMarkReadJobs, MARK_ALL_READ_PATH, MARK_SELECTION_MAX, markAllChatsRead, markAllReadGate, markChatsSelection } from "../sync/mark-read.ts";
 import { parseSignRules, signOnlyfans } from "../sync/of-sign.ts";
+import { bindSignedViews, markChatsReadView } from "../sync/signed-views.ts";
 import type { ReadSql } from "../sync/store.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -320,3 +321,56 @@ async function freshDb(): Promise<{ pg: PGlite; sql: ReadSql }> {
   const sql: ReadSql = { query: async (text, params) => (await pg.query(text, params)).rows as never };
   return { pg, sql };
 }
+
+test("marcar una selección: una cuenta fuera de FANLINK_MARK_ALL_READ_ACCOUNTS no abre sesión ni escribe en OnlyFans", async () => {
+  const saved = { flag: process.env.FANLINK_CHAT_MARK_READ, send: process.env.FANLINK_SEND_ALLOW_ACCOUNTS, all: process.env.FANLINK_MARK_ALL_READ_ACCOUNTS };
+  const previousFetch = globalThis.fetch;
+  let opened = 0;
+  let wrote = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes("onlyfans.com")) wrote += 1;
+    return new Response("no", { status: 500 });
+  }) as typeof fetch;
+  bindSignedViews({
+    accessFor: async (userId) => ({ userId, role: "owner", perms: [], creatorIds: [] }),
+    sessions: async () => {
+      opened += 1;
+      return { listAccounts: async () => [] } as never;
+    },
+    sql: async () => {
+      opened += 1;
+      throw new Error("no sql");
+    },
+  });
+  try {
+    process.env.FANLINK_CHAT_MARK_READ = "true";
+    // La cuenta sí puede abrir chats (lista de envío) pero no está en la de marcar todo.
+    process.env.FANLINK_SEND_ALLOW_ACCOUNTS = "ftzpx7r,3zk7kbr";
+    process.env.FANLINK_MARK_ALL_READ_ACCOUNTS = "otra123";
+    const out = await markChatsReadView("dueña", { creatorId: "ftzpx7r", threadKeys: ["12345", "67890"] });
+    assert.equal(out.ok, false);
+    assert.equal(out.marked, 0);
+    assert.match(out.reason ?? "", /no está activo/);
+    assert.equal(opened, 0, "no tocó ni la sesión ni la base");
+    assert.equal(wrote, 0, "no mandó nada a OnlyFans");
+    // Sin lista de cuentas tampoco, y "*" no es comodín.
+    for (const all of ["", "*"]) {
+      process.env.FANLINK_MARK_ALL_READ_ACCOUNTS = all;
+      const again = await markChatsReadView("dueña", { creatorId: "ftzpx7r", threadKeys: ["12345"] });
+      assert.equal(again.ok, false);
+    }
+    assert.equal(opened, 0);
+    assert.equal(wrote, 0);
+    // Control: con la cuenta en la lista pasa la puerta y llega a abrir la sesión.
+    process.env.FANLINK_MARK_ALL_READ_ACCOUNTS = "ftzpx7r";
+    const allowed = await markChatsReadView("dueña", { creatorId: "ftzpx7r", threadKeys: ["12345"] });
+    assert.equal(allowed.reason, "Esta cuenta no está conectada.");
+    assert.equal(opened, 1);
+  } finally {
+    globalThis.fetch = previousFetch;
+    for (const [name, value] of [["FANLINK_CHAT_MARK_READ", saved.flag], ["FANLINK_SEND_ALLOW_ACCOUNTS", saved.send], ["FANLINK_MARK_ALL_READ_ACCOUNTS", saved.all]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});

@@ -78,3 +78,19 @@ export function chatListKeeps(thread: ChatListFilterFields, view: ChatListView, 
   if (view.hideCreators && thread.withCreator === true) return false;
   return true;
 }
+
+/**
+ * Chats que cuentan en las pastillas (Todos, Sin leer, Con propinas): los mismos que deja pasar el filtro del menú,
+ * para que la cifra de cada pastilla sea la de la lista que se ve.
+ */
+export function threadsForCounts<T extends ChatListFilterFields>(threads: readonly T[], view: ChatListView, mutedByCrm: (thread: T) => boolean): T[] {
+  return threads.filter((thread) => chatListKeeps(thread, view, mutedByCrm(thread)));
+}
+
+/**
+ * `chatMessagesCount` de OnlyFans cuenta toda la cuenta y no sabe de nuestros filtros: con un filtro puesto no vale
+ * para «Sin leer», y la pastilla cuenta los chats cargados que se ven.
+ */
+export function ofUnreadForView(view: ChatListView, ofUnread: number | null): number | null {
+  return view.hideMuted || view.hideCreators ? null : ofUnread;
+}
