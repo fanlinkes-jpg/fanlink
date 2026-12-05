@@ -21,7 +21,7 @@
  *   exacto). Con la compuerta cerrada no se llama a OnlyFans (gatedUnsendWriter devuelve unsend null).
  */
 import type { ReadSql } from "../sync/store.ts";
-import { numericId, UNSEND_ACTION, type MessageActionRequest, type MessageActionResult } from "../sync/message-actions.ts";
+import { isUnsendPriorAttemptReason, numericId, UNSEND_ACTION, UNSEND_NETWORK_REASON, type MessageActionRequest, type MessageActionResult } from "../sync/message-actions.ts";
 import { massSendGate, type MassEnv, type MassGate } from "../../../src/lib/mass/gates.ts";
 import { readDraftMeta, recipientHasColumn, stopMassQueue } from "./mass-wizard-store.ts";
 
@@ -34,7 +34,7 @@ export const UNSEND_CLAIM_MINUTES = 2;
 
 export const UNSEND_BAD_FAN = "El fan no tiene un id numérico de OnlyFans.";
 
-export type UnsendTarget = { fanKey: string; messageId: string | null };
+export type UnsendTarget = { fanKey: string; messageId: string | null; unsendError?: string | null };
 
 export type UnsendFailure = { fanKey: string; reason: string };
 
@@ -56,7 +56,7 @@ export type MassUnsendResult = {
   reason: string | null;
 };
 
-export type UnsendWriter = (request: MessageActionRequest) => Promise<MessageActionResult>;
+export type UnsendWriter = (request: MessageActionRequest, opts?: { retried?: boolean }) => Promise<MessageActionResult>;
 
 export type MassUnsendEnv = MassEnv & { FANLINK_MASS_DRY_RUN?: string };
 
@@ -81,10 +81,10 @@ export function gatedUnsendWriter(accountId: string | null | undefined, env: Mas
   const gate = massUnsendGate(accountId, env);
   if (!gate.open) return { unsend: null, closedReason: gate.reason };
   return {
-    unsend: async (request) => {
+    unsend: async (request, opts) => {
       const now = massUnsendGate(accountId, env);
       if (!now.open) return { ok: false, reason: now.reason, wrote: false, action: request.action };
-      return writer(request);
+      return writer(request, opts);
     },
     closedReason: null,
   };
@@ -104,14 +104,14 @@ export function unsendRequestFor(target: UnsendTarget): { ok: true; request: Mes
  * mensaje; dentro de ellos, los que nunca se intentaron y luego los de intento más antiguo (así rotan).
  */
 export async function loadUnsendTargets(sql: ReadSql, draftId: string): Promise<UnsendTarget[]> {
-  const rows = await sql.query<{ fan_key: string; message_id: string | null }>(
-    `select fan_key, message_id from of_mass_recipient
+  const rows = await sql.query<{ fan_key: string; message_id: string | null; unsend_error: string | null }>(
+    `select fan_key, message_id, unsend_error from of_mass_recipient
      where draft_id = $1 and state = 'enviado' and unsent_at is null
        and (unsend_claimed_at is null or unsend_claimed_at < now() - make_interval(mins => $2))
      order by (message_id is null), unsend_tried_at asc nulls first, fan_key`,
     [draftId, UNSEND_CLAIM_MINUTES],
   );
-  return rows.map((row) => ({ fanKey: row.fan_key, messageId: row.message_id }));
+  return rows.map((row) => ({ fanKey: row.fan_key, messageId: row.message_id, unsendError: row.unsend_error }));
 }
 
 async function countClaimed(sql: ReadSql, draftId: string): Promise<number> {
@@ -214,9 +214,9 @@ export async function unsendMassDraft(
     }
     let result: MessageActionResult;
     try {
-      result = await input.unsend(plan.request);
+      result = await input.unsend(plan.request, { retried: isUnsendPriorAttemptReason(target.unsendError) });
     } catch {
-      result = { ok: false, reason: "No se ha podido hablar con OnlyFans.", wrote: false, action: UNSEND_ACTION };
+      result = { ok: false, reason: UNSEND_NETWORK_REASON, wrote: false, action: UNSEND_ACTION };
     }
     if (result.ok && result.wrote) {
       await markUnsent(sql, input.draftId, target.fanKey, input.by);

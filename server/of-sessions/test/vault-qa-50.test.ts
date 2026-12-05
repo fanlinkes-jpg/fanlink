@@ -291,16 +291,18 @@ test("un 200 con el cuerpo colgado también agota el tope: no se da por hecha (o
   assert.equal(aborted.ok, false);
   assert.equal(aborted.wrote, false);
   assert.equal(aborted.reason, MESSAGE_ACTION_TIMEOUT_REASON);
-  // Sin timeout, un 200 con cuerpo vacío o no JSON sigue siendo una anulación aceptada (como el 204).
-  const emptyBody = (async () => ({ status: 200, ok: true, json: async () => { throw new Error("vacío"); } }) as unknown as Response) as typeof fetch;
-  const fine = await writeMessageAction({ flag: "true", allowlist: "c1", account, state: storedState(), deps: { rules, now: () => 1_700_000_000_000, fetch: emptyBody }, request });
+  // Sin timeout, un 204 (sin cuerpo) sí confirma anular; un 200 vacío ya no (opción segura, sin evidencia del cuerpo real).
+  const noContent = (async () => ({ status: 204, ok: true, json: async () => { throw new Error("vacío"); } }) as unknown as Response) as typeof fetch;
+  const fine = await writeMessageAction({ flag: "true", allowlist: "c1", account, state: storedState(), deps: { rules, now: () => 1_700_000_000_000, fetch: noContent }, request });
   assert.equal(fine.ok, true);
   assert.equal(fine.wrote, true);
 });
 
 test("cableado: «Anular envío» del masivo usa el carril chat en lote y la anulación suelta del chatter, el carril chat normal", async () => {
   const source = await readFile(path.join(root, "src/lib/of-sessions-runtime.server.ts"), "utf8");
-  assert.match(source, /gatedUnsendWriter\(account\.id, process\.env, \(request\) => withAccountApiChatBulk\(account\.id, \(\) => writeMessageAction\(/);
+  assert.match(source, /gatedUnsendWriter\(account\.id, process\.env, \(request, opts\) => withAccountApiChatBulk\(account\.id, \(\) => writeMessageAction\(/);
+  assert.match(source, /retried: opts\?\.retried/);
+  assert.match(source, /const retried = request\.action === "unsend" && hasUnsendAttempt\(/);
   assert.match(source, /const wrote = await withAccountApiChat\(account\.id, \(\) => writeMessageAction\(/);
 });
 

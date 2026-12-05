@@ -83,7 +83,7 @@ import { OPEN_THREAD_ALERT_MAX_AGE_MS, openThreadPriority, openThreadRefreshEnab
 import { deliverPpvPost, ppvDryRun, SEND_POST_TIMEOUT_MS } from "../../server/of-sessions/send/ppv-api.ts";
 import { readSessionMediaBytes as readUnsentMediaBytes } from "../../server/of-sessions/sync/media-bytes.ts";
 import { keepUnsentThumbs } from "../../server/of-sessions/sync/unsend-media.ts";
-import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction, type MessageActionRequest, type MessageActionResult } from "../../server/of-sessions/sync/message-actions.ts";
+import { chatMessageExists, hasUnsendAttempt, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction, type MessageActionRequest, type MessageActionResult } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
 import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiChat, withAccountApiChatBulk, withAccountApiSend, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
@@ -2454,6 +2454,7 @@ export async function runChatMessageActionView(
   if (request.action === "report" && !stored.fromFan) {
     return { ok: false, reason: "Solo se puede reportar un mensaje del fan.", wrote: false, action: request.action };
   }
+  const retried = request.action === "unsend" && hasUnsendAttempt(account.id, account.creatorId, request.messageId);
   const wrote = await withAccountApiChat(account.id, () => writeMessageAction({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
@@ -2461,6 +2462,7 @@ export async function runChatMessageActionView(
     state,
     deps,
     request: { ...request, fanId },
+    retried,
   }));
   if (!wrote.wrote) return { ok: wrote.ok, reason: wrote.reason, wrote: false, action: request.action };
   if (request.action === "like" || request.action === "unlike") {
@@ -2507,7 +2509,7 @@ export async function runChatMessageActionView(
  * No llama a OnlyFans hasta que se usa `unsend`. No toca sesiones ni variables.
  */
 export async function massUnsendWriter(creatorId: string): Promise<
-  | { ok: true; unsend: (request: MessageActionRequest) => Promise<MessageActionResult>; markChat: (messageId: string, byId: string, byName: string) => Promise<void> }
+  | { ok: true; unsend: (request: MessageActionRequest, opts?: { retried?: boolean }) => Promise<MessageActionResult>; markChat: (messageId: string, byId: string, byName: string) => Promise<void> }
   | { ok: false; reason: string }
 > {
   try {
@@ -2530,13 +2532,14 @@ export async function massUnsendWriter(creatorId: string): Promise<
   }
   const deps = messageActionDeps(sessions, account.id);
   const sql = await getSql();
-  const guarded = gatedUnsendWriter(account.id, process.env, (request) => withAccountApiChatBulk(account.id, () => writeMessageAction({
+  const guarded = gatedUnsendWriter(account.id, process.env, (request, opts) => withAccountApiChatBulk(account.id, () => writeMessageAction({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),
     state,
     deps,
     request,
+    retried: opts?.retried,
   })));
   if (!guarded.unsend) return { ok: false, reason: guarded.closedReason ?? "Anular envío está apagado." };
   return {
