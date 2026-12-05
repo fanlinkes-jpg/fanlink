@@ -277,6 +277,34 @@ test("un totalSumm 0 se guarda como 0 y la fila pone $0.00", async () => {
   });
 });
 
+test("un unread que llega vacío no pisa el guardado y no mueve synced_at", async () => {
+  const parsed = parseChatList({
+    list: [{
+      withUser: { id: 9, name: "Fan 9" },
+      unreadMessagesCount: 3,
+      lastMessage: { id: 9, text: "hola", createdAt: "2026-11-05T10:00:00.000Z", fromUser: { id: 9 } },
+    }],
+  }, "42")[0]!;
+  assert.equal(parsed.unread, 3);
+  await withChatDb(async (sql) => {
+    const firstAt = new Date("2026-12-05T10:00:00.000Z");
+    await saveChatRead(sql, "c-unread", { reason: null, jsonPaths: [], threads: [parsed], messages: [] }, firstAt);
+    const first = (await listChats(sql, ["c-unread"])).threads.find((row) => row.threadKey === "9");
+    assert.equal(first?.unread, 3);
+    assert.equal(first?.syncedAt, firstAt.toISOString());
+    const later = new Date("2026-12-05T10:01:00.000Z");
+    await saveChatRead(sql, "c-unread", {
+      reason: null,
+      jsonPaths: [],
+      threads: [{ ...parsed, unread: null }],
+      messages: [],
+    }, later);
+    const kept = (await listChats(sql, ["c-unread"])).threads.find((row) => row.threadKey === "9");
+    assert.equal(kept?.unread, 3);
+    assert.equal(kept?.syncedAt, firstAt.toISOString());
+  });
+});
+
 test("si el gasto no viene, el store queda en null y la fila pone Sin datos", async () => {
   const parsed = parseChatList(ofChat(1, null), "42");
   assert.equal(parsed[0]?.spentCents, null);
