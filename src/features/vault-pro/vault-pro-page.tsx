@@ -25,6 +25,8 @@ import { toast } from "sonner";
 import { CreatorMark } from "@/components/creator-mark";
 import { SfwMedia } from "@/components/sfw-media";
 import { VaultPlayback } from "@/features/vault-browser";
+import { FolderChips, FolderGrid, type FolderTile } from "@/features/vault-folder-grid";
+import { fileCountLabel, firstCoverId } from "@/lib/vault-folder-tile";
 import { useOverlayEscape } from "@/lib/overlay-escape";
 import { AddContentDialog } from "@/features/vault-pro/add-content-dialog";
 import { vaultMediaSrc, VAULT_THUMB_MISSING } from "@/lib/chat-media";
@@ -69,7 +71,7 @@ type Card = {
 
 type Payload = {
   items?: Card[];
-  lists?: Array<ProList & { parentId?: string | null }>;
+  lists?: Array<Omit<ProList, "covers"> & { parentId?: string | null; covers?: Array<{ id: string; kind: string | null }> }>;
   notice?: string | null;
 };
 
@@ -156,7 +158,12 @@ function VaultProScreen({
   const [preview, setPreview] = useState<Card | null>(null);
   const [adding, setAdding] = useState<null | { mode: "subir" } | { mode: "boveda"; items: Card[] }>(null);
   const [reload, setReload] = useState(0);
+  /** Móvil: primero la cuadrícula de carpetas; al tocar una se ven sus medios con chips arriba. */
+  const [mobileView, setMobileView] = useState<"carpetas" | "medios">("carpetas");
   const sentinel = useRef<HTMLDivElement | null>(null);
+  const pageTop = useRef<HTMLDivElement | null>(null);
+  const mediaTop = useRef<HTMLElement | null>(null);
+  const seenView = useRef(mobileView);
 
   useEffect(() => {
     const handle = setTimeout(() => setDebounced(text), 250);
@@ -178,7 +185,7 @@ function VaultProScreen({
       if (!alive) return;
       const view = payload as Payload;
       setItems(view.items ?? []);
-      setLists((view.lists ?? []).map((list) => ({ id: String(list.id), name: list.name, photos: list.photos ?? null, videos: list.videos ?? null, gifs: list.gifs ?? null, audios: list.audios ?? null })));
+      setLists((view.lists ?? []).map((list) => ({ id: String(list.id), name: list.name, photos: list.photos ?? null, videos: list.videos ?? null, gifs: list.gifs ?? null, audios: list.audios ?? null, covers: list.covers ?? [] })));
       setNotice(view.notice && view.notice !== "Sin datos" ? view.notice : null);
       if (!folderId && !debounced && !kind) setAllItems(view.items ?? []);
     }).catch(() => {
@@ -273,10 +280,25 @@ function VaultProScreen({
     }
   }, [creatorId]);
 
+  const mobileGrid = mobileView === "carpetas";
+  // Móvil: al cambiar entre cuadrícula y medios, la pantalla se coloca arriba de lo nuevo (chips o carpetas).
+  useEffect(() => {
+    if (seenView.current === mobileView) return;
+    seenView.current = mobileView;
+    if (typeof window === "undefined" || !window.matchMedia("(max-width: 767px)").matches) return;
+    (mobileView === "medios" ? mediaTop.current : pageTop.current)?.scrollIntoView({ block: "start" });
+  }, [mobileView]);
+  const allLabel = allList ? fileCountLabel([allList.photos, allList.videos, allList.gifs, allList.audios]) : null;
+  const allCoverId = firstCoverId((allItems.length > 0 ? allItems : items).map((item) => ({ id: item.id, kind: item.kind })));
+  const chipTiles = (() => {
+    const rows = categoryRows(lists, listStats, { search: "", sort: "nombre" });
+    return buildTiles(creatorId, [...rows.system, ...rows.custom], allLabel, allCoverId);
+  })();
+
   const pickedCards = picked.map((id) => items.find((item) => item.id === id) ?? allItems.find((item) => item.id === id)).filter((item): item is Card => Boolean(item));
 
   return (
-    <div className="flex min-h-[calc(100vh-140px)] flex-col bg-[#f6f7fb] text-[#141a2a]">
+    <div ref={pageTop} className="flex min-h-[calc(100dvh-140px)] flex-col bg-[#f6f7fb] text-[#141a2a]">
       <header className="flex flex-wrap items-center gap-3 border-b border-[#e7eaf0] bg-white px-4 py-3 md:px-6">
         <h2 className="font-display text-xl font-semibold tracking-tight">Vault Pro</h2>
         <CreatorPicker creator={creator} creators={creators} avatars={avatars} onCreator={onCreator} />
@@ -294,7 +316,7 @@ function VaultProScreen({
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <CategoryColumn
           creatorId={creatorId}
           lists={lists}
@@ -303,16 +325,30 @@ function VaultProScreen({
           allCounts={allCounts}
           activeId={folderId}
           moneyHidden={stats?.moneyHidden ?? true}
-          onOpen={(id) => {
+          mobileGrid={mobileGrid}
+          allLabel={allLabel}
+          allCoverId={allCoverId}
+          onOpen={(id, stay) => {
             setFolderId(id);
             setPicked([]);
+            if (!stay) setMobileView("medios");
           }}
           onWrite={write}
         />
 
-        <section className="flex min-w-0 flex-1 flex-col">
+        <section ref={mediaTop} className={`${mobileGrid ? "max-md:hidden " : ""}flex min-w-0 flex-1 flex-col`}>
+          {mobileGrid ? null : (
+            <div className="sticky top-0 z-20 md:hidden">
+              <FolderChips
+                tiles={chipTiles}
+                activeKey={folderId ?? "todo"}
+                onOpen={(key) => { setFolderId(key === "todo" ? null : key); setPicked([]); }}
+                onBack={() => setMobileView("carpetas")}
+              />
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2 border-b border-[#e7eaf0] bg-white px-4 py-2.5">
-            <div className="flex h-9 min-w-[280px] flex-1 items-center rounded-full border border-[#e3e7ef] bg-[#f8f9fc] pl-1 focus-within:border-[#3b6cff] focus-within:bg-white">
+            <div className="flex h-9 max-md:h-11 min-w-0 flex-1 basis-full items-center rounded-full sm:min-w-[280px] sm:basis-auto border border-[#e3e7ef] bg-[#f8f9fc] pl-1 focus-within:border-[#3b6cff] focus-within:bg-white">
               <label className="relative">
                 <span className="sr-only">Buscar en</span>
                 <select
@@ -341,7 +377,7 @@ function VaultProScreen({
               <select
                 value={sort}
                 onChange={(event) => setSort(event.target.value as ItemSort)}
-                className="h-9 appearance-none rounded-full border border-[#e3e7ef] bg-white pl-3 pr-8 text-sm font-medium outline-none focus:border-[#3b6cff]"
+                className="h-9 appearance-none rounded-full border border-[#e3e7ef] bg-white pl-3 pr-8 text-sm font-medium outline-none focus:border-[#3b6cff] max-md:h-11"
               >
                 {ITEM_SORTS.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
@@ -353,7 +389,7 @@ function VaultProScreen({
                   key={option.id || "todo"}
                   type="button"
                   onClick={() => setKind(option.id)}
-                  className={`h-8 rounded-full px-3.5 text-sm transition ${kind === option.id ? "font-semibold text-white" : "bg-[#f1f3f8] text-[#3a4256] hover:bg-[#e8ecf4]"}`}
+                  className={`h-8 rounded-full px-3.5 text-sm transition max-md:h-11 ${kind === option.id ? "font-semibold text-white" : "bg-[#f1f3f8] text-[#3a4256] hover:bg-[#e8ecf4]"}`}
                   style={kind === option.id ? { background: BRAND } : undefined}
                 >
                   {option.label}
@@ -361,12 +397,12 @@ function VaultProScreen({
               ))}
             </div>
             <div className="ml-auto flex items-center gap-1">
-              <button type="button" aria-label="Refrescar" title="Refrescar desde OnlyFans" onClick={() => void refresh()} className="grid h-9 w-9 place-items-center rounded-full text-[#4a5265] hover:bg-[#f1f3f8]">
+              <button type="button" aria-label="Refrescar" title="Refrescar desde OnlyFans" onClick={() => void refresh()} className="grid h-9 w-9 max-md:h-11 max-md:w-11 place-items-center rounded-full text-[#4a5265] hover:bg-[#f1f3f8]">
                 <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
               </button>
               <div className="flex rounded-full bg-[#f1f3f8] p-0.5">
-                <button type="button" aria-label="Cuadrícula" aria-pressed={view === "cuadricula"} onClick={() => setView("cuadricula")} className={`grid h-8 w-8 place-items-center rounded-full ${view === "cuadricula" ? "bg-white text-[#141a2a] shadow-sm" : "text-[#7a8397]"}`}><LayoutGrid className="h-4 w-4" /></button>
-                <button type="button" aria-label="Lista" aria-pressed={view === "lista"} onClick={() => setView("lista")} className={`grid h-8 w-8 place-items-center rounded-full ${view === "lista" ? "bg-white text-[#141a2a] shadow-sm" : "text-[#7a8397]"}`}><ListIcon className="h-4 w-4" /></button>
+                <button type="button" aria-label="Cuadrícula" aria-pressed={view === "cuadricula"} onClick={() => setView("cuadricula")} className={`grid h-8 w-8 max-md:h-10 max-md:w-11 place-items-center rounded-full ${view === "cuadricula" ? "bg-white text-[#141a2a] shadow-sm" : "text-[#7a8397]"}`}><LayoutGrid className="h-4 w-4" /></button>
+                <button type="button" aria-label="Lista" aria-pressed={view === "lista"} onClick={() => setView("lista")} className={`grid h-8 w-8 max-md:h-10 max-md:w-11 place-items-center rounded-full ${view === "lista" ? "bg-white text-[#141a2a] shadow-sm" : "text-[#7a8397]"}`}><ListIcon className="h-4 w-4" /></button>
               </div>
             </div>
           </div>
@@ -590,6 +626,9 @@ function CategoryColumn({
   allCounts,
   activeId,
   moneyHidden,
+  mobileGrid,
+  allLabel,
+  allCoverId,
   onOpen,
   onWrite,
 }: {
@@ -600,7 +639,10 @@ function CategoryColumn({
   allCounts: { photos: number; videos: number; gifs: number; audios: number };
   activeId: string | null;
   moneyHidden: boolean;
-  onOpen: (id: string | null) => void;
+  mobileGrid: boolean;
+  allLabel: string | null;
+  allCoverId: string | null;
+  onOpen: (id: string | null, stay?: boolean) => void;
   onWrite: (action: Record<string, unknown>, done: string) => Promise<boolean>;
 }) {
   const [searching, setSearching] = useState(false);
@@ -611,6 +653,11 @@ function CategoryColumn({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const rows = categoryRows(lists, listStats, { search, sort });
+  // Móvil: las carpetas son la primera vista, en cuadrícula (con el menú de cada categoría propia).
+  const tiles = buildTiles(creatorId, [...rows.system, ...rows.custom], allLabel, allCoverId, (row) => (
+    <CategoryMenu row={row} lists={lists} onWrite={onWrite} onDeleted={() => { if (activeId === row.id) onOpen(null, true); }} />
+  ));
+  const choose = onOpen;
   const sorts: Array<{ id: CategorySort; label: string }> = [
     { id: "nombre", label: "Nombre" },
     { id: "enviados", label: "Más enviados" },
@@ -636,13 +683,13 @@ function CategoryColumn({
   }
 
   return (
-    <aside className="flex w-[300px] shrink-0 flex-col border-r border-[#e7eaf0] bg-white" data-creator={creatorId}>
-      <div className="flex items-center gap-1 border-b border-[#eef0f5] px-4 py-3">
-        <p className="text-[13px] font-semibold uppercase tracking-wide text-[#3a4256]">Predeterminado</p>
+    <aside className={`${mobileGrid ? "" : "max-md:hidden "}flex w-full shrink-0 flex-col border-b border-[#e7eaf0] bg-white md:w-[300px] md:border-b-0 md:border-r`} data-creator={creatorId}>
+      <div className="flex items-center gap-1 border-b border-[#eef0f5] px-4 py-2 md:py-3">
+        <p className="text-[13px] font-semibold uppercase tracking-wide text-[#3a4256]"><span className="md:hidden">Carpetas</span><span className="max-md:hidden">Predeterminado</span></p>
         <div className="ml-auto flex items-center">
-          <button type="button" title={`Ordenar: ${sorts.find((item) => item.id === sort)?.label}`} aria-label="Ordenar categorías" onClick={nextSort} className="grid h-8 w-8 place-items-center rounded-full text-[#5a6377] hover:bg-[#f1f3f8]"><ArrowDownUp className="h-4 w-4" /></button>
-          <button type="button" aria-label="Buscar categorías" aria-pressed={searching} onClick={() => setSearching((value) => !value)} className={`grid h-8 w-8 place-items-center rounded-full hover:bg-[#f1f3f8] ${searching ? "text-[#3b6cff]" : "text-[#5a6377]"}`}><Search className="h-4 w-4" /></button>
-          <button type="button" aria-label="Crear categoría" onClick={() => setCreating(true)} className="grid h-8 w-8 place-items-center rounded-full text-white" style={{ background: BRAND }}><Plus className="h-4 w-4" /></button>
+          <button type="button" title={`Ordenar: ${sorts.find((item) => item.id === sort)?.label}`} aria-label="Ordenar categorías" onClick={nextSort} className="grid h-8 w-8 place-items-center rounded-full max-md:h-11 max-md:w-11 text-[#5a6377] hover:bg-[#f1f3f8]"><ArrowDownUp className="h-4 w-4" /></button>
+          <button type="button" aria-label="Buscar categorías" aria-pressed={searching} onClick={() => setSearching((value) => !value)} className={`grid h-8 w-8 place-items-center rounded-full max-md:h-11 max-md:w-11 hover:bg-[#f1f3f8] ${searching ? "text-[#3b6cff]" : "text-[#5a6377]"}`}><Search className="h-4 w-4" /></button>
+          <button type="button" aria-label="Crear categoría" onClick={() => setCreating(true)} className="grid h-8 w-8 place-items-center rounded-full text-white max-md:h-11 max-md:w-11" style={{ background: BRAND }}><Plus className="h-4 w-4" /></button>
         </div>
       </div>
       {searching ? (
@@ -678,17 +725,17 @@ function CategoryColumn({
           </div>
         </div>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto py-1">
+      <div className="min-h-0 flex-1 overflow-y-auto py-1 max-md:hidden">
         <CategoryRow
           label="Todo el contenido"
           counts={allCounts}
           stat={total}
           moneyHidden={moneyHidden}
           active={activeId == null}
-          onClick={() => onOpen(null)}
+          onClick={() => choose(null)}
         />
         {rows.system.map((row) => (
-          <CategoryRow key={row.id} label={row.label} counts={countsOf(row)} stat={row.stat} moneyHidden={moneyHidden} active={activeId === row.id} onClick={() => onOpen(row.id)} />
+          <CategoryRow key={row.id} label={row.label} counts={countsOf(row)} stat={row.stat} moneyHidden={moneyHidden} active={activeId === row.id} onClick={() => choose(row.id)} />
         ))}
         <div className="mt-2 flex items-center gap-2 px-4 pb-1 pt-3">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-[#8a93a6]">Mis categorías</p>
@@ -705,13 +752,31 @@ function CategoryColumn({
             stat={row.stat}
             moneyHidden={moneyHidden}
             active={activeId === row.id}
-            onClick={() => onOpen(row.id)}
+            onClick={() => choose(row.id)}
             menu={<CategoryMenu row={row} lists={lists} onWrite={onWrite} onDeleted={() => { if (activeId === row.id) onOpen(null); }} />}
           />
         ))}
       </div>
+      {mobileGrid ? <FolderGrid tiles={tiles} onOpen={(key) => choose(key === "todo" ? null : key)} empty={search ? "Ninguna carpeta coincide." : null} /> : null}
     </aside>
   );
+}
+
+/** Tarjetas de carpeta (móvil): «Todo» primero y luego las listas; recuentos y portadas son los que ya da la API. */
+function buildTiles(creatorId: string, rows: ProListRow[], allLabel: string | null, allCoverId: string | null, menuFor?: (row: ProListRow) => React.ReactNode): FolderTile[] {
+  return [
+    { key: "todo", name: "Todo", count: allLabel, coverSrc: allCoverId ? vaultMediaSrc(creatorId, allCoverId, "preview") : null },
+    ...rows.map((row) => {
+      const cover = firstCoverId(row.covers);
+      return {
+        key: row.id,
+        name: row.label,
+        count: fileCountLabel([row.photos, row.videos, row.gifs, row.audios]),
+        coverSrc: cover ? vaultMediaSrc(creatorId, cover, "preview") : null,
+        menu: !row.system && menuFor ? menuFor(row) : undefined,
+      };
+    }),
+  ];
 }
 
 function countsOf(row: ProListRow): { photos: number; videos: number; gifs: number; audios: number } | null {
@@ -786,7 +851,7 @@ function CategoryMenu({ row, lists, onWrite, onDeleted }: { row: ProListRow; lis
   };
   return (
     <div className="relative">
-      <button type="button" aria-label={`Opciones de ${row.label}`} onClick={() => setOpen((value) => !value)} className="grid h-7 w-7 place-items-center rounded-full text-[#7a8397] opacity-70 hover:bg-white hover:opacity-100 group-hover:opacity-100">
+      <button type="button" aria-label={`Opciones de ${row.label}`} onClick={() => setOpen((value) => !value)} className="grid h-7 w-7 max-md:h-11 max-md:w-11 max-md:bg-white/90 max-md:shadow place-items-center rounded-full text-[#7a8397] opacity-70 hover:bg-white hover:opacity-100 group-hover:opacity-100">
         <MoreHorizontal className="h-4 w-4" />
       </button>
       {open ? (

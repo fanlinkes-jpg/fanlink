@@ -79,7 +79,7 @@ export function CreatorColumn({
                       data-badge={messages > 0 ? "messages" : "notices"}
                       aria-label={badgeLabel}
                       className={cn(
-                        "absolute -right-0.5 -top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 text-[10px] font-bold leading-none text-white ring-2 ring-[#f7f8fa]",
+                        "absolute -right-[6px] -top-[4px] grid h-4 min-w-4 place-items-center rounded-full px-[3px] text-[10px] font-bold leading-none text-white ring-2 ring-[#f7f8fa]",
                         messages > 0 ? "bg-danger" : "bg-[#1f9d55]",
                       )}
                     >
