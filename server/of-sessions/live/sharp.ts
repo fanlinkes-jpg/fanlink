@@ -11,6 +11,8 @@
 type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
 export const SHARP_QUIET_MS = 450;
+/** `clip.scale` de la captura nítida: durante ella Chromium también emite fotogramas del screencast a este múltiplo del viewport. */
+export const SHARP_CLIP_SCALE = 2;
 export const SHARP_QUALITY = 90;
 
 export async function captureSharp(send: Send, viewport: { width: number; height: number }, quality = SHARP_QUALITY): Promise<Buffer | null> {
@@ -20,7 +22,7 @@ export async function captureSharp(send: Send, viewport: { width: number; height
   const shot = (await send("Page.captureScreenshot", {
     format: "jpeg",
     quality,
-    clip: { x, y, width: viewport.width, height: viewport.height, scale: 2 },
+    clip: { x, y, width: viewport.width, height: viewport.height, scale: SHARP_CLIP_SCALE },
   }).catch(() => null)) as { data?: string } | null;
   return shot?.data ? Buffer.from(shot.data, "base64") : null;
 }
