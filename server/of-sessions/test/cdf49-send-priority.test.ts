@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { after, before, test } from "node:test";
 import {
   clearAccountChatPace,
   withAccountApi,
@@ -9,6 +9,10 @@ import {
 } from "../sync/api-list-pace.ts";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+let keep: ReturnType<typeof setInterval> | undefined;
+before(() => { keep = setInterval(() => undefined, 1000); });
+after(() => { if (keep) clearInterval(keep); });
 
 test("CDF-49: un envío con la cola llena de bóveda, gasto y fondo sale el siguiente", async () => {
   clearAccountChatPace();
@@ -43,5 +47,20 @@ test("CDF-49: con envío en cola sigue habiendo una sola petición a la vez por 
     withAccountApi("acc-send-1", job),
   ]);
   assert.equal(max, 1);
+  clearAccountChatPace();
+});
+
+test("CDF-49: un envío no espera detrás de lecturas de chat posteriores", async () => {
+  clearAccountChatPace();
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const inflight = withAccountApiChat("acc-later", async () => { order.push("chat-previa"); await gate; });
+  await tick();
+  const send = withAccountApiSend("acc-later", async () => { order.push("send"); });
+  const later = [1, 2, 3].map((n) => withAccountApiChat("acc-later", async () => { order.push(`chat-${n}`); }));
+  release();
+  await Promise.all([inflight, send, ...later]);
+  assert.deepEqual(order, ["chat-previa", "send", "chat-1", "chat-2", "chat-3"]);
   clearAccountChatPace();
 });

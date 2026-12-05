@@ -80,6 +80,7 @@ export function clearAccountChatPace(): void {
   pendingApi.clear();
   paces.clear();
   lastRequestAt.clear();
+  lastApiPriority.clear();
   holdUntil.clear();
   holdSince.clear();
   for (const timer of holdTimers.values()) clearTimeout(timer);
@@ -135,6 +136,8 @@ type AccountApiJob = {
 };
 
 const pendingApi = new Map<string, AccountApiJob[]>();
+/** Última prioridad que arrancó en esa cuenta: para ceder un turno a bóveda o fondo si el chat no para. */
+const lastApiPriority = new Map<string, AccountApiPriority>();
 
 /**
  * Una lectura firmada a la vez por cuenta. Por defecto es de FONDO: no cuenta como actividad de un chatter y cede ante la UI.
@@ -244,6 +247,13 @@ function firstPendingIndex(queue: AccountApiJob[], order: AccountApiPriority[]):
   return -1;
 }
 
+function startQueuedJob(accountId: string, queue: AccountApiJob[], index: number): void {
+  const job = queue.splice(index, 1)[0];
+  if (!queue.length) pendingApi.delete(accountId);
+  lastApiPriority.set(accountId, job.priority);
+  job.start();
+}
+
 function pumpAccountApi(accountId: string): void {
   if ((inflight.get(accountId) ?? 0) > 0) return;
   const queue = pendingApi.get(accountId);
@@ -251,12 +261,38 @@ function pumpAccountApi(accountId: string): void {
     pendingApi.delete(accountId);
     return;
   }
-  // CDF-49: send, luego chat, luego la bóveda (ui). El fondo solo si no hay nada de persona
-  // y no está el freno de la bóveda. Entre dos envíos o chats cabe como mucho la petición ya en curso.
-  const index = firstPendingIndex(queue, ["send", "chat", "ui"]);
-  // Con la bóveda abierta solo arranca lo que espera una persona; el fondo espera al timer del freno.
+  // CDF-49: «send» no espera detrás de nada. Luego chat, bóveda (ui) y fondo.
+  // Si el chat no para, tras un chat se cede un turno a la bóveda o, si el freno
+  // ya caducó, al fondo, para que no se queden parados. Sin probar contra OnlyFans.
+  const send = queue.findIndex((job) => job.priority === "send");
+  if (send >= 0) {
+    startQueuedJob(accountId, queue, send);
+    return;
+  }
+  const last = lastApiPriority.get(accountId);
+  if (last === "chat") {
+    const ui = queue.findIndex((job) => job.priority === "ui");
+    if (ui >= 0) {
+      startQueuedJob(accountId, queue, ui);
+      return;
+    }
+    if (!accountBackgroundHeld(accountId)) {
+      const bg = queue.findIndex((job) => job.priority === "background");
+      if (bg >= 0) {
+        startQueuedJob(accountId, queue, bg);
+        return;
+      }
+    }
+  }
+  if (last === "ui" && !accountBackgroundHeld(accountId)) {
+    const bg = queue.findIndex((job) => job.priority === "background");
+    if (bg >= 0) {
+      startQueuedJob(accountId, queue, bg);
+      return;
+    }
+  }
+  const index = firstPendingIndex(queue, ["chat", "ui"]);
+  // Con la bóveda abierta el fondo espera al timer del freno.
   if (index < 0 && accountBackgroundHeld(accountId)) return;
-  const job = index >= 0 ? queue.splice(index, 1)[0] : queue.shift();
-  if (!queue.length) pendingApi.delete(accountId);
-  job?.start();
+  startQueuedJob(accountId, queue, index >= 0 ? index : 0);
 }

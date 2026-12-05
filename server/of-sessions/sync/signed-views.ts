@@ -273,10 +273,13 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   } catch {
     return { ok: false, hits: [], reason: "No se pudo leer.", untested: true };
   }
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const read = await withAccountApiChat(account.id, () => fetchSignedChatSearch(state, {
     fetch: netFetchOf(sessions, account.id, "api2-lectura"),
     now: () => Date.now(),
-    usersGap: () => awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)), REQUEST_GAP_MS),
+    accountId: account.id,
+    sleep,
+    usersGap: () => awaitAccountGap(account.id, () => Date.now(), sleep, REQUEST_GAP_MS),
   }, { query: input.query, offset: 0 }));
   if (read.sessionRejected) {
     const epoch = sessions.sessionGeneration(account.id);
