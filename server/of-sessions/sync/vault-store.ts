@@ -1,3 +1,4 @@
+import { clampVaultOffset } from "../../../src/lib/vault-offset.ts";
 import type { ReadSql } from "./store.ts";
 import { signedUrlExpired } from "./vault-thumbs.ts";
 import { emptyVaultQuery, vaultQueryFromUnknown, type VaultQuery } from "./vault-filter.ts";
@@ -409,7 +410,7 @@ async function rememberThumbPage(sql: ReadSql, creatorId: string, ids: readonly 
 
 function pageOffset(offset: number): number {
   if (!Number.isFinite(offset) || offset <= 0) return 0;
-  return Math.min(2_000, Math.floor(offset));
+  return clampVaultOffset(offset);
 }
 
 export async function loadVaultMirror(sql: ReadSql, creatorId: string): Promise<{ items: VaultFile[]; lists: VaultList[]; folders: SaleFolder[]; syncedAt: string | null }> {

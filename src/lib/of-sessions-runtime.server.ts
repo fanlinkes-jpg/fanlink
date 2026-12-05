@@ -85,7 +85,7 @@ import { keepUnsentThumbs } from "../../server/of-sessions/sync/unsend-media.ts"
 import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction, type MessageActionRequest, type MessageActionResult } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
-import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiChat, withAccountApiSend, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
+import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiChat, withAccountApiChatBulk, withAccountApiSend, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
 import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts";
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
@@ -2477,7 +2477,7 @@ export async function massUnsendWriter(creatorId: string): Promise<
   }
   const deps = messageActionDeps(sessions, account.id);
   const sql = await getSql();
-  const guarded = gatedUnsendWriter(account.id, process.env, (request) => withAccountApiChat(account.id, () => writeMessageAction({
+  const guarded = gatedUnsendWriter(account.id, process.env, (request) => withAccountApiChatBulk(account.id, () => writeMessageAction({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),

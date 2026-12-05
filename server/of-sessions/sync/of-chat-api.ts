@@ -1,3 +1,4 @@
+import { clampVaultOffset } from "../../../src/lib/vault-offset.ts";
 import { effectiveUserAgent } from "../sessions/native-identity.ts";
 import { domainMatches, isCookieUnexpired, type StorageCookie, type StorageStateFile } from "../sessions/storage-state.ts";
 import { backoffDelayMs } from "./backoff.ts";
@@ -391,10 +392,8 @@ export async function fetchSignedVault(state: StorageStateFile, deps: {
   if ("reason" in auth) return { ...empty, reason: auth.reason };
   const rules = await loadSignRules(deps.fetch, deps.now());
   const list = listId.trim().slice(0, 80) || "all";
-  const skip = Number.isFinite(offset) && offset > 0 ? Math.min(2_000, Math.floor(offset)) : 0;
-  const listSkip = Number.isFinite(options?.listOffset) && (options?.listOffset ?? 0) > 0
-    ? Math.min(2_000, Math.floor(options?.listOffset ?? 0))
-    : 0;
+  const skip = clampVaultOffset(offset);
+  const listSkip = clampVaultOffset(options?.listOffset);
   const wantLists = options?.includeLists ?? skip === 0;
   const wantMedia = options?.includeMedia !== false;
   const payloads: unknown[] = [];

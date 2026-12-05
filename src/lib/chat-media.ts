@@ -1,3 +1,5 @@
+import { clampVaultOffset } from "./vault-offset.ts";
+
 /** Lo que se pinta cuando el CDN no deja la miniatura. Nunca es una URL. */
 export const VAULT_THUMB_MISSING = "Sin miniatura";
 
@@ -23,7 +25,7 @@ export function vaultMediaSrc(
   const list = (page?.list ?? page?.listId)?.trim();
   if (list) params.set("list", list.slice(0, 80));
   if (page?.offset != null && Number.isFinite(page.offset) && page.offset > 0) {
-    params.set("offset", String(Math.min(2_000, Math.floor(page.offset))));
+    params.set("offset", String(clampVaultOffset(page.offset)));
   }
   if (page?.part === "head") params.set("part", "head");
   return `/api/vault-media?${params.toString()}`;

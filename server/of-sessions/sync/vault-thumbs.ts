@@ -1,3 +1,4 @@
+import { clampVaultOffset } from "../../../src/lib/vault-offset.ts";
 import { awaitNativeUserAgent, effectiveUserAgent } from "../sessions/native-identity.ts";
 import { mediaHostAllowed, nextMediaUrl } from "./history.ts";
 import { getVaultThumb, CDN_FETCH_MODE, mediaHeaderAttempts, noteVaultThumb, noteVaultThumbRecovered, putVaultThumb, type MediaBytes } from "./media-bytes.ts";
@@ -19,7 +20,7 @@ const refreshInflight = new Map<string, Promise<readonly ThumbItem[]>>();
 
 export function normalizeVaultOffset(offset: number): number {
   if (!Number.isFinite(offset) || offset <= 0) return 0;
-  return Math.min(2_000, Math.floor(offset));
+  return clampVaultOffset(offset);
 }
 
 /** Creadora, lista y offset: dos cuentas no comparten la relectura aunque el id coincida. */

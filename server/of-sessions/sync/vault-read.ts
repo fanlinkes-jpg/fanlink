@@ -133,7 +133,7 @@ export async function readChatVaultView(
   enqueueVaultThumbs(rememberPageThumbs({ ...deps, now }, account.id, input.creatorId, saved, state, list, offset));
   // Al abrir una lista (offset 0), el resto se precarga de fondo. En otra página solo si no hay ya una precarga en curso.
   if (deps.prefetch === true && walked.hasMore && !walked.cached && (offset === 0 || !vaultTailBusy(input.creatorId))) {
-    continueVaultSlowly({ creatorId: input.creatorId, accountId: account.id, listId: list, offset: walked.nextOffset, state, fetch: deps.fetch, now, sql: deps.sql, sleep, follow: false });
+    continueVaultSlowly({ creatorId: input.creatorId, accountId: account.id, listId: list, offset: walked.nextOffset, state, fetch: deps.fetch, now, sql: deps.sql, sleep, follow: false, prefetch: true });
   }
   return {
     items: walked.items.map((item) => ({ id: item.id, title: item.title ?? "", kind: item.kind })),
