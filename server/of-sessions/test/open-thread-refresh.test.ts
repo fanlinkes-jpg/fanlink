@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
-import { messageSignature, listThreadHistory, markHistory, readOpenGap, saveChatRead, storedMessageSignatures, threadHasStoredMessages, writeOpenGap } from "../sync/chat-store.ts";
+import { messageSignature, listThreadHistory, markHistory, readOpenGap, saveChatRead, storedMessageSignatures, storedTopBelow, threadHasStoredMessages, writeOpenGap } from "../sync/chat-store.ts";
 import type { ChatMessage } from "../sync/chats.ts";
 import { fetchOlderChatPage, type SignedChatDeps } from "../sync/of-chat-api.ts";
-import { openThreadPriority, openThreadRefreshEnabled, pruneTimes, refreshOpenThread, validOpenThreadKey, type OpenThreadPage, type OpenThreadRefreshDeps } from "../sync/open-thread-refresh.ts";
+import { OPEN_THREAD_GAP_NOTICE, openThreadGapBanner, openThreadPriority, openThreadRefreshEnabled, pruneTimes, refreshOpenThread, validOpenThreadKey, type OpenThreadGap, type OpenThreadPage, type OpenThreadRefreshDeps } from "../sync/open-thread-refresh.ts";
 import type { SignRules } from "../sync/of-sign.ts";
 import type { ReadSql } from "../sync/store.ts";
 
@@ -47,14 +47,22 @@ test("la página reciente va sin cursor de histórico y solo con GET", async () 
 });
 
 /** Dependencias en memoria: `db` hace de base de datos (clave → firma). */
+function topBelowOf(db: Map<string, string>, below: string): string | null {
+  if (!/^[0-9]+$/.test(below)) return null;
+  const keys = [...db.keys()].filter((key) => /^[0-9]+$/.test(key) && BigInt(key) < BigInt(below));
+  keys.sort((a, b) => (BigInt(a) < BigInt(b) ? 1 : -1));
+  return keys[0] ?? null;
+}
+
 function memDeps(pages: Array<Partial<OpenThreadPage> & { messages: ChatMessage[] }>, db = new Map<string, string>(), extra: Partial<OpenThreadRefreshDeps> = {}) {
   const calls: Array<string | null> = [];
-  const gapBox = { cursor: null as string | null };
+  const gapBox = { value: null as OpenThreadGap | null };
   const saved: ChatMessage[][] = [];
   const deps: OpenThreadRefreshDeps = {
     now: () => now.value,
     lastAt: new Map(),
     changedAt: new Map(),
+    inflight: new Map(),
     fetchPage: async (cursor) => {
       calls.push(cursor);
       const page = pages[calls.length - 1] ?? { messages: [] };
@@ -62,7 +70,8 @@ function memDeps(pages: Array<Partial<OpenThreadPage> & { messages: ChatMessage[
     },
     stored: async (keys) => new Map(keys.filter((key) => db.has(key)).map((key) => [key, db.get(key)!] as const)),
     hasStored: async () => db.size > 0,
-    gap: { get: async () => gapBox.cursor, set: async (cursor) => { gapBox.cursor = cursor; } },
+    storedTopBelow: async (below) => topBelowOf(db, below),
+    gap: { get: async () => gapBox.value, set: async (gap) => { gapBox.value = gap; } },
     save: async (messages) => {
       saved.push(messages);
       for (const message of messages) db.set(message.messageKey, messageSignature(message));
@@ -105,8 +114,9 @@ test("reserva 1: más de una página nueva sigue hacia atrás hasta enlazar con 
   assert.deepEqual(calls, [null, "821", "811"], "pide la reciente y baja por el cursor del más antiguo");
   assert.equal(got.status, "saved");
   assert.equal(got.saved, 21, "guarda las 20 de las dos primeras páginas más la 810; 800 ya estaba igual");
-  assert.equal(saved[0]!.some((message) => message.messageKey === "800"), false);
-  assert.equal(saved[0]!.length, 21);
+  const allSaved = saved.flat();
+  assert.equal(allSaved.some((message) => message.messageKey === "800"), false);
+  assert.equal(allSaved.length, 21);
 });
 
 test("reserva 1: con tope de páginas, y sin nada guardado basta la reciente", async () => {
@@ -133,13 +143,14 @@ test("reserva 1: un fallo en una página posterior guarda lo recogido y deja el 
   assert.equal(got.saved, 1);
   assert.equal(got.gap, true);
   assert.equal(saved.length, 1);
-  assert.equal(gapBox.cursor, "20", "el cursor es el de la última página buena");
+  assert.equal(gapBox.value?.cursor, "20", "el cursor es el de la última página buena");
+  assert.equal(gapBox.value?.linkedTop, "1");
   // Un fallo sin recoger nada no toca el hueco.
   now.value += 20_000;
   const second = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, { ...deps, fetchPage: async () => ({ messages: [], retryAfterMs: 0, status: 500, reason: "500" }) });
   assert.equal(second.status, "failed");
   assert.equal(second.gap, true);
-  assert.equal(gapBox.cursor, "20");
+  assert.equal(gapBox.value?.cursor, "20");
 });
 
 test("reserva 2: dos pasadas con los mismos mensajes cuentan 0 la segunda y no avisan de cambio", async () => {
@@ -179,10 +190,12 @@ test("reserva 3: interruptor por variable de entorno y una sola petición por hi
   });
   const tabA = refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
   const tabB = refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
-  const other = await tabB;
-  assert.equal(other.status, "recent");
+  // Una sola promesa en curso: el segundo espera el mismo resultado, no lanza otra petición.
   release();
-  assert.equal((await tabA).status, "saved");
+  const [firstTab, secondTab] = await Promise.all([tabA, tabB]);
+  assert.equal(firstTab.status, "saved");
+  assert.equal(secondTab.status, "saved");
+  assert.equal(firstTab.saved, secondTab.saved);
   assert.equal(fetches, 1);
 });
 
@@ -282,7 +295,8 @@ test("caso Bert: entran fan y respuesta de Infloww, sin duplicar, sin borrar his
     fetchPage: (cursor) => fetchOlderChatPage(state(), deps(calls, respond), { threadKey: FAN, fanKey: FAN, accountUserId: CREATOR_OF_ID, oldestMessageId: cursor }),
     stored: (keys) => storedMessageSignatures(sql, "c1", FAN, keys),
     hasStored: () => threadHasStoredMessages(sql, "c1", FAN),
-    gap: { get: () => readOpenGap(sql, "c1", FAN), set: (cursor) => writeOpenGap(sql, "c1", FAN, cursor) },
+    gap: { get: () => readOpenGap(sql, "c1", FAN), set: (gap) => writeOpenGap(sql, "c1", FAN, gap) },
+    storedTopBelow: (below) => storedTopBelow(sql, "c1", FAN, below),
     save: async (messages) => {
       const got = await saveChatRead(sql, "c1", { threads: [], messages, reason: null, jsonPaths: [], syncState: "keep" });
       events.push(...got);
@@ -414,26 +428,30 @@ test("hueco: con más de 50 mensajes de fuera se guarda el cursor y las recargas
   assert.equal(first.status, "saved");
   assert.equal(first.saved, 50);
   assert.equal(first.gap, true, "sin enlazar: hay hueco y la pantalla lo dice");
-  assert.equal(gapBox.cursor, "71", "cursor del más antiguo de la última página (ids 120..71)");
+  assert.equal(gapBox.value?.cursor, "71", "cursor del más antiguo de la última página (ids 120..71)");
+  assert.equal(gapBox.value?.linkedTop, "20");
   // Antes de 15 s no se repite, pero sigue diciendo que hay hueco.
   now.value += 5_000;
   const early = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
   assert.equal(early.status, "recent");
   assert.equal(early.gap, true);
   assert.equal(thread.requests.length, 5);
-  // Segundo refresco: sigue desde el cursor, no desde la reciente.
+  // Segundo: primero la página reciente y después el hueco (5 páginas: 1 reciente + 4 del hueco).
   now.value += 20_000;
   const second = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
-  assert.equal(thread.requests[5], "71");
-  assert.equal(second.saved, 50, "ids 70..21");
+  assert.equal(thread.requests[5], null, "con el hueco abierto se pide primero la página reciente");
+  assert.equal(thread.requests[6], "71");
+  assert.equal(second.saved, 40, "ids 70..31 (4 páginas del hueco; la primera se fue en la reciente)");
   assert.equal(second.gap, true);
-  assert.equal(gapBox.cursor, "21");
-  // Tercero: la página 20..11 trae mensajes ya guardados: enlaza y cierra.
+  assert.equal(gapBox.value?.cursor, "31");
+  // Tercero: sigue el hueco y enlaza con el 20.
   now.value += 20_000;
+  const beforeThird = thread.requests.length;
   const third = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
-  assert.equal(thread.requests[10], "21");
+  assert.equal(thread.requests[beforeThird], null);
+  assert.equal(thread.requests[beforeThird + 1], "31");
   assert.equal(third.gap, false);
-  assert.equal(gapBox.cursor, null);
+  assert.equal(gapBox.value ?? null, null);
   const all = new Set(saved.flat().map((message) => Number(message.messageKey)));
   for (let id = 21; id <= 120; id += 1) assert.equal(all.has(id), true, `falta el mensaje ${id}`);
   for (let id = 1; id <= 120; id += 1) assert.equal(db.has(String(id)), true, `sin guardar ${id}`);
@@ -454,7 +472,8 @@ test("hueco: un reinicio del servidor no lo olvida (el cursor vive en la base)",
   // «Reinicio»: mapas de tiempos nuevos, mismo almacén del hueco y misma base.
   const restarted = memDeps([], db, { fetchPage: thread.fetchPage, gap: first.deps.gap });
   const again = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, restarted.deps);
-  assert.equal(thread.requests[5], "31");
+  assert.equal(thread.requests[5], null, "tras el reinicio también pide primero la reciente");
+  assert.equal(thread.requests[6], "31");
   assert.equal(again.gap, false);
 });
 
@@ -466,7 +485,7 @@ test("hueco: si OnlyFans no manda hasMore, una página llena no cierra el hilo",
   const got = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
   assert.equal(thread.requests.length, 4, "pide 35..26, 25..16, 15..6 y 5..1");
   assert.equal(got.gap, false, "enlaza con el mensaje 1");
-  assert.equal(gapBox.cursor, null);
+  assert.equal(gapBox.value ?? null, null);
   assert.equal(db.size, 35);
   // Sin hasMore y sin cursor, también baja por el id más antiguo de la página.
   now.value += 20_000;
@@ -489,10 +508,13 @@ test("hueco: con la base real el cursor se guarda, se lee y se cierra", async ()
   }
   const sql = sqlOf(db);
   assert.equal(await readOpenGap(sql, "c1", FAN), null);
-  await writeOpenGap(sql, "c1", FAN, "71");
-  await writeOpenGap(sql, "c1", FAN, "21");
-  assert.equal(await readOpenGap(sql, "c1", FAN), "21");
+  await writeOpenGap(sql, "c1", FAN, { cursor: "71", linkedTop: "20" });
+  await writeOpenGap(sql, "c1", FAN, { cursor: "21", linkedTop: "20" });
+  const storedGap = await readOpenGap(sql, "c1", FAN);
+  assert.equal(storedGap?.cursor, "21");
+  assert.equal(storedGap?.linkedTop, "20");
   assert.equal(await readOpenGap(sql, "c1", "999"), null);
+  assert.equal(await storedTopBelow(sql, "c1", FAN, "100"), null);
   await writeOpenGap(sql, "c1", FAN, null);
   assert.equal(await readOpenGap(sql, "c1", FAN), null);
 });
@@ -501,4 +523,185 @@ test("prioridad: solo la primera apertura es de persona; el refresco de 45 s y e
   assert.equal(openThreadPriority(true), "ui");
   assert.equal(openThreadPriority(false), "background");
   assert.equal(openThreadPriority(undefined), "background");
+});
+
+test("interfaz: mientras hay hueco el hilo muestra «Trayendo mensajes que faltan…»", () => {
+  assert.equal(openThreadGapBanner("c1:7", "c1:7", false), OPEN_THREAD_GAP_NOTICE);
+  assert.equal(openThreadGapBanner("c1:7", "c1:8", false), null);
+  assert.equal(openThreadGapBanner(null, "c1:7", false), null);
+  assert.equal(openThreadGapBanner("c1:7", "c1:7", true), "Cargando mensajes anteriores…");
+  assert.match(OPEN_THREAD_GAP_NOTICE, /Trayendo mensajes que faltan/);
+  assert.equal(/api|cursor|linked_top|OnlyFans/i.test(OPEN_THREAD_GAP_NOTICE), false, "nada técnico para el chatter");
+});
+
+test("sonda A: un 120 suelto sobre el histórico 1..60 no cierra el hueco; faltan 61..110 y se rellenan después", async () => {
+  now.value = 10_000_000;
+  const db = new Map<string, string>();
+  for (let id = 1; id <= 60; id += 1) db.set(String(id), messageSignature(msg(String(id), FAN, id % 3 !== 0, `m${id}`)));
+  db.set("120", messageSignature(msg("120", FAN, true, "m120")));
+  const thread = fakeThread(120);
+  const { deps, gapBox } = memDeps([], db, { fetchPage: thread.fetchPage });
+  const first = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  assert.equal(first.gap, true, "el 120 suelto no cuenta como enlace");
+  assert.equal(gapBox.value?.linkedTop, "60");
+  const missingAfterFirst: number[] = [];
+  for (let id = 1; id <= 120; id += 1) if (!db.has(String(id))) missingAfterFirst.push(id);
+  assert.equal(missingAfterFirst[0], 61);
+  assert.equal(missingAfterFirst.at(-1), 70, "la primera oleada baja desde lo reciente hasta 71; no cierra por el 120 suelto");
+  now.value += 20_000;
+  const second = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  assert.equal(thread.requests[5], null, "después pide la reciente y luego el hueco");
+  assert.equal(second.gap, false);
+  assert.equal(gapBox.value, null);
+  for (let id = 61; id <= 119; id += 1) assert.equal(db.has(String(id)), true, `falta ${id}`);
+});
+
+test("sonda B / enero: abrir un hilo vacío con mensajes viejos del fan no dispara avisos", async () => {
+  const db = new PGlite();
+  const dir = path.join(root, "migrations");
+  for (const file of (await readdir(dir)).filter((name) => name.endsWith(".sql")).sort()) {
+    await db.exec(await readFile(path.join(dir, file), "utf8"));
+  }
+  const sql = sqlOf(db);
+  const january: ChatMessage[] = [];
+  for (let id = 111; id <= 120; id += 1) january.push(msg(String(id), FAN, id % 3 !== 0, `m${id}`, "2026-01-01T10:00:00.000Z"));
+  const fanCount = january.filter((message) => message.fromFan).length;
+  assert.ok(fanCount >= 6, `fan messages=${fanCount}`);
+  const silent = await saveChatRead(sql, "c1", { threads: [], messages: january, reason: null, jsonPaths: [], syncState: "keep", alerts: false });
+  assert.equal(silent.length, 0);
+  await sql.query("delete from of_chat_message where creator_id = $1", ["c1"]);
+  const old = await saveChatRead(sql, "c1", {
+    threads: [],
+    messages: january,
+    reason: null,
+    jsonPaths: [],
+    syncState: "keep",
+    alerts: true,
+    alertsAfter: new Date("2026-12-05T00:00:00.000Z").toISOString(),
+  });
+  assert.equal(old.length, 0, "el filtro por sent_at no avisa de enero");
+  const fresh = await saveChatRead(sql, "c1", {
+    threads: [],
+    messages: [msg("200", FAN, true, "hola ahora", "2026-12-05T01:00:00.000Z")],
+    reason: null,
+    jsonPaths: [],
+    syncState: "keep",
+    alerts: true,
+    alertsAfter: new Date("2026-12-05T00:00:00.000Z").toISOString(),
+  });
+  assert.equal(fresh.length, 1);
+  // Refresco de un hilo vacío: solo la página reciente, y el save de «recent» no debe avisar si son de enero.
+  const events: number[] = [];
+  now.value = 11_000_000;
+  const log: Array<string | null> = [];
+  const { deps } = memDeps([], new Map(), {
+    now: () => Date.parse("2026-12-05T12:00:00.000Z"),
+    lastAt: new Map(),
+    fetchPage: async (cursor) => {
+      log.push(cursor);
+      return {
+        messages: january,
+        retryAfterMs: 0,
+        status: 200,
+        reason: null,
+        hasMore: true,
+        cursor: "111",
+      };
+    },
+    save: async (messages, source) => {
+      const ev = await saveChatRead(sql, "c2", {
+        threads: [],
+        messages,
+        reason: null,
+        jsonPaths: [],
+        syncState: "keep",
+        alerts: source === "recent",
+        alertsAfter: source === "recent" ? new Date(Date.now() - 15 * 60_000).toISOString() : undefined,
+      });
+      events.push(ev.length);
+    },
+  });
+  const got = await refreshOpenThread({ creatorId: "c2", threadKey: FAN }, deps);
+  assert.equal(got.status, "saved");
+  assert.equal(got.gap, false, "hilo vacío: basta la página reciente");
+  assert.deepEqual(events, [0]);
+  assert.equal(log.length, 1);
+});
+
+test("sonda C: con el hueco abierto se pide primero la página reciente y entran los mensajes nuevos de arriba", async () => {
+  now.value = 12_000_000;
+  const db = new Map<string, string>();
+  db.set("5", messageSignature(msg("5", FAN, true, "m5")));
+  const firstThread = fakeThread(120);
+  const first = memDeps([], db, { fetchPage: firstThread.fetchPage, minGapMs: 0 });
+  await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, first.deps);
+  assert.equal(first.gapBox.value?.cursor, "71");
+  const log: Array<string | null> = [];
+  const newer = fakeThread(140);
+  first.deps.fetchPage = async (cursor) => {
+    const page = await newer.fetchPage(cursor);
+    log.push(cursor);
+    return page;
+  };
+  now.value += 20_000;
+  const second = await refreshOpenThread({ creatorId: "c1", threadKey: FAN }, first.deps);
+  assert.equal(log[0], null, "primero la página reciente");
+  assert.equal(log.includes("71"), true, log.join(","));
+  assert.equal(db.has("140"), true);
+  assert.equal(db.has("131"), true);
+  for (let id = 121; id <= 140; id += 1) assert.equal(db.has(String(id)), true, `falta el nuevo ${id}`);
+  assert.equal(second.gap, true);
+});
+
+test("sonda D: una sola promesa en curso por hilo, el segundo refresco no lanza otra oleada", async () => {
+  now.value = 13_000_000;
+  const db = new Map([["5", messageSignature(msg("5", FAN, true, "m5"))]]);
+  const inflight = new Map();
+  const lastAt = new Map<string, number>();
+  const log: Array<string | null> = [];
+  let delay = 0;
+  const thread = fakeThread(120);
+  const { deps } = memDeps([], db, {
+    lastAt,
+    inflight,
+    minGapMs: 10,
+    fetchPage: async (cursor) => {
+      log.push(cursor);
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      return thread.fetchPage(cursor);
+    },
+  });
+  delay = 30;
+  const a = refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  const b = refreshOpenThread({ creatorId: "c1", threadKey: FAN }, deps);
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.equal(ra.status, rb.status);
+  assert.equal(ra.saved, rb.saved);
+  assert.equal(log.length, 5, "una sola oleada de páginas");
+  assert.equal(ra.gap, true);
+});
+
+test("saveChatRead no carga todas las message_key de la creadora y gap.set(null) cierra el hueco", async () => {
+  const db = new PGlite();
+  const dir = path.join(root, "migrations");
+  for (const file of (await readdir(dir)).filter((name) => name.endsWith(".sql")).sort()) {
+    await db.exec(await readFile(path.join(dir, file), "utf8"));
+  }
+  const sql = sqlOf(db);
+  const other: ChatMessage[] = [];
+  for (let id = 1; id <= 80; id += 1) other.push(msg(String(id), "1", true, `o${id}`));
+  await saveChatRead(sql, "c1", { threads: [], messages: other, reason: null, jsonPaths: [], alerts: false });
+  const fresh = await saveChatRead(sql, "c1", {
+    threads: [],
+    messages: [msg("900", FAN, true, "nuevo", "2026-12-05T12:00:00.000Z")],
+    reason: null,
+    jsonPaths: [],
+    alerts: true,
+    alertsAfter: "2026-12-05T00:00:00.000Z",
+  });
+  assert.equal(fresh.length, 1, "solo mira las claves que se están guardando, no las 80 de otro hilo");
+  await writeOpenGap(sql, "c1", FAN, { cursor: "71", linkedTop: "20", upperCursor: "131" });
+  await writeOpenGap(sql, "c1", FAN, null);
+  assert.equal(await readOpenGap(sql, "c1", FAN), null);
 });
