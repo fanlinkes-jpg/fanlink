@@ -2463,8 +2463,6 @@ export async function massUnsendWriter(creatorId: string): Promise<
   if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para esta creadora." };
   const massGate = massUnsendGate(account.id, process.env);
   if (!massGate.open) return { ok: false, reason: massGate.reason };
-  const gate = chatSendGate(process.env.FANLINK_ENABLE_SEND, process.env.FANLINK_SEND_ALLOW_ACCOUNTS, sendAccount(account));
-  if (!gate.allowed) return { ok: false, reason: gate.reason };
   let state;
   try {
     state = await sessions.readStorageState(account.id);
