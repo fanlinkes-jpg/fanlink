@@ -3,6 +3,7 @@ import { creatorReadLogLine } from "../../server/of-sessions/sync/read-log.ts";
 import { noteOfListsFailure, ofListsRunning, signedGet, syncOfUserLists } from "../../server/of-sessions/sync/of-user-lists.ts";
 import { bootNativeIdentity } from "../../server/of-sessions/sessions/native-identity-boot.ts";
 import { refreshFanLists } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
+import { gatedUnsendWriter, massUnsendGate } from "../../server/of-sessions/campaigns/mass-unsend.ts";
 import path from "node:path";
 import { loadMessageDashboard } from "../../server/of-sessions/metrics/message-dashboard.ts";
 import { normalizeMessageQuery, type MessageDashboardView } from "./message-dashboard.ts";
@@ -81,7 +82,7 @@ import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/o
 import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
 import { readSessionMediaBytes as readUnsentMediaBytes } from "../../server/of-sessions/sync/media-bytes.ts";
 import { keepUnsentThumbs } from "../../server/of-sessions/sync/unsend-media.ts";
-import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
+import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction, type MessageActionRequest, type MessageActionResult } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
 import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
@@ -2438,6 +2439,54 @@ export async function runChatMessageActionView(
     return { ok: true, reason: null, wrote: true, action: "unsend", unsended: true, unsendedByName, unsendedAt };
   }
   return { ok: wrote.ok, reason: wrote.reason, wrote: wrote.wrote, action: request.action };
+}
+
+/**
+ * «Anular envío» de un masivo: devuelve con qué anular cada mensaje en OnlyFans (la misma ruta que «Cancelar envío»
+ * del chat: DELETE /api2/v2/messages/{id}), o el motivo por el que no. Interruptores: los del masivo (massUnsendGate:
+ * FANLINK_ENABLE_SEND, FANLINK_ENABLE_MASS_SEND=true, cuenta en FANLINK_MASS_TEST_ACCOUNTS y FANLINK_MASS_DRY_RUN=false
+ * exacto).
+ * No llama a OnlyFans hasta que se usa `unsend`. No toca sesiones ni variables.
+ */
+export async function massUnsendWriter(creatorId: string): Promise<
+  | { ok: true; unsend: (request: MessageActionRequest) => Promise<MessageActionResult>; markChat: (messageId: string, byId: string, byName: string) => Promise<void> }
+  | { ok: false; reason: string }
+> {
+  try {
+    await assertCreatorNotPaused(creatorId);
+  } catch (error) {
+    if (error instanceof CreatorPausedError) return { ok: false, reason: error.message };
+    throw error;
+  }
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para esta creadora." };
+  const massGate = massUnsendGate(account.id, process.env);
+  if (!massGate.open) return { ok: false, reason: massGate.reason };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, reason: "La sesión de OnlyFans no está lista." };
+  }
+  const deps = messageActionDeps(sessions, account.id);
+  const sql = await getSql();
+  const guarded = gatedUnsendWriter(account.id, process.env, (request) => withAccountApiUi(account.id, () => writeMessageAction({
+    flag: process.env.FANLINK_ENABLE_SEND,
+    allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+    account: sendAccount(account),
+    state,
+    deps,
+    request,
+  })));
+  if (!guarded.unsend) return { ok: false, reason: guarded.closedReason ?? "Anular envío está apagado." };
+  return {
+    ok: true,
+    unsend: guarded.unsend,
+    markChat: async (messageId, byId, byName) => {
+      await markChatMessageUnsent(sql, { creatorId, messageId, byId, byName, at: new Date().toISOString() });
+    },
+  };
 }
 
 function messageActionDeps(sessions: SessionManager, accountId: string) {

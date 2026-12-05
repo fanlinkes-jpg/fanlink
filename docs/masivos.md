@@ -38,6 +38,8 @@ El envío real de un masivo solo es posible si se cumplen las tres cosas (`src/l
 
 El envío masivo desde la bóveda (`/api/vault-send`, modo `mass`) ya no devuelve `sent: true` sin transporte: solo es `true` si el transporte confirma la entrega.
 
+**Anular envío.** «Anular envío» (informe del masivo, `DELETE /api2/v2/messages/{id}` fan a fan) pasa por los mismos interruptores que el envío real del masivo (`massUnsendGate` en `server/of-sessions/campaigns/mass-unsend.ts`): `FANLINK_ENABLE_SEND=true`, `FANLINK_ENABLE_MASS_SEND=true`, la cuenta en `FANLINK_MASS_TEST_ACCOUNTS` y `FANLINK_MASS_DRY_RUN=false` (exactamente). `FANLINK_ENABLE_SEND` solo ya no basta. Con cualquiera cerrado no sale ningún DELETE y la pantalla dice que no se pudo anular. Si el masivo aún tiene fans pendientes, el clic para la cola del CRM (igual que «Cancelar») también con la compuerta cerrada: parar lo que el CRM aún no ha enviado es seguro y no toca OnlyFans. Sin probar contra OnlyFans. Con `FANLINK_MASS_DRY_RUN=true` (como hoy en el servidor) no se puede anular nada; tampoco habría nada que anular, porque en seco no sale ningún masivo.
+
 ## Modelo de datos (uno solo)
 
 `of_campaign_draft` + `of_mass_recipient`. El asistente guarda aquí y la pantalla lee de aquí. Migraciones (`npm run db:migrate`):
@@ -45,6 +47,8 @@ El envío masivo desde la bóveda (`/api/vault-send`, modo `mass`) ya no devuelv
 - `0082_masivos_asistente.sql`: `wizard_json`, prioritario, `run_state`, autor, una fila por destinatario (`of_mass_recipient`) y los automáticos.
 - `0083_masivos_informe.sql`: quién canceló y cuándo, y `run_state = 'cancelado'`.
 - `0084_masivos_reserva.sql`: estados `enviando` y `comprobar`, `claimed_at` y `message_id` por fan, el candado del borrador (`launch_lock`, `launch_lock_at`) y la confirmación en dos pasos (`launch_confirm_hash`, `launch_confirm_user`, `launch_confirm_until`).
+- `0085_masivos_anular.sql`: «Anular envío», `unsent_at`, `unsent_by_id`, `unsent_by_name` y `unsend_error` por fan.
+- `0087_masivos_anular_reserva.sql`: `unsend_tried_at` y `unsend_claimed_at` (aparte de la 0085 para que las bases que ya la aplicaron las reciban).
 
 Los borradores viejos de Campañas (sin `wizard_json`) no salen en la lista ni en el informe: no se envían y salían como «programado» con cientos de destinatarios.
 

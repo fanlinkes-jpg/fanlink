@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   canCancelReportRow,
+  canUnsendReportRow,
+  unsendConfirmText,
+  unsendResultText,
   copyNameOf,
   creatorAverage,
   EMPTY_REPORT_FILTER,
@@ -45,6 +48,8 @@ function row(patch: Partial<MassReportRow> = {}): MassReportRow {
     recipients: 3,
     canceledBy: null,
     canceledAt: null,
+    anulables: 0,
+    anulados: 0,
     ...patch,
   };
 }
@@ -79,7 +84,7 @@ test("las pestañas y el filtro por creadora recortan la tabla; el CSV dice Sin 
   assert.equal(sorted[0]?.id, "m1");
 });
 
-test("cancelar solo en pendientes, programados o en curso; el enviado no se deshace", () => {
+test("cancelar solo en pendientes, programados o en curso; el enviado no se cancela", () => {
   assert.equal(canCancelReportRow(row({ status: "programado" })), true);
   assert.equal(canCancelReportRow(row({ status: "enviando" })), true);
   assert.equal(canCancelReportRow(row({ status: "enviado" })), false);
@@ -106,4 +111,19 @@ test("el CSV no deja fórmulas: = + - @ y tabulador al principio van como texto"
   assert.equal(csvEscape("\tHola"), "'\tHola");
   assert.equal(csvEscape("Hola, baby"), '"Hola, baby"');
   assert.equal(csvEscape("Hola"), "Hola");
+});
+
+test("«Anular envío» solo en masivos con mensajes enviados con id, y textos en español llano", () => {
+  assert.equal(canUnsendReportRow(row({ status: "enviado", anulables: 2 })), true);
+  assert.equal(canUnsendReportRow(row({ status: "enviado", anulables: 0 })), false);
+  assert.equal(canUnsendReportRow(row({ status: "cancelado", anulables: 1 })), true);
+  assert.equal(canUnsendReportRow(row({ source: "automatico", kind: "automatico", status: "guardado", anulables: 1 })), false);
+  assert.match(unsendConfirmText(row({ status: "enviado", anulables: 1 })), /recibieron 1 fan\./);
+  assert.doesNotMatch(unsendConfirmText(row({ status: "enviado", anulables: 2 })), /se para el envío/);
+  assert.match(unsendConfirmText(row({ status: "enviando", anulables: 2 })), /También se para el envío/);
+  assert.equal(unsendResultText({ anulados: 2, fallidos: 1, pendientes: 0 }), "Anulados en OnlyFans: 2. No anulados: 1.");
+  assert.equal(
+    unsendResultText({ anulados: 0, fallidos: 0, pendientes: 3, sinId: 2, enCurso: 4 }),
+    "Anulados en OnlyFans: 0. Faltan 3: pulsa «Anular envío» otra vez. Sin id de mensaje de OnlyFans (no se pueden anular desde aquí): 2. Otra persona está anulando 4 ahora mismo: espera y mira el informe.",
+  );
 });

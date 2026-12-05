@@ -513,10 +513,19 @@ export async function cancelMassDraft(
     enviados: rows.filter((row) => row.state === "enviado").length,
     enCurso: rows.filter((row) => row.state === "enviando" || row.state === "comprobar").length,
   });
-  if (status === "enviado") return { ok: false, reason: "Ya está enviado. No se deshace en OnlyFans." };
+  if (status === "enviado") return { ok: false, reason: "Ya está enviado. Para retirarlo en OnlyFans, usa «Anular envío»." };
   if (status !== "borrador" && status !== "programado" && status !== "enviando" && status !== "pausado") {
     return { ok: false, reason: "Este masivo no se puede cancelar." };
   }
+  await stopMassQueue(sql, id, by);
+  return { ok: true };
+}
+
+/**
+ * Para la cola del CRM: run_state cancelado y los pendientes pasan a omitido. Lo usan «Cancelar» y «Anular envío».
+ * Un lote en marcha lo ve en currentState() y no reserva más fans; los pendientes ya no se pueden reservar.
+ */
+export async function stopMassQueue(sql: ReadSql, id: string, by: { id: string; name: string | null }): Promise<void> {
   await withSqlTransaction(sql, async (tx) => {
     await tx.query(
       "update of_campaign_draft set run_state = 'cancelado', canceled_at = now(), canceled_by_id = $2, canceled_by_name = $3 where id = $1",
@@ -527,22 +536,38 @@ export async function cancelMassDraft(
       [id],
     );
   });
-  return { ok: true };
+}
+
+/** Si la base ya tiene una columna de of_mass_recipient (migración 0085 aún sin aplicar en algún entorno). */
+export async function recipientHasColumn(sql: ReadSql, column: string): Promise<boolean> {
+  const rows = await sql.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_name = 'of_mass_recipient' and column_name = $1",
+    [column],
+  );
+  return rows.length > 0;
 }
 
 type ReportDraft = DraftRow;
 
 export async function listMassReportRows(sql: ReadSql, creatorIds: readonly string[] | null): Promise<MassReportRow[]> {
-  const drafts = await sql.query<ReportDraft>(
+  // «Anular envío» (migración 0085): fans enviados con id de OnlyFans y aún sin anular, y los ya anulados.
+  const unsendCols = await recipientHasColumn(sql, "unsent_at");
+  const unsendCounts = unsendCols
+    ? `count(*) filter (where state = 'enviado' and message_id is not null and unsent_at is null) as anulables,
+              count(*) filter (where unsent_at is not null) as anulados,`
+    : `count(*) filter (where state = 'enviado' and message_id is not null) as anulables,
+              0 as anulados,`;
+  const drafts = await sql.query<ReportDraft & { anulables: number | string | null; anulados: number | string | null }>(
     `select d.id, d.creator_id, d.name, d.body, d.vault_ids, d.scheduled_at, d.created_at, d.status, d.prices_json,
             d.priority, d.wizard_json, d.run_state, d.created_by_name, d.canceled_at, d.canceled_by_name, d.recipient_count,
-            r.pendientes, r.enviados, r.en_curso, r.last_sent
+            r.pendientes, r.enviados, r.en_curso, r.last_sent, r.anulables, r.anulados
      from of_campaign_draft d
      left join (
        select draft_id,
               count(*) filter (where state = 'pendiente') as pendientes,
               count(*) filter (where state = 'enviado') as enviados,
               count(*) filter (where state in ('enviando', 'comprobar')) as en_curso,
+              ${unsendCounts}
               max(sent_at) as last_sent
        from of_mass_recipient group by draft_id
      ) r on r.draft_id = d.id
@@ -588,6 +613,8 @@ export async function listMassReportRows(sql: ReadSql, creatorIds: readonly stri
       recipients: Number(row.recipient_count),
       canceledBy: row.canceled_by_name,
       canceledAt: iso(row.canceled_at),
+      anulables: Number(row.anulables ?? 0),
+      anulados: Number(row.anulados ?? 0),
     };
   });
   const autos = await listAutoMessages(sql, creatorIds);
@@ -621,6 +648,8 @@ export async function listMassReportRows(sql: ReadSql, creatorIds: readonly stri
       recipients: 0,
       canceledBy: null,
       canceledAt: null,
+      anulables: 0,
+      anulados: 0,
     };
   });
   return [...masses, ...autoRows];
