@@ -364,3 +364,27 @@ test("suscripción: precio positivo, inicio, meses y caducidad desde subscribedO
   assert.equal(listed.months, 1);
   assert.deepEqual(readSubscription({}), { priceCents: null, startedAt: null, months: null, expiresAt: null });
 });
+
+test("un guardado de historial no avisa de mensajes que no estaban en el CRM", async () => {
+  const threads = parseChatList({
+    list: [{ withUser: { id: 77, name: "Nadia" }, lastMessage: { id: 1, text: "hola", createdAt: "2026-12-04T20:00:00.000Z", fromUser: { id: 77 } } }],
+  }, "42");
+  const historyMessages = parseChatMessages({
+    list: [{ id: 200, text: "Cuando estaba suscrito", createdAt: "2025-01-01T10:00:00.000Z", fromUser: { id: 77 } }],
+  }, "77", "77");
+  const liveMessages = parseChatMessages({
+    list: [{ id: 201, text: "¿Sigues por aquí?", createdAt: "2026-12-05T01:00:00.000Z", fromUser: { id: 77 } }],
+  }, "77", "77");
+  await withChatDb(async (sql) => {
+    const history = await saveChatRead(sql, "c-alba", { threads: [], messages: historyMessages, reason: null, jsonPaths: [], alerts: false });
+    assert.equal(history.length, 0);
+    const stored = await sql.query<{ n: number }>("select count(*)::int as n from of_fan_message_event");
+    assert.equal(stored[0]?.n, 0);
+    const again = await saveChatRead(sql, "c-alba", { threads, messages: historyMessages, reason: null, jsonPaths: [] });
+    assert.equal(again.length, 0);
+    const live = await saveChatRead(sql, "c-alba", { threads, messages: liveMessages, reason: null, jsonPaths: [] });
+    assert.equal(live.length, 1);
+    assert.equal(live[0]?.excerpt, "¿Sigues por aquí?");
+    assert.equal(live[0]?.fanName, "Nadia");
+  });
+});

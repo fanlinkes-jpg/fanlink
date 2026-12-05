@@ -51,6 +51,8 @@ export async function saveChatRead(
     list?: "full" | "head" | "none";
     /** Momento en que empezó la lectura. Una lista anterior a marcar leído no repone el número. */
     startedAt?: string;
+    /** false en historial: no avisa de mensajes viejos que se acaban de guardar. */
+    alerts?: boolean;
   },
   now = new Date(),
 ): Promise<FanMessageEvent[]> {
@@ -60,7 +62,9 @@ export async function saveChatRead(
     [creatorId],
   );
   const names = new Map(read.threads.map((thread) => [thread.fanKey ?? "", thread.fanName]));
-  const events = newFanEvents(creatorId, new Set(known.map((row) => row.message_key)), read.messages, names);
+  const events = read.alerts === false
+    ? []
+    : newFanEvents(creatorId, new Set(known.map((row) => row.message_key)), read.messages, names);
   const failed = Boolean(clean(read.reason));
   const previous = await sql.query<{ chat_failures: number | string | null }>(
     "select chat_failures from of_sync_state where creator_id = $1",

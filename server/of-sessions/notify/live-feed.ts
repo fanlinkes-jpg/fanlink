@@ -38,10 +38,20 @@ export async function loadAlertFeed(
   );
   const messages = input.allowMessages
     ? await sql.query<Row>(
-        `select 'm:' || id as id, 'mensaje' as kind, creator_id, fan_key, fan_name, fan_key as thread_key, null as amount_cents, excerpt, created_at as at
-         from of_fan_message_event
-         where created_at > $1 ${scope}
-         order by created_at desc limit ${FEED_LIMIT}`,
+        `select 'm:' || e.id as id, 'mensaje' as kind, e.creator_id, e.fan_key,
+                coalesce(e.fan_name, t.fan_name) as fan_name,
+                coalesce(t.thread_key, e.fan_key) as thread_key,
+                null as amount_cents, e.excerpt, e.sent_at as at
+         from of_fan_message_event e
+         left join lateral (
+           select thread_key, fan_name
+           from of_chat_thread
+           where creator_id = e.creator_id and (fan_key = e.fan_key or thread_key = e.fan_key)
+           order by case when fan_name is not null then 0 else 1 end
+           limit 1
+         ) t on true
+         where e.sent_at > $1 ${scope.replace('creator_id', 'e.creator_id')}
+         order by e.sent_at desc limit ${FEED_LIMIT}`,
         params,
       )
     : [];

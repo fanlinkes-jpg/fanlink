@@ -4,6 +4,7 @@ import { Bell } from "lucide-react";
 import { toast } from "sonner";
 import { loadAlertFeedFn } from "@/lib/smart-lists-api";
 import { useCrm } from "@/lib/crm";
+import { writeInboxCreator } from "@/lib/inbox-scope";
 import { rememberOpenThread } from "@/lib/open-thread";
 import { ALERT_KINDS, ALERT_LABELS, ALERT_PREFS_KEY, alertTitle, freshAlerts, parseAlertPrefs, summarizeAlerts, type AlertEvent, type AlertPrefs } from "@/lib/live-alerts";
 
@@ -49,6 +50,7 @@ async function systemWorker(): Promise<ServiceWorkerRegistration | null> {
 export function LiveAlerts() {
   const navigate = useNavigate();
   const creators = useCrm((s) => s.creators);
+  const setCreator = useCrm((s) => s.setCreator);
   const [prefs, setPrefs] = useState<AlertPrefs>(() => parseAlertPrefs(typeof localStorage === "undefined" ? null : localStorage.getItem(ALERT_PREFS_KEY)));
   const [open, setOpen] = useState(false);
   const [recent, setRecent] = useState<AlertEvent[]>([]);
@@ -64,6 +66,8 @@ export function LiveAlerts() {
   }
 
   function openChat(event: AlertEvent) {
+    writeInboxCreator(typeof window === "undefined" ? null : window.localStorage, event.creatorId);
+    setCreator(event.creatorId);
     rememberOpenThread({ creatorId: event.creatorId, threadKey: event.threadKey, fanKey: event.fanKey });
     void navigate({ to: "/mensajes" });
     setOpen(false);
@@ -79,6 +83,8 @@ export function LiveAlerts() {
     const onMessage = (message: MessageEvent) => {
       const data = message.data as { type?: string; creatorId?: string | null; threadKey?: string | null; fanKey?: string | null } | null;
       if (data?.type !== "fanlink:open-chat" || !data.creatorId) return;
+      writeInboxCreator(typeof window === "undefined" ? null : window.localStorage, data.creatorId);
+      setCreator(data.creatorId);
       rememberOpenThread({ creatorId: data.creatorId, threadKey: data.threadKey ?? null, fanKey: data.fanKey ?? null });
       void navigate({ to: "/mensajes" });
     };

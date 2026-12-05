@@ -27,8 +27,8 @@ import {
   notesForCreator,
   noticeFace,
   noticesForOfTab,
+  panelNoticeRows,
   ofListType,
-  ofTabListNote,
   ofNoticeTotal,
   noticeIdsMissingAvatar,
   noticeAvatarTrace,
@@ -522,9 +522,6 @@ test("cada pestaña usa el type de OnlyFans y no mezcla compras con propinas", (
     { ofType: "purchases", kind: "ppv" as const, key: "compra" },
   ], "all").map((row) => row.key), ["suelta", "compra"]);
   assert.deepEqual(noticesForOfTab(rows, "tags"), []);
-  assert.match(ofTabListNote({ tab: "tags", unread: 2, listed: 0 }) ?? "", /2 no leídas/);
-  assert.match(ofTabListNote({ tab: "promotions", unread: 3, listed: 1 }) ?? "", /3 no leídas/);
-  assert.equal(ofTabListNote({ tab: "tips", unread: 1, listed: 1 }), null);
   const live = parseNotificationPayload({
     list: [{ id: "live", type: "message", text: "emisión en directo", createdAt: "2026-11-13T10:00:00.000Z" }],
   }, { listType: "message" });
@@ -689,4 +686,14 @@ test("CDF-50: la campanita ordena por la fecha real del aviso, lo más nuevo arr
     { tab: "all", text: "", from: "", to: "" },
   );
   assert.deepEqual(out.rows.map((item) => item.key), ["nuevo", "medio", "viejo", "sinfecha"]);
+});
+
+test("el panel deja la vista en Todo y en su categoría, marcada como tal", () => {
+  const row = (key: string, kind: "tip" | "like", seen: boolean) => ({ creatorId: "c-alba", key, kind, seen, ofType: null });
+  const rows = [row("tip1", "tip", true), row("tip2", "tip", false), row("like1", "like", false)];
+  assert.deepEqual(panelNoticeRows(rows, "c-alba", "all").map((r) => r.key), ["tip1", "tip2", "like1"]);
+  assert.deepEqual(panelNoticeRows(rows, "c-alba", "tips").map((r) => ({ key: r.key, seen: r.seen })), [
+    { key: "tip1", seen: true },
+    { key: "tip2", seen: false },
+  ]);
 });
