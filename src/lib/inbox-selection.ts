@@ -23,11 +23,25 @@ export function nextInboxSelection(input: {
 }
 
 /**
- * Orden fijo de la bandeja: los chats fijados arriba (el último fijado primero) y el resto
- * con el mensaje más reciente arriba.
+ * Orden de la bandeja: los chats fijados arriba (el último fijado primero) y el resto por mensaje.
+ * `newest` (por defecto) pone el más reciente arriba; `oldest`, el más antiguo. Sin fecha va siempre al final.
  */
-export function inboxByRecent<T extends { lastMessageAt: string | null }>(threads: readonly T[], pinnedAt?: (thread: T) => string | null): T[] {
-  const recent = (left: T, right: T) => (right.lastMessageAt ?? "").localeCompare(left.lastMessageAt ?? "");
+export function inboxByRecent<T extends { lastMessageAt: string | null }>(
+  threads: readonly T[],
+  pinnedAt?: (thread: T) => string | null,
+  order: "newest" | "oldest" = "newest",
+): T[] {
+  const recent = (left: T, right: T) => {
+    const a = left.lastMessageAt ?? "";
+    const b = right.lastMessageAt ?? "";
+    if (order === "oldest") {
+      if (!a && !b) return 0;
+      if (!a) return 1;
+      if (!b) return -1;
+      return a.localeCompare(b);
+    }
+    return b.localeCompare(a);
+  };
   if (!pinnedAt) return [...threads].sort(recent);
   return [...threads].sort((left, right) => {
     const a = pinnedAt(left);
@@ -71,6 +85,8 @@ export function useInboxSelection<T extends InboxThread>(input: {
   seenMs?: number;
   /** Hora en que se fijó el chat. Los fijados van arriba. */
   pinnedAt?: (thread: T) => string | null;
+  /** Orden de la lista. Por defecto, el más reciente primero. */
+  order?: "newest" | "oldest";
 }): {
   selected: T | null;
   visible: T[];
@@ -84,7 +100,7 @@ export function useInboxSelection<T extends InboxThread>(input: {
   const onMark = useRef(input.onMark);
   onMark.current = input.onMark;
   const seenMs = input.seenMs ?? MARK_SEEN_MS;
-  const sorted = inboxByRecent(input.threads, input.pinnedAt);
+  const sorted = inboxByRecent(input.threads, input.pinnedAt, input.order);
   const visible = sorted.filter((thread) => {
     const selected = thread.id === selectedId;
     if (!input.matches(thread) && !selected) return false;
@@ -92,7 +108,9 @@ export function useInboxSelection<T extends InboxThread>(input: {
     return true;
   });
   const selected = input.threads.find((thread) => thread.id === selectedId) ?? null;
-  const firstId = sorted.find((thread) => input.matches(thread) && (input.showHidden || !input.hidden(thread)))?.id ?? null;
+  // Con «más antiguos primero» no se abre solo el chat más viejo: la primera apertura sigue el orden de siempre.
+  const opening = input.order === "oldest" ? inboxByRecent(input.threads, input.pinnedAt) : sorted;
+  const firstId = opening.find((thread) => input.matches(thread) && (input.showHidden || !input.hidden(thread)))?.id ?? null;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
 

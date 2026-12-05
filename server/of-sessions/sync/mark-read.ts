@@ -129,3 +129,59 @@ function retryAfterMs(header: string | null, nowMs: number): number {
   }
   return backoffDelayMs(0, () => 0);
 }
+
+/** Tope de chats por llamada de selección. El cliente manda tandas de ese tamaño hasta terminar. El CRM los marca de uno en uno, con el hueco normal entre peticiones de la cuenta. */
+export const MARK_SELECTION_MAX = 50;
+
+/**
+ * Restricción opcional de cuentas para marcar una selección: `FANLINK_CHAT_MARK_READ_ACCOUNTS`.
+ * `FANLINK_MARK_ALL_READ_ACCOUNTS` es el nombre antiguo y sigue valiendo; si las dos están definidas manda la nueva.
+ */
+export function markSelectionAccounts(env: { FANLINK_CHAT_MARK_READ_ACCOUNTS?: string; FANLINK_MARK_ALL_READ_ACCOUNTS?: string }): string | undefined {
+  return env.FANLINK_CHAT_MARK_READ_ACCOUNTS !== undefined ? env.FANLINK_CHAT_MARK_READ_ACCOUNTS : env.FANLINK_MARK_ALL_READ_ACCOUNTS;
+}
+
+/**
+ * Marcar una selección vale para todas las cuentas, igual que marcar un chat al abrirlo: solo hace falta
+ * FANLINK_CHAT_MARK_READ=`true`. La lista de cuentas es una restricción opcional: sin definir, vacía o con `*`
+ * vale cualquiera; con ids separados por coma, solo esas creadoras. Los permisos por cuenta del CRM
+ * (un chatter solo toca sus creadoras) se comprueban aparte, antes de llegar aquí.
+ */
+export function markSelectionGate(flag: string | undefined, restriction: string | undefined, creatorId: string): { allowed: boolean } {
+  if (flag !== "true") return { allowed: false };
+  const ids = (restriction ?? "").split(",").map((item) => item.trim()).filter(Boolean);
+  if (ids.length === 0 || ids.includes("*")) return { allowed: true };
+  return { allowed: ids.includes(creatorId) };
+}
+
+export type MarkSelectionResult = { marked: number; skipped: number; failed: number; stoppedBy: "pause" | "limit" | null };
+
+/**
+ * Marca como leída una selección de chats (hasta `MARK_SELECTION_MAX` por llamada). Usa la ruta de siempre
+ * (`markOpenedChat`: un POST por hilo, mismo flag, misma pausa de cuenta, mismo hueco entre peticiones). Se corta al primer 401 o 429.
+ */
+export async function markChatsSelection(input: {
+  threadKeys: string[];
+  mark: (threadKey: string) => Promise<MarkReadResult>;
+  paused: () => boolean;
+}): Promise<MarkSelectionResult> {
+  const keys = [...new Set(input.threadKeys)].filter((key) => markReadPath(key) != null);
+  const out: MarkSelectionResult = { marked: 0, skipped: 0, failed: 0, stoppedBy: null };
+  for (const [index, key] of keys.entries()) {
+    if (index >= MARK_SELECTION_MAX) {
+      out.stoppedBy = "limit";
+      out.skipped += keys.length - index;
+      break;
+    }
+    if (input.paused()) {
+      out.stoppedBy = "pause";
+      out.skipped += keys.length - index;
+      break;
+    }
+    const result = await input.mark(key);
+    if (!result.posted) out.skipped += 1;
+    else if (result.status != null && result.status >= 200 && result.status < 300) out.marked += 1;
+    else out.failed += 1;
+  }
+  return out;
+}

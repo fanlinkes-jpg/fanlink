@@ -94,9 +94,9 @@ import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
 import { idleListGet, idleRefreshEnv, refreshIdleSpend, refreshIdleVault } from "../../server/of-sessions/sync/idle-refresh-run.ts";
 import { claimFirstSync, releaseFirstSync, shouldKickCreatorRead } from "./first-sync.ts";
-import { bindSignedViews, listOnlineFansView, loadMoreChatsSignedView, markChatOpenedView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
+import { bindSignedViews, listOnlineFansView, loadMoreChatsSignedView, markChatOpenedView, markChatsReadView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
 
-export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView };
+export { listOnlineFansView, markChatOpenedView, markChatsReadView, readVisibleFanSpendView, searchChatsView };
 export { timedServerFn };
 import { loadSignRules, startSignRulesWarmer } from "../../server/of-sessions/sync/of-sign.ts";
 import { prepareVaultSend } from "../../server/of-sessions/sync/vault-store.ts";
@@ -1381,6 +1381,8 @@ async function buildCreatorChatViews(access: Awaited<ReturnType<typeof accessFor
       subMonths: thread.subMonths ?? null,
       renewAuto: thread.renewAuto,
       lists: thread.lists ?? null,
+      notificationsMuted: thread.notificationsMuted ?? null,
+      withCreator: thread.withCreator ?? null,
     })),
     messages: stored.messages.map((message) => ({
       creatorId: message.creatorId,

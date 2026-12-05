@@ -381,6 +381,23 @@ Cualquier conversación que queda a la vista en el CRM (clic, flechas, la primer
 
 Un HTTP 200 de la lista firmada pone `connection` en `live` y no borra `sessionRejected`. Si `sessionRejected` es cierto o `connection` es `login_required`, la lista, las notificaciones y los fans en línea no piden esa cuenta y la pantalla dice «Sesión caducada, reconecta». Un 401 de fans en línea o de la bóveda no marca la sesión hasta confirmarlo con la lista de chats o con `users/me` de invitado, y esa confirmación no se repite durante 30 s. Reconectar borra ese margen. Solo el login que termina bien pone `sessionRejected` en false y la conexión en Aceptada. `users/me` con HTTP 200 e `isAuth` distinto de true, o sin id o sin username, es sesión caducada. `FANLINK_ENABLE_SEND`, `FANLINK_CHAT_MARK_READ`, `FANLINK_NOTIF_MARK_READ` y `FANLINK_ENABLE_ONLINE_BROADCAST` siguen sin definirse en este despliegue.
 
+## 5b-bis. Lista de chats: orden, filtros y seleccionar para marcar como leído
+
+Menú del icono de orden junto al texto «Más recientes primero» (estilo Infloww): orden (más recientes o más antiguos primero), «Ocultar chats silenciados», «Ocultar chats con creadoras» y «Seleccionar». No hay «Marcar todo como leído»: solo se marcan los chats que se eligen a mano. Migración **0093** (`notifications_muted`, `with_creator` en `of_chat_thread`, nulas si la lista no las trae). Sin la migración la lista sigue funcionando; solo falla ocultar por esos dos datos.
+
+- **Orden y filtros** se aplican en el navegador sobre los chats ya cargados y se recuerdan por navegador. No añaden peticiones a OnlyFans ni tocan el scroll que carga más chats. «Más antiguos primero» ordena lo cargado, no pide `order=old` a OnlyFans (sin hacer, ver el PR). Las pastillas Todos / Sin leer / Con propinas cuentan los chats cargados que dejan pasar esos filtros; con un filtro puesto, «Sin leer» no usa la cifra total de OnlyFans.
+- **Seleccionar → «Marcar como leídos»** manda, de uno en uno y con el hueco normal de la cuenta, el mismo `POST /api2/v2/chats/{id}/mark-as-read` de 5b. Vale para todas las cuentas con permiso en el CRM (un chatter solo toca sus creadoras): basta `FANLINK_CHAT_MARK_READ=true`. Sin esa variable no se manda nada.
+- **Restricción opcional:** `FANLINK_CHAT_MARK_READ_ACCOUNTS` (ids de creadora separados por coma). Sin definir, vacía o con `*`, son todas. Si se define, solo esas. El nombre antiguo `FANLINK_MARK_ALL_READ_ACCOUNTS` sigue valiendo; con las dos, manda la nueva.
+- **Más de 50 chats:** el servidor admite 50 por llamada y el navegador los manda en tandas de 50 hasta terminar. Si una tanda falla (401, 429, pausa de la cuenta), se corta y el aviso dice cuántos quedan sin marcar.
+
+```bash
+export FANLINK_CHAT_MARK_READ=true
+# Opcional, solo para limitar a algunas creadoras:
+# export FANLINK_CHAT_MARK_READ_ACCOUNTS=<id-creadora>,<id-creadora>
+```
+
+Sin probar contra OnlyFans en una cuenta real: la ruta por chat ya se usa en producción desde 5b; lo nuevo es el envío en tandas desde la selección.
+
 ## 5c. Refresco del hilo abierto
 
 Encendido si no se define. Solo lectura: no usa `FANLINK_ENABLE_SEND` y no cambia `FANLINK_SESSION_KEY`. Hacen falta las migraciones `0089_hueco_hilo_abierto.sql` (tabla `of_chat_open_gap`) y `0092_hueco_hilo_abierto_enlace.sql` (columnas `linked_top` y `upper_cursor`, con `if not exists`); `scripts/migrate.mjs` las aplica solas, en ese orden. La 0089 no se toca una vez aplicada: lo nuevo va en la 0092.

@@ -40,6 +40,10 @@ export type ChatThread = {
   renewAuto: boolean | null;
   /** Nombres de listas de OnlyFans. Null si el JSON no las trae. */
   lists?: string[] | null;
+  /** `isMutedNotifications` del chat en OnlyFans. Null si la lista no lo trae. Sin probar contra OnlyFans. */
+  notificationsMuted?: boolean | null;
+  /** `withUser.isPerformer`: el fan es otra creadora. Null si la lista no lo trae. Sin probar contra OnlyFans. */
+  withCreator?: boolean | null;
 };
 
 export type ChatMessage = {
@@ -307,6 +311,8 @@ function combineThread(left: ChatThread, right: ChatThread): ChatThread {
     subMonths: newer.subMonths ?? older.subMonths ?? null,
     renewAuto: newer.renewAuto ?? older.renewAuto,
     lists: newer.lists ?? older.lists ?? null,
+    notificationsMuted: newer.notificationsMuted ?? older.notificationsMuted ?? null,
+    withCreator: newer.withCreator ?? older.withCreator ?? null,
   };
 }
 
@@ -497,7 +503,13 @@ function threadFrom(record: Record<string, unknown>, accountId: string | null): 
     online: listedOnline,
     lastSeenAt: listedSeen,
     lists: readFanLists(user),
+    notificationsMuted: boolOrNull(record.isMutedNotifications),
+    withCreator: boolOrNull(user?.isPerformer),
   };
+}
+
+function boolOrNull(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
 }
 
 export function readFanLists(user: Record<string, unknown> | null): string[] | null {

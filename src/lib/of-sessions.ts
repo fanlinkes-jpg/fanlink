@@ -178,6 +178,10 @@ export type CreatorChatList = {
     subMonths?: number | null;
     renewAuto: boolean | null;
     lists: string[] | null;
+    /** `isMutedNotifications` de OnlyFans. Null si la lista no lo trajo. */
+    notificationsMuted?: boolean | null;
+    /** `withUser.isPerformer`: el fan es otra creadora. Null si la lista no lo trajo. */
+    withCreator?: boolean | null;
   }>;
   messages: Array<{
     creatorId: string;
@@ -441,6 +445,18 @@ export const markChatOpened = createServerFn({ method: "POST" })
   .handler(async ({ context, data }): Promise<{ marked: boolean }> => {
     const { markChatOpenedView, timedServerFn } = await import("./of-sessions-runtime.server");
     return timedServerFn("markChatOpened", data.creatorId, () => markChatOpenedView(context.userId, data));
+  });
+
+/** Marca como leídos los chats elegidos con «Seleccionar». Máximo 50 por llamada (el cliente manda tandas de 50 con `markInBatches`). Pide FANLINK_CHAT_MARK_READ=true; vale para cualquier cuenta con permiso (FANLINK_CHAT_MARK_READ_ACCOUNTS solo restringe si se define). `reason` es un texto para el chatter. */
+export const markChatsRead = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; threadKeys: string[] }) => ({
+    creatorId: String(input.creatorId ?? "").slice(0, 80),
+    threadKeys: (Array.isArray(input.threadKeys) ? input.threadKeys : []).filter((key) => typeof key === "string").slice(0, 100).map((key) => key.slice(0, 80)),
+  }))
+  .handler(async ({ context, data }): Promise<{ ok: boolean; marked: number; reason: string | null }> => {
+    const { markChatsReadView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("markChatsRead", data.creatorId, () => markChatsReadView(context.userId, data));
   });
 
 export const readFanPurchases = createServerFn({ method: "GET" })
