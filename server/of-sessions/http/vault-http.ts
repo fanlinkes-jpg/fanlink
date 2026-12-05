@@ -167,7 +167,7 @@ export function headRange(_header: string | null): string {
 export async function handleVaultSend(request: Request, deps: {
   session: () => Promise<SessionActor>;
   sql: ReadSql;
-  env: MassEnv & { FANLINK_SEND_ALLOW_ACCOUNTS?: string };
+  env: MassEnv & { FANLINK_SEND_ALLOW_ACCOUNTS?: string; FANLINK_MASS_DRY_RUN?: string };
   openChat?: () => Promise<{ messageId: string | null; reason: string | null }>;
   openMass?: () => Promise<MassOpenResult>;
 }): Promise<Response> {
