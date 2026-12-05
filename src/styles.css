@@ -144,3 +144,9 @@ html[data-sfw="1"] .sfw-media.sfw-revealed video {
     font-size: 16px;
   }
 }
+
+/* Barra indeterminada fina del hilo mientras se cargan mensajes (real-chats). */
+@keyframes thread-loading {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}

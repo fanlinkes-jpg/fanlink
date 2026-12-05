@@ -1,7 +1,7 @@
 import { initialOf } from "@/lib/initial";
 import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
 import { toast } from "sonner";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { isMobileChat, visualViewportBox } from "@/lib/mobile-thread";
@@ -80,10 +80,12 @@ import { VaultBrowser } from "@/features/vault-browser";
 import { VaultModalFrame } from "@/features/vault-modal-frame";
 import { VaultOfferThumb } from "@/features/vault-offer-thumb";
 
+const CLOCK_FORMAT = new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Europe/Madrid" });
+
 function madridClock(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value.slice(11, 16);
-  return new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Europe/Madrid" }).format(date);
+  return CLOCK_FORMAT.format(date);
 }
 
 type NoteRow = NotificationListItem & { creatorId: string };
@@ -349,7 +351,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
     <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} `} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
       <div className={`group relative inline-flex max-w-full items-start gap-1 ${message.fromFan ? "" : "flex-row-reverse"}`}>
       {hasBubble ? (
-      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${tip ? "min-w-[260px] max-w-[300px]" : slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.unsended ? "border border-dashed border-[#b9c6e4] bg-[#f5f7fc] text-[#5b6478] shadow-none" : tip ? "border border-[#dcd3ff] bg-[linear-gradient(160deg,#ffffff_0%,#f5f2ff_55%,#eef2ff_100%)] shadow-[0_10px_28px_-14px_rgba(91,76,255,0.45)]" : message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
+      <div className={`inline-flex min-w-0 flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${tip ? "min-w-[260px] max-w-[300px]" : slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.unsended ? "border border-dashed border-[#b9c6e4] bg-[#f5f7fc] text-[#5b6478] shadow-none" : tip ? "border border-[#dcd3ff] bg-[linear-gradient(160deg,#ffffff_0%,#f5f2ff_55%,#eef2ff_100%)] shadow-[0_10px_28px_-14px_rgba(91,76,255,0.45)]" : message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
         <div className={message.unsended ? "flex flex-col opacity-75 saturate-[.55]" : "contents"} data-unsended-content={message.unsended ? "1" : undefined}>
         {message.replyBody ? <MessageReplyQuote body={message.replyBody} /> : null}
         {tip ? (
@@ -378,7 +380,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
           </p>
         ) : null}
         {text.title || text.paragraphs.length > 0 ? (
-          <div className="space-y-2 px-4 py-3">
+          <div className="space-y-2 px-4 py-3 break-words [overflow-wrap:anywhere] [word-break:normal]">
             {shown.title ? <p className="font-semibold tracking-[-0.01em] text-[#111827]">{marked(shown.title)}</p> : null}
             {shown.paragraphs.map((paragraph, index) => <p key={index}>{marked(paragraph)}</p>)}
             {translatable ? (
@@ -458,6 +460,96 @@ function languageLabelOf(code: string): string {
 
 const COMPOSER_LABELS: Record<string, string> = { es: "español", en: "inglés", pt: "portugués", de: "alemán" };
 
+type ThreadMessageData = Parameters<typeof ThreadMessage>[0]["message"];
+
+/**
+ * Fila del hilo memorizada: al escribir en el cuadro de mensaje la página entera se vuelve a pintar,
+ * pero un mensaje solo se repinta si cambian sus datos. `onMessageMenu` es estable (ver RealChatsPage).
+ */
+const ThreadMessageRow = memo(function ThreadMessageRow({ message, fanLanguage, watermark, hasFind, findQuery, findActive, findFlash, menuBusy, onMessageMenu }: {
+  message: ThreadMessageData;
+  fanLanguage: string | null;
+  watermark: string | null;
+  hasFind: boolean;
+  findQuery: string;
+  findActive: boolean;
+  findFlash: boolean;
+  menuBusy: boolean;
+  onMessageMenu: (message: ThreadMessageData, action: MessageMenuAction) => void;
+}) {
+  return (
+    <ThreadMessage
+      message={message}
+      fanLanguage={fanLanguage}
+      watermark={watermark}
+      find={hasFind ? { query: findQuery, active: findActive, flash: findFlash } : undefined}
+      menuBusy={menuBusy}
+      onMenuAction={(action) => onMessageMenu(message, action)}
+    />
+  );
+});
+
+/** Fila de la lista de chats memorizada: escribir en el cuadro de mensaje ya no repinta toda la lista. */
+const ChatListRow = memo(function ChatListRow({ creatorId, threadKey, active, title, avatarUrl, online, seen, spendThread, spendCard, spendFetched, unreadBold, unreadBadge, pinned, favorite, muted, offline, handle, excerpt, lastMessageAt, onChoose }: {
+  creatorId: string;
+  threadKey: string;
+  active: boolean;
+  title: string;
+  avatarUrl: string | null;
+  online: boolean;
+  seen: string | null;
+  spendThread: Parameters<typeof FanSpendLabel>[0]["thread"];
+  spendCard: Parameters<typeof FanSpendLabel>[0]["card"];
+  spendFetched: Parameters<typeof FanSpendLabel>[0]["fetched"];
+  unreadBold: boolean;
+  unreadBadge: ReturnType<typeof unreadChatRow>["badge"] | null;
+  pinned: boolean;
+  favorite: boolean;
+  muted: boolean;
+  offline: boolean;
+  handle: string | null;
+  excerpt: string | null;
+  lastMessageAt: string | null;
+  onChoose: (creatorId: string, threadKey: string) => void;
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onChoose(creatorId, threadKey)}
+        className={`flex w-full gap-3 px-3 py-3 text-left ${active ? "bg-[#f4f7ff]" : ""}`}
+      >
+        <span className="flex w-12 shrink-0 flex-col items-center gap-1">
+          <FanFace name={title} url={avatarUrl} online={online} />
+          <FanSpendLabel
+            thread={spendThread}
+            card={spendCard}
+            fetched={spendFetched}
+          />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1">
+            <span className={`truncate text-sm ${unreadBold ? "font-bold text-[#1d2433]" : "font-medium"}`}>{title}</span>
+            {pinned ? <Pin className="h-3 w-3 shrink-0 text-[#2456c7]" aria-label="Fijado" /> : null}
+            {favorite ? <Star className="h-3 w-3 shrink-0 text-[#f5a300]" fill="currentColor" aria-label="Favorito" /> : null}
+            {muted ? <BellOff className="h-3 w-3 shrink-0 text-[#8a93a3]" aria-label="Avisos silenciados" /> : null}
+            {unreadBadge != null && !muted ? <span className="shrink-0 rounded-full bg-[#3b6cff] px-1.5 text-[10px] font-semibold text-white" aria-label={`${unreadBadge} sin leer`}>{unreadBadge}</span> : null}
+            {offline && !online && !seen ? <span className="rounded bg-[#f3f4f6] px-1 text-[10px] text-[#6d7585]">OFF</span> : null}
+          </span>
+          <span className="flex items-baseline gap-2 text-xs text-[#6d7585]">
+            <span className="truncate">{handle ? `@${handle.replace(/^@/, "")}` : "Sin datos"}</span>
+            {seen ? <span className="shrink-0 truncate">{seen}</span> : null}
+          </span>
+          <span className="mt-1 flex items-baseline justify-between gap-2 text-xs text-[#6d7585]">
+            <span className={`truncate ${unreadBold ? "font-bold text-[#1d2433]" : ""}`}>{excerpt ?? "Sin datos"}</span>
+            <span className="shrink-0">{lastMessageAt ? madridClock(lastMessageAt) : "Sin datos"}</span>
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+});
+
 function PendingSendMenu({
   retry = false,
   discard = false,
@@ -522,7 +614,7 @@ function OutboundBubbleView({
   const caption = bubbleCaption(job.state, job.reason);
   return (
     <li className="text-right">
-      <div className="inline-block max-w-[70%] rounded-3xl bg-[#e3edff] px-4 py-2.5 text-left text-[15px] leading-relaxed shadow-[0_1px_2px_rgba(29,36,51,0.06)]">
+      <div className="inline-block min-w-0 max-w-[70%] rounded-3xl bg-[#e3edff] px-4 py-2.5 text-left break-words [overflow-wrap:anywhere] [word-break:normal] text-[15px] leading-relaxed shadow-[0_1px_2px_rgba(29,36,51,0.06)]">
         {job.vault.length > 0 ? <VaultThumbRow creatorId={job.creatorId} pieces={job.vault} /> : null}
         {job.body ? <p>{job.body}</p> : null}
       </div>
@@ -1668,6 +1760,10 @@ export function RealChatsPage() {
     });
   }
 
+  // Callback estable para las filas memorizadas de la lista de chats.
+  const chooseThreadRef = useRef(chooseThread);
+  chooseThreadRef.current = chooseThread;
+  const onChooseThread = useCallback((creatorId: string, threadKey: string) => chooseThreadRef.current({ creatorId, threadKey }), []);
   function chooseThread(thread: { creatorId: string; threadKey: string }) {
     setReplyTarget(null);
     inbox.choose({ id: `${thread.creatorId}:${thread.threadKey}` });
@@ -1820,6 +1916,12 @@ export function RealChatsPage() {
     return message.authorName?.trim() || "Tú";
   }
 
+  // Callback estable para las filas memorizadas: siempre llama a la versión actual de runMessageMenu.
+  const runMessageMenuRef = useRef(runMessageMenu);
+  runMessageMenuRef.current = runMessageMenu;
+  const onMessageMenu = useCallback((message: ThreadMessageData, action: MessageMenuAction) => {
+    void runMessageMenuRef.current(message, action);
+  }, []);
   async function runMessageMenu(message: {
     creatorId: string;
     threadKey: string;
@@ -2233,40 +2335,29 @@ export function RealChatsPage() {
               const online = fanShowsOnline(thread.online, thread.lastSeenAt, presenceNow, fanListedOnline(onlineKeys, thread.fanKey, thread.threadKey));
               const seen = lastSeenLabel(thread.lastSeenAt, presenceNow, online);
               return (
-              <li key={`${thread.creatorId}:${thread.threadKey}`}>
-                <button
-                  type="button"
-                  onClick={() => chooseThread(thread)}
-                  className={`flex w-full gap-3 px-3 py-3 text-left ${selected?.threadKey === thread.threadKey && selected.creatorId === thread.creatorId ? "bg-[#f4f7ff]" : ""}`}
-                >
-                  <span className="flex w-12 shrink-0 flex-col items-center gap-1">
-                    <FanFace name={fanTitle(thread)} url={thread.avatarUrl} online={online} />
-                    <FanSpendLabel
-                      thread={thread.spentCents}
-                      card={chatFanCardFor(fanCards.fans, thread.creatorId, thread.fanKey)?.spentCents ?? null}
-                      fetched={thread.fanKey ? fetchedSpend[`${thread.creatorId}:${thread.fanKey}`] ?? null : null}
-                    />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1">
-                      <span className={`truncate text-sm ${unread.bold ? "font-bold text-[#1d2433]" : "font-medium"}`}>{fanTitle(thread)}</span>
-                      {flagFor(thread)?.pinnedAt ? <Pin className="h-3 w-3 shrink-0 text-[#2456c7]" aria-label="Fijado" /> : null}
-                      {flagFor(thread)?.favorite ? <Star className="h-3 w-3 shrink-0 text-[#f5a300]" fill="currentColor" aria-label="Favorito" /> : null}
-                      {isMuted(thread) ? <BellOff className="h-3 w-3 shrink-0 text-[#8a93a3]" aria-label="Avisos silenciados" /> : null}
-                      {unread.badge != null && !isMuted(thread) ? <span className="shrink-0 rounded-full bg-[#3b6cff] px-1.5 text-[10px] font-semibold text-white" aria-label={`${unread.badge} sin leer`}>{unread.badge}</span> : null}
-                      {thread.online === false && !online && !seen ? <span className="rounded bg-[#f3f4f6] px-1 text-[10px] text-[#6d7585]">OFF</span> : null}
-                    </span>
-                    <span className="flex items-baseline gap-2 text-xs text-[#6d7585]">
-                      <span className="truncate">{thread.fanHandle ? `@${thread.fanHandle.replace(/^@/, "")}` : "Sin datos"}</span>
-                      {seen ? <span className="shrink-0 truncate">{seen}</span> : null}
-                    </span>
-                    <span className="mt-1 flex items-baseline justify-between gap-2 text-xs text-[#6d7585]">
-                      <span className={`truncate ${unread.bold ? "font-bold text-[#1d2433]" : ""}`}>{thread.excerpt ?? "Sin datos"}</span>
-                      <span className="shrink-0">{thread.lastMessageAt ? madridClock(thread.lastMessageAt) : "Sin datos"}</span>
-                    </span>
-                  </span>
-                </button>
-              </li>
+              <ChatListRow
+                key={`${thread.creatorId}:${thread.threadKey}`}
+                creatorId={thread.creatorId}
+                threadKey={thread.threadKey}
+                active={selected?.threadKey === thread.threadKey && selected.creatorId === thread.creatorId}
+                title={fanTitle(thread)}
+                avatarUrl={thread.avatarUrl}
+                online={online}
+                seen={seen}
+                spendThread={thread.spentCents}
+                spendCard={chatFanCardFor(fanCards.fans, thread.creatorId, thread.fanKey)?.spentCents ?? null}
+                spendFetched={thread.fanKey ? fetchedSpend[`${thread.creatorId}:${thread.fanKey}`] ?? null : null}
+                unreadBold={unread.bold}
+                unreadBadge={unread.badge ?? null}
+                pinned={Boolean(flagFor(thread)?.pinnedAt)}
+                favorite={Boolean(flagFor(thread)?.favorite)}
+                muted={isMuted(thread)}
+                offline={thread.online === false}
+                handle={thread.fanHandle}
+                excerpt={thread.excerpt}
+                lastMessageAt={thread.lastMessageAt}
+                onChoose={onChooseThread}
+              />
               );
             })}
           </ul>
@@ -2405,7 +2496,12 @@ export function RealChatsPage() {
               </div>
             ) : null}
             <div className="relative min-h-0 flex-1">
-            {openThreadGapBanner(openGap, openThread, olderBusy) ? <p role="status" className="pointer-events-none absolute inset-x-0 top-2 z-10 text-center text-xs text-[#6d7585]">{openThreadGapBanner(openGap, openThread, olderBusy)}</p> : null}
+            {/* Carga del hilo (anteriores o lo que falta): barra fina sin texto arriba del todo. No ocupa sitio ni mueve el scroll. */}
+            {openThreadGapBanner(openGap, openThread, olderBusy) ? (
+              <div role="status" aria-label="Cargando mensajes" data-thread-loading className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden bg-[#3b6cff]/15">
+                <span className="absolute inset-y-0 left-0 w-1/3 animate-[thread-loading_1.1s_ease-in-out_infinite] rounded-full bg-[#3b6cff]" />
+              </div>
+            ) : null}
             <ol ref={threadBox} data-thread-scroll style={{ scrollBehavior: "auto" }} {...stickBottom.intent} onLoadCapture={stickBottom.follow} onLoadedMetadataCapture={stickBottom.follow} className="h-full space-y-4 overflow-y-auto [overflow-anchor:none] bg-[#fbfcfe] px-[max(1rem,calc((100%-760px)/2))] py-6" onScroll={(event) => {
               const node = event.currentTarget;
               stickBottom.noteScroll(node);
@@ -2448,7 +2544,7 @@ export function RealChatsPage() {
                       <span className="h-px flex-1 bg-[#e3e7ee]" />
                     </li>
                   ) : null}
-                  <ThreadMessage message={message} fanLanguage={fanLanguage} watermark={watermarkHandle} find={findOpen || flashKey === message.messageKey ? { query: findOpen ? findQuery : "", active: activeFindKey === message.messageKey, flash: flashKey === message.messageKey } : undefined} menuBusy={menuBusyKey === `${message.creatorId}:${message.messageKey}`} onMenuAction={(action) => { void runMessageMenu(message, action); }} />
+                  <ThreadMessageRow message={message} fanLanguage={fanLanguage} watermark={watermarkHandle} hasFind={findOpen || flashKey === message.messageKey} findQuery={findOpen ? findQuery : ""} findActive={activeFindKey === message.messageKey} findFlash={flashKey === message.messageKey} menuBusy={menuBusyKey === `${message.creatorId}:${message.messageKey}`} onMessageMenu={onMessageMenu} />
                 </Fragment>
               ))}
               {pendingBesideLocal(pendingForThread(unmatchedPending(pendingOut), selected), jobList).map((item) => {
@@ -2456,7 +2552,7 @@ export function RealChatsPage() {
                 return (
                   <li key={item.id} className="text-right">
                     {item.vault.length > 0 ? <VaultThumbRow creatorId={item.creatorId} pieces={item.vault} /> : null}
-                    <p className="inline-block max-w-[70%] rounded-2xl border border-dashed border-[#c5cad6] px-3 py-2 text-sm">{item.body}</p>
+                    <p className="inline-block min-w-0 max-w-[70%] rounded-2xl border border-dashed border-[#c5cad6] px-3 py-2 text-sm break-words [overflow-wrap:anywhere] [word-break:normal]">{item.body}</p>
                     {recovered.priceLabel ? <p className="mt-1 text-[10px] text-[#6d7585]">Precio {recovered.priceLabel}</p> : null}
                     <p className="mt-1 text-[10px] text-[#8a5a12]">{pendingCaption(item)}</p>
                     {(() => {

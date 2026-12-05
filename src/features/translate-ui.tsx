@@ -196,7 +196,8 @@ export function ComposerTranslation({
     sent.current = false;
     if (hidden || !supported || text === "") return;
     let stop = false;
-    setLive((current) => ({ status: "loading", text: current.status === "done" ? current.text : null }));
+    // Ya en «loading»: mismo estado, sin repintar en cada tecla.
+    setLive((current) => (current.status === "loading" ? current : { status: "loading", text: current.status === "done" ? current.text : null }));
     const timer = setTimeout(() => {
       void (async () => {
         try {
@@ -242,8 +243,8 @@ export function ComposerTranslation({
       <div role="status" aria-live="polite" className="rounded-xl bg-[#f3f5f9] px-3 py-2 text-sm leading-relaxed text-[#1c2333] max-md:text-base">
         {!supported ? <span className="text-[#8a5a12]">{translateNotice("unsupported")}</span> : null}
         {supported && live.status === "loading" && live.text == null ? <span className="inline-flex items-center gap-1.5 text-[#6d7585]"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />Traduciendo…</span> : null}
-        {supported && live.status === "loading" && live.text != null ? <span className="whitespace-pre-wrap break-words opacity-60" data-translation-text>{live.text}</span> : null}
-        {supported && live.status === "done" ? <span className="whitespace-pre-wrap break-words" data-translation-text>{live.text}</span> : null}
+        {supported && live.status === "loading" && live.text != null ? <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:normal] opacity-60" data-translation-text>{live.text}</span> : null}
+        {supported && live.status === "done" ? <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:normal]" data-translation-text>{live.text}</span> : null}
         {supported && live.status === "same" ? <span className="text-[#6d7585]">El texto ya está en {languageLabel(live.language)}.</span> : null}
         {supported && live.status === "error" ? <TranslateNotice code={live.code} source={live.source} target={live.target} /> : null}
       </div>

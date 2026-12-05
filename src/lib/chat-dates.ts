@@ -1,4 +1,6 @@
 const ZONE = "Europe/Madrid";
+// Un solo formateador: crear un Intl.DateTimeFormat por mensaje y por render era lo más caro del hilo al escribir.
+const DAY_FORMAT = new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, year: "numeric", month: "numeric", day: "numeric" });
 const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 
 /** Año, mes y día en hora de Madrid. Null si la fecha no es válida. */
@@ -6,7 +8,7 @@ export function madridDay(iso: string | null | undefined): { year: number; month
   if (!iso) return null;
   const time = Date.parse(iso);
   if (!Number.isFinite(time)) return null;
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(new Date(time));
+  const parts = DAY_FORMAT.formatToParts(new Date(time));
   const pick = (type: string) => Number(parts.find((part) => part.type === type)?.value);
   return { year: pick("year"), month: pick("month"), day: pick("day") };
 }
