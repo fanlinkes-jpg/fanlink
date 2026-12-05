@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { DUPLICATE_IN_FLIGHT_REASON } from "./chat-send-result.ts";
 import { createChatSendTransport } from "./chat-send-transport.ts";
 import { createChatSendSession, type ComposerSend } from "./chat-send-session.ts";
 import { pendingBubbleActions } from "./send-queue.ts";
@@ -179,4 +180,31 @@ test("un 409 de conflicto pasa a error claro, sin Reintentar ni Pendiente", asyn
   session.retry("id-3");
   await session.whenIdle();
   assert.equal(posts, before, "no se reintenta un 409 de conflicto");
+});
+
+test("un 409 de envío igual en curso pasa a error claro, sin Reintentar ni Pendiente", async () => {
+  let posts = 0;
+  const session = createChatSendSession({
+    uuid: () => "id-4",
+    transport: createChatSendTransport(async () => {
+      posts += 1;
+      return {
+        sent: false,
+        rejected: true,
+        reason: DUPLICATE_IN_FLIGHT_REASON,
+        httpStatus: 409,
+        messageId: null,
+      };
+    }),
+    waitMs: 20,
+  });
+  session.submit({ ...draft, realSend: true, now: 4_000 });
+  await session.whenIdle();
+  assert.equal(session.getJobs()[0]?.state, "error");
+  assert.equal(session.getJobs()[0]?.reason, DUPLICATE_IN_FLIGHT_REASON);
+  assert.equal(session.getJobs()[0]?.retryable, false);
+  const before = posts;
+  session.retry("id-4");
+  await session.whenIdle();
+  assert.equal(posts, before, "no se reintenta un envío igual en curso");
 });

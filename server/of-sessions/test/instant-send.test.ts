@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
+import { DUPLICATE_IN_FLIGHT_REASON } from "../../../src/lib/chat-send-result.ts";
 import { discardOutboundView, OutboundClaimError, sendChatMessageView, type SendChatHooks } from "../send/chat-message.ts";
 import { sendClaimKey } from "../send/claim.ts";
 import { listPendingOutbounds, markOutboundAwaiting, pulseOutboundLease, recordOutbound } from "../sync/chat-store.ts";
@@ -535,6 +536,67 @@ test("un pending sin lease pasa a Pendiente de confirmar y no se reintenta", asy
   }
 });
 
+test("el mismo texto con un clientId nuevo no hace POST y sale como error, no como Pendiente", async () => {
+  const db = new PGlite();
+  let release: () => void = () => undefined;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let first: Promise<unknown> = Promise.resolve();
+  try {
+    await apply(db);
+    await db.exec("insert into staff_profile (user_id, display_name, role) values ('chatter-a', 'Ana', 'member')");
+    const sql = asSql(db);
+    const clientId = crypto.randomUUID();
+    let opened = 0;
+    first = sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "el mismo hola", priceCents: null, clientId,
+    }, hooks(sql, async () => {
+      opened += 1;
+      await hold;
+      return { messageId: "m-uno", reason: null };
+    }));
+    for (let attempt = 0; attempt < 50 && opened === 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(opened, 1);
+    let other = 0;
+    const duplicated = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "el mismo hola", priceCents: null, clientId: crypto.randomUUID(),
+    }, hooks(sql, async () => {
+      other += 1;
+      return { messageId: "m-dos", reason: null };
+    }));
+    assert.equal(duplicated.sent, false);
+    assert.equal(duplicated.rejected, true);
+    assert.equal(duplicated.httpStatus, 409);
+    assert.equal(duplicated.reason, DUPLICATE_IN_FLIGHT_REASON);
+    assert.notEqual(duplicated.reason, "Pendiente de confirmar");
+    assert.equal(other, 0);
+    const same = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "el mismo hola", priceCents: null, clientId,
+    }, hooks(sql, async () => {
+      other += 1;
+      return { messageId: "m-reintento", reason: null };
+    }));
+    assert.equal(same.sent, false);
+    assert.equal(same.rejected, true);
+    assert.equal(same.httpStatus, 409);
+    assert.equal(same.reason, "Pendiente de confirmar");
+    assert.equal(other, 0);
+    release();
+    const done = await first;
+    assert.equal((done as { sent: boolean; messageId: string | null }).sent, true);
+    assert.equal((done as { messageId: string | null }).messageId, "m-uno");
+    assert.equal(opened, 1);
+    assert.equal(await count(db, "of_chat_outbound"), 1);
+  } finally {
+    release();
+    await first.catch(() => undefined);
+    await db.close();
+  }
+});
+
 test("un envío lento de más de 3 minutos no se manda otra vez", async () => {
   const db = new PGlite();
   let release: () => void = () => undefined;
@@ -599,7 +661,8 @@ test("un envío lento de más de 3 minutos no se manda otra vez", async () => {
       other += 1;
       return { messageId: "m-otro", reason: null };
     }));
-    assert.equal(duplicated.reason, "Pendiente de confirmar");
+    assert.equal(duplicated.reason, DUPLICATE_IN_FLIGHT_REASON);
+    assert.notEqual(duplicated.reason, "Pendiente de confirmar");
     assert.equal(duplicated.rejected, true);
     assert.equal(duplicated.httpStatus, 409);
     assert.equal(other, 0);

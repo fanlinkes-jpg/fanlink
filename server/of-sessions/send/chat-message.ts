@@ -1,5 +1,5 @@
 import { creatorIdsForChats, WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
-import type { ChatSendRejected, ChatSendViewResult } from "../../../src/lib/chat-send-result.ts";
+import { DUPLICATE_IN_FLIGHT_REASON, type ChatSendRejected, type ChatSendViewResult } from "../../../src/lib/chat-send-result.ts";
 import { chatSendGate, publicSendReason, type SendAccount } from "./gate.ts";
 import { deliverChatSend, sendLimitFromEnv } from "./deliver.ts";
 import { claimSend, releaseSendClaim, sendClaimKey } from "./claim.ts";
@@ -108,6 +108,10 @@ export function rejectedChatSend(error: unknown): ChatSendRejected | null {
 
 function busySend(): ChatSendViewResult {
   return { sent: false, rejected: true, reason: "Pendiente de confirmar", httpStatus: 409, messageId: null };
+}
+
+function duplicateInFlightSend(): ChatSendViewResult {
+  return { sent: false, rejected: true, reason: DUPLICATE_IN_FLIGHT_REASON, httpStatus: 409, messageId: null };
 }
 
 /** Vacío es «sin id». Cualquier otra cosa que no sea un uuid se rechaza. */
@@ -246,8 +250,11 @@ async function sendChatMessageBody(
     throw new OutboundClaimError(409, "No se puede reenviar", { code: "sealed" });
   }
   if (!(await claimSend(sql, claimKey, id))) {
-    if (replay) await markOutboundAwaiting(sql, id);
-    return busySend();
+    if (replay) {
+      await markOutboundAwaiting(sql, id);
+      return busySend();
+    }
+    return duplicateInFlightSend();
   }
   prepared.vaultPieces?.splice(0, prepared.vaultPieces.length, ...planned.pieces);
   let browserOpened = false;

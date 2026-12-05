@@ -10,6 +10,7 @@ import {
   CROSS_SITE_BLOCKED_REASON,
   CROSS_SITE_REASON,
   UNAUTHORIZED_REASON,
+  DUPLICATE_IN_FLIGHT_REASON,
   looksTechnical,
   parseTaggedStatus,
 } from "./chat-send-result.ts";
@@ -144,6 +145,18 @@ test("un 409 already_sent serializado se trata como enviado; un 409 sellado o bu
   assert.equal(busy.sent, false);
   assert.equal(busy.retry, false);
   assert.equal(busy.reason, "Pendiente de confirmar");
+
+  const duplicate = chatSendFromClientResult({
+    sent: false,
+    rejected: true,
+    reason: DUPLICATE_IN_FLIGHT_REASON,
+    httpStatus: 409,
+    messageId: null,
+  });
+  assert.equal(duplicate.sent, false);
+  assert.equal(duplicate.retry, false);
+  assert.equal(duplicate.reason, DUPLICATE_IN_FLIGHT_REASON);
+  assert.notEqual(duplicate.reason, "Pendiente de confirmar");
 });
 
 test("un corte sin respuesta (fetch, abort, timeout) queda Pendiente de confirmar", () => {
