@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { notificationSyncState, countFanlinkUnread, countUnseenByTab, listNotificationRows, markNotificationPage, markNotificationsSeen, notificationPageFor, saveNotificationRead } from "../sync/notification-store.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
+import { panelNoticeRows } from "../../../src/lib/notifications.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -193,7 +194,8 @@ test("un chatter no cuenta la agencia en el total de Fanlink", async () => {
         item("lk", "like", "2026-11-13T11:00:00.000Z"),
       ],
     });
-    assert.equal(await countFanlinkUnread(sql, "c-alba", "dueña", "owner"), 2);
+    // Agency no entra ni para la dueña: las pastillas y el panel la ocultan.
+    assert.equal(await countFanlinkUnread(sql, "c-alba", "dueña", "owner"), 1);
     assert.equal(await countFanlinkUnread(sql, "c-alba", "chatter", "member"), 1);
   } finally {
     await pg.close();
@@ -645,6 +647,95 @@ function item(key: string, kind: "agency" | "other" | "tip" | "ppv" | "like", oc
   };
 }
 
+
+test("la dueña no cuenta avisos de agencia: el panel tampoco los muestra", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      items: [
+        item("ag1", "agency", "2026-11-05T12:00:00.000Z"),
+        item("tip1", "tip", "2026-11-05T11:00:00.000Z"),
+      ],
+    });
+    const owner = await countUnseenByTab(sql, "c-alba", "dueña", "owner");
+    assert.equal(owner.all, 1);
+    assert.equal(owner.tips, 1);
+    assert.equal(owner.onlyfans, null);
+    const access = { userId: "dueña", role: "owner" as const, creatorIds: ["c-alba"] };
+    const page = await notificationPageFor(sql, access, "c-alba", null, "all", true);
+    assert.equal(page.unseenCounts?.all, 1);
+    assert.equal(page.unseenCounts?.tips, 1);
+    const rows = (await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" })).rows.map((row) => ({
+      creatorId: "c-alba",
+      key: row.key,
+      kind: row.kind,
+      seen: Boolean(row.seenAt),
+      ofType: row.ofType ?? null,
+    }));
+    assert.deepEqual(panelNoticeRows(rows, "c-alba", "all").map((row) => row.key), ["tip1"]);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("el visto de una creadora no afecta a otra", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      items: [item("tip1", "tip", "2026-11-05T12:00:00.000Z")],
+    });
+    await saveNotificationRead(sql, "c-nora", {
+      captured: true,
+      reason: null,
+      items: [item("tip1", "tip", "2026-11-05T12:00:00.000Z")],
+    });
+    await markNotificationsSeen(sql, "c-alba", "ana", ["tip1"]);
+    const alba = await countUnseenByTab(sql, "c-alba", "ana", "member");
+    const nora = await countUnseenByTab(sql, "c-nora", "bea", "member");
+    assert.equal(alba.all, 0);
+    assert.equal(alba.tips, 0);
+    assert.equal(nora.all, 1);
+    assert.equal(nora.tips, 1);
+    const accessNora = { userId: "bea", role: "member" as const, creatorIds: ["c-nora"] };
+    const page = await notificationPageFor(sql, accessNora, "c-nora", null, "all", true);
+    assert.deepEqual(page.items.map((row) => row.key), ["tip1"]);
+    assert.equal(page.unseenCounts?.all, 1);
+  } finally {
+    await pg.close();
+  }
+});
+
+
+test("una notificación marcada como vista sigue en la lista pero no cuenta", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      items: [
+        item("tip1", "tip", "2026-11-05T12:00:00.000Z"),
+        item("tip2", "tip", "2026-11-05T11:00:00.000Z"),
+      ],
+    });
+    const access = { userId: "ana", role: "member" as const, creatorIds: ["c-alba"] };
+    await markNotificationPage(sql, access, "c-alba", ["tip1"]);
+    const page = await notificationPageFor(sql, access, "c-alba", null, "tips", false, 10);
+    assert.deepEqual(page.items.map((row) => ({ key: row.key, seen: row.seen })), [
+      { key: "tip1", seen: true },
+      { key: "tip2", seen: false },
+    ]);
+    assert.equal(page.unseenCounts?.tips, 1);
+    assert.equal(page.unseenCounts?.all, 1);
+    assert.equal(await countFanlinkUnread(sql, "c-alba", "ana", "member"), 1);
+  } finally {
+    await pg.close();
+  }
+});
+
 async function database() {
   const dir = await mkdtemp(path.join(tmpdir(), "fanlink-notifications-"));
   const pg = new PGlite(dir);
@@ -727,10 +818,17 @@ test("vista en el CRM sale de Todo y de su categoría, baja los dos contadores y
     assert.equal(after.tips, 1);
     assert.equal(after.likes, 1);
     const access = { userId: "chatter", role: "member" as const, creatorIds: ["c-alba"] };
-    const todo = await notificationPageFor(sql, access, "c-alba", null, "all", true);
-    assert.deepEqual(todo.items.map((row) => row.key), ["tip2", "like1"]);
-    const tips = await notificationPageFor(sql, access, "c-alba", null, "tips", true);
-    assert.deepEqual(tips.items.map((row) => row.key), ["tip2"]);
+    const todo = await notificationPageFor(sql, access, "c-alba", null, "all");
+    assert.deepEqual(todo.items.map((row) => ({ key: row.key, seen: row.seen })), [
+      { key: "tip1", seen: true },
+      { key: "tip2", seen: false },
+      { key: "like1", seen: false },
+    ]);
+    const tips = await notificationPageFor(sql, access, "c-alba", null, "tips");
+    assert.deepEqual(tips.items.map((row) => ({ key: row.key, seen: row.seen })), [
+      { key: "tip1", seen: true },
+      { key: "tip2", seen: false },
+    ]);
     assert.equal(tips.unseenCounts?.all, 2);
     assert.equal(tips.unseenCounts?.tips, 1);
     // El visto es compartido: otro chatter de la misma creadora también la deja de ver.
@@ -745,7 +843,7 @@ test("vista en el CRM sale de Todo y de su categoría, baja los dos contadores y
   }
 });
 
-test("dos chatters: uno marca la notificación y al otro le desaparece y le baja el contador", async () => {
+test("dos chatters: uno marca la notificación y al otro le sigue en la lista, marcada, y le baja el contador", async () => {
   const { pg, sql } = await database();
   try {
     await saveNotificationRead(sql, "c-alba", {
@@ -755,16 +853,22 @@ test("dos chatters: uno marca la notificación y al otro le desaparece y le baja
     });
     const ana = { userId: "ana", role: "member" as const, creatorIds: ["c-alba"] };
     const bea = { userId: "bea", role: "member" as const, creatorIds: ["c-alba"] };
-    const beforeBea = await notificationPageFor(sql, bea, "c-alba", null, "tips", true);
+    const beforeBea = await notificationPageFor(sql, bea, "c-alba", null, "tips");
     assert.deepEqual(beforeBea.items.map((row) => row.key), ["tip1", "tip2"]);
     assert.equal(beforeBea.unseenCounts?.tips, 2);
     await markNotificationPage(sql, ana, "c-alba", ["tip1"]);
-    const afterBea = await notificationPageFor(sql, bea, "c-alba", null, "tips", true);
-    assert.deepEqual(afterBea.items.map((row) => row.key), ["tip2"]);
+    const afterBea = await notificationPageFor(sql, bea, "c-alba", null, "tips");
+    assert.deepEqual(afterBea.items.map((row) => ({ key: row.key, seen: row.seen })), [
+      { key: "tip1", seen: true },
+      { key: "tip2", seen: false },
+    ]);
     assert.equal(afterBea.unseenCounts?.tips, 1);
     assert.equal(afterBea.unseenCounts?.all, 1);
-    const todoBea = await notificationPageFor(sql, bea, "c-alba", null, "all", true);
-    assert.deepEqual(todoBea.items.map((row) => row.key), ["tip2"]);
+    const todoBea = await notificationPageFor(sql, bea, "c-alba", null, "all");
+    assert.deepEqual(todoBea.items.map((row) => ({ key: row.key, seen: row.seen })), [
+      { key: "tip1", seen: true },
+      { key: "tip2", seen: false },
+    ]);
     assert.equal(await countFanlinkUnread(sql, "c-alba", "bea", "member"), 1);
     // Se guarda quién la vio y cuándo, solo como dato.
     const seen = await pg.query<{ user_id: string }>("select user_id from of_notification_seen where notification_key = 'tip1'");

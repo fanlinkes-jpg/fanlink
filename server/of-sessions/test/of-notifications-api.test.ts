@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { notificationActionText, notificationOpensChat, noticeTab, noticesForOfTab, ofListType, ofTabListNote, parseNotificationPayload, tabOf } from "../../../src/lib/notifications.ts";
+import { notificationActionText, notificationOpensChat, noticeTab, noticesForOfTab, ofListType, parseNotificationPayload, tabOf } from "../../../src/lib/notifications.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 import { clearAccountChatPace } from "../sync/api-list-pace.ts";
 import { clearAccountPauses, noteAccountBlock } from "../sync/backoff.ts";
@@ -189,7 +189,6 @@ test("cada pestaña con no leídas pide su type y no se mezcla", async () => {
   assert.equal(third.result.items.every((item) => item.ofType === "purchases"), true);
   assert.equal(third.result.items[0]?.fanHandle, "arias_crazy1");
   assert.equal(second.result.counts?.tags, 2);
-  assert.equal(ofTabListNote({ tab: "tags", unread: 2, listed: 0 })?.includes("2 no leídas"), true);
 });
 
 test("un 429 en la lista no pide el contador ni a /users/me", async () => {
