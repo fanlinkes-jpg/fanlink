@@ -95,7 +95,7 @@ export type TranslatorHost = {
   navigator?: { userActivation?: { isActive?: boolean } };
 };
 
-export type TranslateErrorCode = "unsupported" | "needs-download" | "download-failed" | "pair-unavailable" | "detect-failed" | "failed";
+export type TranslateErrorCode = "unsupported" | "needs-download" | "download-failed" | "pair-unavailable" | "detect-failed" | "failed" | "rate-limit";
 
 export class TranslateError extends Error {
   readonly code: TranslateErrorCode;
@@ -112,7 +112,7 @@ export class TranslateError extends Error {
 export function translateNotice(code: TranslateErrorCode, source: string | null = null, target: string | null = null): string {
   switch (code) {
     case "unsupported":
-      return "La traducción no está disponible en este navegador.";
+      return "La traducción no está disponible ahora mismo. Avisa a tu responsable.";
     case "needs-download":
       return "";
     case "download-failed":
@@ -123,6 +123,8 @@ export function translateNotice(code: TranslateErrorCode, source: string | null 
       return "No se pudo detectar el idioma. Elígelo en el selector.";
     case "failed":
       return "No se pudo traducir.";
+    case "rate-limit":
+      return "El traductor está ocupado. Prueba de nuevo en un momento.";
   }
 }
 
