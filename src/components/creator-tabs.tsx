@@ -1,6 +1,7 @@
 import { CreatorMark } from "@/components/creator-mark";
 import { PanelLeft } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { creatorBadgeLabel } from "@/lib/creator-badge-label";
 import type { CreatorChipBadge } from "@/lib/inbox-scope";
 
 /** Columna de creadoras, al estilo de Operativa. El nombre se corta; los badges no. */
@@ -58,13 +59,14 @@ export function CreatorColumn({
           const active = creatorId === creator.id;
           if (!expanded) {
             const total = messages + notices;
+            const badgeLabel = creatorBadgeLabel(messages, notices);
             return (
               <li key={creator.id} {...tipHandlers(creator.name)}>
                 <button
                   type="button"
                   data-creator-row={creator.id}
                   aria-current={active ? "true" : undefined}
-                  aria-label={creator.name}
+                  aria-label={total > 0 ? `${creator.name}, ${badgeLabel}` : creator.name}
                   onClick={() => onSelect(creator.id)}
                   className={cn(
                     "relative grid h-10 w-10 place-items-center rounded-xl transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
@@ -75,7 +77,7 @@ export function CreatorColumn({
                   {total > 0 ? (
                     <span
                       data-badge={messages > 0 ? "messages" : "notices"}
-                      aria-label={messages > 0 ? `${messages} chats sin leer` : `${notices} notificaciones`}
+                      aria-label={badgeLabel}
                       className={cn(
                         "absolute -right-0.5 -top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full px-1 text-[10px] font-bold leading-none text-white ring-2 ring-[#f7f8fa]",
                         messages > 0 ? "bg-danger" : "bg-[#1f9d55]",
