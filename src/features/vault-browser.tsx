@@ -7,7 +7,7 @@ import { queryVaultMirror } from "@/lib/of-sessions";
 import { VAULT_THUMB_MISSING, vaultMediaSrc } from "@/lib/chat-media";
 import { VAULT_CARD_FRAME, VAULT_CARD_IMAGE } from "@/lib/vault-card-frame";
 import { folderColumnView, VAULT_FOLDER_READ_ERROR, type FolderCover } from "@/lib/vault-folder-label";
-import { folderGridCap, folderGridItems, ignoreStaleVaultView, nextVaultLibrary, sameVaultId, vaultNeedsMore, vaultQueryFolderOnCreatorChange } from "@/lib/vault-load";
+import { folderGridCap, folderGridItems, ignoreStaleVaultView, nextVaultLibrary, sameVaultId, vaultEmptyGridCopy, vaultNeedsMore, vaultQueryFolderOnCreatorChange } from "@/lib/vault-load";
 import { VAULT_GRID_CLASS } from "@/lib/vault-grid";
 import { vaultSentPill, vaultUsageText } from "@/lib/vault-usage";
 import { VAULT_FILTER_DEBOUNCE_MS } from "@/lib/vault-debounce";
@@ -393,7 +393,7 @@ export function VaultBrowser({
                 if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160) onMore?.();
               }}
             >
-              {grid.length === 0 ? <p className="col-span-4 text-sm text-[#8a96a3]">{reading ? "Cargando…" : emptyVaultCopy(notice)}</p> : null}
+              {grid.length === 0 ? <p className="col-span-4 text-sm text-[#8a96a3]">{vaultEmptyGridCopy({ reading, canMore, folderOpen: openFolderId != null, notice })}</p> : null}
               {grid.map((item) => {
                 const selected = picked.includes(item.id);
                 const sentLabel = vaultSentPill(item.sent ?? null, item.sentCount ?? null);

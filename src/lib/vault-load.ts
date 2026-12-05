@@ -137,3 +137,13 @@ export function vaultNeedsMore(view: { scrollTop: number; clientHeight: number; 
   if (view.clientHeight <= 0) return false;
   return view.scrollTop + view.clientHeight >= view.scrollHeight - 160;
 }
+
+/**
+ * Texto de la rejilla sin medios. Mientras se lee, o mientras el servidor sigue rellenando la carpeta por trozos
+ * (hay más páginas), es «Cargando…»; solo cuando ya no hay más sale «Vacía» (carpeta) o el aviso.
+ */
+export function vaultEmptyGridCopy(view: { reading: boolean; canMore: boolean; folderOpen: boolean; notice: string | null }): string {
+  if (view.reading || view.canMore) return "Cargando…";
+  if (view.notice && view.notice !== "Sin datos") return view.notice;
+  return view.folderOpen ? "Vacía" : "Sin datos";
+}

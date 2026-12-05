@@ -9,7 +9,7 @@ import { openProfileThumbs } from "./vault-owner.ts";
 import { loadVaultMirror, mirroredFolderItems, persistVaultRead } from "./vault-store.ts";
 import { VAULT_MEDIA_LIMIT } from "./of-chat-api.ts";
 import { rememberVaultThumbs, type ThumbBrowser } from "./vault-thumbs.ts";
-import { continueVaultSlowly, vaultEndSeen, walkVault } from "./vault-walk.ts";
+import { continueVaultSlowly, isFolderFillOffset, vaultEndSeen, walkVault } from "./vault-walk.ts";
 import { vaultTailBusy } from "./vault-pace.ts";
 
 
@@ -127,6 +127,11 @@ export async function readChatVaultView(
   }
   const saved = walked.thumbItems.length > 0 ? walked.thumbItems : walked.items;
   console.info(`[fanlink:vault] api medios=${walked.items.length} fotos=${walked.items.filter((item) => item.preview).length}`);
+  if (walked.items.length === 0 && walked.hasMore && list !== "all" && isFolderFillOffset(walked.nextOffset)) {
+    // Carpeta que se rellena por trozos desde Todos: este trozo no trajo medios pero quedan páginas por leer.
+    // No es un error ni una carpeta vacía: el cliente pide el siguiente trozo.
+    return { items: [], reason: null, hasMore: true, nextOffset: walked.nextOffset, cached: false };
+  }
   if (walked.items.length === 0) {
     return { items: [], reason: walked.reason ?? "No se ha podido leer la bóveda.", hasMore: false, nextOffset: offset, cached: walked.cached };
   }

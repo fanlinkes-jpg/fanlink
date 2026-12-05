@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptedVaultPieces, chatVaultCanAttach, chatVaultCreator, chatVaultOnThreadChange, folderGridCap, folderGridItems, ignoreStaleVaultView, mergeVaultPage, nextVaultLibrary, sameVaultId, vaultFolderOnAccountChange, vaultLoadAllowed, vaultQueryFolderOnCreatorChange, vaultReadApplies } from "./vault-load.ts";
+import { acceptedVaultPieces, chatVaultCanAttach, chatVaultCreator, chatVaultOnThreadChange, folderGridCap, folderGridItems, ignoreStaleVaultView, mergeVaultPage, nextVaultLibrary, sameVaultId, vaultEmptyGridCopy, vaultFolderOnAccountChange, vaultLoadAllowed, vaultQueryFolderOnCreatorChange, vaultReadApplies } from "./vault-load.ts";
 
 test("una carpeta entra aunque Todos siga ocupado", () => {
   const busyAll = { busy: true, listId: "all" };
@@ -127,4 +127,12 @@ test("vaultNeedsMore: una rejilla que no desborda pide la página siguiente sin 
   assert.equal(vaultNeedsMore({ ...base, clientHeight: 0, scrollHeight: 0 }), false);
   assert.equal(vaultNeedsMore({ ...base, scrollHeight: 4_000 }), false);
   assert.equal(vaultNeedsMore({ ...base, scrollHeight: 4_000, scrollTop: 3_300 }), true);
+});
+
+test("la rejilla vacía dice «Cargando…» mientras haya más páginas y «Vacía» solo cuando ya no hay más", () => {
+  assert.equal(vaultEmptyGridCopy({ reading: true, canMore: false, folderOpen: true, notice: null }), "Cargando…");
+  assert.equal(vaultEmptyGridCopy({ reading: false, canMore: true, folderOpen: true, notice: null }), "Cargando…");
+  assert.equal(vaultEmptyGridCopy({ reading: false, canMore: false, folderOpen: true, notice: null }), "Vacía");
+  assert.equal(vaultEmptyGridCopy({ reading: false, canMore: false, folderOpen: false, notice: "Sin datos" }), "Sin datos");
+  assert.equal(vaultEmptyGridCopy({ reading: false, canMore: false, folderOpen: true, notice: "No se ha podido leer la carpeta." }), "No se ha podido leer la carpeta.");
 });
