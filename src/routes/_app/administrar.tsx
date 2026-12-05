@@ -1,8 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { AppShell } from "@/components/app-shell";
 import { AdminPage, readAdminTab, type AdminTab } from "@/features/admin-page";
 
-export const Route = createFileRoute("/administrar")({
+export const Route = createFileRoute("/_app/administrar")({
   validateSearch: (search: Record<string, unknown>): { tab?: AdminTab } => {
     const tab = readAdminTab(search.tab);
     return tab ? { tab } : {};
@@ -12,9 +11,5 @@ export const Route = createFileRoute("/administrar")({
 
 function AdministrarRoute() {
   const { tab } = Route.useSearch();
-  return (
-    <AppShell>
-      <AdminPage key={tab ?? "creadoras"} initialTab={tab} />
-    </AppShell>
-  );
+  return <AdminPage key={tab ?? "creadoras"} initialTab={tab} />;
 }

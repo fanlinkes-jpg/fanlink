@@ -9,26 +9,27 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
-import { Route as AdministrarRouteImport } from './routes/administrar'
+import { Route as AppRouteImport } from './routes/_app'
 import { Route as AjustesRouteImport } from './routes/ajustes'
 import { Route as AnaliticaRouteImport } from './routes/analitica'
 import { Route as AuditoriaRouteImport } from './routes/auditoria'
 import { Route as AutomatizacionesRouteImport } from './routes/automatizaciones'
 import { Route as CampanasRouteImport } from './routes/campanas'
-import { Route as ConectarRouteImport } from './routes/conectar'
-import { Route as ConfiguracionRouteImport } from './routes/configuracion'
 import { Route as CreadorasRouteImport } from './routes/creadoras'
 import { Route as EnlacesRouteImport } from './routes/enlaces'
 import { Route as EquipoRouteImport } from './routes/equipo'
-import { Route as FuncionesRouteImport } from './routes/funciones'
 import { Route as GuionesRouteImport } from './routes/guiones'
 import { Route as ListasRouteImport } from './routes/listas'
 import { Route as LoginRouteImport } from './routes/login'
-import { Route as MensajesRouteImport } from './routes/mensajes'
-import { Route as NotificacionesRouteImport } from './routes/notificaciones'
-import { Route as ProxysRouteImport } from './routes/proxys'
 import { Route as VaultRouteImport } from './routes/vault'
+import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppAdministrarRouteImport } from './routes/_app/administrar'
+import { Route as AppConectarRouteImport } from './routes/_app/conectar'
+import { Route as AppConfiguracionRouteImport } from './routes/_app/configuracion'
+import { Route as AppFuncionesRouteImport } from './routes/_app/funciones'
+import { Route as AppMensajesRouteImport } from './routes/_app/mensajes'
+import { Route as AppNotificacionesRouteImport } from './routes/_app/notificaciones'
+import { Route as AppProxysRouteImport } from './routes/_app/proxys'
 import { Route as ApiChatLiveRouteImport } from './routes/api/chat-live'
 import { Route as ApiChatMediaRouteImport } from './routes/api/chat-media'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
@@ -40,18 +41,12 @@ import { Route as ApiVaultQueryRouteImport } from './routes/api/vault-query'
 import { Route as ApiVaultSendRouteImport } from './routes/api/vault-send'
 import { Route as ApiVaultUploadRouteImport } from './routes/api/vault-upload'
 import { Route as InvitacionTokenRouteImport } from './routes/invitacion.$token'
-import { Route as ProximamenteSeccionRouteImport } from './routes/proximamente.$seccion'
 import { Route as RestablecerTokenRouteImport } from './routes/restablecer.$token'
+import { Route as AppProximamenteSeccionRouteImport } from './routes/_app/proximamente.$seccion'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const AdministrarRoute = AdministrarRouteImport.update({
-  id: '/administrar',
-  path: '/administrar',
+const AppRoute = AppRouteImport.update({
+  id: '/_app',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AjustesRoute = AjustesRouteImport.update({
@@ -79,16 +74,6 @@ const CampanasRoute = CampanasRouteImport.update({
   path: '/campanas',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ConectarRoute = ConectarRouteImport.update({
-  id: '/conectar',
-  path: '/conectar',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ConfiguracionRoute = ConfiguracionRouteImport.update({
-  id: '/configuracion',
-  path: '/configuracion',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const CreadorasRoute = CreadorasRouteImport.update({
   id: '/creadoras',
   path: '/creadoras',
@@ -102,11 +87,6 @@ const EnlacesRoute = EnlacesRouteImport.update({
 const EquipoRoute = EquipoRouteImport.update({
   id: '/equipo',
   path: '/equipo',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const FuncionesRoute = FuncionesRouteImport.update({
-  id: '/funciones',
-  path: '/funciones',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GuionesRoute = GuionesRouteImport.update({
@@ -124,25 +104,50 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
-const MensajesRoute = MensajesRouteImport.update({
-  id: '/mensajes',
-  path: '/mensajes',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const NotificacionesRoute = NotificacionesRouteImport.update({
-  id: '/notificaciones',
-  path: '/notificaciones',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ProxysRoute = ProxysRouteImport.update({
-  id: '/proxys',
-  path: '/proxys',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const VaultRoute = VaultRouteImport.update({
   id: '/vault',
   path: '/vault',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AppIndexRoute = AppIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAdministrarRoute = AppAdministrarRouteImport.update({
+  id: '/administrar',
+  path: '/administrar',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppConectarRoute = AppConectarRouteImport.update({
+  id: '/conectar',
+  path: '/conectar',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppConfiguracionRoute = AppConfiguracionRouteImport.update({
+  id: '/configuracion',
+  path: '/configuracion',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppFuncionesRoute = AppFuncionesRouteImport.update({
+  id: '/funciones',
+  path: '/funciones',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMensajesRoute = AppMensajesRouteImport.update({
+  id: '/mensajes',
+  path: '/mensajes',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppNotificacionesRoute = AppNotificacionesRouteImport.update({
+  id: '/notificaciones',
+  path: '/notificaciones',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppProxysRoute = AppProxysRouteImport.update({
+  id: '/proxys',
+  path: '/proxys',
+  getParentRoute: () => AppRoute,
 } as any)
 const ApiChatLiveRoute = ApiChatLiveRouteImport.update({
   id: '/api/chat-live',
@@ -199,15 +204,15 @@ const InvitacionTokenRoute = InvitacionTokenRouteImport.update({
   path: '/invitacion/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ProximamenteSeccionRoute = ProximamenteSeccionRouteImport.update({
-  id: '/proximamente/$seccion',
-  path: '/proximamente/$seccion',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const RestablecerTokenRoute = RestablecerTokenRouteImport.update({
   id: '/restablecer/$token',
   path: '/restablecer/$token',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AppProximamenteSeccionRoute = AppProximamenteSeccionRouteImport.update({
+  id: '/proximamente/$seccion',
+  path: '/proximamente/$seccion',
+  getParentRoute: () => AppRoute,
 } as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
@@ -216,26 +221,26 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
-  '/administrar': typeof AdministrarRoute
+  '/': typeof AppIndexRoute
   '/ajustes': typeof AjustesRoute
   '/analitica': typeof AnaliticaRoute
   '/auditoria': typeof AuditoriaRoute
   '/automatizaciones': typeof AutomatizacionesRoute
   '/campanas': typeof CampanasRoute
-  '/conectar': typeof ConectarRoute
-  '/configuracion': typeof ConfiguracionRoute
   '/creadoras': typeof CreadorasRoute
   '/enlaces': typeof EnlacesRoute
   '/equipo': typeof EquipoRoute
-  '/funciones': typeof FuncionesRoute
   '/guiones': typeof GuionesRoute
   '/listas': typeof ListasRoute
   '/login': typeof LoginRoute
-  '/mensajes': typeof MensajesRoute
-  '/notificaciones': typeof NotificacionesRoute
-  '/proxys': typeof ProxysRoute
   '/vault': typeof VaultRoute
+  '/administrar': typeof AppAdministrarRoute
+  '/conectar': typeof AppConectarRoute
+  '/configuracion': typeof AppConfiguracionRoute
+  '/funciones': typeof AppFuncionesRoute
+  '/mensajes': typeof AppMensajesRoute
+  '/notificaciones': typeof AppNotificacionesRoute
+  '/proxys': typeof AppProxysRoute
   '/api/chat-live': typeof ApiChatLiveRoute
   '/api/chat-media': typeof ApiChatMediaRoute
   '/api/health': typeof ApiHealthRoute
@@ -247,31 +252,30 @@ export interface FileRoutesByFullPath {
   '/api/vault-send': typeof ApiVaultSendRoute
   '/api/vault-upload': typeof ApiVaultUploadRoute
   '/invitacion/$token': typeof InvitacionTokenRoute
-  '/proximamente/$seccion': typeof ProximamenteSeccionRoute
   '/restablecer/$token': typeof RestablecerTokenRoute
+  '/proximamente/$seccion': typeof AppProximamenteSeccionRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
-  '/administrar': typeof AdministrarRoute
   '/ajustes': typeof AjustesRoute
   '/analitica': typeof AnaliticaRoute
   '/auditoria': typeof AuditoriaRoute
   '/automatizaciones': typeof AutomatizacionesRoute
   '/campanas': typeof CampanasRoute
-  '/conectar': typeof ConectarRoute
-  '/configuracion': typeof ConfiguracionRoute
   '/creadoras': typeof CreadorasRoute
   '/enlaces': typeof EnlacesRoute
   '/equipo': typeof EquipoRoute
-  '/funciones': typeof FuncionesRoute
   '/guiones': typeof GuionesRoute
   '/listas': typeof ListasRoute
   '/login': typeof LoginRoute
-  '/mensajes': typeof MensajesRoute
-  '/notificaciones': typeof NotificacionesRoute
-  '/proxys': typeof ProxysRoute
   '/vault': typeof VaultRoute
+  '/administrar': typeof AppAdministrarRoute
+  '/conectar': typeof AppConectarRoute
+  '/configuracion': typeof AppConfiguracionRoute
+  '/funciones': typeof AppFuncionesRoute
+  '/mensajes': typeof AppMensajesRoute
+  '/notificaciones': typeof AppNotificacionesRoute
+  '/proxys': typeof AppProxysRoute
   '/api/chat-live': typeof ApiChatLiveRoute
   '/api/chat-media': typeof ApiChatMediaRoute
   '/api/health': typeof ApiHealthRoute
@@ -283,32 +287,33 @@ export interface FileRoutesByTo {
   '/api/vault-send': typeof ApiVaultSendRoute
   '/api/vault-upload': typeof ApiVaultUploadRoute
   '/invitacion/$token': typeof InvitacionTokenRoute
-  '/proximamente/$seccion': typeof ProximamenteSeccionRoute
   '/restablecer/$token': typeof RestablecerTokenRoute
+  '/': typeof AppIndexRoute
+  '/proximamente/$seccion': typeof AppProximamenteSeccionRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
-  '/administrar': typeof AdministrarRoute
+  '/_app': typeof AppRouteWithChildren
   '/ajustes': typeof AjustesRoute
   '/analitica': typeof AnaliticaRoute
   '/auditoria': typeof AuditoriaRoute
   '/automatizaciones': typeof AutomatizacionesRoute
   '/campanas': typeof CampanasRoute
-  '/conectar': typeof ConectarRoute
-  '/configuracion': typeof ConfiguracionRoute
   '/creadoras': typeof CreadorasRoute
   '/enlaces': typeof EnlacesRoute
   '/equipo': typeof EquipoRoute
-  '/funciones': typeof FuncionesRoute
   '/guiones': typeof GuionesRoute
   '/listas': typeof ListasRoute
   '/login': typeof LoginRoute
-  '/mensajes': typeof MensajesRoute
-  '/notificaciones': typeof NotificacionesRoute
-  '/proxys': typeof ProxysRoute
   '/vault': typeof VaultRoute
+  '/_app/administrar': typeof AppAdministrarRoute
+  '/_app/conectar': typeof AppConectarRoute
+  '/_app/configuracion': typeof AppConfiguracionRoute
+  '/_app/funciones': typeof AppFuncionesRoute
+  '/_app/mensajes': typeof AppMensajesRoute
+  '/_app/notificaciones': typeof AppNotificacionesRoute
+  '/_app/proxys': typeof AppProxysRoute
   '/api/chat-live': typeof ApiChatLiveRoute
   '/api/chat-media': typeof ApiChatMediaRoute
   '/api/health': typeof ApiHealthRoute
@@ -320,33 +325,34 @@ export interface FileRoutesById {
   '/api/vault-send': typeof ApiVaultSendRoute
   '/api/vault-upload': typeof ApiVaultUploadRoute
   '/invitacion/$token': typeof InvitacionTokenRoute
-  '/proximamente/$seccion': typeof ProximamenteSeccionRoute
   '/restablecer/$token': typeof RestablecerTokenRoute
+  '/_app/': typeof AppIndexRoute
+  '/_app/proximamente/$seccion': typeof AppProximamenteSeccionRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/administrar'
     | '/ajustes'
     | '/analitica'
     | '/auditoria'
     | '/automatizaciones'
     | '/campanas'
-    | '/conectar'
-    | '/configuracion'
     | '/creadoras'
     | '/enlaces'
     | '/equipo'
-    | '/funciones'
     | '/guiones'
     | '/listas'
     | '/login'
+    | '/vault'
+    | '/administrar'
+    | '/conectar'
+    | '/configuracion'
+    | '/funciones'
     | '/mensajes'
     | '/notificaciones'
     | '/proxys'
-    | '/vault'
     | '/api/chat-live'
     | '/api/chat-media'
     | '/api/health'
@@ -358,31 +364,30 @@ export interface FileRouteTypes {
     | '/api/vault-send'
     | '/api/vault-upload'
     | '/invitacion/$token'
-    | '/proximamente/$seccion'
     | '/restablecer/$token'
+    | '/proximamente/$seccion'
     | '/api/auth/$'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/'
-    | '/administrar'
     | '/ajustes'
     | '/analitica'
     | '/auditoria'
     | '/automatizaciones'
     | '/campanas'
-    | '/conectar'
-    | '/configuracion'
     | '/creadoras'
     | '/enlaces'
     | '/equipo'
-    | '/funciones'
     | '/guiones'
     | '/listas'
     | '/login'
+    | '/vault'
+    | '/administrar'
+    | '/conectar'
+    | '/configuracion'
+    | '/funciones'
     | '/mensajes'
     | '/notificaciones'
     | '/proxys'
-    | '/vault'
     | '/api/chat-live'
     | '/api/chat-media'
     | '/api/health'
@@ -394,31 +399,32 @@ export interface FileRouteTypes {
     | '/api/vault-send'
     | '/api/vault-upload'
     | '/invitacion/$token'
-    | '/proximamente/$seccion'
     | '/restablecer/$token'
+    | '/'
+    | '/proximamente/$seccion'
     | '/api/auth/$'
   id:
     | '__root__'
-    | '/'
-    | '/administrar'
+    | '/_app'
     | '/ajustes'
     | '/analitica'
     | '/auditoria'
     | '/automatizaciones'
     | '/campanas'
-    | '/conectar'
-    | '/configuracion'
     | '/creadoras'
     | '/enlaces'
     | '/equipo'
-    | '/funciones'
     | '/guiones'
     | '/listas'
     | '/login'
-    | '/mensajes'
-    | '/notificaciones'
-    | '/proxys'
     | '/vault'
+    | '/_app/administrar'
+    | '/_app/conectar'
+    | '/_app/configuracion'
+    | '/_app/funciones'
+    | '/_app/mensajes'
+    | '/_app/notificaciones'
+    | '/_app/proxys'
     | '/api/chat-live'
     | '/api/chat-media'
     | '/api/health'
@@ -430,31 +436,25 @@ export interface FileRouteTypes {
     | '/api/vault-send'
     | '/api/vault-upload'
     | '/invitacion/$token'
-    | '/proximamente/$seccion'
     | '/restablecer/$token'
+    | '/_app/'
+    | '/_app/proximamente/$seccion'
     | '/api/auth/$'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
-  AdministrarRoute: typeof AdministrarRoute
+  AppRoute: typeof AppRouteWithChildren
   AjustesRoute: typeof AjustesRoute
   AnaliticaRoute: typeof AnaliticaRoute
   AuditoriaRoute: typeof AuditoriaRoute
   AutomatizacionesRoute: typeof AutomatizacionesRoute
   CampanasRoute: typeof CampanasRoute
-  ConectarRoute: typeof ConectarRoute
-  ConfiguracionRoute: typeof ConfiguracionRoute
   CreadorasRoute: typeof CreadorasRoute
   EnlacesRoute: typeof EnlacesRoute
   EquipoRoute: typeof EquipoRoute
-  FuncionesRoute: typeof FuncionesRoute
   GuionesRoute: typeof GuionesRoute
   ListasRoute: typeof ListasRoute
   LoginRoute: typeof LoginRoute
-  MensajesRoute: typeof MensajesRoute
-  NotificacionesRoute: typeof NotificacionesRoute
-  ProxysRoute: typeof ProxysRoute
   VaultRoute: typeof VaultRoute
   ApiChatLiveRoute: typeof ApiChatLiveRoute
   ApiChatMediaRoute: typeof ApiChatMediaRoute
@@ -467,25 +467,17 @@ export interface RootRouteChildren {
   ApiVaultSendRoute: typeof ApiVaultSendRoute
   ApiVaultUploadRoute: typeof ApiVaultUploadRoute
   InvitacionTokenRoute: typeof InvitacionTokenRoute
-  ProximamenteSeccionRoute: typeof ProximamenteSeccionRoute
   RestablecerTokenRoute: typeof RestablecerTokenRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
-      path: '/'
+    '/_app': {
+      id: '/_app'
+      path: ''
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/administrar': {
-      id: '/administrar'
-      path: '/administrar'
-      fullPath: '/administrar'
-      preLoaderRoute: typeof AdministrarRouteImport
+      preLoaderRoute: typeof AppRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ajustes': {
@@ -523,20 +515,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CampanasRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/conectar': {
-      id: '/conectar'
-      path: '/conectar'
-      fullPath: '/conectar'
-      preLoaderRoute: typeof ConectarRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/configuracion': {
-      id: '/configuracion'
-      path: '/configuracion'
-      fullPath: '/configuracion'
-      preLoaderRoute: typeof ConfiguracionRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/creadoras': {
       id: '/creadoras'
       path: '/creadoras'
@@ -556,13 +534,6 @@ declare module '@tanstack/react-router' {
       path: '/equipo'
       fullPath: '/equipo'
       preLoaderRoute: typeof EquipoRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/funciones': {
-      id: '/funciones'
-      path: '/funciones'
-      fullPath: '/funciones'
-      preLoaderRoute: typeof FuncionesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/guiones': {
@@ -586,33 +557,68 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/mensajes': {
-      id: '/mensajes'
-      path: '/mensajes'
-      fullPath: '/mensajes'
-      preLoaderRoute: typeof MensajesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/notificaciones': {
-      id: '/notificaciones'
-      path: '/notificaciones'
-      fullPath: '/notificaciones'
-      preLoaderRoute: typeof NotificacionesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/proxys': {
-      id: '/proxys'
-      path: '/proxys'
-      fullPath: '/proxys'
-      preLoaderRoute: typeof ProxysRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/vault': {
       id: '/vault'
       path: '/vault'
       fullPath: '/vault'
       preLoaderRoute: typeof VaultRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_app/': {
+      id: '/_app/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/administrar': {
+      id: '/_app/administrar'
+      path: '/administrar'
+      fullPath: '/administrar'
+      preLoaderRoute: typeof AppAdministrarRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/conectar': {
+      id: '/_app/conectar'
+      path: '/conectar'
+      fullPath: '/conectar'
+      preLoaderRoute: typeof AppConectarRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/configuracion': {
+      id: '/_app/configuracion'
+      path: '/configuracion'
+      fullPath: '/configuracion'
+      preLoaderRoute: typeof AppConfiguracionRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/funciones': {
+      id: '/_app/funciones'
+      path: '/funciones'
+      fullPath: '/funciones'
+      preLoaderRoute: typeof AppFuncionesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/mensajes': {
+      id: '/_app/mensajes'
+      path: '/mensajes'
+      fullPath: '/mensajes'
+      preLoaderRoute: typeof AppMensajesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/notificaciones': {
+      id: '/_app/notificaciones'
+      path: '/notificaciones'
+      fullPath: '/notificaciones'
+      preLoaderRoute: typeof AppNotificacionesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/proxys': {
+      id: '/_app/proxys'
+      path: '/proxys'
+      fullPath: '/proxys'
+      preLoaderRoute: typeof AppProxysRouteImport
+      parentRoute: typeof AppRoute
     }
     '/api/chat-live': {
       id: '/api/chat-live'
@@ -691,19 +697,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof InvitacionTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/proximamente/$seccion': {
-      id: '/proximamente/$seccion'
-      path: '/proximamente/$seccion'
-      fullPath: '/proximamente/$seccion'
-      preLoaderRoute: typeof ProximamenteSeccionRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/restablecer/$token': {
       id: '/restablecer/$token'
       path: '/restablecer/$token'
       fullPath: '/restablecer/$token'
       preLoaderRoute: typeof RestablecerTokenRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_app/proximamente/$seccion': {
+      id: '/_app/proximamente/$seccion'
+      path: '/proximamente/$seccion'
+      fullPath: '/proximamente/$seccion'
+      preLoaderRoute: typeof AppProximamenteSeccionRouteImport
+      parentRoute: typeof AppRoute
     }
     '/api/auth/$': {
       id: '/api/auth/$'
@@ -715,26 +721,45 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AppRouteChildren {
+  AppAdministrarRoute: typeof AppAdministrarRoute
+  AppConectarRoute: typeof AppConectarRoute
+  AppConfiguracionRoute: typeof AppConfiguracionRoute
+  AppFuncionesRoute: typeof AppFuncionesRoute
+  AppMensajesRoute: typeof AppMensajesRoute
+  AppNotificacionesRoute: typeof AppNotificacionesRoute
+  AppProxysRoute: typeof AppProxysRoute
+  AppIndexRoute: typeof AppIndexRoute
+  AppProximamenteSeccionRoute: typeof AppProximamenteSeccionRoute
+}
+
+const AppRouteChildren: AppRouteChildren = {
+  AppAdministrarRoute: AppAdministrarRoute,
+  AppConectarRoute: AppConectarRoute,
+  AppConfiguracionRoute: AppConfiguracionRoute,
+  AppFuncionesRoute: AppFuncionesRoute,
+  AppMensajesRoute: AppMensajesRoute,
+  AppNotificacionesRoute: AppNotificacionesRoute,
+  AppProxysRoute: AppProxysRoute,
+  AppIndexRoute: AppIndexRoute,
+  AppProximamenteSeccionRoute: AppProximamenteSeccionRoute,
+}
+
+const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
-  AdministrarRoute: AdministrarRoute,
+  AppRoute: AppRouteWithChildren,
   AjustesRoute: AjustesRoute,
   AnaliticaRoute: AnaliticaRoute,
   AuditoriaRoute: AuditoriaRoute,
   AutomatizacionesRoute: AutomatizacionesRoute,
   CampanasRoute: CampanasRoute,
-  ConectarRoute: ConectarRoute,
-  ConfiguracionRoute: ConfiguracionRoute,
   CreadorasRoute: CreadorasRoute,
   EnlacesRoute: EnlacesRoute,
   EquipoRoute: EquipoRoute,
-  FuncionesRoute: FuncionesRoute,
   GuionesRoute: GuionesRoute,
   ListasRoute: ListasRoute,
   LoginRoute: LoginRoute,
-  MensajesRoute: MensajesRoute,
-  NotificacionesRoute: NotificacionesRoute,
-  ProxysRoute: ProxysRoute,
   VaultRoute: VaultRoute,
   ApiChatLiveRoute: ApiChatLiveRoute,
   ApiChatMediaRoute: ApiChatMediaRoute,
@@ -747,7 +772,6 @@ const rootRouteChildren: RootRouteChildren = {
   ApiVaultSendRoute: ApiVaultSendRoute,
   ApiVaultUploadRoute: ApiVaultUploadRoute,
   InvitacionTokenRoute: InvitacionTokenRoute,
-  ProximamenteSeccionRoute: ProximamenteSeccionRoute,
   RestablecerTokenRoute: RestablecerTokenRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }

@@ -1,4 +1,4 @@
-import { ClientOnly, Link, useRouterState } from "@tanstack/react-router";
+import { ClientOnly, Link, useMatches, useRouterState } from "@tanstack/react-router";
 import { unreadBubbleText, readInboxCreator, resolveInboxCreator, showsCreatorRail, writeInboxCreator } from "@/lib/inbox-scope";
 import { CreatorRail } from "@/components/creator-rail";
 import { bindUiUser, setSfwEnabled, useSfw } from "@/lib/ui-prefs";
@@ -78,6 +78,13 @@ function NavRouteLink({
   );
 }
 
+declare module "@tanstack/react-router" {
+  interface StaticDataRouteOption {
+    /** La pantalla ocupa todo el alto sin scroll propio del shell (chat, notificaciones). */
+    shellBleed?: boolean;
+  }
+}
+
 export function Splash() {
   return (
     <div className="grid h-dvh place-items-center bg-bg text-fg">
@@ -89,9 +96,14 @@ export function Splash() {
   );
 }
 
-function ShellInner({ children, bleed }: { children: ReactNode; bleed?: boolean }) {
+function ShellInner({ children }: { children: ReactNode }) {
   const [mobile, setMobile] = useState(false);
   const path = useRouterState({ select: (s) => s.location.pathname });
+  const bleed = useMatches({ select: (matches) => matches.some((match) => match.staticData?.shellBleed === true) });
+  // El shell ya no se desmonta al navegar: el menú del móvil se cierra al cambiar de sección (también con «atrás»).
+  useEffect(() => {
+    setMobile(false);
+  }, [path]);
   const creators = useCrm((s) => s.creators);
   const creatorId = useCrm((s) => s.creatorId);
   const setCreator = useCrm((s) => s.setCreator);
@@ -307,9 +319,14 @@ function ShellFrame({
           <span className="min-w-0 flex-1" />
           <HeaderTools devMode={teamAccess.devMode} displayName={teamAccess.displayName} />
         </header>
-        <main className={cn("flex min-h-0 flex-1", creatorRail ? "overflow-hidden" : bleed ? "flex-col overflow-hidden" : "flex-col overflow-auto pb-16 md:pb-0")}>
+        <main
+          data-scroll-restoration-id="app-main"
+          className={cn("flex min-h-0 flex-1", creatorRail ? "overflow-hidden" : bleed ? "flex-col overflow-hidden" : "flex-col overflow-auto pb-16 md:pb-0")}>
           {creatorRail ? <CreatorRail /> : null}
-          <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", creatorRail && !bleed ? "overflow-auto pb-16 md:pb-0" : undefined)}>
+          <div
+            data-scroll-restoration-id="app-content"
+            className={cn("flex min-h-0 min-w-0 flex-1 flex-col", creatorRail && !bleed ? "overflow-auto pb-16 md:pb-0" : undefined)}
+          >
             {workspaceNotice && <p className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-800">{workspaceNotice}</p>}
             <div className={bleed ? "relative min-h-0 flex-1 overflow-hidden" : creatorRail ? "min-h-0" : "shrink-0"}>
               {currentOk ? children : (
@@ -334,10 +351,14 @@ function ShellFrame({
   );
 }
 
-export function AppShell({ children, bleed }: { children: ReactNode; bleed?: boolean }) {
+/**
+ * Se monta una sola vez en el layout `/_app` (src/routes/_app.tsx) y sobrevive a la navegación. Que una pantalla
+ * ocupe todo el alto se declara en su ruta con `staticData: { shellBleed: true }`.
+ */
+export function AppShell({ children }: { children: ReactNode }) {
   return (
     <ClientOnly fallback={<Splash />}>
-      <ShellInner bleed={bleed}>{children}</ShellInner>
+      <ShellInner>{children}</ShellInner>
     </ClientOnly>
   );
 }

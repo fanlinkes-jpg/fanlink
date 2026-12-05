@@ -2,7 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { isTransientError } from "@/lib/user-error";
 
 /**
- * Un único QueryClient en el navegador: sobrevive al cambio de ruta aunque cada ruta monte su AppShell.
+ * Un único QueryClient en el navegador: sobrevive al cambio de ruta (el AppShell también, en el layout `/_app`).
  * El servidor es siempre la fuente de verdad; esto solo evita pedir dos veces lo mismo y pinta al instante.
  */
 export function makeQueryClient(): QueryClient {

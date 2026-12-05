@@ -406,7 +406,7 @@ test("la interfaz no pide la contraseña ni cicla un estado falso", async () => 
     "../../..",
   );
   const conectar = await readFile(
-    path.join(root, "src/routes/conectar.tsx"),
+    path.join(root, "src/routes/_app/conectar.tsx"),
     "utf8",
   );
   const control = await readFile(

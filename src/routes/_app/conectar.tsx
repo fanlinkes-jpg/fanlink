@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { AppShell } from "@/components/app-shell";
 import { useCrm } from "@/lib/crm";
 import { canManageOfSessions } from "@/lib/access-policy";
 import { ConnectCreatorFlow } from "@/features/connect-creator-flow";
@@ -11,18 +10,14 @@ import {
 } from "@/lib/of-sessions";
 import { useCreatorSessions } from "@/lib/use-creator-sessions";
 
-export const Route = createFileRoute("/conectar")({
+export const Route = createFileRoute("/_app/conectar")({
   validateSearch: (search: Record<string, unknown>): { creadora?: string } => {
     const value = search.creadora;
     if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(value))
       return {};
     return { creadora: value };
   },
-  component: () => (
-    <AppShell>
-      <ConnectPage />
-    </AppShell>
-  ),
+  component: ConnectPage,
 });
 
 function ConnectPage() {
