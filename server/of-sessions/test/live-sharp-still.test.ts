@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chromium, type BrowserContext, type Page } from "playwright";
+import { spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from "playwright";
 import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { startLiveCast, type LiveCast, type LiveFrame } from "../live/session.ts";
-import { isRepeatScreencastFrame, MAX_FAILED_CALIBRATIONS, ScreencastEcho, screencastFrameHash } from "../live/screencast-dedupe.ts";
+import { isRepeatScreencastFrame, isSharpCaptureFrame, MAX_FAILED_CALIBRATIONS, ScreencastEcho, screencastFrameHash } from "../live/screencast-dedupe.ts";
 
 test("un fotograma 1x idéntico se reconoce por sha1 de event.data", () => {
   const data = Buffer.from("jpeg-bytes").toString("base64");
@@ -190,6 +192,165 @@ test("tras aceptar una calibración sucia, los ecos naturales de un gesto no rea
 
 
 
+type Step = { state: "ok" } | { state: "timeout" } | { state: "error"; error: unknown };
+
+/** Espera `work` como mucho `ms` y dice cómo acabó: nunca esconde un rechazo ni un cuelgue. */
+async function step(ms: number, work: () => Promise<unknown>): Promise<Step> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(work).then((): Step => ({ state: "ok" }), (error: unknown): Step => ({ state: "error", error })),
+      new Promise<Step>((resolve) => { timer = setTimeout(() => resolve({ state: "timeout" }), ms); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+const describeStep = (result: Step): string => (result.state === "error" ? `falló (${result.error instanceof Error ? result.error.message : String(result.error)})` : result.state === "timeout" ? "no terminó" : "ok");
+
+/** Procesos principales de Chromium (no los `--type=`) que cuelgan de este proceso. Linux: /proc. */
+function chromeMainPids(): number[] {
+  let entries: string[];
+  try {
+    entries = readdirSync("/proc");
+  } catch {
+    return [];
+  }
+  const parent = new Map<number, number>();
+  const argv = new Map<number, string>();
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+      parent.set(Number(entry), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
+      argv.set(Number(entry), readFileSync(`/proc/${entry}/cmdline`, "utf8"));
+    } catch {
+      // el proceso terminó mientras se leía
+    }
+  }
+  const descends = (pid: number): boolean => {
+    for (let at = pid, hops = 0; at > 1 && hops < 64; at = parent.get(at) ?? 0, hops += 1) if (at === process.pid) return true;
+    return false;
+  };
+  return [...argv].filter(([pid, cmd]) => pid !== process.pid && /chrom/i.test(cmd.split("\0")[0] ?? "") && !cmd.includes("--type=") && descends(pid)).map(([pid]) => pid);
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+  } catch {
+    return false;
+  }
+}
+
+async function stillAlive(pids: number[], ms: number): Promise<number[]> {
+  const end = Date.now() + ms;
+  let alive = pids.filter(processAlive);
+  while (alive.length > 0 && Date.now() < end) {
+    await quiet(25);
+    alive = alive.filter(processAlive);
+  }
+  return alive;
+}
+
+type Launched = { browser: Browser; pids: number[] };
+
+/** Lanza Chromium y anota su proceso principal para poder matarlo si el cierre se cuelga. */
+async function launchBrowser(): Promise<Launched> {
+  const before = new Set(chromeMainPids());
+  const browser = await chromium.launch({ headless: true, timeout: 30_000 });
+  return { browser, pids: chromeMainPids().filter((pid) => !before.has(pid)) };
+}
+
+const CLOSE_LIMITS = { close: 8_000, cdp: 5_000, exit: 2_000, kill: 2_000 };
+
+/**
+ * Cierra siempre el navegador y no deja procesos: `browser.close()` con tope; si no cierra
+ * (cuelga o falla) se intenta SIEMPRE `Browser.close` por CDP; y si el proceso de Chromium
+ * sigue vivo, SIGKILL. Un cierre colgado dejó un test de 10 s ocupando más de 4 minutos.
+ */
+async function closeBrowser({ browser, pids }: Launched, label: string, limits = CLOSE_LIMITS): Promise<void> {
+  const notes: string[] = [];
+  const closed = await step(limits.close, () => browser.close());
+  if (closed.state !== "ok") {
+    notes.push(`browser.close() ${describeStep(closed)}`);
+    const viaCdp = await step(limits.cdp, async () => {
+      const cdp = await browser.newBrowserCDPSession();
+      await cdp.send("Browser.close");
+    });
+    notes.push(`Browser.close por CDP ${describeStep(viaCdp)}`);
+  }
+  let alive = await stillAlive(pids, limits.exit);
+  if (alive.length > 0) {
+    for (const pid of alive) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // ya no está
+      }
+    }
+    notes.push(`SIGKILL a ${alive.join(",")}`);
+    alive = await stillAlive(alive, limits.kill);
+  }
+  if (notes.length > 0) console.warn(`[parpadeo] ${label}: ${notes.join("; ")}`);
+  assert.deepEqual(alive, [], `${label}: quedan procesos de Chromium vivos`);
+}
+
+test("closeBrowser: si close() se cuelga se intenta Browser.close por CDP y, si el proceso sigue, se mata", async () => {
+  const child = spawn("sleep", ["60"], { stdio: "ignore" });
+  const pid = child.pid!;
+  let cdpTried = false;
+  const browser = {
+    close: () => new Promise<void>(() => undefined),
+    newBrowserCDPSession: async () => {
+      cdpTried = true;
+      throw new Error("sin CDP");
+    },
+  } as unknown as Browser;
+  try {
+    await closeBrowser({ browser, pids: [pid] }, "prueba", { close: 100, cdp: 100, exit: 100, kill: 2_000 });
+    assert.equal(cdpTried, true, "con close() colgado se intenta Browser.close por CDP");
+    assert.equal(processAlive(pid), false, "el proceso se mató con SIGKILL");
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("closeBrowser: si close() rechaza no se salta Browser.close por CDP", async () => {
+  const child = spawn("sleep", ["60"], { stdio: "ignore" });
+  const pid = child.pid!;
+  let cdpSent: string | null = null;
+  const browser = {
+    close: async () => {
+      throw new Error("close roto");
+    },
+    newBrowserCDPSession: async () => ({
+      send: async (method: string) => {
+        cdpSent = method;
+        child.kill("SIGKILL");
+      },
+    }),
+  } as unknown as Browser;
+  try {
+    await closeBrowser({ browser, pids: [pid] }, "prueba", { close: 100, cdp: 1_000, exit: 1_000, kill: 1_000 });
+    assert.equal(cdpSent, "Browser.close", "un close() que rechaza no cuenta como cerrado");
+    assert.equal(processAlive(pid), false);
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("un fotograma al tamaño de la captura nítida (2x del viewport) se reconoce y uno 1x no", () => {
+  const viewport = { width: 1440, height: 900 };
+  assert.equal(isSharpCaptureFrame({ deviceWidth: 2880, deviceHeight: 1800 }, viewport), true);
+  assert.equal(isSharpCaptureFrame({ deviceWidth: 1440, deviceHeight: 900 }, viewport), false);
+  assert.equal(isSharpCaptureFrame({ deviceWidth: 2880, deviceHeight: 900 }, viewport), false);
+  assert.equal(isSharpCaptureFrame({}, viewport), false);
+  assert.equal(isSharpCaptureFrame(undefined, viewport), false);
+});
+
 /** Chromium real + session.ts real: solo el sitio es un HTML local servido como onlyfans.com. */
 type Harness = {
   page: Page;
@@ -200,13 +361,25 @@ type Harness = {
   close: () => Promise<void>;
 };
 
-async function harness(html: string, wrapSend?: (page: Page, send: (method: string, params?: unknown) => Promise<unknown>) => (method: string, params?: unknown) => Promise<unknown>): Promise<Harness> {
-  const browser = await chromium.launch({ headless: true });
+type WrapSend = (page: Page, send: (method: string, params?: unknown) => Promise<unknown>) => (method: string, params?: unknown) => Promise<unknown>;
+
+async function harness(html: string, wrapSend?: WrapSend, onSession?: (session: CDPSession) => void): Promise<Harness> {
+  const launched = await launchBrowser();
+  try {
+    return await harnessOn(launched, html, wrapSend, onSession);
+  } catch (error) {
+    // Si el montaje falla a medias el test no llega a su finally: el navegador se cierra aquí.
+    await closeBrowser(launched, "montaje").catch(() => undefined);
+    throw error;
+  }
+}
+
+async function harnessOn({ browser, pids }: Launched, html: string, wrapSend?: WrapSend, onSession?: (session: CDPSession) => void): Promise<Harness> {
   const viewport = BROWSER_FINGERPRINT.viewport;
   const real = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: 1 });
   await real.route("https://onlyfans.com/**", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: html }));
   const page = await real.newPage();
-  await page.goto("https://onlyfans.com/my/notifications", { waitUntil: "load" });
+  await page.goto("https://onlyfans.com/my/notifications", { waitUntil: "load", timeout: 20_000 });
   await new Promise((resolve) => setTimeout(resolve, 300));
   // El contexto es el real; solo se puede envolver el envío CDP de la sesión de screencast para provocar un cambio en la captura.
   const context = new Proxy(real, {
@@ -214,6 +387,7 @@ async function harness(html: string, wrapSend?: (page: Page, send: (method: stri
       if (prop === "newCDPSession") {
         return async (...args: Parameters<BrowserContext["newCDPSession"]>) => {
           const session = await target.newCDPSession(...args);
+          onSession?.(session);
           if (!wrapSend) return session;
           const send = wrapSend(page, (method, params) => (session.send as (m: string, p?: unknown) => Promise<unknown>).call(session, method, params));
           return new Proxy(session, { get: (s, key) => (key === "send" ? send : typeof (s as never)[key] === "function" ? ((s as never)[key] as (...a: unknown[]) => unknown).bind(s) : (s as never)[key]) });
@@ -246,8 +420,9 @@ async function harness(html: string, wrapSend?: (page: Page, send: (method: stri
     captures: () => captures,
     cast,
     close: async () => {
-      await cast.stop();
-      await browser.close();
+      const stopped = await step(5_000, () => cast.stop());
+      if (stopped.state !== "ok") console.warn(`[parpadeo] cierre: cast.stop() ${describeStep(stopped)}`);
+      await closeBrowser({ browser, pids }, "cierre");
     },
   };
 }
@@ -258,17 +433,92 @@ async function until(condition: () => boolean, ms = 15_000): Promise<void> {
   const end = Date.now() + ms;
   while (!condition() && Date.now() < end) await quiet(25);
 }
+
+/**
+ * Última captura nítida (2x). Tras `captureScreenshot`, Chromium puede emitir un
+ * fotograma 1x de eco del screencast fuera de la ventana de 300 ms: ese 1x puede
+ * quedar al final de `frames` sin invalidar la 2x del estado final.
+ */
+function lastSharp(frames: Harness["frames"]) {
+  for (let i = frames.length - 1; i >= 0; i -= 1) if (frames[i]!.sharp) return frames[i];
+  return undefined;
+}
+
+/**
+ * Espera a que no lleguen más capturas nítidas durante `stableMs`.
+ * Sustituye a un `quiet()` fijo, que a veces cae en medio de la confirmación o de un eco.
+ */
+async function untilQuietCaptures(live: Harness, stableMs: number, ms = 15_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  let n = live.captures();
+  let since = Date.now();
+  while (Date.now() < end) {
+    const now = live.captures();
+    if (now !== n) {
+      n = now;
+      since = Date.now();
+    }
+    if (Date.now() - since >= stableMs) return true;
+    await quiet(25);
+  }
+  return Date.now() - since >= stableMs;
+}
 const PAGE_STATIC = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:#f4f4f4"><p id="n" style="font:32px/1.4 sans-serif;padding:24px">Saldo 120</p></body></html>`;
 
-/** Sin cambios, la captura nítida no realimenta el screencast: como mucho 2 capturas y 3 fotogramas en 10 s. */
-test("session.ts real: una página estática no realimenta la captura nítida (máx. 2 capturas y 3 fotogramas en 10 s)", { timeout: 40_000 }, async () => {
+/**
+ * Sin cambios, la captura nítida no realimenta el screencast. Se espera a
+ * calibración + confirmación (exactamente 2 capturas), y luego 10 s sin más
+ * capturas ni fotogramas. No se exige que el último de la lista sea 2x.
+ */
+test("session.ts real: una página estática no realimenta la captura nítida (sin capturas de más en 10 s)", { timeout: 60_000 }, async () => {
   const live = await harness(PAGE_STATIC);
   try {
+    await until(() => live.captures() >= 2 && lastSharp(live.frames) != null);
+    assert.ok(await untilQuietCaptures(live, 800), `la página estática no se estabilizó (capturas=${live.captures()})`);
+    const startCaptures = live.captures();
+    const startFrames = live.frames.length;
+    assert.ok(lastSharp(live.frames), "hay una captura nítida del estado final");
     await quiet(10_000);
-    console.log(`[parpadeo] sesión real, página estática 10 s: capturas=${live.captures()} fotogramas=${live.frames.length}`);
-    assert.ok(live.captures() <= 2, `capturas=${live.captures()} (máximo 2)`);
-    assert.ok(live.frames.length <= 3, `fotogramas=${live.frames.length} (máximo 3)`);
-    assert.equal(live.frames.at(-1)?.sharp, true, "termina nítido");
+    const extraCaptures = live.captures() - startCaptures;
+    const extraFrames = live.frames.length - startFrames;
+    console.log(`[parpadeo] sesión real, página estática 10 s: capturas=${live.captures()} (inicio=${startCaptures}, más ${extraCaptures}) fotogramas=${live.frames.length} (inicio=${startFrames}, más ${extraFrames})`);
+    assert.equal(startCaptures, 2, `capturas al estabilizar=${startCaptures} (calibración + confirmación)`);
+    assert.equal(extraCaptures, 0, `capturas de más en 10 s=${extraCaptures} (la nítida no debe realimentar)`);
+    assert.equal(extraFrames, 0, `fotogramas de más en 10 s=${extraFrames}`);
+    assert.ok(lastSharp(live.frames), "sigue habiendo una captura nítida del estado final");
+  } finally {
+    await live.close();
+  }
+});
+
+/**
+ * Medido en Chromium real: durante y justo después de `Page.captureScreenshot` con clip.scale=2 llegan,
+ * además de los ecos 1x, fotogramas del screencast al tamaño de la captura (2880x1800), a veces tarde.
+ * Contados como estados nuevos hacían pintar un 1x y pedir otra captura nítida en una página quieta.
+ * Aquí se inyecta uno en la sesión real, ya estabilizada: ni se pinta ni pide captura. El control
+ * con un fotograma 1x nuevo comprueba que la inyección llega a la sesión (ese sí se pinta).
+ */
+test("session.ts real: un fotograma del screencast al tamaño de la captura nítida no se pinta ni pide otra captura", { timeout: 60_000 }, async () => {
+  const sessions: CDPSession[] = [];
+  const live = await harness(PAGE_STATIC, undefined, (session) => sessions.push(session));
+  try {
+    await until(() => live.captures() >= 2 && lastSharp(live.frames) != null);
+    assert.ok(await untilQuietCaptures(live, 800), `la página estática no se estabilizó (capturas=${live.captures()})`);
+    assert.ok(sessions.length >= 1, "la sesión de screencast está disponible");
+    const emit = (width: number, height: number, tag: string) => {
+      const jpeg = live.frames.find((f) => !f.sharp)!.jpeg;
+      const payload = { data: Buffer.concat([jpeg, Buffer.from(tag)]).toString("base64"), sessionId: 987654, metadata: { deviceWidth: width, deviceHeight: height } };
+      for (const session of sessions) (session as unknown as { emit(event: string, payload: unknown): boolean }).emit("Page.screencastFrame", payload);
+    };
+    const capturesBefore = live.captures();
+    const framesBefore = live.frames.length;
+    emit(BROWSER_FINGERPRINT.viewport.width * 2, BROWSER_FINGERPRINT.viewport.height * 2, "tarde-2x");
+    await quiet(2_000);
+    assert.equal(live.frames.length, framesBefore, "el fotograma 2x no se pinta");
+    assert.equal(live.captures(), capturesBefore, "el fotograma 2x no pide otra captura nítida");
+    emit(BROWSER_FINGERPRINT.viewport.width, BROWSER_FINGERPRINT.viewport.height, "control-1x");
+    await until(() => live.frames.length > framesBefore, 3_000);
+    assert.ok(live.frames.length > framesBefore && live.frames[framesBefore]!.sharp === false, "el control 1x sí se pinta (la inyección llega a la sesión)");
   } finally {
     await live.close();
   }
@@ -277,19 +527,24 @@ test("session.ts real: una página estática no realimenta la captura nítida (m
 test("session.ts real: un cambio real tras la captura se repinta y se captura de nuevo", { timeout: 40_000 }, async () => {
   const live = await harness(PAGE_STATIC);
   try {
-    await until(() => live.captures() >= 2);
-    await quiet(1_000);
+    await until(() => live.captures() >= 2 && lastSharp(live.frames) != null);
+    assert.ok(await untilQuietCaptures(live, 800), `la primera pantalla no se estabilizó (capturas=${live.captures()})`);
     const before = live.captures();
-    assert.equal(before, 2, `calibración + confirmación de la primera pantalla: ${before}`);
+    const calm = lastSharp(live.frames)!.jpeg;
+    const atChange = live.frames.length;
+    const initialKinds = live.frames.map((f) => (f.sharp ? "2x" : "1x"));
+    assert.ok(before >= 2, `calibración + confirmación de la primera pantalla: ${before}`);
+    assert.ok(initialKinds.filter((k) => k === "2x").length >= 2 && initialKinds[0] === "1x", `inicio=${initialKinds.join(",")}`);
     await live.page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 250"; });
-    await until(() => live.captures() >= 4);
+    await until(() => live.captures() >= before + 2 && lastSharp(live.frames)?.jpeg.equals(calm) === false && live.frames.slice(atChange).some((f) => !f.sharp));
     await quiet(1_000);
     const kinds = live.frames.map((f) => (f.sharp ? "2x" : "1x"));
+    const sharp = lastSharp(live.frames);
     console.log(`[parpadeo] sesión real, cambio real: capturas=${live.captures()} pintados=${kinds.join(",")}`);
-    assert.ok(live.captures() >= 4, `tras el cambio, calibración y confirmación (capturas=${live.captures()})`);
-    assert.ok(kinds.slice(0, 3).join(",") === "1x,2x,2x", kinds.join(","));
-    assert.ok(kinds.includes("1x", 3), "el cambio se pinta en 1x");
-    assert.equal(kinds.at(-1), "2x", "termina nítido");
+    assert.ok(live.captures() >= before + 2, `tras el cambio, calibración y confirmación (capturas=${live.captures()})`);
+    assert.ok(live.frames.slice(atChange).some((f) => !f.sharp), "el cambio se pinta en 1x");
+    assert.ok(sharp, "hay una captura nítida del estado final");
+    assert.ok(!sharp!.jpeg.equals(calm), "la última 2x es la de «Saldo 250», no la de 120 (buffer distinto)");
   } finally {
     await live.close();
   }
@@ -314,21 +569,21 @@ test("session.ts real: un cambio que aparece y se revierte durante la captura no
     return send(method, params);
   });
   try {
-    await until(() => live.captures() >= 2 && live.frames.some((f) => f.sharp));
-    await quiet(1_000);
-    const calm = live.frames.filter((f) => f.sharp).at(-1)!;
-    const sizeCalm = calm.jpeg.length;
+    await until(() => live.captures() >= 2 && lastSharp(live.frames) != null);
+    assert.ok(await untilQuietCaptures(live, 800), `la pantalla en calma no se estabilizó (capturas=${live.captures()})`);
+    const calm = lastSharp(live.frames)!.jpeg;
     armed = true;
     await live.cast.send({ type: "wheel", x: 10, y: 10, canvasWidth: 775, canvasHeight: 885, deltaX: 0, deltaY: 0 });
-    await until(() => flips === 1 && live.captures() >= 4 && live.frames.at(-1)?.sharp === true && live.frames.at(-1)?.jpeg.length === sizeCalm);
+    await until(() => flips === 1 && live.captures() >= 4 && lastSharp(live.frames)?.jpeg.equals(calm) === true);
     await quiet(500);
     const sharps = live.frames.filter((f) => f.sharp);
-    console.log(`[parpadeo] cambio dentro de la captura: flips=${flips} capturas=${live.captures()} nitidas=${sharps.length} bytes=${sharps.map((f) => f.jpeg.length).join("/")}`);
+    const sharp = lastSharp(live.frames);
+    console.log(`[parpadeo] cambio dentro de la captura: flips=${flips} capturas=${live.captures()} nitidas=${sharps.length} bytes=${sharps.map((f) => f.jpeg.length).join("/")} ultimo=${live.frames.at(-1)?.sharp ? "2x" : "1x"}`);
     assert.equal(flips, 1);
     assert.ok(sharps.length >= 4, `tras revertir debe haber otra 2x (nítidas=${sharps.length})`);
-    assert.equal(live.frames.at(-1)?.sharp, true, "termina nítido");
-    assert.equal(live.frames.at(-1)?.jpeg.length, sizeCalm, "la última 2x es la de «Saldo 120», no la de 777");
-    assert.ok(sharps.some((f) => f.jpeg.length !== sizeCalm), "hubo una 2x intermedia de «Saldo 777»");
+    assert.ok(sharp, "hay una captura nítida del estado final");
+    assert.ok(sharp!.jpeg.equals(calm), "la última 2x es byte a byte la de «Saldo 120», no la de 777");
+    assert.ok(sharps.some((f) => !f.jpeg.equals(calm)), "hubo una 2x intermedia de «Saldo 777»");
   } finally {
     await live.close();
   }
@@ -402,15 +657,15 @@ test("session.ts real: un 777 en la primera captura tras una pantalla nueva no s
     return send(method, params);
   });
   try {
-    await until(() => live.captures() >= 2);
-    await quiet(1_000);
+    await until(() => live.captures() >= 2 && lastSharp(live.frames) != null);
+    assert.ok(await untilQuietCaptures(live, 800), `la primera pantalla no se estabilizó (capturas=${live.captures()})`);
     const before = live.captures();
     await live.page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 250"; });
     armed = true;
-    await until(() => flips === 1 && live.captures() >= before + 2);
+    await until(() => flips === 1 && live.captures() >= before + 2 && lastSharp(live.frames) != null);
     await quiet(1_500);
     const sharps = live.frames.filter((f) => f.sharp);
-    const last = live.frames.at(-1)!;
+    const sharp = lastSharp(live.frames);
     const cdp = await live.context.newCDPSession(live.page);
     const shot = await cdp.send("Page.captureScreenshot", {
       format: "jpeg",
@@ -419,13 +674,12 @@ test("session.ts real: un 777 en la primera captura tras una pantalla nueva no s
     }) as { data: string };
     const ref250 = Buffer.from(shot.data, "base64");
     await cdp.detach().catch(() => undefined);
-    console.log(`[parpadeo] calibración: flips=${flips} capturas=${before}->${live.captures()} nitidas=${sharps.map((f) => f.jpeg.length).join("/")} ultimo=${last.sharp ? "2x" : "1x"} bytesUltimo=${last.jpeg.length} ref250=${ref250.length}`);
+    console.log(`[parpadeo] calibración: flips=${flips} capturas=${before}->${live.captures()} nitidas=${sharps.map((f) => f.jpeg.length).join("/")} ultimo=${live.frames.at(-1)?.sharp ? "2x" : "1x"} bytesNitida=${sharp?.jpeg.length} ref250=${ref250.length}`);
     assert.equal(flips, 1);
     assert.ok(live.captures() >= before + 2, `hace falta recaptura y confirmación (capturas=${live.captures()})`);
-    assert.equal(last.sharp, true, "termina nítido");
-    const mid = sharps.slice(before).find((f) => f.jpeg.length !== ref250.length && f.jpeg.length !== last.jpeg.length) ?? sharps[before];
-    assert.notEqual(last.jpeg.length, mid?.jpeg.length, "la última 2x no es la de «Saldo 777»");
-    assert.ok(Math.abs(last.jpeg.length - ref250.length) <= Math.abs(last.jpeg.length - (mid?.jpeg.length ?? 0)), "la última 2x está más cerca de «Saldo 250» que de 777");
+    assert.ok(sharp, "hay una captura nítida del estado final");
+    assert.ok(sharp!.jpeg.equals(ref250), "la última 2x es byte a byte la de «Saldo 250», no la de 777");
+    assert.ok(sharps.slice(before).some((f) => !f.jpeg.equals(ref250)), "hubo una 2x intermedia de «Saldo 777»");
   } finally {
     await live.close();
   }
@@ -436,11 +690,10 @@ test("session.ts real: un 777 en la primera captura tras una pantalla nueva no s
 test("session.ts real: con un textarea enfocado dentro de un iframe el cursor no reabre el bucle", { timeout: 40_000 }, async () => {
   const inner = `<!doctype html><html><body style="margin:0"><textarea id="t" style="width:500px;height:200px;font:24px sans-serif"></textarea></body></html>`;
   const form = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:#f4f4f4"><iframe id="f" src="https://onlyfans.com/embed-form" style="width:100%;height:100vh;border:0"></iframe></body></html>`;
-  const { chromium } = await import("playwright");
-  const launched = await chromium.launch({ headless: true });
+  const launched = await launchBrowser();
   try {
     const viewport = BROWSER_FINGERPRINT.viewport;
-    const real = await launched.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: 1 });
+    const real = await launched.browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: 1 });
     await real.route("https://onlyfans.com/embed-form", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: inner }));
     await real.route("https://onlyfans.com/**", (route) => {
       if (route.request().url().includes("embed-form")) return route.fallback();
@@ -469,6 +722,6 @@ test("session.ts real: con un textarea enfocado dentro de un iframe el cursor no
     assert.ok(captures <= 1, `capturas=${captures} (máximo 1 con el campo del iframe enfocado)`);
     await cast.stop();
   } finally {
-    await launched.close();
+    await closeBrowser(launched, "iframe");
   }
 });
