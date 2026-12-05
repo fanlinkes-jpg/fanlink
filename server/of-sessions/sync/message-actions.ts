@@ -275,9 +275,25 @@ export function ofActionAccepted(status: number | null, data: unknown): boolean 
  * Tope de una acción sobre un mensaje (anular, me gusta, reportar...). El turno del chat de la cuenta no se
  * queda ocupado más que esto si OnlyFans no contesta; sin tope, una anulación colgada subía la espera del
  * chatter a 17 s. Al agotarse no se sabe si OnlyFans la aplicó: no se marca como hecha y no se reintenta sola.
+ * El tope cubre la petición y la lectura del cuerpo. Máximo que puede retrasar a un chat que llega justo después
+ * de arrancar una anulación: este tope más el hueco de la cuenta (REQUEST_GAP_MS), ~9,5 s. No se corta antes a
+ * propósito: abortar una anulación solo porque otro chat espera dejaría sin saber si OnlyFans la aplicó.
  */
 export const MESSAGE_ACTION_TIMEOUT_MS = 8_000;
 export const MESSAGE_ACTION_TIMEOUT_REASON = "OnlyFans no ha contestado a tiempo. Mira el mensaje antes de repetirlo.";
+
+/** Resuelve con `work`, o rechaza en cuanto `signal` aborta (aunque `work` nunca termine). */
+function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error("aborted"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(new Error("aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (error) => { signal.removeEventListener("abort", onAbort); reject(error); },
+    );
+  });
+}
 
 async function call(
   state: StorageStateFile,
@@ -303,11 +319,14 @@ async function call(
       body: body ? JSON.stringify(body) : undefined,
       signal,
     });
+    // El tope cubre también el cuerpo: un 200 con el cuerpo colgado no puede dar la acción por hecha.
+    // El fetch real rechaza al abortar; se compite con la señal por si el cuerpo no la respeta.
     try {
-      data = await response.json();
+      data = await raceAbort(response.json(), signal);
     } catch {
       data = null;
     }
+    if (signal.aborted) return { ok: false, status: null, reason: MESSAGE_ACTION_TIMEOUT_REASON, data: null };
   } catch (error) {
     if (signal.aborted) return { ok: false, status: null, reason: MESSAGE_ACTION_TIMEOUT_REASON, data: null };
     throw error;

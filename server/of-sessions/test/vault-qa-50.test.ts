@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, mock, test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import {
-  clearAccountChatPace, VAULT_CHAT_MAX_WAIT_MS, withAccountApi, withAccountApiChat, withAccountApiChatBulk, withAccountApiVault,
+  BULK_MAX_WAIT_MS, clearAccountChatPace, noteVaultOpen, VAULT_CHAT_MAX_WAIT_MS, withAccountApi, withAccountApiChat, withAccountApiChatBulk, withAccountApiSend, withAccountApiVault,
 } from "../sync/api-list-pace.ts";
 import { MESSAGE_ACTION_TIMEOUT_MS, MESSAGE_ACTION_TIMEOUT_REASON, writeMessageAction } from "../sync/message-actions.ts";
 import { VAULT_MEDIA_LIMIT } from "../sync/of-chat-api.ts";
@@ -159,6 +159,91 @@ test("las anulaciones siguen por delante del fondo (carril chat) aunque cedan an
   clearAccountChatPace();
 });
 
+// E12 (QA): con la bóveda abierta y peticiones del chatter siempre pendientes, el lote de anulaciones no salía nunca.
+test("con la bóveda abierta y 2 peticiones del chatter pendientes, la anulación en lote sale dentro de BULK_MAX_WAIT_MS (+1 petición)", async () => {
+  clearAccountChatPace();
+  mock.timers.enable({ apis: ["Date"], now: 9_000_000 });
+  try {
+    const REQUEST_MS = 2_000;
+    const account = "acc-e12";
+    const releases: Array<() => void> = [];
+    const hold = (): Promise<void> => new Promise<void>((resolve) => { releases.push(resolve); });
+    const startedAt = Date.now();
+    let bulkStartedAfter = -1;
+    let vaultRuns = 0;
+    let chatRuns = 0;
+    // La bóveda y el chatter vuelven a pedir en cuanto se atiende su petición: siempre hay 2 de cada una pendientes.
+    const askVault = (): void => { void withAccountApiVault(account, async () => { vaultRuns += 1; await hold(); }).then(askVault); };
+    const askChat = (): void => { void withAccountApiChat(account, async () => { chatRuns += 1; await hold(); }).then(askChat); };
+    const blocker = withAccountApi(account, hold);
+    await tick();
+    askVault(); askVault(); askChat(); askChat();
+    const unsend = withAccountApiChatBulk(account, async () => { bulkStartedAfter = Date.now() - startedAt; });
+    // Tope de tiempo simulado: 120 s (antes: 1 anulación en 600 s).
+    let guard = 0;
+    while (bulkStartedAfter < 0 && Date.now() - startedAt < 120_000 && guard < 200) {
+      guard += 1;
+      mock.timers.tick(REQUEST_MS);
+      releases.shift()?.();
+      await tick();
+    }
+    await Promise.race([unsend, tick(50)]);
+    assert.ok(bulkStartedAfter >= 0, "la anulación llegó a salir");
+    assert.ok(bulkStartedAfter <= BULK_MAX_WAIT_MS + 2 * REQUEST_MS, `esperó ${bulkStartedAfter} ms`);
+    assert.ok(vaultRuns > 0 && chatRuns > 0, "la bóveda y el chat siguieron avanzando: nadie se queda sin turno");
+    void blocker;
+  } finally {
+    mock.timers.reset();
+    clearAccountChatPace();
+  }
+});
+
+test("el turno mínimo del lote no pasa por delante de un envío en curso y no se adelanta antes de BULK_MAX_WAIT_MS", async () => {
+  clearAccountChatPace();
+  mock.timers.enable({ apis: ["Date"], now: 12_000_000 });
+  try {
+    const order: string[] = [];
+    let release!: () => void;
+    const blocker = withAccountApi("acc-turno", () => new Promise<void>((resolve) => { release = resolve; }));
+    await tick();
+    const bulk = withAccountApiChatBulk("acc-turno", async () => { order.push("anular"); });
+    const vault = withAccountApiVault("acc-turno", async () => { order.push("bóveda"); });
+    // Antes del plazo, la bóveda sigue por delante del lote (prioridad del chatter que navega).
+    mock.timers.tick(BULK_MAX_WAIT_MS - 1);
+    // Con el plazo cumplido el lote tiene turno, pero un envío sigue yendo primero.
+    mock.timers.tick(2);
+    noteVaultOpen("acc-turno"); // el chatter sigue en la bóveda: está abierta en este instante
+    const send = withAccountApiSend("acc-turno", async () => { order.push("envío"); });
+    release();
+    await Promise.all([blocker, bulk, vault, send]);
+    assert.deepEqual(order, ["envío", "anular", "bóveda"], order.join(","));
+  } finally {
+    mock.timers.reset();
+    clearAccountChatPace();
+  }
+});
+
+test("antes de BULK_MAX_WAIT_MS la bóveda abierta sigue por delante del lote", async () => {
+  clearAccountChatPace();
+  mock.timers.enable({ apis: ["Date"], now: 13_000_000 });
+  try {
+    const order: string[] = [];
+    let release!: () => void;
+    const blocker = withAccountApi("acc-antes", () => new Promise<void>((resolve) => { release = resolve; }));
+    await tick();
+    const bulk = withAccountApiChatBulk("acc-antes", async () => { order.push("anular"); });
+    const vault = withAccountApiVault("acc-antes", async () => { order.push("bóveda"); });
+    mock.timers.tick(BULK_MAX_WAIT_MS - 1);
+    noteVaultOpen("acc-antes"); // el chatter sigue en la bóveda: está abierta en este instante
+    release();
+    await Promise.all([blocker, bulk, vault]);
+    assert.deepEqual(order, ["bóveda", "anular"], order.join(","));
+  } finally {
+    mock.timers.reset();
+    clearAccountChatPace();
+  }
+});
+
 test("una anulación que OnlyFans no contesta suelta el turno al agotar el tope y no se da por hecha", async () => {
   assert.ok(MESSAGE_ACTION_TIMEOUT_MS <= 10_000, "tope corto");
   const hung = (async (_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
@@ -182,6 +267,35 @@ test("una anulación que OnlyFans no contesta suelta el turno al agotar el tope 
   assert.equal(result.ok, false);
   assert.equal(result.wrote, false);
   assert.equal(result.reason, MESSAGE_ACTION_TIMEOUT_REASON);
+});
+
+test("un 200 con el cuerpo colgado también agota el tope: no se da por hecha (ok=false, wrote=false)", async () => {
+  const rules = { staticParam: "param", format: "1:{}:{:x}:2", checksumIndexes: [0, 1], checksumConstants: [50, 50], checksumConstant: 100, appToken: "token", removeHeaders: ["user-id"] };
+  const account = { creatorId: "c1", accountId: "a1", handle: "ana", userId: "42", label: "Ana" };
+  const request = { action: "unsend" as const, messageId: "9", fanId: "2" };
+  // Cabeceras 200 y un json() que nunca termina, ni siquiera al abortar (peor caso).
+  const bodyHung = (async () => ({ status: 200, ok: true, json: () => new Promise<unknown>(() => undefined) }) as unknown as Response) as typeof fetch;
+  const started = Date.now();
+  const hung = await writeMessageAction({ flag: "true", allowlist: "c1", account, state: storedState(), deps: { rules, now: () => 1_700_000_000_000, fetch: bodyHung }, request, timeoutMs: 60 });
+  assert.ok(Date.now() - started < 2_000, "no se queda colgada");
+  assert.equal(hung.ok, false);
+  assert.equal(hung.wrote, false);
+  assert.equal(hung.reason, MESSAGE_ACTION_TIMEOUT_REASON);
+  // El json() que sí rechaza al abortar (como el fetch real) da el mismo resultado.
+  const bodyAborts = (async (_input: RequestInfo | URL, init?: RequestInit) => ({
+    status: 200,
+    ok: true,
+    json: () => new Promise<unknown>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(new Error("abort"))); }),
+  }) as unknown as Response) as typeof fetch;
+  const aborted = await writeMessageAction({ flag: "true", allowlist: "c1", account, state: storedState(), deps: { rules, now: () => 1_700_000_000_000, fetch: bodyAborts }, request, timeoutMs: 60 });
+  assert.equal(aborted.ok, false);
+  assert.equal(aborted.wrote, false);
+  assert.equal(aborted.reason, MESSAGE_ACTION_TIMEOUT_REASON);
+  // Sin timeout, un 200 con cuerpo vacío o no JSON sigue siendo una anulación aceptada (como el 204).
+  const emptyBody = (async () => ({ status: 200, ok: true, json: async () => { throw new Error("vacío"); } }) as unknown as Response) as typeof fetch;
+  const fine = await writeMessageAction({ flag: "true", allowlist: "c1", account, state: storedState(), deps: { rules, now: () => 1_700_000_000_000, fetch: emptyBody }, request });
+  assert.equal(fine.ok, true);
+  assert.equal(fine.wrote, true);
 });
 
 test("cableado: «Anular envío» del masivo usa el carril chat en lote y la anulación suelta del chatter, el carril chat normal", async () => {

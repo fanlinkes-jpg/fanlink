@@ -202,6 +202,14 @@ export type AccountApiPriority = "send" | "chat" | "ui" | "background";
  */
 export const VAULT_CHAT_MAX_WAIT_MS = 3_000;
 
+/**
+ * Turno mínimo del trabajo en lote («Anular envío» de un masivo). Cede ante el chatter y ante la bóveda abierta,
+ * pero con la bóveda abierta y peticiones del chat siempre pendientes no llegaba a salir (QA, E12: 1 anulación en
+ * 600 s). Pasado este plazo en cola, es la siguiente petición en arrancar, justo detrás de un envío: como mucho una
+ * anulación por plazo, así que el chatter retrasa como mucho una petición más. Sin probar contra OnlyFans.
+ */
+export const BULK_MAX_WAIT_MS = 15_000;
+
 type AccountApiJob = {
   priority: AccountApiPriority;
   /** Cuándo entró en la cola (para que el chat no espere más de VAULT_CHAT_MAX_WAIT_MS detrás de la bóveda). */
@@ -341,6 +349,18 @@ function firstPendingIndex(queue: AccountApiJob[], order: AccountApiPriority[]):
   return -1;
 }
 
+/** Un trabajo en lote que lleva esperando más de BULK_MAX_WAIT_MS. Devuelve el más antiguo. */
+function starvedBulkIndex(queue: AccountApiJob[], now: number): number {
+  let found = -1;
+  for (let i = 0; i < queue.length; i += 1) {
+    const job = queue[i];
+    if (job.bulk !== true) continue;
+    if (now - job.queuedAt < BULK_MAX_WAIT_MS) continue;
+    if (found < 0 || job.queuedAt < queue[found].queuedAt) found = i;
+  }
+  return found;
+}
+
 /** Un chat de un chatter (no en lote) que lleva esperando más de VAULT_CHAT_MAX_WAIT_MS. Devuelve el más antiguo. */
 function starvedChatIndex(queue: AccountApiJob[], now: number): number {
   let found = -1;
@@ -373,6 +393,12 @@ function pumpAccountApi(accountId: string): void {
   const send = queue.findIndex((job) => job.priority === "send");
   if (send >= 0) {
     startQueuedJob(accountId, queue, send);
+    return;
+  }
+  // Turno mínimo del lote: ni el chat ni la bóveda lo dejan sin salir más de BULK_MAX_WAIT_MS (solo un envío pasa delante).
+  const bulkDue = starvedBulkIndex(queue, Date.now());
+  if (bulkDue >= 0) {
+    startQueuedJob(accountId, queue, bulkDue);
     return;
   }
   // Bóveda abierta: su página o carpeta va antes que el chat, el gasto, los avisos y el fondo (solo un envío pasa delante).

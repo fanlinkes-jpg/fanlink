@@ -505,8 +505,9 @@ test("una bóveda simulada de 10 000 medios llega entera, sin duplicados, y hasM
     }
     assert.equal(received, total, "llegan todos");
     assert.equal(seen.size, total, "ninguno repetido");
-    // El recorrido trata una página llena como «puede haber más» (pageFull): con un total múltiplo de 40
-    // hace una petición más, vacía, y ahí es donde sale hasMore=false. Nunca antes.
+    // El recorrido trata una página llena como «puede haber más» (pageFull) aunque OnlyFans diga hasMore=false:
+    // con un total múltiplo de 40 hace una petición más, vacía, y ahí es donde sale hasMore=false. Nunca antes.
+    // Es deliberado (vault-lists.test.ts, «sin hasMore sigue mientras la página viene llena»): coste de una petición, sin pérdida.
     assert.equal(pages, total / VAULT_MEDIA_LIMIT + 1, "250 páginas con medios y una vacía que cierra");
     assert.equal(endedAt, total, "hasMore=false solo en la última (vacía), con todos los medios ya entregados");
     assert.equal(new Set(hits.media).size, hits.media.length, "ningún offset pedido dos veces");
@@ -539,6 +540,102 @@ test("una bóveda de más de 10 000 medios tampoco se corta en silencio", async 
       offset = view.nextOffset;
     }
     assert.equal(seen.size, total);
+  } finally {
+    await pendingVaultThumbs();
+    clearVaultWalkCache();
+    clearAccountChatPace();
+    await db.close();
+  }
+});
+
+/** Bóveda con `total` fotos en «all» y una carpeta 555 con `folder` fotos que sí respeta list/list_id. Hay hasMore solo si `flag`. */
+function vaultWithFolder(total: number, folder: number, hits: { media: string[] }, flag = true): typeof fetch {
+  const page = (base: number, size: number, offset: number) => {
+    const count = Math.max(0, Math.min(VAULT_MEDIA_LIMIT, size - offset));
+    return Response.json({
+      list: Array.from({ length: count }, (_, i) => ({ id: base + offset + i + 1, type: "photo" })),
+      ...(flag ? { hasMore: offset + count < size } : {}),
+    });
+  };
+  return (async (input: RequestInfo | URL) => {
+    const href = String(input);
+    if (href.includes("dynamic-rules")) return Response.json(RULES);
+    const url = new URL(href);
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    if (/\/vault\/lists\/555\/media$/.test(url.pathname)) {
+      hits.media.push(`f${offset}`);
+      return page(900_000, folder, offset);
+    }
+    if (url.pathname.endsWith("/vault/lists")) {
+      return Response.json({ list: [{ id: 555, type: "custom", name: "Sub", hasMedia: true, canUpdate: true, medias: [], videosCount: 0, photosCount: folder }], hasMore: false });
+    }
+    if (url.pathname.endsWith("/vault/media")) {
+      const inFolder = url.searchParams.get("list") === "555" || url.searchParams.get("list_id") === "555";
+      hits.media.push(`${inFolder ? "f" : ""}${offset}`);
+      return inFolder ? page(900_000, folder, offset) : page(0, total, offset);
+    }
+    return new Response("no", { status: 404 });
+  }) as typeof fetch;
+}
+
+test("una página llena con hasMore=false o sin el campo pide una página más, que vuelve vacía y cierra: sin pérdida ni repetidos", async () => {
+  clearSignRulesCache();
+  clearVaultWalkCache();
+  clearAccountChatPace();
+  for (const flag of [true, false]) {
+    const db = await freshDb();
+    const hits = { media: [] as string[] };
+    try {
+      const deps = setup(db, vaultWithFolder(80, 0, hits, flag));
+      const ids = new Set<string>();
+      let offset = 0;
+      let pages = 0;
+      for (;;) {
+        const view = await readChatVaultView({ creatorId: "3zk7kbr", listId: "all", offset, refresh: true }, deps);
+        pages += 1;
+        for (const item of view.items) ids.add(item.id);
+        if (!view.hasMore) break;
+        offset = view.nextOffset;
+        assert.ok(pages < 10);
+      }
+      assert.equal(ids.size, 80, `flag=${flag}: llegan los 80`);
+      assert.equal(pages, 3, `flag=${flag}: 2 páginas con medios y una vacía que cierra`);
+      assert.deepEqual(hits.media, ["0", "40", "80"]);
+    } finally {
+      await pendingVaultThumbs();
+      clearVaultWalkCache();
+      clearAccountChatPace();
+      await db.close();
+    }
+  }
+});
+
+test("queryVaultForActor devuelve solo la carpeta cuando la consulta la pide; sin `query` restaura la guardada («all»)", async () => {
+  clearSignRulesCache();
+  clearVaultWalkCache();
+  clearAccountChatPace();
+  const db = await freshDb();
+  const hits = { media: [] as string[] };
+  try {
+    const deps = setup(db, vaultWithFolder(100, 90, hits, true));
+    for (const list of ["all", "555"]) {
+      let offset = 0;
+      for (let pages = 0; pages < 10; pages += 1) {
+        const view = await readChatVaultView({ creatorId: "3zk7kbr", listId: list, offset, refresh: true }, deps);
+        if (!view.hasMore) break;
+        offset = view.nextOffset;
+      }
+    }
+    await pendingVaultThumbs();
+    const owner = { userId: "dueña", role: "owner" as const, perms: ["vault"] };
+    const folder = await queryVaultForActor(asSql(db), owner, { creatorId: "3zk7kbr", query: { scope: "carpeta", folderId: "555" }, remember: false });
+    assert.equal(folder.status, 200);
+    assert.equal(folder.payload.items.length, 90, "solo los 90 medios de la carpeta");
+    assert.ok(folder.payload.items.every((item) => Number(item.id) > 900_000));
+    // Con `folderId` suelto y sin `query` (como la sonda de QA) la consulta no pide carpeta: sale todo el espejo.
+    const loose = await queryVaultForActor(asSql(db), owner, { creatorId: "3zk7kbr", folderId: "555", remember: false });
+    assert.equal(loose.payload.items.length, 190);
+    assert.equal(loose.payload.query.scope === "carpeta", false);
   } finally {
     await pendingVaultThumbs();
     clearVaultWalkCache();

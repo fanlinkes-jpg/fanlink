@@ -444,6 +444,10 @@ async function readFolderWalk(
     const body = mediaBody(read.payloads);
     const count = mediaCount(body);
     const flagged = explicitHasMore(body);
+    // Una página llena cuenta como «puede haber más» aunque el campo diga false (vault-lists.test.ts: «sin hasMore
+    // sigue mientras la página viene llena»). Coste: con un total múltiplo de 40, una petición más que vuelve vacía y
+    // cierra la lista; sin pérdida ni duplicados. Fiarse de hasMore=false cortaría la bóveda si OnlyFans lo manda mal
+    // en una página llena: Sin probar contra OnlyFans, por eso se prefiere la petición de más.
     const pageFull = count === VAULT_MEDIA_LIMIT;
     hasMore = flagged || pageFull;
     pages += 1;
