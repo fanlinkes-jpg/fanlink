@@ -21,6 +21,7 @@ function setup(apiKey: string | undefined = KEY) {
   const deps: TranslateDeps = {
     apiKey,
     fetch,
+    sleep: async () => {},
     log: (line) => logs.push(line),
     cache: {
       get: async (hashes, target) => hashes.map((h) => store.get(`${h}|${target}`)).filter((r): r is CacheRow => Boolean(r)),
@@ -78,7 +79,7 @@ test("[simulada] 429 de Google: saturado, sin caché, sin clave en el log", asyn
   deps.fetch = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: `quota ${KEY}` } }) });
   assert.deepEqual(await translateWithGoogle(deps, { texts: ["hi"], target: "es" }), { ok: false, error: "saturado" });
   assert.equal(store.size, 0);
-  assert.deepEqual(logs, ["[fanlink:translate] google status=429"]);
+  assert.deepEqual(logs, Array(3).fill("[fanlink:translate] google status=429"), "1 intento y 2 reintentos");
   for (const line of logs) assertNoSecret(line, "log");
 });
 
@@ -158,7 +159,7 @@ test("[simulada] límite por usuario: 429 con aviso para el chatter; otro usuari
   assert.equal((await handleTranslate(post({ texts: ["hi"], target: "es" }), two)).status, 200);
 });
 
-test("FANLINK_TRANSLATE_PER_MINUTE: por defecto 60, tope 300", () => {
+test("FANLINK_TRANSLATE_PER_MINUTE: por defecto 120, tope 300", () => {
   assert.equal(resolveTranslateLimit(undefined), TRANSLATE_PER_MINUTE_DEFAULT);
   assert.equal(resolveTranslateLimit(""), TRANSLATE_PER_MINUTE_DEFAULT);
   assert.equal(resolveTranslateLimit("no"), TRANSLATE_PER_MINUTE_DEFAULT);
@@ -194,5 +195,48 @@ test("[simulada] si el fetch lanza un error con la clave, 502 y la clave no sale
   const body = await response.json() as Record<string, unknown>;
   assertNoSecret(JSON.stringify(body), "respuesta");
   for (const line of logs) assertNoSecret(line, "log");
-  assert.deepEqual(logs, ["[fanlink:translate] google error=Error"]);
+  assert.deepEqual(logs, Array(3).fill("[fanlink:translate] google error=Error"));
+});
+
+test("[simulada] Google da 429 o 503 un momento: se repite con espera y el chatter recibe la traducción", async () => {
+  const { deps, store, logs } = setup();
+  const waits: number[] = [];
+  deps.sleep = async (ms) => void waits.push(ms);
+  const good = deps.fetch;
+  let tries = 0;
+  deps.fetch = async (url, init) => {
+    tries += 1;
+    if (tries === 1) return { ok: false, status: 429, json: async () => ({}) };
+    if (tries === 2) return { ok: false, status: 503, json: async () => ({}) };
+    return good(url, init);
+  };
+  const result = await translateWithGoogle(deps, { texts: ["hi"], target: "es" });
+  assert.equal(result.ok, true);
+  assert.equal(tries, 3);
+  assert.deepEqual(waits, [300, 1000]);
+  assert.equal(store.size, 1, "la traducción se guarda en la caché");
+  assert.deepEqual(logs.slice(0, 2), ["[fanlink:translate] google status=429", "[fanlink:translate] google status=503"]);
+});
+
+test("[simulada] un 400 o 403 de Google no se repite", async () => {
+  for (const status of [400, 403]) {
+    const { deps } = setup();
+    let tries = 0;
+    deps.fetch = async () => { tries += 1; return { ok: false, status, json: async () => ({}) }; };
+    assert.deepEqual(await translateWithGoogle(deps, { texts: ["hi"], target: "es" }), { ok: false, error: "fallo" });
+    assert.equal(tries, 1);
+  }
+});
+
+test("[simulada] un lote de 50 textos va en UNA petición a Google", async () => {
+  const { deps, calls } = setup();
+  const texts = Array.from({ length: MAX_TEXTS }, (_, index) => `Hello number ${index}`);
+  const result = await translateWithGoogle(deps, { texts, target: "es" });
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal((calls[0]!.body.q as string[]).length, MAX_TEXTS);
+});
+
+test("el límite por defecto sube a 120 por minuto, que con lotes sobra", () => {
+  assert.equal(TRANSLATE_PER_MINUTE_DEFAULT, 120);
 });

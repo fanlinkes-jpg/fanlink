@@ -30,9 +30,10 @@ import { chatSyncLabel, headerSyncLabel, type ChatSyncInput } from "@/lib/chat-s
 import { sessionErrorText } from "@/lib/use-creator-sessions";
 import { inboxCreators, inboxThreadList, readInboxCreator, resolveInboxCreator, rowsForCreator, writeInboxCreator } from "@/lib/inbox-scope";
 import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
-import { setAutoTranslate, useAutoTranslate, useComposerLanguage, useTranslateMode } from "@/lib/ui-prefs";
+import { setAutoTranslate, setFanChoice, useAutoTranslate, useComposerLanguage, useFanChoice, useTranslateMode } from "@/lib/ui-prefs";
 import { ComposerTranslation, MessageTranslateButton, TranslateNotice, TranslateSpinner } from "@/features/translate-ui";
 import { useFanLanguage, useTranslated, useTranslatorSupport } from "@/lib/use-translator";
+import { recentFanKeys, shouldTranslate, useTranslateGate } from "@/lib/translate-visible";
 import { translateNotice } from "@/lib/translator";
 import { SfwMedia } from "@/components/sfw-media";
 import { fanListedOnline, fanShowsOnline, lastSeenLabel, showOnlineDot } from "@/lib/online-dot";
@@ -276,7 +277,7 @@ function messageActionToast(action: MessageMenuAction): string {
   return "Hecho.";
 }
 
-function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy, onMenuAction }: { watermark?: string | null; fanLanguage?: string | null; message: {
+function ThreadMessage({ message, find, watermark, fanLanguage = null, translateRecent = false, translateMoved = false, menuBusy, onMenuAction }: { translateRecent?: boolean; translateMoved?: boolean; watermark?: string | null; fanLanguage?: string | null; message: {
   creatorId: string;
   threadKey: string;
   messageKey: string;
@@ -332,10 +333,13 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   const target = useComposerLanguage();
   const supported = useTranslatorSupport();
   const [override, setOverride] = useState<"on" | "off" | null>(null);
+  // Activar o desactivar la traducción arriba manda sobre lo pulsado en un mensaje suelto.
+  useEffect(() => setOverride(null), [auto]);
   const [showOriginal, setShowOriginal] = useState(false);
   const parts = [...(text.title ? [text.title] : []), ...text.paragraphs];
   const translatable = message.fromFan && parts.length > 0;
-  const active = translatable && (override ? override === "on" : auto);
+  const gate = useTranslateGate(translateRecent, translateMoved);
+  const active = translatable && shouldTranslate({ auto, override, allowed: gate.allowed });
   const translated = useTranslated({ texts: parts, enabled: active && supported, target, fallbackSource: fanLanguage });
   const done = active && translated.state === "done" && !translated.same ? translated : null;
   const replaced = done && mode === "replace" && !showOriginal;
@@ -343,7 +347,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
     ? { title: text.title ? done.texts[0] ?? null : null, paragraphs: done.texts.slice(text.title ? 1 : 0) }
     : text;
   return (
-    <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} `} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
+    <li ref={gate.ref} data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} `} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
       <div className={`group relative inline-flex max-w-full items-start gap-1 ${message.fromFan ? "" : "flex-row-reverse"}`}>
       {hasBubble ? (
       <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${tip ? "min-w-[260px] max-w-[300px]" : slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.unsended ? "border border-dashed border-[#b9c6e4] bg-[#f5f7fc] text-[#5b6478] shadow-none" : tip ? "border border-[#dcd3ff] bg-[linear-gradient(160deg,#ffffff_0%,#f5f2ff_55%,#eef2ff_100%)] shadow-[0_10px_28px_-14px_rgba(91,76,255,0.45)]" : message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
@@ -668,7 +672,8 @@ export function RealChatsPage() {
   const [dialog, setDialog] = useState<"precio" | "programar" | null>(null);
   const [textSize, setTextSize] = useState<"sm" | "base" | "lg">("base");
   const [attachments, setAttachments] = useState<PendingFile[]>([]);
-  const [fanChoice, setFanChoice] = useState("auto");
+  // El idioma al que se traduce lo que escribo se define arriba (menú del traductor) y vale para todos los chats.
+  const fanChoice = useFanChoice();
   const [draftBeforeTranslation, setDraftBeforeTranslation] = useState<string | null>(null);
   const draftBox = useRef<HTMLDivElement>(null);
   // Móvil (<768 px): el hilo se abre a pantalla completa con `?hilo=1`; «atrás» vuelve a la lista.
@@ -1106,10 +1111,25 @@ export function RealChatsPage() {
   const historyDone = storedHistory?.done === true;
   const fanTexts = messages.filter((message) => message.fromFan && message.body.trim() !== "").map((message) => message.body);
   const translatorReady = useTranslatorSupport();
-  const fanLanguage = useFanLanguage(fanTexts, translatorReady);
+  // Con la traducción apagada arriba no se detecta ni se pide nada a Google.
+  const fanLanguage = useFanLanguage(fanTexts, translatorReady && translateOn);
   const findKeys = findOpen ? findMessages(messages, findQuery) : [];
   const activeFindKey = findOpen ? findKeys[findIndex] ?? null : null;
   const openedThread = selected ? `${selected.creatorId}:${selected.threadKey}` : null;
+  // Traducción por visibilidad: al abrir solo los últimos del fan; al mover la lista (rueda, dedo, teclado o clic), los que se van viendo.
+  const translateRecentKeys = recentFanKeys(messages);
+  const [threadMoved, setThreadMoved] = useState(false);
+  useEffect(() => {
+    setThreadMoved(false);
+    const node = threadBox.current;
+    if (!node) return;
+    const moved = () => setThreadMoved(true);
+    const events = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+    for (const name of events) node.addEventListener(name, moved, { passive: true, once: true });
+    return () => {
+      for (const name of events) node.removeEventListener(name, moved);
+    };
+  }, [openedThread, selected != null]);
   useEffect(() => {
     setGalleryOpen(false);
     setFindOpen(false);
@@ -1117,7 +1137,6 @@ export function RealChatsPage() {
     setFindIndex(0);
     setFlashKey(null);
     setDraftBeforeTranslation(null);
-    setFanChoice("auto");
   }, [openedThread]);
   const meta = data?.meta.find((item) => item.creatorId === selected?.creatorId);
   const running = selected ? data?.runningCreatorIds.includes(selected.creatorId) : false;
@@ -2436,7 +2455,7 @@ export function RealChatsPage() {
                       <span className="h-px flex-1 bg-[#e3e7ee]" />
                     </li>
                   ) : null}
-                  <ThreadMessage message={message} fanLanguage={fanLanguage} watermark={watermarkHandle} find={findOpen || flashKey === message.messageKey ? { query: findOpen ? findQuery : "", active: activeFindKey === message.messageKey, flash: flashKey === message.messageKey } : undefined} menuBusy={menuBusyKey === `${message.creatorId}:${message.messageKey}`} onMenuAction={(action) => { void runMessageMenu(message, action); }} />
+                  <ThreadMessage message={message} fanLanguage={fanLanguage} translateRecent={translateRecentKeys.has(message.messageKey)} translateMoved={threadMoved} watermark={watermarkHandle} find={findOpen || flashKey === message.messageKey ? { query: findOpen ? findQuery : "", active: activeFindKey === message.messageKey, flash: flashKey === message.messageKey } : undefined} menuBusy={menuBusyKey === `${message.creatorId}:${message.messageKey}`} onMenuAction={(action) => { void runMessageMenu(message, action); }} />
                 </Fragment>
               ))}
               {pendingBesideLocal(pendingForThread(unmatchedPending(pendingOut), selected), jobList).map((item) => {

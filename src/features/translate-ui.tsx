@@ -3,9 +3,11 @@ import { ChevronDown, ChevronRight, Languages, Loader2, X } from "lucide-react";
 import {
   setAutoTranslate,
   setComposerLanguage,
+  setFanChoice,
   setTranslateMode,
   useAutoTranslate,
   useComposerLanguage,
+  useFanChoice,
   useTranslateMode,
 } from "@/lib/ui-prefs";
 import {
@@ -46,10 +48,19 @@ export function TranslateNotice({ code, source, target }: { code: TranslateError
 export function TranslateMenu() {
   const language = useComposerLanguage();
   const mode = useTranslateMode();
+  const auto = useAutoTranslate();
+  const fan = useFanChoice();
   const hideOriginal = mode === "replace";
   return (
     <div role="dialog" aria-label="Traducir mensajes de fans" className="absolute right-0 z-30 mt-1 w-72 rounded-xl max-md:fixed max-md:inset-x-2 max-md:top-[76px] max-md:mt-0 max-md:max-h-[calc(100dvh-140px)] max-md:w-auto max-md:overflow-y-auto border border-[#e6e8ee] bg-white p-4 text-[#1c2333] shadow-lg">
-      <p className="text-sm font-semibold">Traducir mensajes de fans a</p>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium">Traducir la conversación</p>
+          <p className="text-xs text-[#6d7585]">Traduce todos los mensajes del fan</p>
+        </div>
+        <Switch label="Traducir la conversación" on={auto} onToggle={() => setAutoTranslate(!auto)} />
+      </div>
+      <p className="mt-4 text-sm font-semibold">Traducir mensajes de fans a</p>
       <select
         aria-label="Idioma de destino"
         value={language}
@@ -58,23 +69,39 @@ export function TranslateMenu() {
       >
         {TRANSLATE_LANGUAGES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
       </select>
+      <p className="mt-4 text-sm font-semibold">Lo que escribo se traduce a</p>
+      <select
+        aria-label="Idioma al que escribo a los fans"
+        value={fan}
+        onChange={(event) => setFanChoice(event.target.value)}
+        className="mt-2 block h-9 w-full rounded-lg border border-[#e6e8ee] bg-white px-2 text-sm"
+      >
+        <option value="auto">El idioma del fan (detectado)</option>
+        {TRANSLATE_LANGUAGES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+      </select>
       <div className="mt-4 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium">Ocultar texto original</p>
           <p className="text-xs text-[#6d7585]">Mostrar solo el texto traducido</p>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={hideOriginal}
-          aria-label="Ocultar texto original"
-          onClick={() => setTranslateMode(hideOriginal ? "below" : "replace")}
-          className={`relative h-6 w-10 shrink-0 rounded-full transition-colors ${hideOriginal ? "bg-[#00aff0]" : "bg-[#d5d9e0]"}`}
-        >
-          <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${hideOriginal ? "left-[18px]" : "left-0.5"}`} />
-        </button>
+        <Switch label="Ocultar texto original" on={hideOriginal} onToggle={() => setTranslateMode(hideOriginal ? "below" : "replace")} />
       </div>
     </div>
+  );
+}
+
+function Switch({ label, on, onToggle }: { label: string; on: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      onClick={onToggle}
+      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors ${on ? "bg-[#00aff0]" : "bg-[#d5d9e0]"}`}
+    >
+      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${on ? "left-[18px]" : "left-0.5"}`} />
+    </button>
   );
 }
 
