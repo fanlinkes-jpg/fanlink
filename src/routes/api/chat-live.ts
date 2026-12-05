@@ -1,7 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { requireUserId } from "@/lib/auth/verify.server";
 import { getSql } from "@/lib/db";
-import { LIVE_PUSH_MS, liveCursorChanged, noteInboxOpen, noteThreadWatch } from "../../../server/of-sessions/sync/live.ts";
+import { LIVE_PUSH_MS, liveCursorChanged, noteInboxOpen, noteThreadWatch, readLiveCursor } from "../../../server/of-sessions/sync/live.ts";
+import { createShortMemo } from "../../../server/of-sessions/sync/short-memo.ts";
+
+/** Varias conexiones de la misma creadora comparten una consulta por segundo. */
+const cursorMemo = createShortMemo<string | null>({ ttlMs: 1_000 });
 
 export const Route = createFileRoute("/api/chat-live")({
   server: {
@@ -9,6 +13,8 @@ export const Route = createFileRoute("/api/chat-live")({
       GET: async ({ request }) => {
         await requireUserId();
         const url = new URL(request.url);
+        // `scope` es la creadora de la bandeja. Sin ella se mira el cursor de todas, como antes.
+        const scope = url.searchParams.get("scope")?.trim().slice(0, 80) || url.searchParams.get("creatorId")?.trim().slice(0, 80) || null;
         const closeInbox = noteInboxOpen();
         const closeThread = noteThreadWatch(url.searchParams.get("creatorId"), url.searchParams.get("threadKey"));
         const { kickInboxWatch, rememberCreatorAccounts } = await import("@/lib/of-sessions-runtime.server");
@@ -30,15 +36,7 @@ export const Route = createFileRoute("/api/chat-live")({
             timer = setInterval(() => {
               void (async () => {
                 if (request.signal.aborted) return;
-                const sql = await getSql();
-                const rows = await sql.query<{ cursor: string | null }>(
-                  `select greatest(
-                     (select max(synced_at) from of_chat_message),
-                     (select max(synced_at) from of_chat_thread),
-                     (select max(updated_at) from of_fan_note)
-                   )::text as cursor`,
-                );
-                const next = rows[0]?.cursor ?? null;
+                const next = await cursorMemo.get(scope ?? "", async () => readLiveCursor(await getSql(), scope));
                 if (!liveCursorChanged(cursor, next)) return;
                 cursor = next;
                 write(`event: chats\ndata: ${JSON.stringify({ cursor: next })}\n\n`);
