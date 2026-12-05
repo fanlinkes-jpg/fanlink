@@ -467,8 +467,8 @@ const PAGE_STATIC = `<!doctype html><html><head><meta charset="utf-8"></head><bo
 
 /**
  * Sin cambios, la captura nítida no realimenta el screencast. Se espera a
- * calibración + confirmación, y luego 10 s sin más capturas. Un eco 1x tardío
- * puede añadir un fotograma; no se exige que el último de la lista sea 2x.
+ * calibración + confirmación (exactamente 2 capturas), y luego 10 s sin más
+ * capturas ni fotogramas. No se exige que el último de la lista sea 2x.
  */
 test("session.ts real: una página estática no realimenta la captura nítida (sin capturas de más en 10 s)", { timeout: 60_000 }, async () => {
   const live = await harness(PAGE_STATIC);
@@ -482,9 +482,9 @@ test("session.ts real: una página estática no realimenta la captura nítida (s
     const extraCaptures = live.captures() - startCaptures;
     const extraFrames = live.frames.length - startFrames;
     console.log(`[parpadeo] sesión real, página estática 10 s: capturas=${live.captures()} (inicio=${startCaptures}, más ${extraCaptures}) fotogramas=${live.frames.length} (inicio=${startFrames}, más ${extraFrames})`);
-    assert.ok(startCaptures >= 2 && startCaptures <= 4, `capturas al estabilizar=${startCaptures} (calibración + confirmación; un eco tardío puede sumar una más)`);
+    assert.equal(startCaptures, 2, `capturas al estabilizar=${startCaptures} (calibración + confirmación)`);
     assert.equal(extraCaptures, 0, `capturas de más en 10 s=${extraCaptures} (la nítida no debe realimentar)`);
-    assert.ok(extraFrames <= 2, `fotogramas de más en 10 s=${extraFrames} (como mucho un eco 1x tardío)`);
+    assert.equal(extraFrames, 0, `fotogramas de más en 10 s=${extraFrames}`);
     assert.ok(lastSharp(live.frames), "sigue habiendo una captura nítida del estado final");
   } finally {
     await live.close();
