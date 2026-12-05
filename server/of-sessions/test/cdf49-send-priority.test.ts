@@ -28,9 +28,10 @@ test("CDF-49: un envío con la cola llena de bóveda, gasto y fondo sale el sigu
   const send = withAccountApiSend("acc-send", async () => { order.push("send"); });
   release();
   await Promise.all([inflight, vault, spend, send]);
-  assert.deepEqual(order, ["inflight", "send", "spend", "vault"]);
+  // Con la bóveda abierta (dueño, 02:00) su página va justo detrás del envío y delante del gasto.
+  assert.deepEqual(order, ["inflight", "send", "vault", "spend"]);
   await bg;
-  assert.deepEqual(order, ["inflight", "send", "spend", "vault", "bg"]);
+  assert.deepEqual(order, ["inflight", "send", "vault", "spend", "bg"]);
   clearAccountChatPace();
 });
 

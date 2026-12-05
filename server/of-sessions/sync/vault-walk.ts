@@ -89,7 +89,7 @@ function memoPage(input: WalkInput, listId: string, offset: number, main: PageWa
   if (offset > 0) pageMemo.set(`${input.creatorId}\n${listId}\n${offset}`, { at: now, items: main.items, hasMore: main.hasMore, nextOffset: main.nextOffset });
 }
 
-function memoHit(input: WalkInput, listId: string, offset: number): VaultWalk | null {
+function memoHit(input: WalkInput & { singlePage?: boolean }, listId: string, offset: number): VaultWalk | null {
   if (offset <= 0 || input.singlePage !== true) return null;
   const hit = pageMemo.get(`${input.creatorId}\n${listId}\n${offset}`);
   if (!hit || input.now() - hit.at > VAULT_WALK_CACHE_MS) return null;

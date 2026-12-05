@@ -83,6 +83,9 @@ export function clearAccountChatPace(): void {
   lastApiPriority.clear();
   holdUntil.clear();
   holdSince.clear();
+  vaultOpenUntil.clear();
+  vaultOpenSince.clear();
+  vaultOpenRest.clear();
   for (const timer of holdTimers.values()) clearTimeout(timer);
   holdTimers.clear();
 }
@@ -128,7 +131,61 @@ export function accountApiSendWaiting(accountId: string): boolean {
  * Hoy: si hay un envío esperando. Una lectura que cede termina antes y se repite en el siguiente ciclo.
  */
 export function accountApiYieldWaiting(accountId: string): boolean {
-  return accountApiSendWaiting(accountId);
+  return accountApiSendWaiting(accountId) || accountApiVaultWaiting(accountId);
+}
+
+/**
+ * Bóveda abierta por un chatter: sus peticiones (página siguiente del scroll, subcarpetas) van por delante de todo
+ * menos de un envío, también de la lectura de hilos, el gasto, los avisos y el fondo. Dura mientras siga pidiendo:
+ * `VAULT_OPEN_MS` desde la última petición (al cerrarla vuelve la prioridad normal) y como mucho `VAULT_OPEN_MAX_MS`
+ * seguidos, para que el chat no se quede parado si algo sigue pidiendo sin parar.
+ */
+export const VAULT_OPEN_MS = 8_000;
+export const VAULT_OPEN_MAX_MS = 60_000;
+const vaultOpenUntil = new Map<string, number>();
+const vaultOpenSince = new Map<string, number>();
+
+/** Tras llegar al tope seguido, la prioridad de bóveda descansa este tiempo para que el chat avance. */
+export const VAULT_OPEN_REST_MS = 5_000;
+const vaultOpenRest = new Map<string, number>();
+
+export function noteVaultOpen(accountId: string, now = Date.now()): void {
+  if ((vaultOpenRest.get(accountId) ?? 0) > now) return;
+  const since0 = vaultOpenSince.get(accountId);
+  if (since0 != null && now >= since0 + VAULT_OPEN_MAX_MS && (vaultOpenUntil.get(accountId) ?? 0) >= since0 + VAULT_OPEN_MAX_MS) {
+    vaultOpenUntil.delete(accountId);
+    vaultOpenSince.delete(accountId);
+    vaultOpenRest.set(accountId, now + VAULT_OPEN_REST_MS);
+    return;
+  }
+  const prevUntil = vaultOpenUntil.get(accountId) ?? 0;
+  if (prevUntil <= now) vaultOpenSince.delete(accountId);
+  const since = vaultOpenSince.get(accountId) ?? now;
+  vaultOpenSince.set(accountId, since);
+  vaultOpenUntil.set(accountId, Math.min(now + VAULT_OPEN_MS, since + VAULT_OPEN_MAX_MS));
+}
+
+/** Cierre explícito de la bóveda de esa cuenta: la prioridad normal vuelve al momento. */
+export function closeAccountVault(accountId: string): void {
+  vaultOpenUntil.delete(accountId);
+  vaultOpenSince.delete(accountId);
+  vaultOpenRest.delete(accountId);
+}
+
+export function accountVaultOpen(accountId: string, now = Date.now()): boolean {
+  const until = vaultOpenUntil.get(accountId);
+  if (until == null) return false;
+  if (until <= now) {
+    vaultOpenUntil.delete(accountId);
+    vaultOpenSince.delete(accountId);
+    return false;
+  }
+  return true;
+}
+
+/** Con la bóveda abierta, hay una página o carpeta suya esperando turno: lo demás cede. */
+export function accountApiVaultWaiting(accountId: string, now = Date.now()): boolean {
+  return accountVaultOpen(accountId, now) && (pendingApi.get(accountId) ?? []).some((job) => job.vault === true);
 }
 
 /**
@@ -140,6 +197,8 @@ export type AccountApiPriority = "send" | "chat" | "ui" | "background";
 
 type AccountApiJob = {
   priority: AccountApiPriority;
+  /** Petición de la bóveda que un chatter tiene abierta. */
+  vault?: boolean;
   start: () => void;
 };
 
@@ -170,7 +229,7 @@ export function withAccountApiUi<T>(accountId: string, run: () => Promise<T>): P
   return withAccountChatReader(accountId, run, "ui");
 }
 
-export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background"): Promise<T> {
+export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background", vault = false): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const start = (): void => {
       inflight.set(accountId, (inflight.get(accountId) ?? 0) + 1);
@@ -188,7 +247,7 @@ export function withAccountChatReader<T>(accountId: string, run: () => Promise<T
     };
     if (priority !== "background") noteChatterActivity(accountId);
     const queue = pendingApi.get(accountId) ?? [];
-    queue.push({ priority, start });
+    queue.push({ priority, start, ...(vault ? { vault: true } : {}) });
     pendingApi.set(accountId, queue);
     pumpAccountApi(accountId);
   });
@@ -237,14 +296,16 @@ export function accountBackgroundHeld(accountId: string, now = Date.now()): bool
 /** Bóveda que un chatter está mirando: prioridad de persona y frena el fondo de esa cuenta un rato. */
 export function withAccountApiVault<T>(accountId: string, run: () => Promise<T>): Promise<T> {
   holdAccountBackground(accountId);
+  noteVaultOpen(accountId);
   return withAccountChatReader(accountId, async () => {
     try {
       return await run();
     } finally {
-      // Mientras sigue pidiendo páginas, el freno se renueva.
+      // Mientras sigue pidiendo páginas, el freno y la prioridad de bóveda abierta se renuevan.
       holdAccountBackground(accountId);
+      noteVaultOpen(accountId);
     }
-  }, "ui");
+  }, "ui", true);
 }
 
 function firstPendingIndex(queue: AccountApiJob[], order: AccountApiPriority[]): number {
@@ -276,6 +337,14 @@ function pumpAccountApi(accountId: string): void {
   if (send >= 0) {
     startQueuedJob(accountId, queue, send);
     return;
+  }
+  // Bóveda abierta: su página o carpeta va antes que el chat, el gasto, los avisos y el fondo (solo un envío pasa delante).
+  if (accountVaultOpen(accountId)) {
+    const vault = queue.findIndex((job) => job.vault === true);
+    if (vault >= 0) {
+      startQueuedJob(accountId, queue, vault);
+      return;
+    }
   }
   const last = lastApiPriority.get(accountId);
   if (last === "chat") {
