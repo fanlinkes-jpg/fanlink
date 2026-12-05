@@ -7,14 +7,19 @@ import { messageSignature } from "./chat-store.ts";
  * los mensajes vengan de donde vengan: CRM, OnlyFans, Infloww o automáticos.
  *
  * Si desde lo último guardado llegaron más mensajes que una página, sigue
- * pidiendo páginas hacia atrás hasta enlazar con lo ya guardado. Con tope por
- * refresco: si se llega al tope (o una página falla) sin enlazar, se guarda lo
- * recogido y el cursor del hueco por hilo (`gap`), y los refrescos siguientes
- * siguen hacia atrás desde ese cursor hasta enlazar. Mientras haya hueco el
- * resultado lo dice (`gap: true`) y la pantalla avisa al chatter.
+ * pidiendo páginas hacia atrás hasta llegar al top ya enlazado (`linked_top`):
+ * el mensaje más nuevo de la historia continua que ya estaba guardada, no un
+ * mensaje suelto reciente (por ejemplo un 120 aislado sobre un 1..60).
+ * Con tope por refresco: si se llega al tope (o una página falla) sin enlazar,
+ * se guarda lo recogido y el hueco (`cursor` hacia `linked_top`, y si hace
+ * falta `upper_cursor` para lo que llegó arriba). Los refrescos siguientes
+ * piden primero la página reciente y después el hueco. Mientras haya hueco
+ * el resultado lo dice (`gap: true`) y la pantalla avisa al chatter.
  *
  * No toca el cursor ni la marca `done` del histórico antiguo, no borra nada
  * (el guardado es un upsert por message_key) y no envía nada.
+ * Un mensaje viejo o una página del hueco no genera aviso; solo la página
+ * reciente, y solo si el `sent_at` es reciente.
  */
 
 /** Un mismo hilo no se vuelve a pedir antes de este tiempo, venga de la pestaña que venga. */
@@ -27,6 +32,10 @@ export const OPEN_THREAD_PAGE = 10;
 export const OPEN_THREAD_MAP_LIMIT = 500;
 /** Una entrada más vieja que esto se olvida. */
 export const OPEN_THREAD_MAP_TTL_MS = 60 * 60_000;
+/** Solo se avisa de un mensaje del fan en la página reciente si su sent_at no es más viejo que esto. */
+export const OPEN_THREAD_ALERT_MAX_AGE_MS = 15 * 60_000;
+/** Texto para el chatter mientras el hilo sigue trayendo lo que falta. */
+export const OPEN_THREAD_GAP_NOTICE = "Trayendo mensajes que faltan de esta conversación…";
 
 /** Interruptor: FANLINK_OPEN_THREAD_REFRESH=0 (o off/false/no) apaga el refresco. Encendido por defecto. */
 export function openThreadRefreshEnabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -44,6 +53,13 @@ export function validOpenThreadKey(threadKey: string): boolean {
   return /^[0-9]{1,20}$/.test(threadKey);
 }
 
+/** Aviso en el hilo: nada técnico, y no tapa el de «Cargando mensajes anteriores…». */
+export function openThreadGapBanner(openGap: string | null, openThread: string | null, olderBusy: boolean): string | null {
+  if (olderBusy) return "Cargando mensajes anteriores…";
+  if (openGap != null && openGap === openThread) return OPEN_THREAD_GAP_NOTICE;
+  return null;
+}
+
 export type OpenThreadPage = {
   messages: ChatMessage[];
   retryAfterMs: number;
@@ -55,10 +71,16 @@ export type OpenThreadPage = {
   cursor?: string | null;
 };
 
-/** Cursor del hueco por hilo: el id desde el que seguir pidiendo hacia atrás. `null` = sin hueco. */
+/** Hueco persistido: `cursor` hacia `linkedTop`; `upperCursor` si llegaron mensajes más nuevos mientras se rellenaba. */
+export type OpenThreadGap = {
+  cursor: string;
+  linkedTop: string | null;
+  upperCursor?: string | null;
+};
+
 export type OpenThreadGapStore = {
-  get: () => Promise<string | null>;
-  set: (cursor: string | null) => Promise<void>;
+  get: () => Promise<OpenThreadGap | null>;
+  set: (gap: OpenThreadGap | null) => Promise<void>;
 };
 
 export type OpenThreadRefreshDeps = {
@@ -67,6 +89,8 @@ export type OpenThreadRefreshDeps = {
   lastAt: Map<string, number>;
   /** Último momento en que entró algo nuevo por hilo. Compartido; lo lee la pantalla para recargar. */
   changedAt?: Map<string, number>;
+  /** Promesa en curso por hilo: dos refrescos a la vez comparten la misma. */
+  inflight?: Map<string, Promise<OpenThreadRefresh>>;
   minGapMs?: number;
   maxPages?: number;
   /** GET firmado de `/chats/{hilo}/messages`. Sin cursor: la página reciente. */
@@ -75,7 +99,13 @@ export type OpenThreadRefreshDeps = {
   stored: (keys: string[]) => Promise<Map<string, string>>;
   /** Si el hilo no tiene nada guardado no hay hueco que cerrar: basta la página reciente. */
   hasStored: () => Promise<boolean>;
-  save: (messages: ChatMessage[]) => Promise<void>;
+  /** Mensaje guardado más nuevo del hilo que es estrictamente más antiguo que `below`. */
+  storedTopBelow: (below: string) => Promise<string | null>;
+  /**
+   * `recent` es la primera página (la más nueva): puede avisar si el sent_at es reciente.
+   * `gap` son las páginas hacia atrás: no avisan.
+   */
+  save: (messages: ChatMessage[], source: "recent" | "gap") => Promise<void>;
   /** Persistente: un reinicio del servidor no debe olvidar un hueco abierto. */
   gap: OpenThreadGapStore;
   onSessionRejected?: () => Promise<void>;
@@ -92,14 +122,50 @@ export type OpenThreadRefresh = {
   gap: boolean;
 };
 
+export function numericMessageKey(key: string): bigint | null {
+  return /^[0-9]+$/.test(key) ? BigInt(key) : null;
+}
+
+/** a < b para ids numéricos; si no, comparación de texto. */
+export function keyLessThan(a: string, b: string): boolean {
+  const left = numericMessageKey(a);
+  const right = numericMessageKey(b);
+  if (left != null && right != null) return left < right;
+  return a < b;
+}
+
 /** El id más antiguo de una página, para seguir hacia atrás si OnlyFans no da cursor. */
-function oldestKey(messages: ChatMessage[]): string | null {
+export function oldestKey(messages: ChatMessage[]): string | null {
   let best: string | null = null;
   for (const message of messages) {
     if (!/^[0-9]+$/.test(message.messageKey)) continue;
-    if (best == null || BigInt(message.messageKey) < BigInt(best)) best = message.messageKey;
+    if (best == null || keyLessThan(message.messageKey, best)) best = message.messageKey;
   }
   return best;
+}
+
+/** La página ya llegó al top enlazado (lo contiene o ya es más antigua). */
+export function reachedLinkedTop(messages: ChatMessage[], linkedTop: string): boolean {
+  if (messages.some((message) => message.messageKey === linkedTop)) return true;
+  const oldest = oldestKey(messages);
+  return oldest != null && !keyLessThan(linkedTop, oldest);
+}
+
+function pageContinues(page: OpenThreadPage, own: ChatMessage[], cursor: string | null): { more: boolean; next: string | null } {
+  const more = page.hasMore === true || own.length >= OPEN_THREAD_PAGE;
+  const next = page.cursor ?? oldestKey(own);
+  if (!more || !next || next === cursor) return { more: false, next: null };
+  return { more: true, next };
+}
+
+/** En la página hay algún mensaje guardado más nuevo que el top enlazado: es una isla reciente, no el enlace. */
+function metUpperIsland(found: ReadonlyMap<string, string>, linkedTop: string | null): boolean {
+  if (found.size === 0) return false;
+  if (linkedTop == null) return true;
+  for (const key of found.keys()) {
+    if (keyLessThan(linkedTop, key)) return true;
+  }
+  return false;
 }
 
 /** Olvida entradas caducadas y, si aún sobran, las más antiguas. */
@@ -119,6 +185,23 @@ export async function refreshOpenThread(
   deps: OpenThreadRefreshDeps,
 ): Promise<OpenThreadRefresh> {
   const key = `${input.creatorId}:${input.threadKey}`;
+  const pending = deps.inflight?.get(key);
+  if (pending) return pending;
+  const work = runRefresh(input, deps, key);
+  if (!deps.inflight) return work;
+  deps.inflight.set(key, work);
+  try {
+    return await work;
+  } finally {
+    deps.inflight.delete(key);
+  }
+}
+
+async function runRefresh(
+  input: { creatorId: string; threadKey: string },
+  deps: OpenThreadRefreshDeps,
+  key: string,
+): Promise<OpenThreadRefresh> {
   const changedAt = () => deps.changedAt?.get(key) ?? null;
   const result = (status: OpenThreadRefresh["status"], saved = 0, retryAfterMs = 0, gap = false): OpenThreadRefresh => ({ status, saved, retryAfterMs, changedAt: changedAt(), gap });
   if (!validOpenThreadKey(input.threadKey)) return result("failed");
@@ -127,19 +210,25 @@ export async function refreshOpenThread(
   const now = deps.now();
   const last = deps.lastAt.get(key);
   if (last != null && now - last < gapMs) return result("recent", 0, 0, (await readGap()) != null);
-  // Se marca antes de pedir: dos aperturas seguidas (o dos pestañas) no lanzan dos peticiones.
   deps.lastAt.delete(key);
   deps.lastAt.set(key, now);
   pruneTimes(deps.lastAt, now);
   if (deps.changedAt) pruneTimes(deps.changedAt, now);
   const maxPages = Math.max(1, deps.maxPages ?? OPEN_THREAD_MAX_PAGES);
   const savedGap = await readGap();
-  const collected = new Map<string, ChatMessage>();
+  const hadStored = savedGap != null || await deps.hasStored();
+  const collectedRecent = new Map<string, ChatMessage>();
+  const collectedGap = new Map<string, ChatMessage>();
   const known = new Map<string, string>();
-  // Con un hueco abierto se sigue hacia atrás desde su cursor; si no, se empieza por la página reciente.
-  let cursor: string | null = savedGap;
+  // Siempre se empieza por la página reciente; el hueco se retoma después.
+  let cursor: string | null = null;
+  let phase: "recent" | "upper" | "lower" = "recent";
+  let linkedTop = savedGap?.linkedTop ?? null;
+  let lowerCursor = savedGap?.cursor ?? null;
+  let upperCursor = savedGap?.upperCursor ?? null;
   let closed = false;
   let interrupted: OpenThreadRefresh | null = null;
+
   for (let index = 0; index < maxPages; index += 1) {
     let page: OpenThreadPage;
     try {
@@ -160,50 +249,102 @@ export async function refreshOpenThread(
       break;
     }
     const own = page.messages.filter((message) => message.threadKey === input.threadKey);
-    for (const message of own) collected.set(message.messageKey, message);
-    // Sin mensajes más antiguos: no queda nada por traer.
+    const bucket = phase === "recent" ? collectedRecent : collectedGap;
+    for (const message of own) {
+      if (collectedRecent.has(message.messageKey) || collectedGap.has(message.messageKey)) continue;
+      bucket.set(message.messageKey, message);
+    }
     if (own.length === 0) {
       closed = true;
       break;
     }
     const found = await deps.stored(own.map((message) => message.messageKey));
     for (const [messageKey, signature] of found) known.set(messageKey, signature);
-    if (found.size > 0) {
+    const walk = pageContinues(page, own, cursor);
+
+    if (phase === "recent") {
+      const oldest = walk.next ?? oldestKey(own);
+      if (linkedTop == null && oldest) linkedTop = await deps.storedTopBelow(oldest);
+      if (!hadStored) {
+        closed = true;
+        break;
+      }
+      if (linkedTop && reachedLinkedTop(own, linkedTop)) {
+        closed = true;
+        break;
+      }
+      if (!walk.more || !walk.next) {
+        closed = true;
+        break;
+      }
+      if (metUpperIsland(found, linkedTop) && lowerCursor) {
+        cursor = lowerCursor;
+        phase = "lower";
+      } else if (upperCursor && !metUpperIsland(found, linkedTop)) {
+        cursor = upperCursor;
+        phase = "upper";
+      } else {
+        cursor = walk.next;
+        phase = "upper";
+        upperCursor = walk.next;
+      }
+      continue;
+    }
+
+    if (linkedTop && reachedLinkedTop(own, linkedTop)) {
       closed = true;
       break;
     }
-    if (index === 0 && savedGap == null && !(await deps.hasStored())) {
+    if (!walk.more || !walk.next) {
       closed = true;
       break;
     }
-    // OnlyFans no siempre manda `hasMore`: una página llena no es el final del hilo.
-    const more = page.hasMore === true || own.length >= OPEN_THREAD_PAGE;
-    const next = page.cursor ?? oldestKey(own);
-    if (!more || !next || next === cursor) {
-      closed = true;
-      break;
+    if (phase === "upper") {
+      upperCursor = walk.next;
+      if (metUpperIsland(found, linkedTop) && lowerCursor) {
+        cursor = lowerCursor;
+        phase = "lower";
+        upperCursor = null;
+      } else {
+        cursor = walk.next;
+      }
+      continue;
     }
-    cursor = next;
+    lowerCursor = walk.next;
+    cursor = walk.next;
   }
-  // Un fallo antes de recoger nada no cambia el hueco guardado.
-  if (collected.size === 0) {
-    if (interrupted) return { ...interrupted, gap: savedGap != null };
-    if (closed && savedGap != null) await deps.gap.set(null);
-    return result("empty", 0, 0, !closed && savedGap != null);
-  }
-  const changed = [...collected.values()].filter((message) => known.get(message.messageKey) !== messageSignature(message));
-  if (changed.length > 0) {
-    await deps.save(changed);
+
+  const recentChanged = [...collectedRecent.values()].filter((message) => known.get(message.messageKey) !== messageSignature(message));
+  const gapChanged = [...collectedGap.values()].filter((message) => known.get(message.messageKey) !== messageSignature(message));
+  if (recentChanged.length > 0) {
+    await deps.save(recentChanged, "recent");
     deps.changedAt?.delete(key);
     deps.changedAt?.set(key, deps.now());
   }
-  // Lo recogido ya está guardado: el hueco queda donde se quedó la última página buena.
-  if (closed) {
-    if (savedGap != null) await deps.gap.set(null);
-  } else if (cursor !== savedGap) {
-    await deps.gap.set(cursor);
+  if (gapChanged.length > 0) {
+    await deps.save(gapChanged, "gap");
+    deps.changedAt?.delete(key);
+    deps.changedAt?.set(key, deps.now());
   }
-  const open = !closed;
-  if (interrupted) return { ...interrupted, saved: changed.length, retryAfterMs: interrupted.retryAfterMs, changedAt: changedAt(), gap: open };
-  return result(changed.length > 0 ? "saved" : "empty", changed.length, 0, open);
+  const savedCount = recentChanged.length + gapChanged.length;
+
+  if (closed) {
+    await deps.gap.set(null);
+  } else if (!interrupted || savedCount > 0 || savedGap != null) {
+    const nextCursor = phase === "lower" ? (lowerCursor ?? cursor) : (lowerCursor ?? cursor);
+    const nextUpper = phase === "upper" ? (upperCursor ?? cursor) : (phase === "recent" ? upperCursor : null);
+    const persist = nextCursor ?? nextUpper;
+    if (persist) {
+      await deps.gap.set({
+        cursor: lowerCursor ?? persist,
+        linkedTop,
+        upperCursor: nextUpper && nextUpper !== (lowerCursor ?? persist) ? nextUpper : null,
+      });
+    }
+  }
+
+  const open = !closed && (await readGap()) != null;
+  if (interrupted) return { ...interrupted, saved: savedCount, retryAfterMs: interrupted.retryAfterMs, changedAt: changedAt(), gap: open };
+  if (collectedRecent.size === 0 && collectedGap.size === 0) return result("empty", 0, 0, open);
+  return result(savedCount > 0 ? "saved" : "empty", savedCount, 0, open);
 }
