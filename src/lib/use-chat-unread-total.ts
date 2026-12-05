@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { chatUnreadTotal } from "@/lib/inbox-scope";
-import { listCreatorChats } from "@/lib/of-sessions";
+import { listChatCounters } from "@/lib/of-sessions";
 
 /**
  * Chats sin leer de las creadoras que se piden, para el icono de Mensajes del menú. Lee lo ya sincronizado
- * en el CRM (el mismo `listCreatorChats` de la columna de creadoras): no llama a OnlyFans.
+ * en el CRM (`listChatCounters`, solo contadores, sin hilos ni mensajes): no llama a OnlyFans.
  */
 export function useChatUnreadTotal(creatorIds: readonly string[], enabled = true): number {
   const key = creatorIds.filter((id) => id && id !== "all").join("\0");
@@ -17,7 +17,7 @@ export function useChatUnreadTotal(creatorIds: readonly string[], enabled = true
     }
     let stop = false;
     const pull = () => {
-      void listCreatorChats().then((list) => {
+      void listChatCounters().then((list) => {
         if (stop) return;
         setTotal(chatUnreadTotal({
           threads: list.threads.map((thread) => ({ creatorId: thread.creatorId, unread: thread.unread })),

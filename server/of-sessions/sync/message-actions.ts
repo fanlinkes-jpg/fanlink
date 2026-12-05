@@ -445,7 +445,9 @@ export async function patchChatMessageFlags(
   }
   if (sets.length === 0) return false;
   const rows = await sql.query<{ message_key: string }>(
-    `update of_chat_message set ${sets.join(", ")}
+    // synced_at = now(): ocultar, fijar, guardar o dar like cambia lo que se ve; el cursor del tiempo real
+    // (/api/chat-live, readLiveCursor) solo mira synced_at, así que las otras pestañas lo ven al momento.
+    `update of_chat_message set ${sets.join(", ")}, synced_at = now()
      where creator_id = $1 and message_key = $2
      returning message_key`,
     values,
@@ -467,7 +469,8 @@ export async function markChatMessageUnsent(
 ): Promise<boolean> {
   const rows = await sql.query<{ message_key: string }>(
     `update of_chat_message
-     set unsended = true, unsended_by_id = $3, unsended_by_name = $4, unsended_at = $5::timestamptz
+     set unsended = true, unsended_by_id = $3, unsended_by_name = $4, unsended_at = $5::timestamptz,
+         synced_at = now()
      where creator_id = $1 and message_key = $2
      returning message_key`,
     [input.creatorId, input.messageId, input.byId, input.byName, input.at],

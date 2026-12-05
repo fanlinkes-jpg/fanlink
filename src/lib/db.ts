@@ -76,7 +76,26 @@ const identity = (v: string) => v;
 type Run = <T>(text: string, params: unknown[]) => Promise<T[]>;
 
 /** Wrap a query runner in the tagged-template + `.query()` `Sql` surface. */
-function toSql(run: Run, pin?: <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>): Sql {
+/** Quien quiera enterarse de cada consulta terminada (p. ej. para invalidar una caché). Solo el texto, sin parámetros. */
+let queryObserver: ((text: string) => void) | null = null;
+export function setQueryObserver(observer: ((text: string) => void) | null): void {
+  queryObserver = observer;
+}
+
+function observed(run: Run): Run {
+  return (async <T>(text: string, params: unknown[]) => {
+    const rows = await run<T>(text, params);
+    try {
+      queryObserver?.(text);
+    } catch {
+      // Un observador que falla no rompe la consulta.
+    }
+    return rows;
+  }) as Run;
+}
+
+function toSql(base: Run, pin?: <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>): Sql {
+  const run = observed(base);
   const sql = (async <T = Record<string, unknown>>(
     strings: TemplateStringsArray,
     ...values: unknown[]

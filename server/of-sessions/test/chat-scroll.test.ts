@@ -3,13 +3,13 @@ import { mkdir, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createServer } from "node:net";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { chromium, type Page } from "playwright";
 import { AccountStore } from "../store/account-store.ts";
 
 const root = path.resolve(import.meta.dirname, "../../..");
-const port = 18742;
 const TOTAL = 150;
 
 type Gap = { gap: number; scrollHeight: number; clientHeight: number; pageScroll: number; last: boolean };
@@ -53,7 +53,8 @@ async function assertAtBottom(page: Page, lastKey: string, what: string): Promis
 test("al abrir un chat largo con medios, la conversación queda en el último mensaje sin hacer scroll", async () => {
   const dir = path.join(tmpdir(), `fanlink-scroll-${Date.now()}`);
   await seed(dir);
-  const server = startDev(dir);
+  const port = await freePort();
+  const server = startDev(dir, port);
   const browser = await chromium.launch();
   try {
     await waitForServer(`http://127.0.0.1:${port}/mensajes`);
@@ -108,7 +109,8 @@ test("al abrir un chat largo con medios, la conversación queda en el último me
 test("al fijar un chat sube arriba al instante con su pin, y al quitarlo vuelve a su sitio; la estrella se ve en la fila", async () => {
   const dir = path.join(tmpdir(), `fanlink-pin-${Date.now()}`);
   await seed(dir);
-  const server = startDev(dir);
+  const port = await freePort();
+  const server = startDev(dir, port);
   const browser = await chromium.launch();
   try {
     await waitForServer(`http://127.0.0.1:${port}/mensajes`);
@@ -192,7 +194,19 @@ async function seed(dir: string): Promise<void> {
   await store.create("Preview", "cpreview");
 }
 
-function startDev(dir: string): ChildProcess {
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const chosen = typeof address === "object" && address ? address.port : 0;
+      server.close(() => resolve(chosen));
+    });
+  });
+}
+
+function startDev(dir: string, port: number): ChildProcess {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     VITE_AUTH_ENABLED: "false",
@@ -200,6 +214,8 @@ function startDev(dir: string): ChildProcess {
     FANLINK_PGLITE_DIR: path.join(dir, "pglite"),
     FANLINK_SYNC_ENABLED: "false",
     FANLINK_HISTORY_ENABLED: "false",
+    // Apaga el refresco de fondo del hilo abierto (#35): no debe pelearse con el scroll ni con el pin.
+    FANLINK_OPEN_THREAD_REFRESH: "0",
   };
   delete env.DATABASE_URL;
   return spawn(process.execPath, ["node_modules/vite/bin/vite.js", "dev", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
