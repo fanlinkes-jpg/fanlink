@@ -1,5 +1,5 @@
 /**
- * Las tres rutas de la compuerta (preflight/lanzamiento, runner, anular) usan el mismo
+ * Las rutas de la compuerta (preflight/lanzamiento, runner, anular y vault-send) usan el mismo
  * identificador: of_session_account.id (UUID de la sesión), no el creator_id del CRM.
  * En la cuenta de prueba de Jose, esos valores son distintos: creator_id = ftzpx7r,
  * account.id = c312c7d3-b3ad-4bef-a0ce-1e0cc3696ccf. DATOS tomados de logs del servidor
@@ -334,6 +334,36 @@ test("vault-send en masivo resuelve el UUID de la sesión y ignora el accountId 
     assert.equal(honestBody.sent, true);
     assert.equal(honestBody.opened, true);
     assert.equal(opened, 1);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("un chatter no lanza un masivo por vault-send sobre una creadora que no tiene asignada", async () => {
+  const { pg, sql } = await db();
+  const chatter = { userId: "chatter", role: "member" as const, perms: ["mensajes", "vault"], creatorIds: [JOSE_CREATOR] };
+  try {
+    let opened = 0;
+    const denied = await handleVaultSend(jsonRequest({
+      mode: "mass",
+      creatorId: OTHER_CREATOR,
+      accountId: JOSE_ACCOUNT,
+      itemIds: [],
+    }), {
+      session: async () => chatter,
+      sql,
+      env: OPEN,
+      openMass: async () => {
+        opened += 1;
+        return { delivered: true, reason: null };
+      },
+    });
+    assert.equal(denied.status, 403);
+    const body = await denied.json() as { sent: boolean; opened: boolean; reason: string };
+    assert.equal(body.sent, false);
+    assert.equal(body.opened, false);
+    assert.equal(body.reason, "Sin datos");
+    assert.equal(opened, 0);
   } finally {
     await pg.close();
   }
