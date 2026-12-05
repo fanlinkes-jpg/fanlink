@@ -214,7 +214,7 @@ export function isFanSpendKind(kind: NotificationKind): boolean {
   return FAN_SPEND_KINDS.has(kind);
 }
 
-/** Ganancias de la agencia y tipos desconocidos. Solo la dueña. */
+/** Ganancias de la agencia y tipos desconocidos. No salen en el panel, tampoco para la dueña. */
 export function isOwnerOnlyKind(kind: NotificationKind): boolean {
   return OWNER_ONLY_KINDS.has(kind);
 }
@@ -720,55 +720,22 @@ export function newTagsCountOf(value: unknown): number | null {
   return countNumber((value as Record<string, unknown>).newTagsCount);
 }
 
-const CHATTER_COUNT_TABS = [
-  "subscriptions",
-  "purchases",
-  "tips",
-  "tags",
-  "comments",
-  "mentions",
-  "likes",
-  "promotions",
-  "onlyfans",
-] as const satisfies readonly NotificationTab[];
-
 /**
- * Único sitio de la burbuja.
- * Con el marcado en OnlyFans encendido, el número es el de OnlyFans y baja
- * cuando la relectura del contador lo dice. Un chatter no pasa de `all`.
- * Apagado, el total lo cuenta el servidor. Null si la lista no cargó.
+ * Único sitio de la burbuja: las no vistas del CRM (`fanlinkTotal` / unseenCounts.all),
+ * también con el marcado en OnlyFans encendido. Los unread_counts de OnlyFans no pintan
+ * este número. Null si la lista no cargó: la burbuja dice «Sin datos», no 0.
  */
 export function notificationBellCount(input: {
   markOnOnlyfans: boolean;
   counts: NotificationCounts | null;
-  /** Total de Fanlink en el servidor. Null si la lista no cargó: la burbuja dice «Sin datos», no 0. */
+  /** Total de no vistas del CRM en el servidor. Null si la lista no cargó: la burbuja dice «Sin datos», no 0. */
   fanlinkTotal: number | null;
   role: "owner" | "member" | null;
 }): { count: number | null; source: "onlyfans" | "fanlink" } {
-  if (!input.markOnOnlyfans) {
-    return { count: input.fanlinkTotal, source: "fanlink" };
-  }
-  return { count: onlyfansUnread(input.counts, input.role), source: "onlyfans" };
-}
-
-/** Total de no leídas del centro de OnlyFans. No es el conteo interno de Fanlink. */
-export function ofNoticeTotal(counts: NotificationCounts | null): number | null {
-  if (!counts) return null;
-  if (counts.all != null) return counts.all;
-  const parts = NOTIFICATION_TABS.filter((tab) => tab !== "all").map((tab) => counts[tab]).filter((item): item is number => item != null);
-  if (parts.length === 0) return null;
-  return parts.reduce((total, item) => total + item, 0);
-}
-
-function onlyfansUnread(counts: NotificationCounts | null, role: "owner" | "member" | null): number | null {
-  if (!counts) return null;
-  if (role === "member") {
-    const present = CHATTER_COUNT_TABS.map((tab) => counts[tab]).filter((item): item is number => item != null);
-    if (present.length === 0) return null;
-    const sum = present.reduce((total, item) => total + item, 0);
-    return counts.all == null ? sum : Math.min(counts.all, sum);
-  }
-  return counts.all;
+  void input.markOnOnlyfans;
+  void input.counts;
+  void input.role;
+  return { count: input.fanlinkTotal, source: "fanlink" };
 }
 
 /**

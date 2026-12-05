@@ -29,7 +29,6 @@ import {
   noticesForOfTab,
   panelNoticeRows,
   ofListType,
-  ofNoticeTotal,
   noticeIdsMissingAvatar,
   noticeAvatarTrace,
   noticeFanId,
@@ -299,9 +298,13 @@ test("filtra por pestaña, texto y fechas, y cuenta no leídas", () => {
   assert.equal(parseNotificationCounts({ all: { count: 9, total: 3 } }), null);
   assert.equal(counts?.onlyfans, 2);
   assert.equal(parseNotificationCounts({ all: 1 })?.purchases, null);
-  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: null, role: "owner" }).count, 4);
-  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: null, role: "member" }).count, 4);
-  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts: null, fanlinkTotal: 3, role: "owner" }).count, null);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: null, role: "owner" }).count, null);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: null, role: "member" }).count, null);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts: null, fanlinkTotal: 3, role: "owner" }).count, 3);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: 2, role: "owner" }).count, 2);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: 2, role: "member" }).count, 2);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: 0, role: "owner" }).count, 0);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: 2, role: "owner" }).source, "fanlink");
   assert.equal(notificationBellCount({ markOnOnlyfans: false, counts, fanlinkTotal: null, role: "member" }).count, null);
   assert.equal(notificationBellCount({ markOnOnlyfans: false, counts, fanlinkTotal: null, role: "owner" }).count, null);
   assert.equal(notificationBellCount({ markOnOnlyfans: false, counts: null, fanlinkTotal: 0, role: "owner" }).count, 0);
@@ -557,9 +560,12 @@ test("la foto sale del fromUser si el user no la trae, y un lote rellena las que
   assert.equal(noticeTabFresh(1_000, 1_000 + 46_000), false);
 });
 
-test("el badge verde usa el total de OnlyFans, no las no vistas en Fanlink", () => {
-  assert.equal(ofNoticeTotal({ all: 3, subscriptions: 0, purchases: null, tips: null, tags: null, comments: null, mentions: null, likes: null, promotions: null, onlyfans: 3 }), 3);
-  assert.equal(ofNoticeTotal({ all: null, subscriptions: null, purchases: null, tips: null, tags: null, comments: null, mentions: null, likes: null, promotions: null, onlyfans: 3 }), 3);
+test("con el marcado en OnlyFans, la campana también cuenta las no vistas del CRM", () => {
+  const ofCounts = { all: 4, subscriptions: null, purchases: null, tips: null, tags: null, comments: null, mentions: null, likes: null, promotions: null, onlyfans: 4 };
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts: ofCounts, fanlinkTotal: 2, role: "owner" }).count, 2);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts: ofCounts, fanlinkTotal: 0, role: "owner" }).count, 0);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts: ofCounts, fanlinkTotal: null, role: "owner" }).count, null);
+  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts: ofCounts, fanlinkTotal: 2, role: "owner" }).source, "fanlink");
   assert.equal(notificationBellCount({
     markOnOnlyfans: false,
     counts: { all: 3, subscriptions: null, purchases: null, tips: null, tags: null, comments: null, mentions: null, likes: null, promotions: null, onlyfans: 3 },

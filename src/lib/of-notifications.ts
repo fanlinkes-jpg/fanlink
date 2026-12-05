@@ -44,7 +44,7 @@ export type NotificationList = {
   fanlinkUnread: number | null;
   /** Cuenta con la sesión caducada. No es un cero de avisos. */
   sessionNotice: string | null;
-  /** No vistas por pestaña según el visto del CRM de este usuario. Null si no puede leer la cuenta. */
+  /** No vistas por pestaña según el visto compartido del CRM (por notificación y creadora, no por usuario). Null si no puede leer la cuenta. */
   unseenCounts: NotificationCounts | null;
 };
 

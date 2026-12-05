@@ -6,6 +6,7 @@ import {
   notificationBellCount,
   NOTIFICATION_TABS,
   TAB_LABEL,
+  PANEL_NOTICE_PAGE_SIZE,
   SIN_DATOS,
   type NotificationCounts,
   type NotificationRecord,
@@ -47,7 +48,6 @@ export function NotificationBell({
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationListItem[] | null>(null);
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [role, setRole] = useState<"owner" | "member" | null>(null);
   const [counts, setCounts] = useState<NotificationCounts | null>(null);
   const [motivo, setMotivo] = useState<string | null>(null);
@@ -59,13 +59,12 @@ export function NotificationBell({
     let stop = false;
     async function pull() {
       try {
-        const data = await listCreatorNotifications({ data: { creatorId } });
+        const data = await listCreatorNotifications({ data: { creatorId, limit: PANEL_NOTICE_PAGE_SIZE } });
         if (stop) return;
         setItems(data.items);
         setSyncedAt(data.syncedAt);
-        setNextCursor(data.nextCursor);
         setRole(data.role);
-        setCounts(data.counts);
+        setCounts(data.unseenCounts);
         setMotivo(data.motivo);
         setMarkOnOnlyfans(data.markOnOnlyfans);
         setFanlinkUnread(data.fanlinkUnread);
@@ -86,9 +85,9 @@ export function NotificationBell({
     };
   }, [creatorId]);
 
-  async function acknowledge(keys: string[] | null) {
+  async function acknowledge(keys: string[]) {
     const data = await markCreatorNotificationsRead({ data: { creatorId, keys } });
-    if (data.counts) setCounts(data.counts);
+    if (data.unseenCounts) setCounts(data.unseenCounts);
     if (data.motivo) setMotivo(data.motivo);
     setMarkOnOnlyfans(data.markOnOnlyfans);
     setFanlinkUnread(data.fanlinkUnread);
@@ -96,13 +95,6 @@ export function NotificationBell({
     setItems((current) => (current ?? []).map((item) => (
       chosen.has(item.key) ? { ...item, seen: true, ofUnread: data.cleared ? false : item.ofUnread } : item
     )));
-  }
-
-  async function loadMore() {
-    if (!nextCursor) return;
-    const data = await listCreatorNotifications({ data: { creatorId, cursor: nextCursor } });
-    setItems((current) => [...(current ?? []), ...data.items]);
-    setNextCursor(data.nextCursor);
   }
 
   const visibleNotice = visibleSessionNotice(sessionNotice, sessionAdmin);
@@ -120,7 +112,6 @@ export function NotificationBell({
         aria-label={visibleNotice ?? bellLabel(bell, motivo, sessionAdmin)}
         onClick={() => {
           setOpen(true);
-          if (!visibleNotice) void acknowledge(null);
         }}
         className="relative grid h-8 w-8 place-items-center rounded-lg border border-line bg-surface text-fg"
       >
@@ -146,8 +137,6 @@ export function NotificationBell({
           onClose={() => setOpen(false)}
           onChanged={setItems}
           onOpenThread={onOpenThread}
-          nextCursor={nextCursor}
-          onMore={() => void loadMore()}
           onMark={(keys) => void acknowledge(keys)}
         />
       ) : null}
@@ -168,8 +157,6 @@ function NotificationPanel({
   onClose,
   onChanged,
   onOpenThread,
-  nextCursor,
-  onMore,
   onMark,
 }: {
   creatorId: string;
@@ -184,9 +171,7 @@ function NotificationPanel({
   onClose: () => void;
   onChanged: (items: NotificationListItem[]) => void;
   onOpenThread?: (target: NotificationTarget) => void;
-  nextCursor: string | null;
-  onMore: () => void;
-  onMark: (keys: string[] | null) => void;
+  onMark: (keys: string[]) => void;
 }) {
   const [purchase, setPurchase] = useState<NotificationListItem | null>(null);
   const [tab, setTab] = useState<NotificationTab>("all");
@@ -289,9 +274,6 @@ function NotificationPanel({
                 })}
               </ul>
             </div>
-          ) : null}
-          {nextCursor ? (
-            <Button type="button" variant="soft" className="mt-3" onClick={onMore}>Más</Button>
           ) : null}
           {purchase?.messageRef ? (
             <PurchaseMessageDialog
