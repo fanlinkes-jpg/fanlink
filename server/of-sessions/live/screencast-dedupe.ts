@@ -30,9 +30,51 @@ export function isRepeatScreencastFrame(data: string, previousHash: string | nul
 export function isSharpCaptureFrame(
   metadata: { deviceWidth?: number; deviceHeight?: number } | undefined,
   viewport: { width: number; height: number },
+  pixels?: { width: number; height: number } | null,
 ): boolean {
-  if (!metadata?.deviceWidth || !metadata.deviceHeight) return false;
-  return metadata.deviceWidth === viewport.width * SHARP_CLIP_SCALE && metadata.deviceHeight === viewport.height * SHARP_CLIP_SCALE;
+  const atCaptureSize = (size: { width?: number; height?: number } | null | undefined) =>
+    !!size?.width && !!size.height && size.width === viewport.width * SHARP_CLIP_SCALE && size.height === viewport.height * SHARP_CLIP_SCALE;
+  if (atCaptureSize(pixels)) return true;
+  return atCaptureSize({ width: metadata?.deviceWidth, height: metadata?.deviceHeight });
+}
+
+/** Cuántos caracteres base64 se decodifican para localizar el marcador SOF (múltiplo de 4). */
+const JPEG_HEADER_B64 = 131_072;
+
+/**
+ * Ancho y alto en píxeles del JPEG de `Page.screencastFrame.data` (marcador SOFn), sin decodificarlo.
+ * Medido en Chromium real: algún fotograma de la captura 2x llega con `metadata.deviceWidth/Height` del 1x
+ * (1440x900) pero con la imagen a 2880x1800 (el 3,5x de bytes: 47988 contra 13540 en base64). La metadata
+ * no basta para reconocerlo; el tamaño real de la imagen sí. null si no se encuentra la cabecera.
+ */
+export function jpegPixelSize(data: string): { width: number; height: number } | null {
+  const bytes = Buffer.from(data.length > JPEG_HEADER_B64 ? data.slice(0, JPEG_HEADER_B64) : data, "base64");
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let at = 2;
+  while (at + 3 < bytes.length) {
+    if (bytes[at] !== 0xff) return null;
+    const marker = bytes[at + 1]!;
+    if (marker === 0xff) {
+      at += 1; // relleno
+      continue;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      at += 2; // marcadores sin longitud
+      continue;
+    }
+    if (marker === 0xd9 || marker === 0xda) return null; // fin de imagen o datos: no hubo SOF
+    const length = bytes.readUInt16BE(at + 2);
+    // SOF0..SOF15 salvo DHT (C4), JPG (C8) y DAC (CC)
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (at + 9 > bytes.length) return null;
+      const height = bytes.readUInt16BE(at + 5);
+      const width = bytes.readUInt16BE(at + 7);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (length < 2) return null;
+    at += 2 + length;
+  }
+  return null;
 }
 
 export const SCREENCAST_ECHO_GRACE_MS = 300;

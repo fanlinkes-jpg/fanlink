@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from "playwright";
 import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { startLiveCast, type LiveCast, type LiveFrame } from "../live/session.ts";
-import { isRepeatScreencastFrame, isSharpCaptureFrame, MAX_FAILED_CALIBRATIONS, ScreencastEcho, screencastFrameHash } from "../live/screencast-dedupe.ts";
+import { isRepeatScreencastFrame, isSharpCaptureFrame, jpegPixelSize, MAX_FAILED_CALIBRATIONS, ScreencastEcho, screencastFrameHash } from "../live/screencast-dedupe.ts";
 
 test("un fotograma 1x idéntico se reconoce por sha1 de event.data", () => {
   const data = Buffer.from("jpeg-bytes").toString("base64");
@@ -210,7 +212,7 @@ async function step(ms: number, work: () => Promise<unknown>): Promise<Step> {
 const describeStep = (result: Step): string => (result.state === "error" ? `falló (${result.error instanceof Error ? result.error.message : String(result.error)})` : result.state === "timeout" ? "no terminó" : "ok");
 
 /** Procesos principales de Chromium (no los `--type=`) que cuelgan de este proceso. Linux: /proc. */
-function chromeMainPids(): number[] {
+function chromeMainPids(root = process.pid): number[] {
   let entries: string[];
   try {
     entries = readdirSync("/proc");
@@ -230,10 +232,10 @@ function chromeMainPids(): number[] {
     }
   }
   const descends = (pid: number): boolean => {
-    for (let at = pid, hops = 0; at > 1 && hops < 64; at = parent.get(at) ?? 0, hops += 1) if (at === process.pid) return true;
+    for (let at = pid, hops = 0; at > 1 && hops < 64; at = parent.get(at) ?? 0, hops += 1) if (at === root) return true;
     return false;
   };
-  return [...argv].filter(([pid, cmd]) => pid !== process.pid && /chrom/i.test(cmd.split("\0")[0] ?? "") && !cmd.includes("--type=") && descends(pid)).map(([pid]) => pid);
+  return [...argv].filter(([pid, cmd]) => pid !== root && /chrom/i.test(cmd.split("\0")[0] ?? "") && !cmd.includes("--type=") && descends(pid)).map(([pid]) => pid);
 }
 
 function processAlive(pid: number): boolean {
@@ -258,10 +260,20 @@ async function stillAlive(pids: number[], ms: number): Promise<number[]> {
 type Launched = { browser: Browser; pids: number[] };
 
 /** Lanza Chromium y anota su proceso principal para poder matarlo si el cierre se cuelga. */
-async function launchBrowser(): Promise<Launched> {
-  const before = new Set(chromeMainPids());
-  const browser = await chromium.launch({ headless: true, timeout: 30_000 });
-  return { browser, pids: chromeMainPids().filter((pid) => !before.has(pid)) };
+async function launchBrowser(deps: { launch: () => Promise<Browser>; mainPids: () => number[]; procAvailable: boolean } = {
+  launch: () => chromium.launch({ headless: true, timeout: 30_000 }),
+  mainPids: chromeMainPids,
+  procAvailable: existsSync("/proc/self/stat"),
+}): Promise<Launched> {
+  const before = new Set(deps.mainPids());
+  const browser = await deps.launch();
+  const pids = deps.mainPids().filter((pid) => !before.has(pid));
+  if (pids.length === 0 && deps.procAvailable) {
+    // Sin pids no habría con qué matar un Chromium colgado: el cierre se saltaría el SIGKILL sin avisar.
+    await browser.close().catch(() => undefined);
+    throw new Error("launchBrowser: no se encontró el proceso principal de Chromium que cuelga de este proceso");
+  }
+  return { browser, pids };
 }
 
 const CLOSE_LIMITS = { close: 8_000, cdp: 5_000, exit: 2_000, kill: 2_000 };
@@ -342,6 +354,70 @@ test("closeBrowser: si close() rechaza no se salta Browser.close por CDP", async
   }
 });
 
+/** node con «chrom» en argv[0]: sirve para probar chromeMainPids sin lanzar un Chromium. */
+function fakeChromeBin(): { dir: string; bin: string } {
+  const dir = mkdtempSync(join(tmpdir(), "fake-chrome-"));
+  const bin = join(dir, "chromium-fake");
+  symlinkSync(process.execPath, bin);
+  return { dir, bin };
+}
+
+test("chromeMainPids: lista un Chromium hijo de este proceso y no uno ajeno (otro agente)", async () => {
+  const { dir, bin } = fakeChromeBin();
+  const kill = (pid: number | undefined) => {
+    if (!pid) return;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // ya no está
+    }
+  };
+  let mine: number | undefined;
+  let foreign: number | undefined;
+  try {
+    // node como «chromium»: espera 60 s. Descendiente directo de este proceso.
+    const child = spawn(bin, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    mine = child.pid!;
+    // Ajeno: lo lanza un sh que termina, así que queda huérfano (colgando de init, no de este proceso).
+    const launcher = spawn("sh", ["-c", `"${bin}" -e "setTimeout(() => {}, 60000)" >/dev/null 2>&1 & echo $!`], { stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    launcher.stdout!.on("data", (chunk: Buffer) => { out += chunk.toString(); });
+    await new Promise((resolve) => launcher.once("close", resolve));
+    foreign = Number(out.trim());
+    assert.ok(Number.isInteger(foreign) && foreign > 1, `pid del Chromium ajeno: «${out}»`);
+    // Esperar a que el huérfano se haya reparentado y a que ambos tengan ya su argv[0].
+    const end = Date.now() + 5_000;
+    let listed = chromeMainPids();
+    while (Date.now() < end && !listed.includes(mine)) {
+      await quiet(25);
+      listed = chromeMainPids();
+    }
+    assert.ok(listed.includes(mine), "el Chromium hijo de este proceso sí se lista");
+    assert.ok(!listed.includes(foreign), "un Chromium que no cuelga de este proceso no se lista (no se mataría)");
+  } finally {
+    kill(mine);
+    kill(foreign);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("launchBrowser: falla si no identifica el proceso principal de Chromium (y cierra el navegador)", async () => {
+  let closed = false;
+  const fake = { close: async () => { closed = true; } } as unknown as Browser;
+  await assert.rejects(
+    launchBrowser({ launch: async () => fake, mainPids: () => [], procAvailable: true }),
+    /no se encontró el proceso principal de Chromium/,
+  );
+  assert.equal(closed, true, "el navegador lanzado se cierra antes de fallar");
+  // Sin /proc (no Linux) no hay forma de saberlo: no se exige.
+  const launched = await launchBrowser({ launch: async () => fake, mainPids: () => [], procAvailable: false });
+  assert.deepEqual(launched.pids, []);
+  // Con un pid nuevo, lo devuelve.
+  let calls = 0;
+  const found = await launchBrowser({ launch: async () => fake, mainPids: () => (calls++ === 0 ? [10] : [10, 42]), procAvailable: true });
+  assert.deepEqual(found.pids, [42]);
+});
+
 test("un fotograma al tamaño de la captura nítida (2x del viewport) se reconoce y uno 1x no", () => {
   const viewport = { width: 1440, height: 900 };
   assert.equal(isSharpCaptureFrame({ deviceWidth: 2880, deviceHeight: 1800 }, viewport), true);
@@ -349,13 +425,39 @@ test("un fotograma al tamaño de la captura nítida (2x del viewport) se reconoc
   assert.equal(isSharpCaptureFrame({ deviceWidth: 2880, deviceHeight: 900 }, viewport), false);
   assert.equal(isSharpCaptureFrame({}, viewport), false);
   assert.equal(isSharpCaptureFrame(undefined, viewport), false);
+  // La imagen manda: metadata del 1x pero píxeles de la captura (lo medido en el fallo) también es un artefacto.
+  assert.equal(isSharpCaptureFrame({ deviceWidth: 1440, deviceHeight: 900 }, viewport, { width: 2880, height: 1800 }), true);
+  assert.equal(isSharpCaptureFrame(undefined, viewport, { width: 2880, height: 1800 }), true);
+  assert.equal(isSharpCaptureFrame({ deviceWidth: 1440, deviceHeight: 900 }, viewport, { width: 1440, height: 900 }), false);
+  assert.equal(isSharpCaptureFrame({ deviceWidth: 1440, deviceHeight: 900 }, viewport, null), false);
+});
+
+/** JPEG mínimo (solo cabeceras) con relleno, un APPn grande (p. ej. un perfil ICC) antes del SOF y las dimensiones indicadas. */
+function fakeJpegHeader(width: number, height: number, appBytes = 0): string {
+  const be = (n: number) => Buffer.from([n >> 8, n & 0xff]);
+  const parts: Buffer[] = [Buffer.from([0xff, 0xd8]), Buffer.from([0xff, 0xe0]), be(16), Buffer.alloc(14, 0x41)];
+  if (appBytes > 0) parts.push(Buffer.from([0xff, 0xe2]), be(appBytes + 2), Buffer.alloc(appBytes, 0x42));
+  parts.push(Buffer.from([0xff, 0xff])); // relleno antes del marcador
+  parts.push(Buffer.from([0xff, 0xdb]), be(67), Buffer.alloc(65, 1));
+  parts.push(Buffer.from([0xff, 0xc0]), be(17), Buffer.from([8]), be(height), be(width), Buffer.from([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]));
+  parts.push(Buffer.from([0xff, 0xda, 0x00, 0x0c, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]), Buffer.alloc(50, 0x55), Buffer.from([0xff, 0xd9]));
+  return Buffer.concat(parts).toString("base64");
+}
+
+test("jpegPixelSize: lee ancho y alto del SOF sin decodificar, también tras un APPn grande; null si no hay JPEG", () => {
+  assert.deepEqual(jpegPixelSize(fakeJpegHeader(1440, 900)), { width: 1440, height: 900 });
+  assert.deepEqual(jpegPixelSize(fakeJpegHeader(2880, 1800)), { width: 2880, height: 1800 });
+  assert.deepEqual(jpegPixelSize(fakeJpegHeader(2880, 1800, 40_000)), { width: 2880, height: 1800 }, "tras un APP2 de 40 KB");
+  assert.equal(jpegPixelSize(Buffer.from("no es un jpeg").toString("base64")), null);
+  assert.equal(jpegPixelSize(""), null);
+  assert.equal(jpegPixelSize(fakeJpegHeader(2880, 1800).slice(0, 12)), null, "truncado antes del SOF");
 });
 
 /** Chromium real + session.ts real: solo el sitio es un HTML local servido como onlyfans.com. */
 type Harness = {
   page: Page;
   context: BrowserContext;
-  frames: Array<{ t: number; sharp: boolean; jpeg: Buffer }>;
+  frames: Array<{ t: number; sharp: boolean; jpeg: Buffer; width: number; height: number }>;
   captures: () => number;
   cast: LiveCast;
   close: () => Promise<void>;
@@ -406,7 +508,7 @@ async function harnessOn({ browser, pids }: Launched, html: string, wrapSend?: W
     fanKey: null,
     accountUserId: null,
     section: "notifications",
-    onFrame: (frame: LiveFrame) => frames.push({ t: Date.now(), sharp: frame.sharp === true, jpeg: frame.jpeg }),
+    onFrame: (frame: LiveFrame) => frames.push({ t: Date.now(), sharp: frame.sharp === true, jpeg: frame.jpeg, width: frame.width, height: frame.height }),
     onSharpCapture: () => {
       captures += 1;
     },
@@ -519,6 +621,74 @@ test("session.ts real: un fotograma del screencast al tamaño de la captura nít
     emit(BROWSER_FINGERPRINT.viewport.width, BROWSER_FINGERPRINT.viewport.height, "control-1x");
     await until(() => live.frames.length > framesBefore, 3_000);
     assert.ok(live.frames.length > framesBefore && live.frames[framesBefore]!.sharp === false, "el control 1x sí se pinta (la inyección llega a la sesión)");
+  } finally {
+    await live.close();
+  }
+});
+
+/**
+ * Medido en Chromium real (traza bajo carga): durante la captura de confirmación llegó un fotograma con
+ * `deviceWidth/Height` 1440x900 pero la imagen a 2880x1800 (47988 caracteres base64 contra 13540 del 1x). La metadata
+ * no lo delataba, entraba en la ventana de eco como «cambio», se pintaba y pedía 3 capturas más en una página quieta.
+ * Se inyecta la propia captura 2x con metadata 1x: ni se pinta ni pide captura.
+ */
+test("session.ts real: un fotograma con metadata 1x pero imagen a 2x no se pinta ni pide otra captura", { timeout: 60_000 }, async () => {
+  const sessions: CDPSession[] = [];
+  const live = await harness(PAGE_STATIC, undefined, (session) => sessions.push(session));
+  try {
+    await until(() => live.captures() >= 2 && lastSharp(live.frames) != null);
+    assert.ok(await untilQuietCaptures(live, 800), `la página estática no se estabilizó (capturas=${live.captures()})`);
+    const sharp = lastSharp(live.frames)!;
+    assert.deepEqual(jpegPixelSize(sharp.jpeg.toString("base64")), { width: BROWSER_FINGERPRINT.viewport.width * 2, height: BROWSER_FINGERPRINT.viewport.height * 2 }, "la captura real de Chromium es 2x");
+    const one = live.frames.find((f) => !f.sharp)!;
+    assert.deepEqual(jpegPixelSize(one.jpeg.toString("base64")), { width: BROWSER_FINGERPRINT.viewport.width, height: BROWSER_FINGERPRINT.viewport.height }, "el fotograma del screencast es 1x");
+    const emit = (jpeg: Buffer, tag: string) => {
+      const payload = { data: Buffer.concat([jpeg, Buffer.from(tag)]).toString("base64"), sessionId: 987655, metadata: { deviceWidth: BROWSER_FINGERPRINT.viewport.width, deviceHeight: BROWSER_FINGERPRINT.viewport.height } };
+      for (const session of sessions) (session as unknown as { emit(event: string, payload: unknown): boolean }).emit("Page.screencastFrame", payload);
+    };
+    const capturesBefore = live.captures();
+    const framesBefore = live.frames.length;
+    emit(sharp.jpeg, "2x-con-metadata-1x");
+    await quiet(2_000);
+    assert.equal(live.frames.length, framesBefore, "el fotograma con imagen 2x no se pinta aunque su metadata diga 1x");
+    assert.equal(live.captures(), capturesBefore, "y no pide otra captura nítida");
+    emit(one.jpeg, "control-1x-real");
+    await until(() => live.frames.length > framesBefore, 3_000);
+    assert.ok(live.frames.length > framesBefore && live.frames[framesBefore]!.sharp === false, "el control 1x sí se pinta (la inyección llega a la sesión)");
+  } finally {
+    await live.close();
+  }
+});
+
+/**
+ * R1: el viewport de la sesión solo cambia si `Emulation.setDeviceMetricsOverride` se resuelve. Si falla y se
+ * asignara igualmente, con un panel justo a la mitad del real (720x450) los fotogramas reales de 1440x900
+ * pasarían por «capturas nítidas» (2x del viewport supuesto) y se descartarían sin pintar ni autocorregirse.
+ */
+test("session.ts real: si Emulation.setDeviceMetricsOverride falla, el viewport no cambia y un cambio real se sigue pintando", { timeout: 40_000 }, async () => {
+  const half = { width: BROWSER_FINGERPRINT.viewport.width / 2, height: BROWSER_FINGERPRINT.viewport.height / 2 };
+  let overrides = 0;
+  const live = await harness(PAGE_STATIC, (_page, send) => async (method, params) => {
+    if (method === "Emulation.setDeviceMetricsOverride") {
+      overrides += 1;
+      throw new Error("override rechazado");
+    }
+    return send(method, params);
+  });
+  try {
+    await until(() => live.captures() >= 2 && lastSharp(live.frames) != null);
+    assert.ok(await untilQuietCaptures(live, 800), `la página estática no se estabilizó (capturas=${live.captures()})`);
+    await live.cast.send({ type: "resize", width: half.width, height: half.height });
+    assert.equal(overrides, 1, "el resize intentó el override (y falló)");
+    const before = live.frames.length;
+    await live.page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 250"; });
+    await until(() => live.frames.slice(before).some((f) => !f.sharp), 5_000);
+    const repainted = live.frames.slice(before).find((f) => !f.sharp);
+    assert.ok(repainted, "el cambio real se pinta en 1x: sus fotogramas de 1440x900 no se confunden con capturas nítidas");
+    assert.deepEqual([repainted!.width, repainted!.height], [BROWSER_FINGERPRINT.viewport.width, BROWSER_FINGERPRINT.viewport.height], "el viewport de la sesión sigue siendo el real");
+    // Un segundo resize al mismo tamaño reintenta el override (no se dio por aplicado).
+    await live.cast.send({ type: "resize", width: half.width, height: half.height });
+    assert.equal(overrides, 2, "al fallar no se marca como aplicado: el siguiente resize reintenta");
   } finally {
     await live.close();
   }

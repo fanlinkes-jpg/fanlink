@@ -12,7 +12,7 @@ import { isLiveChallengeText, isLiveLoginText, LIVE_CHALLENGE_NOTICE, LIVE_LOGIN
 import { loginUserAgentOverride } from "./fingerprint.ts";
 import { nativeIdentityEnabled } from "../sessions/native-identity.ts";
 import { captureSharp, SharpStill } from "./sharp.ts";
-import { isSharpCaptureFrame, ScreencastEcho, screencastFrameHash } from "./screencast-dedupe.ts";
+import { isSharpCaptureFrame, jpegPixelSize, ScreencastEcho, screencastFrameHash } from "./screencast-dedupe.ts";
 import { isTargetClosedMessage, LIVE_CLOSED_NOTICE } from "./closed.ts";
 import { clearancePresent, liveChallengeUrl, liveRequestTrace, liveViewDebug, vaultCdnTrace, vaultWebTrace } from "./debug.ts";
 import { newArmedPage } from "../sessions/page-fingerprint.ts";
@@ -422,9 +422,16 @@ export async function startLiveCast(input: {
       appliedKey = key;
       return;
     }
+    // El viewport de la sesión solo cambia si Chrome aceptó el override: si falla, seguir con el tamaño
+    // nuevo desfasaría `isSharpCaptureFrame` (un panel justo a la mitad descartaría los fotogramas reales)
+    // y, sin appliedKey, el siguiente resize reintenta.
+    const accepted = await cdp.send("Emulation.setDeviceMetricsOverride", metrics).then(() => true, () => false);
+    if (!accepted) {
+      console.info(`[fanlink:navegador] vista=live viewport=${key} rechazado motivo=${why} perfil=${input.accountId}`);
+      return;
+    }
     appliedKey = key;
     viewport = { width: metrics.width, height: metrics.height };
-    await cdp.send("Emulation.setDeviceMetricsOverride", metrics).catch(() => undefined);
     console.info(`[fanlink:navegador] vista=live viewport=${key} modo=${mode === "panel" && panelSize ? "panel" : "fijo"} motivo=${why} screen=${metrics.screenWidth}x${metrics.screenHeight} perfil=${input.accountId}`);
     // Sin parar ni reiniciar el screencast: Chrome sigue el nuevo viewport en el mismo stream.
     lastImageAt = Date.now();
@@ -514,7 +521,7 @@ export async function startLiveCast(input: {
     lastImageAt = now;
     castRestarts = 0;
     // Los fotogramas al tamaño de la captura nítida (2x) son artefactos de captureScreenshot: ni se pintan ni cuentan como eco.
-    if (isSharpCaptureFrame(event.metadata, viewport)) return;
+    if (isSharpCaptureFrame(event.metadata, viewport, jpegPixelSize(event.data))) return;
     if (echo.frame(event.data) === "ignorar") return;
     const hot = now < hotUntil;
     // 0,8: la fluctuación de Chrome (≈35 ms entre fotogramas) no debe tirar la mitad a 30 fps.
