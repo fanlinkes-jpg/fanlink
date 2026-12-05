@@ -277,8 +277,8 @@ export const listChatFanCards = createServerFn({ method: "POST" })
     return { threads };
   })
   .handler(async ({ context, data }): Promise<{ fans: ChatFanCard[] }> => {
-    const { listChatFanCardViews } = await import("./of-sessions-runtime.server");
-    return listChatFanCardViews(context.userId, data.threads);
+    const { listChatFanCardViews, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("listChatFanCards", null, () => listChatFanCardViews(context.userId, data.threads));
   });
 
 export const setSyncInterval = createServerFn({ method: "POST" })
@@ -299,6 +299,14 @@ export const listCreatorChats = createServerFn({ method: "GET" })
   .handler(async ({ context, data }): Promise<CreatorChatList> => {
     const { listCreatorChatViews, timedServerFn } = await import("./of-sessions-runtime.server");
     return timedServerFn("listCreatorChats", data.open?.creatorId, () => listCreatorChatViews(context.userId, data.open));
+  });
+
+/** Contadores de no leídos para la columna de creadoras y el menú. Sin hilos ni mensajes. */
+export const listChatCounters = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }): Promise<{ threads: Array<{ creatorId: string; unread: number }>; ofChatUnread: Array<{ creatorId: string; count: number }> }> => {
+    const { listChatCounterViews, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("listChatCounters", null, () => listChatCounterViews(context.userId));
   });
 
 export const syncCreatorChats = createServerFn({ method: "POST" })
@@ -429,8 +437,8 @@ export const markChatOpened = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; threadKey: string }) => input)
   .handler(async ({ context, data }): Promise<{ marked: boolean }> => {
-    const { markChatOpenedView } = await import("./of-sessions-runtime.server");
-    return markChatOpenedView(context.userId, data);
+    const { markChatOpenedView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("markChatOpened", data.creatorId, () => markChatOpenedView(context.userId, data));
   });
 
 export const readFanPurchases = createServerFn({ method: "GET" })
@@ -461,16 +469,16 @@ export const readThreadHistory = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; threadKey: string }) => input)
   .handler(async ({ context, data }) => {
-    const { readThreadHistoryView } = await import("./of-sessions-runtime.server");
-    return readThreadHistoryView(context.userId, data);
+    const { readThreadHistoryView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("readThreadHistory", data.creatorId, () => readThreadHistoryView(context.userId, data));
   });
 
 export const loadMoreChats = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string }) => input)
   .handler(async ({ context, data }) => {
-    const { loadMoreChatsView } = await import("./of-sessions-runtime.server");
-    return loadMoreChatsView(context.userId, data);
+    const { loadMoreChatsView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("loadMoreChats", data.creatorId, () => loadMoreChatsView(context.userId, data));
   });
 
 export const searchCreatorChats = createServerFn({ method: "POST" })
@@ -480,8 +488,8 @@ export const searchCreatorChats = createServerFn({ method: "POST" })
     query: input.query.slice(0, 30),
   }))
   .handler(async ({ context, data }) => {
-    const { searchChatsView } = await import("./of-sessions-runtime.server");
-    return searchChatsView(context.userId, data);
+    const { searchChatsView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("searchCreatorChats", data.creatorId, () => searchChatsView(context.userId, data));
   });
 
 export const readChatVault = createServerFn({ method: "POST" })
@@ -583,8 +591,8 @@ export const sendChatMessage = createServerFn({ method: "POST" })
     replyToMessageId?: string | null;
   }) => input)
   .handler(async ({ context, data }) => {
-    const { sendChatMessageView } = await import("./of-sessions-runtime.server");
-    return sendChatMessageView(context.userId, data);
+    const { sendChatMessageView, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("sendChatMessage", data.creatorId, () => sendChatMessageView(context.userId, data));
   });
 
 export const discardChatOutbound = createServerFn({ method: "POST" })

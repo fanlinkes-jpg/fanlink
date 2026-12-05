@@ -10,7 +10,7 @@ import { normalizeReportPrefs, REPORT_PREF_KEY, type ReportPrefs } from "./creat
 import { saveStatValues } from "../../server/of-sessions/metrics/stats-store.ts";
 import { archivedBillingInScope, assertCreatorAccess, assertOwnerForce, canManageOfSessions, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, hasPerm, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
-import { dbSource, getSql, pgliteDataDir } from "@/lib/db";
+import { dbSource, getSql, pgliteDataDir, setQueryObserver } from "@/lib/db";
 import { listDeletedCreators, readPausedCreatorIds, readWorkspaceState, removeAccountFiles, removeFromAccountsFile } from "../../server/of-sessions/store/account-cleanup.mjs";
 import {
   afterDropCommitRows,
@@ -70,7 +70,7 @@ import { chatIntervalMinFromEnv } from "../../server/of-sessions/sync/chats.ts";
 import { chatIntervalMinutes, inboxIsOpen, activeThreadWatches } from "../../server/of-sessions/sync/live.ts";
 import { openWatchContext, runInboxWatch } from "../../server/of-sessions/sync/inbox-watch.ts";
 import { pickAccountWatch } from "../../server/of-sessions/sync/watch-plan.ts";
-import { ensureHistoryThread, listChatMeta, listChats, listOpenHistory, listPendingOutbounds, listRecentMatches, listThreadHistory, markChatList, markHistory, markOutboundAwaiting, noteHistoryCursor, recordOutbound, saveChatRead, saveFanCards } from "../../server/of-sessions/sync/chat-store.ts";
+import { ensureHistoryThread, listChatCounters, listChatMeta, listChats, listOpenHistory, listPendingOutbounds, listRecentMatches, listThreadHistory, markChatList, markHistory, markOutboundAwaiting, noteHistoryCursor, recordOutbound, saveChatRead, saveFanCards } from "../../server/of-sessions/sync/chat-store.ts";
 import { historyAdvance, historyCandidates, historyLoopEnabled, historyPerMinute, listPageDone, nextHistoryThread } from "../../server/of-sessions/sync/history.ts";
 import { captureChatListPage } from "../../server/of-sessions/sync/history-scroll.ts";
 import { openWorkPage } from "../../server/of-sessions/sessions/work-page.ts";
@@ -86,6 +86,8 @@ import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifica
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
 import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
+import { chatViewMemo, isChatWrite, invalidateChatViews } from "../../server/of-sessions/sync/chat-view-cache.ts";
+import { createShortMemo } from "../../server/of-sessions/sync/short-memo.ts";
 import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts";
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
 import { idleListGet, idleRefreshEnv, refreshIdleSpend, refreshIdleVault } from "../../server/of-sessions/sync/idle-refresh-run.ts";
@@ -94,7 +96,7 @@ import { bindSignedViews, listOnlineFansView, loadMoreChatsSignedView, markChatO
 
 export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView };
 export { timedServerFn };
-import { loadSignRules } from "../../server/of-sessions/sync/of-sign.ts";
+import { loadSignRules, startSignRulesWarmer } from "../../server/of-sessions/sync/of-sign.ts";
 import { prepareVaultSend } from "../../server/of-sessions/sync/vault-store.ts";
 import { canSeeOnlineFans, cancelOnlineBroadcast, deliverTextReplyPost, emptyOnlineBroadcast, onlineBroadcastGate, refuseOnlineBroadcast, sendOnlineBroadcast, type OnlineBroadcastResult } from "../../server/of-sessions/send/online-broadcast.ts";
 import { claimOnlineOutbound, finishOnlineOutbound, noteStaleOnlineSends, resolveStaleOnlineSend } from "../../server/of-sessions/send/online-claim.ts";
@@ -926,6 +928,8 @@ function bootChatLoop(sessions: SessionManager): void {
   if (process.env.FANLINK_SYNC_ENABLED === "false") return;
   if (process.execArgv.includes("--test")) return;
   if (globalRef.__ofChatLoop__) return;
+  // La regla de firma se renueva sola antes de caducar: ningún envío paga la descarga.
+  startSignRulesWarmer(fetch);
   globalRef.__ofChatLoop__ = startSyncLoop({
     intervalMin: async () => chatIntervalMinutes(
       await readChatIntervalMin(await getSql(), chatIntervalMinFromEnv(process.env.FANLINK_CHAT_SYNC_MIN)),
@@ -1102,9 +1106,26 @@ async function creatorHandle(creatorId: string): Promise<string> {
   return typeof creator?.handle === "string" && !isPlaceholderHandle(creator.handle) ? creator.handle : "";
 }
 
+/** Quien es y qué puede ver, recordado unos segundos: cada llamada del servidor repetía 4-6 consultas. 0 lo apaga. */
+function accessMemoMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.FANLINK_ACCESS_MEMO_MS?.trim();
+  const value = raw ? Number(raw) : NaN;
+  if (Number.isFinite(value) && value >= 0) return Math.min(10_000, Math.floor(value));
+  return process.execArgv.includes("--test") ? 0 : 3_000;
+}
+const accessMemo = createShortMemo<Awaited<ReturnType<typeof ensureStaff>>>({ ttlMs: accessMemoMs(), maxEntries: 200 });
+const STAFF_WRITE = /^\s*(insert\s+into|update|delete\s+from)\s+(staff_profile|creator_grant)\b/i;
+// Cualquier escritura de este proceso en la bandeja o en los permisos deja viejo lo recordado.
+// El `update staff_profile set last_seen_at` de ensureStaff no cambia permisos: no cuenta.
+setQueryObserver((text) => {
+  if (isChatWrite(text)) invalidateChatViews();
+  if (STAFF_WRITE.test(text) && !/set\s+last_seen_at\s*=/i.test(text)) accessMemo.invalidate();
+});
+
 async function accessFor(userId: string) {
   const sql = await getSql();
-  return ensureStaff(sql, userId, !authConfigured && userId === DEV_USER_ID);
+  const devMode = !authConfigured && userId === DEV_USER_ID;
+  return accessMemo.get(`${userId}:${devMode ? "dev" : ""}`, () => ensureStaff(sql, userId, devMode));
 }
 
 bindSignedViews({ accessFor, sessions: getOfSessionManager, sql: getSql });
@@ -1290,8 +1311,31 @@ export async function setSyncIntervalView(
   return { intervalMin, chatIntervalMin };
 }
 
+/** Solo los contadores de no leídos (columna de creadoras y menú): sin hilos completos ni mensajes. */
+export async function listChatCounterViews(userId: string): Promise<{ threads: Array<{ creatorId: string; unread: number }>; ofChatUnread: Array<{ creatorId: string; count: number }> }> {
+  const access = await accessFor(userId);
+  const sessions = await getOfSessionManager();
+  const accounts = await sessions.listAccounts();
+  const creatorIds = creatorIdsForChats(
+    access,
+    accounts.flatMap((account) => (account.creatorId ? [account.creatorId] : [])),
+  );
+  const sql = await getSql();
+  const [threads, ofChatUnread] = await Promise.all([
+    listChatCounters(sql, creatorIds),
+    ofChatUnreadFor(sql, creatorIds),
+  ]);
+  return { threads, ofChatUnread };
+}
+
 export async function listCreatorChatViews(userId: string, open: { creatorId: string; threadKey: string } | null = null): Promise<CreatorChatList> {
   const access = await accessFor(userId);
+  // Lo mismo para quien ve lo mismo (mismas cuentas y mismo hilo abierto): una sola carga a la vez y unos segundos de reuso.
+  const scope = JSON.stringify([access.role, [...access.perms].sort(), [...access.creatorIds].sort(), open?.creatorId ?? "", open?.threadKey ?? ""]);
+  return chatViewMemo.get(scope, () => buildCreatorChatViews(access, open)) as Promise<CreatorChatList>;
+}
+
+async function buildCreatorChatViews(access: Awaited<ReturnType<typeof accessFor>>, open: { creatorId: string; threadKey: string } | null): Promise<CreatorChatList> {
   const sessions = await getOfSessionManager();
   const accounts = await applyDerivedConnections(sessions, await sessions.listAccounts());
   const creatorIds = creatorIdsForChats(

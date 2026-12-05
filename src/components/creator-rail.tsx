@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { CreatorColumn } from "@/components/creator-tabs";
 import { useCrm } from "@/lib/crm";
 import { creatorChipBadges, readInboxCreator, resolveInboxCreator, writeInboxCreator } from "@/lib/inbox-scope";
-import { listCreatorChats } from "@/lib/of-sessions";
+import { listChatCounters } from "@/lib/of-sessions";
 import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
 import { useCreatorSessions } from "@/lib/use-creator-sessions";
 
@@ -21,7 +21,7 @@ export function CreatorRail() {
   useEffect(() => {
     let stop = false;
     const pull = () => {
-      void listCreatorChats().then((list) => {
+      void listChatCounters().then((list) => {
         if (stop) return;
         setThreads(list.threads.map((thread) => ({ creatorId: thread.creatorId, unread: thread.unread })));
         setOfChats(list.ofChatUnread ?? []);
