@@ -2441,7 +2441,7 @@ export async function runChatMessageActionView(
  * «Anular envío» de un masivo: devuelve con qué anular cada mensaje en OnlyFans (la misma ruta que «Cancelar envío»
  * del chat: DELETE /api2/v2/messages/{id}), o el motivo por el que no. Interruptores: los del masivo (massUnsendGate:
  * FANLINK_ENABLE_SEND, FANLINK_ENABLE_MASS_SEND=true, cuenta en FANLINK_MASS_TEST_ACCOUNTS y FANLINK_MASS_DRY_RUN=false
- * exacto) y, dentro, los del chat (writeMessageAction: FANLINK_ENABLE_SEND + FANLINK_SEND_ALLOW_ACCOUNTS).
+ * exacto).
  * No llama a OnlyFans hasta que se usa `unsend`. No toca sesiones ni variables.
  */
 export async function massUnsendWriter(creatorId: string): Promise<
