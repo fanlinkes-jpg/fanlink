@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
-import { WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
+import { canAccessCreator, seesAllCreators, WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
+import { resolveChatLiveScope } from "../sync/live.ts";
 import { handleChatMedia, handleVaultMedia, handleVaultQuery, handleVaultSend } from "../http/vault-http.ts";
 import { scopedCreatorIds } from "../http/vault-accounts.ts";
 import { dashboardViewFor } from "../metrics/dashboard.ts";
@@ -149,4 +150,51 @@ test("dashboard: un miembro no recibe euros ni la tercera cuenta; la dueña sí"
 test("Operaciones y sus secciones (Banco, Estadísticas, Estados de cuenta) no se abren a un miembro", () => {
   assert.equal(liveViewSectionAccess("notifications", "member").ok, false);
   assert.equal(liveViewSectionAccess("notifications", "owner").ok, true);
+});
+
+test("SSE /api/chat-live: un chatter no ve el cursor de una creadora ajena; una permitida sí", () => {
+  const allowed = ["c-alba", "c-nora"];
+  const canAccess = (id: string) => canAccessCreator(chatter, id);
+  const seesAll = seesAllCreators(chatter);
+  assert.equal(seesAll, false);
+  const denied = resolveChatLiveScope({ requested: "c-tercera", watchCreatorId: "c-tercera", allowed, canAccess, seesAll });
+  assert.deepEqual(denied, { ok: false }, "scope de una ajena se rechaza (403)");
+  const alsoDenied = resolveChatLiveScope({ requested: null, watchCreatorId: "c-tercera", allowed, canAccess, seesAll: false });
+  assert.equal(alsoDenied.ok, true);
+  if (alsoDenied.ok) {
+    assert.deepEqual([...alsoDenied.cursorOf as string[]].sort(), ["c-alba", "c-nora"]);
+    assert.equal(alsoDenied.watchCreatorId, null, "creatorId ajeno no se vigila");
+    assert.equal(alsoDenied.memoKey.includes("c-tercera"), false);
+  }
+  const ok = resolveChatLiveScope({ requested: "c-alba", watchCreatorId: "c-alba", allowed, canAccess, seesAll });
+  assert.equal(ok.ok, true);
+  if (ok.ok) {
+    assert.equal(ok.cursorOf, "c-alba");
+    assert.equal(ok.watchCreatorId, "c-alba");
+    assert.equal(ok.memoKey, "c-alba");
+  }
+  const empty = resolveChatLiveScope({ requested: null, watchCreatorId: null, allowed: [], canAccess, seesAll: false });
+  assert.deepEqual(empty, { ok: false }, "sin cuentas asignadas no hay cursor global");
+  const dueña = resolveChatLiveScope({
+    requested: null,
+    watchCreatorId: "c-tercera",
+    allowed: ["c-alba", "c-nora", "c-tercera"],
+    canAccess: (id) => canAccessCreator(owner, id),
+    seesAll: seesAllCreators(owner),
+  });
+  assert.equal(dueña.ok, true);
+  if (dueña.ok) {
+    assert.equal(dueña.cursorOf, null, "la dueña sin scope mira el cursor global");
+    assert.equal(dueña.watchCreatorId, "c-tercera");
+    assert.equal(dueña.memoKey, "");
+  }
+  const dueñaPide = resolveChatLiveScope({
+    requested: "c-tercera",
+    watchCreatorId: "c-tercera",
+    allowed: ["c-alba", "c-nora", "c-tercera"],
+    canAccess: (id) => canAccessCreator(owner, id),
+    seesAll: true,
+  });
+  assert.equal(dueñaPide.ok, true);
+  if (dueñaPide.ok) assert.equal(dueñaPide.cursorOf, "c-tercera");
 });

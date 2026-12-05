@@ -539,7 +539,8 @@ export function digestMessagesSql(input: {
            where t.creator_id in (${filter})
            union all
            -- Mensajes huérfanos (su hilo no tiene fila en of_chat_thread): antes salían en el resumen y se mantienen.
-           -- Se agrupan por el mismo índice y se descartan los que tienen hilo después de agrupar.
+           -- Este subselect agrupa los mensajes de las creadoras pedidas (seq scan de esas cuentas, no de toda la tabla
+           -- de todas) y descarta los que ya tienen fila de hilo. Los que sí tienen hilo se buscan por el índice 0090.
            select g.creator_id, g.thread_key, (${open.replaceAll("t.", "g.")}) as is_open
            from (
              select m.creator_id, m.thread_key from of_chat_message m
@@ -1323,8 +1324,8 @@ export async function noteHistoryCursor(sql: ReadSql, creatorId: string): Promis
 }
 
 export async function listOpenHistory(sql: ReadSql, creatorId: string): Promise<Array<{ threadKey: string; cursor: string | null; done: boolean; stored: number }>> {
-  // `exists` por el índice (creator_id, thread_key, sent_at) y una sola vez por hilo. Los mensajes sin fila de hilo
-  // se agrupan por el mismo índice (ya ordenado) y se descartan los que tienen hilo después de agrupar.
+  // `exists` por el índice (creator_id, thread_key, sent_at) y una sola vez por hilo. Los huérfanos se agrupan
+  // con un seq scan de los mensajes de ESTA creadora (no de toda la tabla de todas) y se descartan los que tienen hilo.
   const rows = await sql.query<{ thread_key: string; history_cursor: string | null; history_done: boolean | string; has_messages: boolean | string }>(
     `select open.thread_key, open.history_cursor, open.history_done, open.has_messages
      from (

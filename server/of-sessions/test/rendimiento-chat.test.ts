@@ -275,6 +275,23 @@ test("el cursor es por creadora: otra cuenta no despierta esta", async () => {
   await pg.close();
 });
 
+test("el cursor de varias cuentas permitidas no mezcla una ajena", async () => {
+  const { pg, sql } = await freshDb();
+  const read = { threads: [thread("9", 1)], messages: [message("m1", "9", "hola", "2026-12-01T10:00:00.000Z")], reason: null, jsonPaths: [], list: "head" as const };
+  await saveChatRead(sql, "c1", read as never, new Date("2026-12-05T10:00:00Z"));
+  const c1 = await readLiveCursor(sql, "c1");
+  await saveChatRead(sql, "c2", { ...read, messages: [message("m9", "9", "otro", "2026-12-02T10:00:00.000Z")] } as never, new Date("2026-12-05T11:00:00Z"));
+  const c2 = await readLiveCursor(sql, "c2");
+  assert.notEqual(c2, c1);
+  assert.equal(await readLiveCursor(sql, ["c1"]), c1, "una lista de una no cambia el de esa");
+  assert.equal(await readLiveCursor(sql, ["c1", "c1"]), c1, "ids repetidos no cambian el resultado");
+  const both = await readLiveCursor(sql, ["c1", "c2"]);
+  assert.equal(both, c2, "el de las dos es el más reciente, que es c2");
+  assert.equal(await readLiveCursor(sql, ["c1", "c3"]), c1, "una cuenta vacía no mueve el de las permitidas");
+  assert.equal(await readLiveCursor(sql, []), null, "sin cuentas permitidas no se consulta el global");
+  await pg.close();
+});
+
 test("los contadores salen igual que la suma de listChats, juntando los hilos del mismo fan", async () => {
   const { pg, sql } = await freshDb();
   await seed(pg);
