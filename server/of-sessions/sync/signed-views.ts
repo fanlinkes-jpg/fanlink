@@ -7,7 +7,7 @@ import { canSeeOnlineFans, onlineBroadcastGate, visibleOnlineCreatorIds } from "
 import type { SessionManager } from "../sessions/session-manager.ts";
 import { accountPause, noteAccountBlock } from "./backoff.ts";
 import { accountApiYieldWaiting, awaitAccountGap, REQUEST_GAP_MS, startAccountChatSearch, withAccountApiChat } from "./api-list-pace.ts";
-import { markOpenedChat, markOpenRejected, markReadGate } from "./mark-read.ts";
+import { markAllChatsRead, markAllReadGate, markChatsSelection, markOpenedChat, markOpenRejected, markReadGate, MARK_SELECTION_MAX } from "./mark-read.ts";
 import { backgroundChatListCap, CHAT_LIST_PAGE, type ChatSearchPartialReason, chatSearchPartialNote, fetchSignedChatListPage, fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
 import { netFetchOf } from "../net/account-net.ts";
 import { loadSignRules } from "./of-sign.ts";
@@ -227,6 +227,134 @@ export async function markChatOpenedView(userId: string, input: { creatorId: str
     onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
   });
   return { marked: result.status != null && result.status >= 200 && result.status < 300 };
+}
+
+export type MarkChatsReadReply = {
+  ok: boolean;
+  /** Cuántos chats quedaron leídos en OnlyFans. */
+  marked: number;
+  /** Texto para el chatter, sencillo y sin datos técnicos. Null si todo fue bien. */
+  reason: string | null;
+};
+
+const MARK_READ_OFF = "Marcar como leído no está activo en esta cuenta.";
+const MARK_ALL_OFF = "Marcar todo como leído no está activo para esta cuenta.";
+
+/** Sesión firmada de la cuenta para escribir marcas de lectura, o el texto que se le enseña al chatter. */
+async function markReadSession(userId: string, creatorIdRaw: string): Promise<{
+  creatorId: string;
+  account: Account;
+  sessions: SessionManager;
+  auth: { cookie: string; userId: string; xBc: string };
+  rules: Awaited<ReturnType<typeof loadSignRules>>;
+  epoch: number;
+} | { reason: string }> {
+  const kit = bound();
+  const access = await kit.accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  const creatorId = parseCreatorId(creatorIdRaw);
+  assertCreatorAccess(access, creatorId);
+  const sessions = await kit.sessions();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  if (!account) return { reason: "Esta cuenta no está conectada." };
+  if (markOpenRejected(account.identityState, accountPause(account.id) != null)) {
+    return { reason: "La cuenta está en pausa un momento. Inténtalo en unos minutos." };
+  }
+  const epoch = sessions.sessionGeneration(account.id);
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { reason: "Sesión caducada, reconecta la cuenta." };
+  }
+  const auth = sessionForApi(state, Date.now());
+  if ("reason" in auth) return { reason: "Sesión caducada, reconecta la cuenta." };
+  const rules = await loadSignRules(fetch, Date.now());
+  return { creatorId, account, sessions, auth, rules, epoch };
+}
+
+/**
+ * «Marcar todo como leído» de una creadora. Escritura real en OnlyFans: `POST /api2/v2/chats/mark-as-read` sin cuerpo.
+ * Apagada salvo FANLINK_CHAT_MARK_READ=true y la cuenta en FANLINK_MARK_ALL_READ_ACCOUNTS. Sin probar contra OnlyFans.
+ */
+export async function markAllChatsReadView(userId: string, input: { creatorId: string }): Promise<MarkChatsReadReply> {
+  const kit = bound();
+  const creatorId = parseCreatorId(input.creatorId);
+  if (!markAllReadGate(process.env.FANLINK_CHAT_MARK_READ, process.env.FANLINK_MARK_ALL_READ_ACCOUNTS, creatorId).allowed) {
+    // Permisos antes que el aviso: quien no puede escribir recibe el error de siempre.
+    const access = await kit.accessFor(userId);
+    if (access.role !== "owner" && !access.perms.includes("mensajes")) throw new WorkspaceAccessError("No tienes permiso para escribir.");
+    assertCreatorAccess(access, creatorId);
+    return { ok: false, marked: 0, reason: MARK_ALL_OFF };
+  }
+  const ready = await markReadSession(userId, input.creatorId);
+  if ("reason" in ready) return { ok: false, marked: 0, reason: ready.reason };
+  const result = await markAllChatsRead({
+    accountId: ready.account.id,
+    creatorId: ready.creatorId,
+    flag: process.env.FANLINK_CHAT_MARK_READ,
+    allowlist: process.env.FANLINK_MARK_ALL_READ_ACCOUNTS,
+    sql: await kit.sql(),
+    fetch: netFetchOf(ready.sessions, ready.account.id, "api2-envio"),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    rules: ready.rules,
+    auth: ready.auth,
+    log: (line) => console.info(line),
+    onSessionRejected: () => ready.sessions.noteApiSessionRejected(ready.account.id, ready.epoch),
+  });
+  if (result.done) return { ok: true, marked: result.cleared, reason: null };
+  if (result.status === 429) return { ok: false, marked: 0, reason: "OnlyFans pide esperar un poco. Inténtalo en unos minutos." };
+  if (result.status === 401) return { ok: false, marked: 0, reason: "Sesión caducada, reconecta la cuenta." };
+  return { ok: false, marked: 0, reason: "No se pudo marcar todo como leído. Inténtalo otra vez." };
+}
+
+/** Marca como leídos los chats elegidos de una creadora, de uno en uno por la ruta de abrir un chat. Máximo `MARK_SELECTION_MAX`. */
+export async function markChatsReadView(userId: string, input: { creatorId: string; threadKeys: string[] }): Promise<MarkChatsReadReply> {
+  const kit = bound();
+  const creatorId = parseCreatorId(input.creatorId);
+  if (!markReadGate(process.env.FANLINK_CHAT_MARK_READ, process.env.FANLINK_SEND_ALLOW_ACCOUNTS).allowed) {
+    const access = await kit.accessFor(userId);
+    if (access.role !== "owner" && !access.perms.includes("mensajes")) throw new WorkspaceAccessError("No tienes permiso para escribir.");
+    assertCreatorAccess(access, creatorId);
+    return { ok: false, marked: 0, reason: MARK_READ_OFF };
+  }
+  const keys = (Array.isArray(input.threadKeys) ? input.threadKeys : []).filter((key): key is string => typeof key === "string").slice(0, MARK_SELECTION_MAX * 2);
+  if (keys.length === 0) return { ok: true, marked: 0, reason: null };
+  const ready = await markReadSession(userId, input.creatorId);
+  if ("reason" in ready) return { ok: false, marked: 0, reason: ready.reason };
+  const sql = await kit.sql();
+  const fields = sendAccount(ready.account);
+  const result = await markChatsSelection({
+    threadKeys: keys,
+    paused: () => accountPause(ready.account.id) != null,
+    mark: (threadKey) => markOpenedChat({
+      accountId: ready.account.id,
+      creatorId: ready.creatorId,
+      threadKey,
+      flag: process.env.FANLINK_CHAT_MARK_READ,
+      allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+      account: fields,
+      sql,
+      fetch: netFetchOf(ready.sessions, ready.account.id, "api2-envio"),
+      now: () => Date.now(),
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      rules: ready.rules,
+      auth: ready.auth,
+      log: (line) => console.info(line),
+      onSessionRejected: () => ready.sessions.noteApiSessionRejected(ready.account.id, ready.epoch),
+    }),
+  });
+  const rest = result.failed + (result.stoppedBy ? result.skipped : 0);
+  if (rest === 0) return { ok: true, marked: result.marked, reason: null };
+  const reason = result.stoppedBy === "limit"
+    ? `Se marcaron ${result.marked} chats. El máximo por vez es ${MARK_SELECTION_MAX}.`
+    : result.stoppedBy === "pause"
+      ? "OnlyFans pide esperar un poco. Los demás chats quedaron sin marcar."
+      : "Algunos chats no se pudieron marcar. Inténtalo otra vez.";
+  return { ok: false, marked: result.marked, reason };
 }
 
 export type ChatSearchHit = {

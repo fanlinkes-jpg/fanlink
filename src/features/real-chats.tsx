@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Gift, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
-import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
+import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, markAllChatsRead, markChatsRead, type CreatorChatList } from "@/lib/of-sessions";
 import { openThreadGapBanner } from "../../server/of-sessions/sync/open-thread-banner.ts";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
@@ -63,6 +63,8 @@ import { spendTone } from "@/lib/spend-tiers";
 import { rowSpendCents } from "@/lib/row-spend";
 import { FanSpendLabel } from "@/lib/fan-spend-label";
 import { useInboxSelection } from "@/lib/inbox-selection";
+import { ChatListMenu, ChatListSelectionBar } from "@/features/chat-list-menu";
+import { chatListKeeps, DEFAULT_CHAT_LIST_VIEW, readChatListView, writeChatListView, type ChatListView } from "@/lib/chat-list-view";
 import { useStickToBottom } from "@/features/use-stick-to-bottom";
 import { MessageMedia, type MessageSlide } from "@/features/message-media";
 import { bubbleBlocks, bubbleText, mediaTags, pricePill, readState, tagLine, tipOf } from "@/lib/chat-bubble";
@@ -625,6 +627,22 @@ export function RealChatsPage() {
   const [fanMenu, setFanMenu] = useState(false);
   const [marks, setMarks] = useState<{ hidden: string[]; muted: string[] }>({ hidden: [], muted: [] });
   const [showHidden, setShowHidden] = useState(false);
+  // Orden y filtros de la lista (menú estilo Infloww). Se guardan en este navegador. Selección múltiple para marcar leídos.
+  const [listView, setListViewState] = useState<ChatListView>(DEFAULT_CHAT_LIST_VIEW);
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [markListBusy, setMarkListBusy] = useState(false);
+  const [listMenuNote, setListMenuNote] = useState<string | null>(null);
+  useEffect(() => { setListViewState(readChatListView(window.localStorage)); }, []);
+  function setListView(next: ChatListView) {
+    setListViewState(next);
+    writeChatListView(window.localStorage, next);
+  }
+  useEffect(() => {
+    setSelecting(false);
+    setPicked([]);
+    setListMenuNote(null);
+  }, [inboxCreator]);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
@@ -964,9 +982,10 @@ export function RealChatsPage() {
   const tipped = tipThreads(accountMessages, threads);
   const inbox = useInboxSelection({
     threads: threads.map((thread) => ({ ...thread, id: `${thread.creatorId}:${thread.threadKey}` })),
-    matches: (thread) => matchesInboxPill(thread, filter, tipped),
+    matches: (thread) => matchesInboxPill(thread, filter, tipped) && chatListKeeps(thread, listView, isMuted(thread)),
     hidden: (thread) => marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)),
     showHidden,
+    order: listView.order,
     pinnedAt: (thread) => (thread.fanKey ? flags.find((item) => item.creatorId === thread.creatorId && item.fanKey === thread.fanKey)?.pinnedAt ?? null : null),
     onMark: (thread) => {
       void markChatOpened({ data: { creatorId: thread.creatorId, threadKey: thread.threadKey } }).then((result) => {
@@ -1651,6 +1670,35 @@ export function RealChatsPage() {
     });
   }
 
+  function togglePicked(thread: { threadKey: string }) {
+    setPicked((current) => current.includes(thread.threadKey) ? current.filter((key) => key !== thread.threadKey) : [...current, thread.threadKey]);
+  }
+
+  function markListRead(run: () => Promise<{ ok: boolean; marked: number; reason: string | null }>, done?: () => void) {
+    if (markListBusy) return;
+    setMarkListBusy(true);
+    setListMenuNote(null);
+    void run().then((result) => {
+      setListMenuNote(result.reason ?? (result.marked > 0 ? `${result.marked} ${result.marked === 1 ? "chat marcado" : "chats marcados"} como leído.` : "No había chats sin leer."));
+      if (result.ok) done?.();
+      return refresh();
+    }).catch((err: unknown) => {
+      setListMenuNote(sessionErrorText(err));
+    }).finally(() => setMarkListBusy(false));
+  }
+
+  function markAllListRead() {
+    const creator = inboxCreator;
+    if (!creator) return;
+    markListRead(() => markAllChatsRead({ data: { creatorId: creator } }));
+  }
+
+  function markPickedRead() {
+    const creator = inboxCreator;
+    if (!creator || picked.length === 0) return;
+    markListRead(() => markChatsRead({ data: { creatorId: creator, threadKeys: picked } }), () => { setPicked([]); setSelecting(false); });
+  }
+
   function chooseThread(thread: { creatorId: string; threadKey: string }) {
     setReplyTarget(null);
     inbox.choose({ id: `${thread.creatorId}:${thread.threadKey}` });
@@ -2064,6 +2112,12 @@ export function RealChatsPage() {
               />
             ) : null}
           </div>
+          {inboxCreator ? (selecting ? (
+            <ChatListSelectionBar count={picked.length} busy={markListBusy} onMarkRead={markPickedRead} onCancel={() => { setSelecting(false); setPicked([]); }} />
+          ) : (
+            <ChatListMenu view={listView} onView={setListView} selecting={selecting} onSelecting={(next) => { setSelecting(next); setPicked([]); }} onMarkAll={markAllListRead} markAllBusy={markListBusy} />
+          )) : null}
+          {listMenuNote ? <p role="status" className="text-[11px] text-[#8a5a12]">{listMenuNote}</p> : null}
           <div className="flex gap-2">
             {([
               ["todos", "Todos", pills.todos],
@@ -2098,7 +2152,7 @@ export function RealChatsPage() {
           });
         }}>
         {listed.length === 0 ? (
-          <p className="px-4 py-8 text-sm text-[#6d7585]">{searchingFans ? (ofBusy ? "Buscando en OnlyFans…" : "Sin resultados") : viewBlocked ? blockedLabel : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
+          <p className="px-4 py-8 text-sm text-[#6d7585]">{searchingFans ? (ofBusy ? "Buscando en OnlyFans…" : "Sin resultados") : viewBlocked ? blockedLabel : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : listView.hideMuted || listView.hideCreators ? "Ningún chat con estos filtros." : "Sin datos"}</p>
         ) : (
           <ul>
             {listed.map((thread) => {
@@ -2109,9 +2163,11 @@ export function RealChatsPage() {
               <li key={`${thread.creatorId}:${thread.threadKey}`}>
                 <button
                   type="button"
-                  onClick={() => chooseThread(thread)}
-                  className={`flex w-full gap-3 px-3 py-3 text-left ${selected?.threadKey === thread.threadKey && selected.creatorId === thread.creatorId ? "bg-[#f4f7ff]" : ""}`}
+                  onClick={() => (selecting ? togglePicked(thread) : chooseThread(thread))}
+                  aria-pressed={selecting ? picked.includes(thread.threadKey) : undefined}
+                  className={`flex w-full gap-3 px-3 py-3 text-left ${selecting && picked.includes(thread.threadKey) ? "bg-[#eef2ff]" : selected?.threadKey === thread.threadKey && selected.creatorId === thread.creatorId ? "bg-[#f4f7ff]" : ""}`}
                 >
+                  {selecting ? <input type="checkbox" tabIndex={-1} readOnly checked={picked.includes(thread.threadKey)} aria-label={`Elegir a ${fanTitle(thread)}`} className="mt-4 shrink-0" /> : null}
                   <span className="flex w-12 shrink-0 flex-col items-center gap-1">
                     <FanFace name={fanTitle(thread)} url={thread.avatarUrl} online={online} />
                     <FanSpendLabel
