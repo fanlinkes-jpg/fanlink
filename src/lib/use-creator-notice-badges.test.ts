@@ -18,3 +18,21 @@ test("un sondeo que salió antes de marcar no vuelve a subir el badge", () => {
   // Y si llega una nueva de verdad, el recuento posterior a la marca cuenta.
   assert.deepEqual(mergeNoticeBadges([{ creatorId: "c-gaby", unread: 1 }], marks, 2), { "c-gaby": 1 });
 });
+
+test("una marca de una creadora que no venía en el sondeo también cuenta", () => {
+  const marks = new Map([
+    ["c-alba", { unread: 2, epoch: 2 }],
+  ]);
+  const merged = mergeNoticeBadges(
+    [{ creatorId: "c-gaby", unread: 6 }],
+    marks,
+    1,
+  );
+  assert.deepEqual(merged, { "c-gaby": 6, "c-alba": 2 });
+  // Un 0 local de una creadora ausente no inventa una cifra.
+  assert.deepEqual(mergeNoticeBadges(
+    [{ creatorId: "c-gaby", unread: 6 }],
+    new Map([["c-alba", { unread: 0, epoch: 2 }]]),
+    1,
+  ), { "c-gaby": 6 });
+});

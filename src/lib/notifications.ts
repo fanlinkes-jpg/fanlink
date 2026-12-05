@@ -762,6 +762,11 @@ export function notesResponseApplies(input: {
   return input.tab === input.currentTab;
 }
 
+/** Clave local del visto en el panel del chat: creadora y aviso. */
+export function noticeNoteKey(item: { creatorId: string; key: string }): string {
+  return `${item.creatorId}:${item.key}`;
+}
+
 /** Claves aún no vistas de las filas que el panel del chat está mostrando. */
 export function keysToMarkOnPanelOpen<T extends { key: string; seen: boolean }>(visibleRows: readonly T[]): string[] {
   return [...new Set(visibleRows.filter((row) => !row.seen).map((row) => row.key).filter(Boolean))];
@@ -803,10 +808,38 @@ type ChatPanelNotice = {
   creatorId: string;
 };
 
+/** Hay no vistas más allá de las que caben en la página visible (por defecto 10). */
+export function noticePanelCanShowMore(unseenInTab: number | null | undefined, visibleUnseen: number): boolean {
+  return (unseenInTab ?? 0) > visibleUnseen;
+}
+
+/**
+ * Tras «Ver más», el sondeo no debe soltar las filas ya mostradas aunque
+ * al verlas dejen de entrar en la unión (últimas 10 + no vistas).
+ */
+export function mergeExpandedNoticeList<T extends { key: string; occurredAt?: string | null }>(
+  incoming: readonly T[],
+  previous: readonly T[],
+): T[] {
+  const keys = new Set(incoming.map((row) => row.key));
+  const rows = [...incoming];
+  for (const row of previous) {
+    if (keys.has(row.key)) continue;
+    keys.add(row.key);
+    rows.push(row);
+  }
+  rows.sort((left, right) => {
+    const byDate = (right.occurredAt ?? "").localeCompare(left.occurredAt ?? "");
+    return byDate !== 0 ? byDate : right.key.localeCompare(left.key);
+  });
+  return rows;
+}
+
 /**
  * Al abrir el panel del chat, las visibles de esa pestaña quedan vistas.
  * La lista las sigue mostrando; el botón y las pestañas solo cuentan las que
- * siguen sin ver (las que no cabían en las 10, o las que lleguen después).
+ * siguen sin ver. Si quedan más allá de las 10, «Ver más» las enseña para
+ * poder llegar a 0; verlas quita la marca de no vista, pero la fila se queda.
  */
 export function chatNotificationPanelAfterOpen<T extends ChatPanelNotice>(
   items: readonly T[],
@@ -820,6 +853,64 @@ export function chatNotificationPanelAfterOpen<T extends ChatPanelNotice>(
   const nextItems = items.map((item) => (markSet.has(item.key) ? { ...item, seen: true } : item));
   const unseenCounts = unseenCountsAfterSeeing(counts, visible);
   return { items: nextItems, keysToMark, unseenCounts, buttonCount: chatNoticeButtonCount(unseenCounts?.all, 0) };
+}
+
+/**
+ * Aplica las marcas locales a un listado que salió antes de guardarlas:
+ * las filas del `marked` se ven como vistas y se restan de las no vistas traídas.
+ */
+export function applyMarkedNoticeList<T extends ChatPanelNotice>(
+  incoming: readonly T[],
+  marked: ReadonlySet<string>,
+  fetchedCounts: NotificationCounts | null,
+): { items: T[]; staleUnseen: T[]; unseenCounts: NotificationCounts | null } {
+  const items = incoming.map((item) => (marked.has(noticeNoteKey(item)) ? { ...item, seen: true } : item));
+  const staleUnseen = incoming.filter((item) => marked.has(noticeNoteKey(item)) && !item.seen);
+  return {
+    items,
+    staleUnseen,
+    unseenCounts: staleUnseen.length > 0 ? unseenCountsAfterSeeing(fetchedCounts, staleUnseen) : fetchedCounts,
+  };
+}
+
+/** Suma otra vez las no vistas si el servidor no pudo guardar la marca. */
+export function unseenCountsAfterUnseeing(
+  counts: NotificationCounts | null,
+  rows: readonly { kind: NotificationKind; ofType?: string | null }[],
+): NotificationCounts | null {
+  if (!counts) return counts;
+  const next = { ...counts };
+  for (const row of rows) {
+    if (typeof next.all === "number") next.all += 1;
+    const tab = noticeTab(row);
+    if (tab && tab !== "all" && typeof next[tab] === "number") next[tab] += 1;
+  }
+  return next;
+}
+
+/**
+ * Si falló guardar el visto, se olvidan esas claves, las filas vuelven a no vistas
+ * y el recuento se restaura. No escribe un 0 inventado.
+ */
+export function rollbackFailedNoticeMark<T extends ChatPanelNotice>(
+  items: readonly T[] | null,
+  counts: NotificationCounts | null,
+  marked: Set<string>,
+  failed: readonly T[],
+): { items: T[] | null; counts: NotificationCounts | null } {
+  const failedKeys = new Set(failed.map((item) => noticeNoteKey(item)));
+  for (const key of failedKeys) marked.delete(key);
+  const nextItems = items?.map((item) => (failedKeys.has(noticeNoteKey(item)) ? { ...item, seen: false } : item)) ?? null;
+  return { items: nextItems, counts: unseenCountsAfterUnseeing(counts, failed) };
+}
+
+/**
+ * Qué escribir en el badge de la columna. Null (Sin datos) no se pisa con un 0.
+ * Un 0 real sí, para que el botón pierda el número al verlas.
+ */
+export function noticeBadgeToWrite(counts: NotificationCounts | null): number | null {
+  if (counts?.all == null) return null;
+  return counts.all;
 }
 
 export function visibleNotifications(

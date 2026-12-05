@@ -8,7 +8,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { notificationSyncState, countFanlinkUnread, countUnseenByTab, listNotificationRows, listUnseenNoticeBadges, markNotificationPage, markNotificationsSeen, notificationPageFor, saveNotificationRead } from "../sync/notification-store.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
-import { chatNotificationPanelAfterOpen, panelNoticeRows } from "../../../src/lib/notifications.ts";
+import { chatNotificationPanelAfterOpen, mergeExpandedNoticeList, panelNoticeRows } from "../../../src/lib/notifications.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -1057,7 +1057,7 @@ test("al marcar las visibles del panel, el contador baja, la lista sigue y otro 
   }
 });
 
-test("si el panel solo muestra 10 de 15, al verlas el contador se queda en las 5 que no salían", async () => {
+test("si el panel solo muestra 10 de 15, «Ver más» deja el recuento en 0 y las filas siguen en la lista", async () => {
   const { pg, sql } = await database();
   try {
     await saveNotificationRead(sql, "c-alba", {
@@ -1069,6 +1069,7 @@ test("si el panel solo muestra 10 de 15, al verlas el contador se queda en las 5
     const page = await notificationPageFor(sql, access, "c-alba", "all");
     assert.equal(page.items.length, 10);
     assert.equal(page.unseenCounts?.all, 15);
+    assert.equal(page.hasMoreUnseen, true);
     const opened = chatNotificationPanelAfterOpen(
       page.items.map((row) => ({ ...row, creatorId: "c-alba" })),
       page.unseenCounts,
@@ -1083,6 +1084,34 @@ test("si el panel solo muestra 10 de 15, al verlas el contador se queda en las 5
     assert.equal(after.items.every((row) => row.seen), true);
     assert.equal(after.unseenCounts?.all, 5);
     assert.equal(after.unseenCounts?.tips, 5);
+    assert.equal(after.hasMoreUnseen, true);
+
+    const expanded = await notificationPageFor(sql, access, "c-alba", "all", false, undefined, true);
+    assert.equal(expanded.items.length, 15);
+    assert.equal(expanded.unseenCounts?.all, 5);
+    assert.equal(expanded.items.filter((row) => !row.seen).length, 5);
+    assert.equal(expanded.hasMoreUnseen, false);
+    const rest = expanded.items.filter((row) => !row.seen).map((row) => row.key);
+    const afterMore = chatNotificationPanelAfterOpen(
+      expanded.items.map((row) => ({ ...row, creatorId: "c-alba" })),
+      expanded.unseenCounts,
+      "c-alba",
+      "all",
+    );
+    assert.equal(afterMore.keysToMark.length, 5);
+    assert.equal(afterMore.buttonCount, 0);
+    await markNotificationPage(sql, access, "c-alba", rest);
+    const done = await notificationPageFor(sql, access, "c-alba", "all", false, undefined, true);
+    assert.equal(done.unseenCounts?.all, 0);
+    assert.equal(done.unseenCounts?.tips, 0);
+    assert.equal(done.hasMoreUnseen, false);
+    assert.equal(done.items.every((row) => row.seen), true);
+    const kept = mergeExpandedNoticeList(
+      done.items,
+      expanded.items.map((row) => ({ ...row, seen: true })),
+    );
+    assert.equal(kept.length, 15);
+    assert.equal(kept.every((row) => row.seen), true);
   } finally {
     await pg.close();
   }

@@ -48,6 +48,13 @@ import {
   unseenCountsAfterSeeing,
   chatNoticeButtonCount,
   chatNotificationPanelAfterOpen,
+  noticePanelCanShowMore,
+  mergeExpandedNoticeList,
+  applyMarkedNoticeList,
+  rollbackFailedNoticeMark,
+  unseenCountsAfterUnseeing,
+  noticeBadgeToWrite,
+  noticeNoteKey,
   type NotificationCounts,
   notificationOfRead,
   visibleNotifications,
@@ -762,20 +769,40 @@ test("al abrir el panel del chat, el botón y las pestañas bajan y la lista sig
   assert.equal(chatNoticeButtonCount(1, 0), 1);
 });
 
-test("si hay más no vistas que las 10 visibles, el botón se queda con las que no se han visto", () => {
-  const items = Array.from({ length: 10 }, (_, i) => ({
+test("si hay más no vistas que las 10 visibles, «Ver más» deja el botón en 0 y las filas siguen", () => {
+  const visible = Array.from({ length: 10 }, (_, i) => ({
     creatorId: "c-alba",
     key: `tip${i}`,
     kind: "tip" as const,
     seen: false,
     ofType: null,
   }));
+  const hidden = Array.from({ length: 5 }, (_, i) => ({
+    creatorId: "c-alba",
+    key: `tip${i + 10}`,
+    kind: "tip" as const,
+    seen: false,
+    ofType: null,
+  }));
   const before = emptyCounts({ all: 15, tips: 15, subscriptions: 0, purchases: 0, tags: 0, comments: 0, mentions: 0, likes: 0, promotions: 0, onlyfans: 0 });
-  const after = chatNotificationPanelAfterOpen(items, before, "c-alba", "all");
+  const after = chatNotificationPanelAfterOpen(visible, before, "c-alba", "all");
   assert.equal(after.keysToMark.length, 10);
   assert.equal(after.buttonCount, 5);
   assert.equal(after.unseenCounts?.tips, 5);
   assert.equal(after.items.every((item) => item.seen), true);
+  assert.equal(noticePanelCanShowMore(after.unseenCounts?.all, 0), true);
+  const expanded = [...after.items, ...hidden];
+  const done = chatNotificationPanelAfterOpen(expanded, after.unseenCounts, "c-alba", "all");
+  assert.equal(done.keysToMark.length, 5);
+  assert.equal(done.buttonCount, 0);
+  assert.equal(done.unseenCounts?.all, 0);
+  assert.equal(done.unseenCounts?.tips, 0);
+  assert.equal(done.items.length, 15);
+  assert.equal(done.items.every((item) => item.seen), true);
+  assert.equal(noticePanelCanShowMore(done.unseenCounts?.all, 0), false);
+  const polled = mergeExpandedNoticeList(done.items.slice(0, 10), done.items);
+  assert.equal(polled.length, 15);
+  assert.equal(polled.every((item) => item.seen), true);
 });
 
 test("un recuento en vuelo no pisa el visto si el panel ya incrementó el id", () => {
@@ -798,4 +825,59 @@ test("unseenCountsAfterSeeing no toca pestañas ajenas ni inventa un total", () 
   assert.equal(next?.all, 1);
   assert.equal(next?.tips, 1);
   assert.equal(next?.likes, 0);
+});
+
+test("el marked Set deja vistas las filas de un listado viejo y les resta el recuento (M3c/M3d)", () => {
+  const row = (key: string, kind: "tip" | "ppv", seen = false) => ({
+    creatorId: "c-gaby",
+    key,
+    kind,
+    seen,
+    ofType: null,
+  });
+  const incoming = [row("tip1", "tip"), row("ppv1", "ppv"), row("tip2", "tip")];
+  const marked = new Set([noticeNoteKey(incoming[0]!), noticeNoteKey(incoming[1]!)]);
+  const fetched = emptyCounts({ all: 3, tips: 2, purchases: 1, subscriptions: 0, tags: 0, comments: 0, mentions: 0, likes: 0, promotions: 0, onlyfans: 0 });
+  const applied = applyMarkedNoticeList(incoming, marked, fetched);
+  // M3c: las marcadas se ven como vistas aunque el listado las traiga sin ver.
+  assert.deepEqual(applied.items.map((item) => ({ key: item.key, seen: item.seen })), [
+    { key: "tip1", seen: true },
+    { key: "ppv1", seen: true },
+    { key: "tip2", seen: false },
+  ]);
+  assert.deepEqual(applied.staleUnseen.map((item) => item.key), ["tip1", "ppv1"]);
+  // M3d: el recuento traído (3) se resta con esas dos, no se deja en 3.
+  assert.equal(applied.unseenCounts?.all, 1);
+  assert.equal(applied.unseenCounts?.tips, 1);
+  assert.equal(applied.unseenCounts?.purchases, 0);
+  // Sin marcas, no se toca el recuento.
+  const plain = applyMarkedNoticeList(incoming, new Set(), fetched);
+  assert.equal(plain.staleUnseen.length, 0);
+  assert.equal(plain.unseenCounts?.all, 3);
+  assert.equal(plain.items.every((item) => item.seen === false), true);
+});
+
+test("si falla guardar el visto, se olvidan las claves y se restaura el recuento", () => {
+  const tip = { creatorId: "c-gaby", key: "tip1", kind: "tip" as const, seen: true, ofType: null };
+  const ppv = { creatorId: "c-gaby", key: "ppv1", kind: "ppv" as const, seen: true, ofType: null };
+  const marked = new Set([noticeNoteKey(tip), noticeNoteKey(ppv)]);
+  const counts = emptyCounts({ all: 0, tips: 0, purchases: 0, subscriptions: 0, tags: 0, comments: 0, mentions: 0, likes: 0, promotions: 0, onlyfans: 0 });
+  const rolled = rollbackFailedNoticeMark([tip, ppv], counts, marked, [tip]);
+  assert.deepEqual(rolled.items?.map((item) => ({ key: item.key, seen: item.seen })), [
+    { key: "tip1", seen: false },
+    { key: "ppv1", seen: true },
+  ]);
+  assert.equal(rolled.counts?.all, 1);
+  assert.equal(rolled.counts?.tips, 1);
+  assert.equal(rolled.counts?.purchases, 0);
+  assert.equal(marked.has(noticeNoteKey(tip)), false);
+  assert.equal(marked.has(noticeNoteKey(ppv)), true);
+  assert.equal(unseenCountsAfterUnseeing(null, [tip]), null);
+});
+
+test("noticeBadgeToWrite no escribe un 0 cuando el recuento es Sin datos", () => {
+  assert.equal(noticeBadgeToWrite(null), null);
+  assert.equal(noticeBadgeToWrite(emptyCounts({ all: null })), null);
+  assert.equal(noticeBadgeToWrite(emptyCounts({ all: 0, tips: 0 })), 0);
+  assert.equal(noticeBadgeToWrite(emptyCounts({ all: 6, tips: 2 })), 6);
 });
