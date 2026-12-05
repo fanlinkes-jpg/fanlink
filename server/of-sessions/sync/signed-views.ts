@@ -8,7 +8,7 @@ import type { SessionManager } from "../sessions/session-manager.ts";
 import { accountPause, noteAccountBlock } from "./backoff.ts";
 import { accountApiYieldWaiting, awaitAccountGap, REQUEST_GAP_MS, startAccountChatSearch, withAccountApiChat } from "./api-list-pace.ts";
 import { markOpenedChat, markOpenRejected, markReadGate } from "./mark-read.ts";
-import { backgroundChatListCap, CHAT_LIST_PAGE, type ChatSearchPartialReason, chatSearchPartialNote, fetchSignedChatListPage, fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
+import { backgroundChatListCap, CHAT_LIST_PAGE, firstChatScrollProbeOffset, type ChatSearchPartialReason, chatSearchPartialNote, fetchSignedChatListPage, fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
 import { netFetchOf } from "../net/account-net.ts";
 import { loadSignRules } from "./of-sign.ts";
 import { mergeOnlineAccounts, type OnlineFan } from "./online-fans.ts";
@@ -366,10 +366,10 @@ export function resetChatScrollState(): void {
  * usuario, con el hueco de la cuenta). Sin tope de conversaciones. Si una página solo trae hilos ya
  * guardados, sigue hasta CHAT_SCROLL_MAX_PAGES en la misma llamada. Sin probar contra OnlyFans.
  *
- * La primera vez por creadora no se salta a ciegas hasta el tope de la lectura de fondo: si esa lectura
- * se cortó antes, faltarían hilos intermedios. Se comprueba la última página que el fondo debía leer:
- * si todos sus hilos ya están guardados, el fondo llegó hasta ahí y se sigue desde ese tope; si falta
- * alguno, se recorre la lista desde el principio hasta el tope (solo esa vez).
+ * La primera vez por creadora no se salta a ciegas: se comprueba la última página coherente con lo
+ * ya guardado (el tope del fondo, o más atrás de los hilos en base si hay más, p. ej. 805 tras un
+ * reinicio). Si todos sus hilos ya están, se sigue desde ahí; si falta alguno, se recorre desde el
+ * principio (solo esa vez) para no saltar hilos intermedios.
  */
 export function loadMoreChatsSignedView(userId: string, input: { creatorId: string }): Promise<ChatScrollResult> {
   const key = parseCreatorId(input.creatorId);
@@ -437,7 +437,7 @@ async function loadMoreChats(userId: string, input: { creatorId: string }): Prom
   let maxPages = CHAT_SCROLL_MAX_PAGES;
   if (offset === undefined) {
     const backgroundPages = Math.max(1, Math.ceil(backgroundChatListCap() / CHAT_LIST_PAGE));
-    const lastBackground = (backgroundPages - 1) * CHAT_LIST_PAGE;
+    const lastBackground = firstChatScrollProbeOffset(known.size);
     const probe = await readPage(lastBackground);
     if ("stop" in probe) return probe.stop;
     const complete = probe.read.threads.length > 0 && probe.fresh === 0;

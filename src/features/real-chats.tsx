@@ -35,6 +35,7 @@ import { translateNotice } from "@/lib/translator";
 import { SfwMedia } from "@/components/sfw-media";
 import { fanListedOnline, fanShowsOnline, lastSeenLabel, showOnlineDot } from "@/lib/online-dot";
 import { acceptedVaultPieces, chatVaultCreator, chatVaultOnThreadChange, mergeVaultPage, vaultFolderOnAccountChange, vaultLoadAllowed, vaultReadApplies } from "@/lib/vault-load";
+import { chatListDistanceFromBottom, chatListLoadNotice, chatListShouldLoadMore, CHAT_LIST_LOAD_TIMEOUT_MS } from "@/lib/chat-list-scroll";
 import { VAULT_FOLDER_READ_ERROR } from "@/lib/vault-folder-label";
 import { clearOpenThread, peekOpenThread } from "@/lib/open-thread";
 import { useChatFanCards } from "@/lib/use-chat-fan-cards";
@@ -612,6 +613,7 @@ export function RealChatsPage() {
   // CDF-51: cargando al bajar la lista y fin de lista por creadora (OnlyFans dijo hasMore=false).
   const [listLoading, setListLoading] = useState(false);
   const [listEnd, setListEnd] = useState<Record<string, true>>({});
+  const [listLoadError, setListLoadError] = useState<string | null>(null);
   const [ofNote, setOfNote] = useState<string | null>(null);
   const ofTriedQuery = useRef("");
   // Creadora y consulta de ahora mismo: la respuesta de una búsqueda vieja se compara con esto, no con lo que vio al salir.
@@ -638,6 +640,10 @@ export function RealChatsPage() {
     setListQuery("");
     setOfHits([]);
     setOfNote(null);
+    setListLoadError(null);
+    listLock.current = false;
+    setListLoading(false);
+    listLoadGen.current += 1;
     ofTriedQuery.current = "";
   }, [inboxCreator]);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -676,6 +682,8 @@ export function RealChatsPage() {
   const [openGap, setOpenGap] = useState<string | null>(null);
   const [threadHistory, setThreadHistory] = useState<Record<string, { done: boolean; messages: NonNullable<CreatorChatList["messages"]> }>>({});
   const listLock = useRef(false);
+  const listBox = useRef<HTMLDivElement>(null);
+  const listLoadGen = useRef(0);
   const pendingRef = useRef(pendingOut);
   const threadBox = useRef<HTMLOListElement>(null);
   const stickToBottom = useRef(true);
@@ -685,7 +693,8 @@ export function RealChatsPage() {
   const [vaultReload, setVaultReload] = useState(0);
   const [vaultReading, setVaultReading] = useState(false);
   const [vaultMore, setVaultMore] = useState(false);
-  const vaultPage = useRef({ listId: "all", offset: 0, busy: false });
+  const [vaultLoadError, setVaultLoadError] = useState<string | null>(null);
+  const vaultPage = useRef({ listId: "all", offset: 0, busy: false, refreshing: false });
   const vaultGen = useRef(0);
   const vaultPending = useRef<{ listId: string; offset: number } | null>(null);
   function takeVaultPending() {
@@ -1008,9 +1017,10 @@ export function RealChatsPage() {
     vaultThread.current = threadVaultId;
     vaultGen.current = restarted.generation;
     vaultPending.current = null;
-    vaultPage.current = { listId: moved.listId, offset: 0, busy: false };
+    vaultPage.current = { listId: moved.listId, offset: 0, busy: false, refreshing: false };
     setOfVault([]);
     setVaultMore(false);
+    setVaultLoadError(null);
     if (thumbPage.listId !== moved.listId || thumbPage.offset !== 0) {
       setThumbPage({ listId: moved.listId, offset: 0 });
     }
@@ -1483,7 +1493,7 @@ export function RealChatsPage() {
     vaultGen.current = generation;
     const requestCreatorId = selected.creatorId;
     // No se vacía la lista al cambiar de carpeta: se mantiene lo cacheado hasta que llegue la nueva página.
-    vaultPage.current = { listId, offset, busy: true };
+    vaultPage.current = { listId, offset, busy: true, refreshing: false };
     setVaultReading(true);
     const stillCurrent = () => vaultReadApplies({
       generation,
@@ -1492,25 +1502,31 @@ export function RealChatsPage() {
       activeCreatorId: vaultCreator.current,
     });
     try {
-      const result = await readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: offset > 0 } });
+      const result = await readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: false } });
       if (!stillCurrent()) return;
+      setVaultLoadError(null);
       setOfVault((current) => offset === 0 ? result.items : mergeVaultPage(current, result.items));
       const step = result.nextOffset > offset ? result.nextOffset : offset + 40;
       const refreshing = offset === 0 && result.cached;
       if (refreshing) {
-        // La copia en disco pinta al instante, pero «hay más» solo vale con la lectura en vivo: hasta entonces
-        // la carpeta sigue ocupada (no salen páginas paralelas con otro orden) y las peticiones esperan en pending.
+        // La copia en disco pinta al instante. El refresco en vivo no bloquea pedir la página siguiente
+        // ni borra los medios que el chatter ya haya cargado al bajar.
         void readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: true } }).then((fresh) => {
           if (!stillCurrent()) return;
-          setOfVault(fresh.items);
+          setOfVault((current) => mergeVaultPage(fresh.items, current));
           if (fresh.items.length === 0 && listId !== "all" && fresh.reason === VAULT_FOLDER_READ_ERROR) setError(fresh.reason);
           setVaultReload((value) => value + 1);
           const freshStep = fresh.nextOffset > offset ? fresh.nextOffset : offset + 40;
-          vaultPage.current = { listId, offset: fresh.hasMore ? freshStep : -1, busy: false };
-          setVaultMore(fresh.hasMore);
+          const ahead = vaultPage.current.listId === listId && vaultPage.current.offset > freshStep;
+          if (!ahead) {
+            vaultPage.current = { listId, offset: fresh.hasMore ? freshStep : -1, busy: false, refreshing: false };
+            setVaultMore(fresh.hasMore);
+          } else {
+            vaultPage.current = { ...vaultPage.current, busy: false, refreshing: false };
+          }
         }).catch(() => {
           if (!stillCurrent()) return;
-          vaultPage.current = { listId, offset: result.hasMore ? step : -1, busy: false };
+          vaultPage.current = { ...vaultPage.current, busy: false, refreshing: false };
         }).finally(() => {
           if (!stillCurrent()) return;
           const pending = takeVaultPending();
@@ -1519,16 +1535,18 @@ export function RealChatsPage() {
       }
       setVaultReload((value) => value + 1);
       setThumbPage({ listId, offset });
-      vaultPage.current = { listId, offset: result.hasMore ? step : -1, busy: refreshing };
+      vaultPage.current = { listId, offset: result.hasMore ? step : -1, busy: refreshing, refreshing };
       setVaultMore(result.hasMore);
       if (offset === 0 && result.items.length === 0 && listId === "all") setError(result.reason ?? "La bóveda de OnlyFans ha llegado vacía.");
       // CDF-49: con la copia en caché y la lectura en vivo en marcha, el error espera a la respuesta en vivo.
       if (offset === 0 && result.items.length === 0 && listId !== "all" && result.reason === VAULT_FOLDER_READ_ERROR && !result.cached) setError(result.reason);
     } catch (err) {
       if (!stillCurrent()) return;
-      vaultPage.current = { listId, offset, busy: false };
+      vaultPage.current = { listId, offset, busy: false, refreshing: false };
       if (offset === 0) setOfVault([]);
-      setVaultMore(false);
+      setVaultMore(offset > 0 ? true : false);
+      const message = offset > 0 ? "No se han podido cargar más medios." : sessionErrorText(err);
+      setVaultLoadError(offset > 0 ? message : null);
       setError(sessionErrorText(err));
     } finally {
       if (stillCurrent()) {
@@ -1720,6 +1738,60 @@ export function RealChatsPage() {
     const timer = setTimeout(() => searchOnOf(), 500);
     return () => clearTimeout(timer);
   }, [listQuery, inboxCreator, searchingFans, ofBusy]);
+
+  function requestMoreChats(opts?: { retry?: boolean }) {
+    const node = listBox.current;
+    const creator = inboxCreator;
+    if (!node || !creator) return;
+    if (!chatListShouldLoadMore({
+      distanceFromBottom: chatListDistanceFromBottom(node),
+      locked: listLock.current,
+      ended: Boolean(listEnd[creator]),
+      searching: searchingFans,
+      notice: opts?.retry ? null : listLoadError,
+      clientHeight: node.clientHeight,
+    })) return;
+    listLock.current = true;
+    const ticket = listLoadGen.current + 1;
+    listLoadGen.current = ticket;
+    setListLoading(true);
+    setListLoadError(null);
+    const timed = new Promise<Awaited<ReturnType<typeof loadMoreChats>>>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timeout")), CHAT_LIST_LOAD_TIMEOUT_MS);
+      void loadMoreChats({ data: { creatorId: creator } }).then((result) => {
+        clearTimeout(timer);
+        resolve(result);
+      }, (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+    void timed.then(async (result) => {
+      if (ticket !== listLoadGen.current) return;
+      const outcome = chatListLoadNotice(result);
+      if (outcome.ended) setListEnd((current) => ({ ...current, [creator]: true }));
+      if (outcome.notice) {
+        setListLoadError(outcome.notice);
+        return;
+      }
+      await refresh();
+    }).catch(() => {
+      if (ticket !== listLoadGen.current) return;
+      setListLoadError("No se han podido cargar más conversaciones.");
+    }).finally(() => {
+      if (ticket !== listLoadGen.current) return;
+      listLock.current = false;
+      setListLoading(false);
+      requestAnimationFrame(() => {
+        if (ticket !== listLoadGen.current) return;
+        requestMoreChats();
+      });
+    });
+  }
+
+  useEffect(() => {
+    requestMoreChats();
+  }, [listed.length, listLoading, listEnd, listLoadError, inboxCreator, searchingFans]);
 
   function messageAuthorName(message: { fromFan: boolean; authorName: string | null }): string {
     if (message.fromFan) return selected ? fanTitle(selected) : "Fan";
@@ -2081,22 +2153,7 @@ export function RealChatsPage() {
           </div>
         </div>
         {error ? <p className="shrink-0 px-4 text-sm text-[#8a5a12]">{error}</p> : null}
-        <div className="min-h-0 flex-1 overflow-y-auto" onScroll={(event) => {
-          const node = event.currentTarget;
-          if (node.scrollHeight - node.scrollTop - node.clientHeight > 48 || listLock.current) return;
-          const creator = inboxCreator;
-          if (!creator) return;
-          if (listEnd[creator] || searchingFans) return;
-          listLock.current = true;
-          setListLoading(true);
-          void loadMoreChats({ data: { creatorId: creator } }).then((result) => {
-            if (result?.done) setListEnd((current) => ({ ...current, [creator]: true }));
-            return refresh();
-          }).catch(() => undefined).finally(() => {
-            listLock.current = false;
-            setListLoading(false);
-          });
-        }}>
+        <div ref={listBox} className="min-h-0 flex-1 overflow-y-auto" onScroll={() => { requestMoreChats(); }}>
         {listed.length === 0 ? (
           <p className="px-4 py-8 text-sm text-[#6d7585]">{searchingFans ? (ofBusy ? "Buscando en OnlyFans…" : "Sin resultados") : viewBlocked ? blockedLabel : sessionNotices.length > 0 && threads.length === 0 ? sessionNotices.join(" · ") : threads.length === 0 ? syncPhaseLabel(syncPhase) : "Sin datos"}</p>
         ) : (
@@ -2148,6 +2205,12 @@ export function RealChatsPage() {
           // Indicador funcional mientras llega la página siguiente. El diseño final lo hace Diseño.
           <div role="status" aria-label="Cargando más conversaciones" className="flex justify-center gap-1 py-4">
             {[0, 150, 300].map((delay) => <span key={delay} className="h-2 w-2 animate-bounce rounded-full bg-[#00aff0]" style={{ animationDelay: `${delay}ms` }} />)}
+          </div>
+        ) : null}
+        {listLoadError && !listLoading ? (
+          <div className="flex flex-col items-center gap-2 px-4 py-3">
+            <p className="text-center text-sm text-[#8a5a12]">{listLoadError}</p>
+            <button type="button" className="rounded-full bg-[#3b6cff] px-3 py-1 text-xs font-medium text-white" onClick={() => { requestMoreChats({ retry: true }); }}>Reintentar</button>
           </div>
         ) : null}
         </div>
@@ -2439,6 +2502,7 @@ export function RealChatsPage() {
                       thumbPage={thumbPage}
                       onVaultMore={() => { if (vaultPage.current.offset >= 0) void loadOfVault(vaultPage.current.listId, vaultPage.current.offset); }}
                       vaultMore={vaultMore}
+                      vaultLoadError={vaultLoadError}
                       onOpenFolder={(listId) => void loadOfVault(listId ?? "all", 0)}
                     />
                 </VaultModalFrame>,
@@ -2474,6 +2538,7 @@ export function RealChatsPage() {
                     thumbPage={thumbPage}
                     onVaultMore={() => { if (vaultPage.current.offset >= 0) void loadOfVault(vaultPage.current.listId, vaultPage.current.offset); }}
                       vaultMore={vaultMore}
+                      vaultLoadError={vaultLoadError}
                     onOpenFolder={(listId) => void loadOfVault(listId ?? "all", 0)}
                   />
                 </div>
@@ -2906,6 +2971,7 @@ function ComposerPanelBody({
   thumbPage = { listId: "all", offset: 0 },
   onVaultMore,
   vaultMore = false,
+  vaultLoadError = null,
   onOpenFolder,
 }: {
   panel: Exclude<ComposerPanel, "guiones" | null>;
@@ -2936,6 +3002,7 @@ function ComposerPanelBody({
   thumbPage?: { listId: string; offset: number };
   onVaultMore?: () => void;
   vaultMore?: boolean;
+  vaultLoadError?: string | null;
   onOpenFolder?: (listId: string | null) => void;
 }) {
   switch (panel) {
@@ -2943,8 +3010,14 @@ function ComposerPanelBody({
       return (
         <div role="region" aria-label="Panel Add from media vault" className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {reading ? <p className="px-4 py-2 text-sm text-[#8a96a3]">Leyendo la bóveda de OnlyFans…</p> : null}
+          {vaultLoadError && !reading ? (
+            <div className="flex flex-col items-center gap-2 px-4 py-2">
+              <p className="text-center text-sm text-[#8a5a12]">{vaultLoadError}</p>
+              <button type="button" className="rounded-full bg-[#3b6cff] px-3 py-1 text-xs font-medium text-white" onClick={() => onVaultMore?.()}>Reintentar</button>
+            </div>
+          ) : null}
           {creatorId && creatorId !== "all" ? (
-            <VaultBrowser layout="of" creatorId={creatorId} fanKey={fanKey} reloadToken={vaultReload} thumbPage={thumbPage} pageItems={ofVault} reading={reading} canMore={vaultMore} onAttach={onVault} onClose={onClose} onMore={onVaultMore} onOpenFolder={onOpenFolder} />
+            <VaultBrowser layout="of" creatorId={creatorId} fanKey={fanKey} reloadToken={vaultReload} thumbPage={thumbPage} pageItems={ofVault} reading={reading} canMore={vaultMore && !vaultLoadError} onAttach={onVault} onClose={onClose} onMore={onVaultMore} onOpenFolder={onOpenFolder} />
           ) : <p className="p-4 text-sm text-[#8a96a3]">Sin datos</p>}
         </div>
       );
