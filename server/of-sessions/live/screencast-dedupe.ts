@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { SHARP_CLIP_SCALE } from "./sharp.ts";
 
 /** SHA-1 del JPEG en base64 tal como llega en `Page.screencastFrame.data`. */
 export function screencastFrameHash(data: string): string {
@@ -14,6 +15,24 @@ export function screencastFrameHash(data: string): string {
 export function isRepeatScreencastFrame(data: string, previousHash: string | null): boolean {
   if (previousHash == null) return false;
   return screencastFrameHash(data) === previousHash;
+}
+
+/**
+ * True si el fotograma del screencast es un artefacto de la captura nítida: Chromium lo emite al
+ * tamaño de la captura (`SHARP_CLIP_SCALE` por el viewport, p. ej. 2880x1800), no es un estado 1x de
+ * la página. Medido en Chromium real en una página estática: durante o justo después de
+ * `Page.captureScreenshot` llegan, además de los ecos 1x A y B, 1 o 2 fotogramas de ese tamaño con
+ * hashes distintos, y a veces tarde. Contados como desconocidos hacían una calibración «sucia» (≥2
+ * hashes nuevos): se pintaba un 1x y se pedía otra captura nítida (3-4 capturas y 5-7 fotogramas
+ * en una página sin cambios). Si llegaban fuera de la ventana de eco se pintaban como 1x con el
+ * viewport al doble. No son contenido: solo se acusan, ni se pintan ni cuentan para el eco.
+ */
+export function isSharpCaptureFrame(
+  metadata: { deviceWidth?: number; deviceHeight?: number } | undefined,
+  viewport: { width: number; height: number },
+): boolean {
+  if (!metadata?.deviceWidth || !metadata.deviceHeight) return false;
+  return metadata.deviceWidth === viewport.width * SHARP_CLIP_SCALE && metadata.deviceHeight === viewport.height * SHARP_CLIP_SCALE;
 }
 
 export const SCREENCAST_ECHO_GRACE_MS = 300;

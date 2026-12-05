@@ -12,7 +12,7 @@ import { isLiveChallengeText, isLiveLoginText, LIVE_CHALLENGE_NOTICE, LIVE_LOGIN
 import { loginUserAgentOverride } from "./fingerprint.ts";
 import { nativeIdentityEnabled } from "../sessions/native-identity.ts";
 import { captureSharp, SharpStill } from "./sharp.ts";
-import { ScreencastEcho, screencastFrameHash } from "./screencast-dedupe.ts";
+import { isSharpCaptureFrame, ScreencastEcho, screencastFrameHash } from "./screencast-dedupe.ts";
 import { isTargetClosedMessage, LIVE_CLOSED_NOTICE } from "./closed.ts";
 import { clearancePresent, liveChallengeUrl, liveRequestTrace, liveViewDebug, vaultCdnTrace, vaultWebTrace } from "./debug.ts";
 import { newArmedPage } from "../sessions/page-fingerprint.ts";
@@ -513,6 +513,8 @@ export async function startLiveCast(input: {
     // (lo emite captureScreenshot). No se pinta ni se llama touch(): eso reabría el bucle ~510 ms.
     lastImageAt = now;
     castRestarts = 0;
+    // Los fotogramas al tamaño de la captura nítida (2x) son artefactos de captureScreenshot: ni se pintan ni cuentan como eco.
+    if (isSharpCaptureFrame(event.metadata, viewport)) return;
     if (echo.frame(event.data) === "ignorar") return;
     const hot = now < hotUntil;
     // 0,8: la fluctuación de Chrome (≈35 ms entre fotogramas) no debe tirar la mitad a 30 fps.
