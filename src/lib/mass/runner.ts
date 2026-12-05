@@ -39,7 +39,7 @@ export type DeliverContext = {
 export type ClaimResult = "ok" | "ocupado" | "tope";
 
 export type RunnerInput = {
-  accountId: string;
+  accountId: string | null | undefined;
   env: MassEnv;
   runState: RunState;
   recipients: readonly RunnerRecipient[];

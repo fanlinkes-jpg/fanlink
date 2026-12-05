@@ -5,8 +5,9 @@
  *  - FANLINK_ENABLE_MASS_SEND=true (exactamente "true"),
  *  - la cuenta está en FANLINK_MASS_TEST_ACCOUNTS.
  * FANLINK_MASS_TEST_ACCOUNTS es una lista propia de masivos, separada de la allowlist del 1:1.
- * Solo vale un id de cuenta con forma de UUID, escrito entero: «*», «all», «true», handles o trozos
- * de id no abren nada. Por defecto no hay ninguna cuenta. Este módulo no abre red ni firma peticiones.
+ * Solo vale el id de la sesión de OnlyFans (`of_session_account.id` / Account.id), un UUID entero:
+ * «*», «all», «true», handles, el creator_id del CRM o trozos de id no abren nada. Por defecto no
+ * hay ninguna cuenta. Este módulo no abre red ni firma peticiones.
  */
 import { sendFlagEnabled } from "../../../server/of-sessions/send/gate.ts";
 
@@ -38,14 +39,14 @@ export function massTestAccounts(env: MassEnv): ReadonlySet<string> {
   return out;
 }
 
-export function massSendGate(accountId: string, env: MassEnv): MassGate {
+export function massSendGate(accountId: string | null | undefined, env: MassEnv): MassGate {
   if (!sendFlagEnabled(env.FANLINK_ENABLE_SEND)) {
     return { open: false, reason: "FANLINK_ENABLE_SEND está apagado. El envío real no se ejecuta." };
   }
   if (!massSendEnabled(env)) {
     return { open: false, reason: "FANLINK_ENABLE_MASS_SEND está apagado. El envío real no se ejecuta." };
   }
-  const id = accountId.trim().toLowerCase();
+  const id = typeof accountId === "string" ? accountId.trim().toLowerCase() : "";
   if (!ACCOUNT_ID.test(id) || !massTestAccounts(env).has(id)) {
     return { open: false, reason: "La cuenta no está en FANLINK_MASS_TEST_ACCOUNTS. Solo las cuentas de prueba pueden enviar masivos." };
   }

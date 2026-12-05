@@ -50,8 +50,7 @@ import {
   type RunState,
 } from "@/lib/mass/wizard";
 import { launchNote, plainReason } from "@/lib/mass/runner";
-import { massSendGate } from "@/lib/mass/gates";
-import { massDryRunForced, massPreflight, runMassLaunch, type LaunchEnv, type LaunchOutcome } from "../../server/of-sessions/campaigns/mass-launch.ts";
+import { bindWizardMassDeliver, massDryRunForced, massPreflight, runMassLaunch, type LaunchEnv, type LaunchOutcome } from "../../server/of-sessions/campaigns/mass-launch.ts";
 import { copyNameOf, type MassReportRow } from "@/lib/mass/report";
 import { unsendMassDraft, type MassUnsendResult } from "../../server/of-sessions/campaigns/mass-unsend.ts";
 
@@ -306,13 +305,9 @@ export async function confirmMassLaunchView(userId: string, input: { id: string;
     env,
     mode: input.mode,
     names: async (creatorId) => new Map((await loadSmartFans(sql, creatorId)).map((fan) => [fan.fanKey, { name: fan.name ?? null, nickname: fan.nickname ?? null }])),
-    bind: async ({ creatorId, wizard, names }) => {
-      // Solo con la compuerta abierta se carga el transporte firmado (y con él la red).
-      if (!massSendGate(creatorId, env).open) return { ok: false, reason: "FANLINK_ENABLE_MASS_SEND está apagado." };
-      const { bindLiveMassDeliver } = await import("../../server/of-sessions/send/mass-transport-live.ts");
-      const { getOfSessionManager } = await import("@/lib/of-sessions-runtime.server");
-      return bindLiveMassDeliver({ creatorId, wizard, sessions: await getOfSessionManager(), env: process.env, names });
-    },
+    // Solo con la compuerta abierta se carga el transporte firmado (y con él la red).
+    // La lista de prueba es el UUID de la sesión (account.id), no el creatorId del CRM.
+    bind: ({ creatorId, accountId, wizard, names }) => bindWizardMassDeliver({ creatorId, accountId, wizard, names }, env),
     log: (line) => console.info(line),
   });
   return {
