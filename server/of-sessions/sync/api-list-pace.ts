@@ -195,8 +195,19 @@ export function accountApiVaultWaiting(accountId: string, now = Date.now()): boo
  */
 export type AccountApiPriority = "send" | "chat" | "ui" | "background";
 
+/**
+ * Con la bóveda abierta su petición va delante del chat, pero el chat no espera más de esto: pasado el plazo,
+ * la siguiente petición que arranca es la del chat y la bóveda sigue después. Antes, con dos peticiones de
+ * bóveda esperando siempre, el chat podía quedarse hasta unos 65 s sin turno. Sin probar contra OnlyFans.
+ */
+export const VAULT_CHAT_MAX_WAIT_MS = 3_000;
+
 type AccountApiJob = {
   priority: AccountApiPriority;
+  /** Cuándo entró en la cola (para que el chat no espere más de VAULT_CHAT_MAX_WAIT_MS detrás de la bóveda). */
+  queuedAt: number;
+  /** Trabajo en lote (p. ej. «Anular envío» de un masivo): va al carril chat pero detrás de lo que un chatter espera. */
+  bulk?: boolean;
   /** Petición de la bóveda que un chatter tiene abierta. */
   vault?: boolean;
   start: () => void;
@@ -224,12 +235,21 @@ export function withAccountApiChat<T>(accountId: string, run: () => Promise<T>):
   return withAccountChatReader(accountId, run, "chat");
 }
 
+/**
+ * «Anular envío» de un masivo: carril chat (por delante de la bóveda de fondo y del resto), pero cada paso
+ * cede el turno a lo que un chatter espera en la conversación: no sube su espera, que con 20 anulaciones
+ * seguidas llegaba a 17 s.
+ */
+export function withAccountApiChatBulk<T>(accountId: string, run: () => Promise<T>): Promise<T> {
+  return withAccountChatReader(accountId, run, "chat", false, true);
+}
+
 /** Una petición que un humano está esperando: pasa delante de las de fondo y marca actividad. */
 export function withAccountApiUi<T>(accountId: string, run: () => Promise<T>): Promise<T> {
   return withAccountChatReader(accountId, run, "ui");
 }
 
-export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background", vault = false): Promise<T> {
+export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background", vault = false, bulk = false): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const start = (): void => {
       inflight.set(accountId, (inflight.get(accountId) ?? 0) + 1);
@@ -247,7 +267,7 @@ export function withAccountChatReader<T>(accountId: string, run: () => Promise<T
     };
     if (priority !== "background") noteChatterActivity(accountId);
     const queue = pendingApi.get(accountId) ?? [];
-    queue.push({ priority, start, ...(vault ? { vault: true } : {}) });
+    queue.push({ priority, start, queuedAt: Date.now(), ...(vault ? { vault: true } : {}), ...(bulk ? { bulk: true } : {}) });
     pendingApi.set(accountId, queue);
     pumpAccountApi(accountId);
   });
@@ -310,10 +330,27 @@ export function withAccountApiVault<T>(accountId: string, run: () => Promise<T>)
 
 function firstPendingIndex(queue: AccountApiJob[], order: AccountApiPriority[]): number {
   for (const priority of order) {
+    if (priority === "chat") {
+      // Lo que un chatter espera va antes que el trabajo en lote del mismo carril.
+      const own = queue.findIndex((job) => job.priority === "chat" && job.bulk !== true);
+      if (own >= 0) return own;
+    }
     const index = queue.findIndex((job) => job.priority === priority);
     if (index >= 0) return index;
   }
   return -1;
+}
+
+/** Un chat de un chatter (no en lote) que lleva esperando más de VAULT_CHAT_MAX_WAIT_MS. Devuelve el más antiguo. */
+function starvedChatIndex(queue: AccountApiJob[], now: number): number {
+  let found = -1;
+  for (let i = 0; i < queue.length; i += 1) {
+    const job = queue[i];
+    if (job.priority !== "chat" || job.bulk === true) continue;
+    if (now - job.queuedAt < VAULT_CHAT_MAX_WAIT_MS) continue;
+    if (found < 0 || job.queuedAt < queue[found].queuedAt) found = i;
+  }
+  return found;
 }
 
 function startQueuedJob(accountId: string, queue: AccountApiJob[], index: number): void {
@@ -342,6 +379,12 @@ function pumpAccountApi(accountId: string): void {
   if (accountVaultOpen(accountId)) {
     const vault = queue.findIndex((job) => job.vault === true);
     if (vault >= 0) {
+      // El chat cede solo un turno por plazo: no se queda sin salir mientras la bóveda siga pidiendo.
+      const starved = starvedChatIndex(queue, Date.now());
+      if (starved >= 0) {
+        startQueuedJob(accountId, queue, starved);
+        return;
+      }
       startQueuedJob(accountId, queue, vault);
       return;
     }

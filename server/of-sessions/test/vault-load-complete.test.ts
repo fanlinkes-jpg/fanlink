@@ -19,6 +19,8 @@ import { queryVaultForActor } from "../sync/vault-query.ts";
 import { beginVaultTail, finishVaultTail, vaultTailBusy } from "../sync/vault-pace.ts";
 import { boundVaultOffset, clearVaultWalkCache, VAULT_OFFSET_CAP, VAULT_PREFETCH_PAGES, vaultEndSeen } from "../sync/vault-walk.ts";
 import { VAULT_MEDIA_LIMIT } from "../sync/of-chat-api.ts";
+import { clampVaultOffset } from "../../../src/lib/vault-offset.ts";
+import { normalizeVaultOffset } from "../sync/vault-thumbs.ts";
 
 // Sin probar contra OnlyFans: las respuestas son inventadas con la forma que ya lee el código.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -182,8 +184,13 @@ test("la copia en disco de una bóveda a medias no dice «no hay más» hasta qu
 test("el tope de offset ya no corta en silencio una bóveda de más de 2 000 medios", () => {
   assert.ok(VAULT_OFFSET_CAP >= 5_000);
   assert.equal(boundVaultOffset(2_040, 2_000, () => undefined), 2_040);
-  assert.equal(boundVaultOffset(VAULT_OFFSET_CAP + 40, VAULT_OFFSET_CAP, () => undefined), VAULT_OFFSET_CAP);
-  assert.ok(VAULT_PREFETCH_PAGES * VAULT_MEDIA_LIMIT >= VAULT_OFFSET_CAP);
+  assert.equal(boundVaultOffset(VAULT_OFFSET_CAP + 40, VAULT_OFFSET_CAP, () => undefined), VAULT_OFFSET_CAP, "solo una cota de cordura");
+  assert.ok(VAULT_OFFSET_CAP >= 100_000, "ya no hay tope práctico de 2 000 ni de 10 000");
+  assert.equal(boundVaultOffset(12_040, 12_000, () => undefined), 12_040);
+  assert.equal(clampVaultOffset(10_040), 10_040);
+  assert.equal(normalizeVaultOffset(10_040), 10_040);
+  assert.equal(clampVaultOffset(-5), 0);
+  assert.equal(clampVaultOffset(Number.NaN), 0);
 });
 
 test("el espejo avisa de que la precarga sigue (loading) para que el panel lo vuelva a pedir", async () => {
@@ -465,6 +472,73 @@ test("lazy loading: página a página (como el scroll) se recorre toda la bóved
     }
     assert.equal(cached.size, 250);
     assert.equal(hits.media.length, 7, `la copia no vuelve a pedir a OnlyFans: ${hits.media.join(",")}`);
+  } finally {
+    await pendingVaultThumbs();
+    clearVaultWalkCache();
+    clearAccountChatPace();
+    await db.close();
+  }
+});
+
+test("una bóveda simulada de 10 000 medios llega entera, sin duplicados, y hasMore=false solo en la última página", async () => {
+  clearSignRulesCache();
+  clearVaultWalkCache();
+  clearAccountChatPace();
+  const db = await freshDb();
+  const hits = { media: [] as string[] };
+  const total = 10_000;
+  try {
+    const deps = setup(db, vaultOf(total, hits));
+    const seen = new Set<string>();
+    let received = 0;
+    let offset = 0;
+    let pages = 0;
+    let endedAt = -1;
+    for (;;) {
+      const view = await readChatVaultView({ creatorId: "3zk7kbr", listId: "all", offset, refresh: true }, deps);
+      pages += 1;
+      for (const item of view.items) { seen.add(item.id); received += 1; }
+      if (!view.hasMore) { endedAt = offset; break; }
+      assert.ok(view.nextOffset > offset, `cada página avanza (offset ${offset})`);
+      offset = view.nextOffset;
+      assert.ok(pages <= 400, "no se queda dando vueltas");
+    }
+    assert.equal(received, total, "llegan todos");
+    assert.equal(seen.size, total, "ninguno repetido");
+    // El recorrido trata una página llena como «puede haber más» (pageFull): con un total múltiplo de 40
+    // hace una petición más, vacía, y ahí es donde sale hasMore=false. Nunca antes.
+    assert.equal(pages, total / VAULT_MEDIA_LIMIT + 1, "250 páginas con medios y una vacía que cierra");
+    assert.equal(endedAt, total, "hasMore=false solo en la última (vacía), con todos los medios ya entregados");
+    assert.equal(new Set(hits.media).size, hits.media.length, "ningún offset pedido dos veces");
+    assert.equal(Math.max(...hits.media.map(Number)), total);
+    assert.deepEqual(hits.media.slice(0, 4), ["0", "40", "80", "120"]);
+    assert.equal(hits.media.includes("2000") && hits.media.filter((x) => x === "2000").length > 1, false, "el offset 2000 ya no se repite");
+  } finally {
+    await pendingVaultThumbs();
+    clearVaultWalkCache();
+    clearAccountChatPace();
+    await db.close();
+  }
+});
+
+test("una bóveda de más de 10 000 medios tampoco se corta en silencio", async () => {
+  clearSignRulesCache();
+  clearVaultWalkCache();
+  clearAccountChatPace();
+  const db = await freshDb();
+  const hits = { media: [] as string[] };
+  const total = 12_030;
+  try {
+    const deps = setup(db, vaultOf(total, hits));
+    const seen = new Set<string>();
+    let offset = 0;
+    for (let pages = 0; pages < 400; pages += 1) {
+      const view = await readChatVaultView({ creatorId: "3zk7kbr", listId: "all", offset, refresh: true }, deps);
+      for (const item of view.items) seen.add(item.id);
+      if (!view.hasMore) break;
+      offset = view.nextOffset;
+    }
+    assert.equal(seen.size, total);
   } finally {
     await pendingVaultThumbs();
     clearVaultWalkCache();

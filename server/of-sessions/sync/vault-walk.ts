@@ -1,4 +1,5 @@
 import type { StorageStateFile } from "../sessions/storage-state.ts";
+import { VAULT_OFFSET_MAX } from "../../../src/lib/vault-offset.ts";
 import { VAULT_FOLDER_READ_ERROR } from "../../../src/lib/vault-folder-label.ts";
 import { backoffDelayMs } from "./backoff.ts";
 import { fetchSignedVault, vaultPageReason, VAULT_MEDIA_LIMIT, type SignedVaultRead } from "./of-chat-api.ts";
@@ -586,9 +587,24 @@ async function walkListPages(input: WalkInput, payloads: readonly unknown[], bud
  * metadatos (sin miniaturas: se piden al verlas). Solo sigue una creadora; abrir otra lista o creadora la sustituye.
  * Sin probar contra OnlyFans.
  */
-export function continueVaultSlowly(input: WalkInput & { listId: string; offset: number }): void {
+export function continueVaultSlowly(input: WalkInput & { listId: string; offset: number; prefetch?: boolean }): void {
+  // FANLINK_VAULT_PREFETCH=false apaga toda precarga de fondo, también la que lanza /api/vault-query (refreshVault).
+  if (!(input.prefetch ?? vaultPrefetchEnabled())) return;
   const ticket = beginVaultTail(input.creatorId);
   void runVaultTail(ticket, input);
+}
+
+/** Pausa mínima entre dos páginas de la precarga de fondo, más un jitter de hasta 1 s. Solo tras una petición real. */
+export const VAULT_PREFETCH_GAP_MS = 2_000;
+
+export function vaultPrefetchWaitMs(unit: number): number {
+  const span = Number.isFinite(unit) ? Math.min(1, Math.max(0, unit)) : 0;
+  return VAULT_PREFETCH_GAP_MS + Math.floor(span * 1_000);
+}
+
+/** La precarga de fondo está encendida salvo que FANLINK_VAULT_PREFETCH sea «false». */
+export function vaultPrefetchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.FANLINK_VAULT_PREFETCH !== "false";
 }
 
 async function runVaultTail(ticket: number, input: WalkInput & { listId: string; offset: number }): Promise<void> {
@@ -607,6 +623,8 @@ async function runVaultTail(ticket: number, input: WalkInput & { listId: string;
       if (!walked.hasMore || walked.items.length === 0) return;
       if (walked.nextOffset <= offset) return;
       offset = walked.nextOffset;
+      // Pausa entre páginas: sin ella 250 páginas seguidas solo estaban separadas por el hueco de la cola.
+      if (!walked.cached) await sleep(vaultPrefetchWaitMs(Math.random()));
     }
   } finally {
     finishVaultTail(ticket);
@@ -802,11 +820,12 @@ function hasMoreLabel(body: unknown): string {
 }
 
 /**
- * Tope de offset. Antes 2 000: una bóveda más grande se cortaba en silencio en el medio 2 000 («lista no avanza»).
- * 10 000 es un tope de seguridad, no un límite de OnlyFans: que OnlyFans acepte offsets altos Sin probar contra OnlyFans.
+ * Tope de offset: solo una cota de cordura (src/lib/vault-offset.ts), no un límite de OnlyFans.
+ * Antes 2 000 y luego 10 000: una bóveda mayor se cortaba en silencio. Ahora una bóveda de 10 000 medios,
+ * o de 12 000, se recorre entera.
  */
-export const VAULT_OFFSET_CAP = 10_000;
-/** Páginas de la precarga de fondo: VAULT_OFFSET_CAP / VAULT_MEDIA_LIMIT. */
+export const VAULT_OFFSET_CAP = VAULT_OFFSET_MAX;
+/** Páginas de la precarga de fondo (250 × 40 = 10 000 medios). Más allá sigue el scroll, página a página, sin tope. */
 export const VAULT_PREFETCH_PAGES = 250;
 
 /** El tope no se traga una bóveda grande en silencio. */

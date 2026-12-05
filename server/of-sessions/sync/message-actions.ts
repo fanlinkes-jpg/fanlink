@@ -271,12 +271,21 @@ export function ofActionAccepted(status: number | null, data: unknown): boolean 
   return true;
 }
 
+/**
+ * Tope de una acción sobre un mensaje (anular, me gusta, reportar...). El turno del chat de la cuenta no se
+ * queda ocupado más que esto si OnlyFans no contesta; sin tope, una anulación colgada subía la espera del
+ * chatter a 17 s. Al agotarse no se sabe si OnlyFans la aplicó: no se marca como hecha y no se reintenta sola.
+ */
+export const MESSAGE_ACTION_TIMEOUT_MS = 8_000;
+export const MESSAGE_ACTION_TIMEOUT_REASON = "OnlyFans no ha contestado a tiempo. Mira el mensaje antes de repetirlo.";
+
 async function call(
   state: StorageStateFile,
   deps: SignedChatDeps,
   path: string,
   method: "GET" | "POST" | "PUT" | "DELETE",
   body: Record<string, unknown> | null,
+  timeoutMs = MESSAGE_ACTION_TIMEOUT_MS,
 ): Promise<{ ok: boolean; status: number | null; reason: string | null; data: unknown }> {
   const auth = sessionForApi(state, deps.now());
   if ("reason" in auth) return { ok: false, status: null, reason: "La sesión de OnlyFans no está lista.", data: null };
@@ -284,16 +293,24 @@ async function call(
   if (deps.accountId && deps.sleep) await awaitAccountGap(deps.accountId, deps.now, deps.sleep, deps.minGapMs ?? REQUEST_GAP_MS);
   const headers: Record<string, string> = { ...signedHeaders(rules, path, auth, deps.now()) };
   if (body) headers["content-type"] = "application/json";
-  const response = await deps.fetch(`https://onlyfans.com${path}`, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const signal = AbortSignal.timeout(timeoutMs);
+  let response: Response;
   let data: unknown = null;
   try {
-    data = await response.json();
-  } catch {
-    data = null;
+    response = await deps.fetch(`https://onlyfans.com${path}`, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+      signal,
+    });
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+  } catch (error) {
+    if (signal.aborted) return { ok: false, status: null, reason: MESSAGE_ACTION_TIMEOUT_REASON, data: null };
+    throw error;
   }
   if (response.status === 401) return { ok: false, status: 401, reason: "OnlyFans ha rechazado la sesión. Pulsa Reconectar.", data };
   if (response.status === 429) return { ok: false, status: 429, reason: "OnlyFans pide esperar. Inténtalo en unos minutos.", data };
@@ -324,12 +341,14 @@ export async function writeMessageAction(input: {
   state: StorageStateFile;
   deps: SignedChatDeps;
   request: MessageActionRequest;
+  /** Solo para pruebas: por defecto MESSAGE_ACTION_TIMEOUT_MS. */
+  timeoutMs?: number;
 }): Promise<MessageActionResult> {
   const gate = chatSendGate(input.flag, input.allowlist, input.account);
   if (!gate.allowed) return { ok: false, reason: gate.reason, wrote: false, action: input.request.action };
   const plan = messageActionPlan(input.request);
   if (!plan.ok) return { ok: false, reason: plan.reason, wrote: false, action: input.request.action };
-  const page = await call(input.state, input.deps, plan.path, plan.method, plan.body);
+  const page = await call(input.state, input.deps, plan.path, plan.method, plan.body, input.timeoutMs);
   return { ok: page.ok, reason: page.reason, wrote: page.ok, action: input.request.action };
 }
 
