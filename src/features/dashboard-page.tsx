@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { canSeeAgencyEarnings, hasPerm } from "@/lib/access-policy";
 import { ShiftBoard } from "@/features/shift-board";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
@@ -16,8 +16,6 @@ import {
   type ScreenId,
   SIN_DATOS,
 } from "@/lib/dashboard-config";
-import { MessageDashboard } from "@/features/message-dashboard";
-import { MassReportScreen } from "@/features/mass-report";
 import { rememberOpenThread } from "@/lib/open-thread";
 import {
   ChattersScreen,
@@ -32,6 +30,14 @@ import {
   type InsightFilters,
 } from "@/features/dashboard-insights";
 import { dashboardZone, type DashboardZone } from "@/lib/nav-config";
+
+// Mensajes y Masivos son apartados secundarios del dashboard: se descargan al abrirlos (el editor de masivos pesa).
+const MessageDashboard = lazy(() => import("@/features/message-dashboard").then((m) => ({ default: m.MessageDashboard })));
+const MassReportScreen = lazy(() => import("@/features/mass-report").then((m) => ({ default: m.MassReportScreen })));
+
+function ScreenLoading() {
+  return <p className="text-sm text-muted">Cargando…</p>;
+}
 
 export function DashboardPage() {
   const teamAccess = useCrm((s) => s.teamAccess);
@@ -86,10 +92,14 @@ export function DashboardPage() {
         {current === "mensajes" ? (
           <>
             <ScreenTitle title={screenLabel(current)} blurb={screenBlurb(current)} />
-            <MessageDashboard />
+            <Suspense fallback={<ScreenLoading />}>
+              <MessageDashboard />
+            </Suspense>
           </>
         ) : current === "masivos" ? (
-          <MassReportScreen focusId={zone.focus} />
+          <Suspense fallback={<ScreenLoading />}>
+            <MassReportScreen focusId={zone.focus} />
+          </Suspense>
         ) : current === "campanas" ? (
           <Upcoming screen={current} config={config} audience={audience} />
         ) : (

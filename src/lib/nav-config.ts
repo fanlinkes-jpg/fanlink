@@ -138,6 +138,15 @@ export function adminTab(value: unknown): AdminTab {
   return "creadoras";
 }
 
+/**
+ * Pestaña de Personal leída de la URL. Vive aquí (y no en admin-page) para que el `validateSearch` de la ruta no
+ * arrastre Creadoras y Empleados al bundle inicial.
+ */
+export function readAdminTab(value: unknown): AdminTab | undefined {
+  if (value === "creadoras" || value === "creadores" || value === "empleados" || value === "chatters" || value === "equipos") return adminTab(value);
+  return undefined;
+}
+
 export function canOpenReports(role: NavRole | null, access: TeamAccess | null): boolean {
   if (!role) return false;
   return hasPerm(access, "analitica");

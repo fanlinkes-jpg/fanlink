@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { CreatorsPage } from "@/features/creators-page";
 import { EmployeesPage } from "@/features/employees-page";
-import { adminTab, type AdminTab } from "@/lib/nav-config";
+import type { AdminTab } from "@/lib/nav-config";
 
 export type { AdminTab };
 
@@ -58,7 +58,3 @@ function AdminBody({ tab }: { tab: AdminTab }) {
   }
 }
 
-export function readAdminTab(value: unknown): AdminTab | undefined {
-  if (value === "creadoras" || value === "creadores" || value === "empleados" || value === "chatters" || value === "equipos") return adminTab(value);
-  return undefined;
-}

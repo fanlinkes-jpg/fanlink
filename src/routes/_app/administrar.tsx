@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { AdminPage, readAdminTab, type AdminTab } from "@/features/admin-page";
+import { AdminPage } from "@/features/admin-page";
+import { readAdminTab, type AdminTab } from "@/lib/nav-config";
 
 export const Route = createFileRoute("/_app/administrar")({
   validateSearch: (search: Record<string, unknown>): { tab?: AdminTab } => {

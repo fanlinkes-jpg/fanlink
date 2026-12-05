@@ -1,12 +1,16 @@
+import { lazy, Suspense } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { AutoFollowPage } from "@/features/auto-follow-page";
-import { ProfilePromotionsPage } from "@/features/profile-promotions-page";
-import { TrialLinksPage } from "@/features/trial-links-page";
-import { ListsPage, ScriptsPage } from "@/features/growth-pages";
-import { MassMessagesPage } from "@/features/mass-messages-page";
-import { VaultProPage } from "@/features/vault-pro/vault-pro-page";
 import { useCrm } from "@/lib/crm";
 import { FUNCTION_TABS, navRoleFromAccess, visibleFunctionTabs, type FunctionTabId } from "@/lib/nav-config";
+
+// Cada pestaña se descarga al abrirla: entrar en Masivos no trae la Bóveda, los enlaces ni la promoción del perfil.
+const AutoFollowPage = lazy(() => import("@/features/auto-follow-page").then((m) => ({ default: m.AutoFollowPage })));
+const ProfilePromotionsPage = lazy(() => import("@/features/profile-promotions-page").then((m) => ({ default: m.ProfilePromotionsPage })));
+const TrialLinksPage = lazy(() => import("@/features/trial-links-page").then((m) => ({ default: m.TrialLinksPage })));
+const ListsPage = lazy(() => import("@/features/growth-pages").then((m) => ({ default: m.ListsPage })));
+const ScriptsPage = lazy(() => import("@/features/growth-pages").then((m) => ({ default: m.ScriptsPage })));
+const MassMessagesPage = lazy(() => import("@/features/mass-messages-page").then((m) => ({ default: m.MassMessagesPage })));
+const VaultProPage = lazy(() => import("@/features/vault-pro/vault-pro-page").then((m) => ({ default: m.VaultProPage })));
 
 export function SmartFunctionsPage({ tab }: { tab: FunctionTabId }) {
   const navigate = useNavigate();
@@ -43,7 +47,9 @@ export function SmartFunctionsPage({ tab }: { tab: FunctionTabId }) {
           ))}
         </div>
       </div>
-      <FunctionBody tab={current} />
+      <Suspense fallback={<p className="px-4 py-6 text-sm text-muted md:px-6">Cargando…</p>}>
+        <FunctionBody tab={current} />
+      </Suspense>
     </div>
   );
 }
