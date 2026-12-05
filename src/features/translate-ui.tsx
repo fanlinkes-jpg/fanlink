@@ -48,7 +48,7 @@ export function TranslateMenu() {
   const mode = useTranslateMode();
   const hideOriginal = mode === "replace";
   return (
-    <div role="dialog" aria-label="Traducir mensajes de fans" className="absolute right-0 z-30 mt-1 w-72 rounded-xl border border-[#e6e8ee] bg-white p-4 text-[#1c2333] shadow-lg">
+    <div role="dialog" aria-label="Traducir mensajes de fans" className="absolute right-0 z-30 mt-1 w-72 rounded-xl max-md:fixed max-md:inset-x-2 max-md:top-[76px] max-md:mt-0 max-md:max-h-[calc(100dvh-140px)] max-md:w-auto max-md:overflow-y-auto border border-[#e6e8ee] bg-white p-4 text-[#1c2333] shadow-lg">
       <p className="text-sm font-semibold">Traducir mensajes de fans a</p>
       <select
         aria-label="Idioma de destino"
