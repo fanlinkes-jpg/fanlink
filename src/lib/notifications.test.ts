@@ -44,6 +44,22 @@ import {
   unreadCount,
   canReadCreatorNotifications,
   notesResponseApplies,
+  keysToMarkOnPanelOpen,
+  unseenCountsAfterSeeing,
+  chatNoticeButtonCount,
+  chatNotificationPanelAfterOpen,
+  noticePanelCanShowMore,
+  mergeExpandedNoticeList,
+  noticeHandleOf,
+  noticeThreadByIdentity,
+  notificationCanOpenChat,
+  notificationOpensChat,
+  applyMarkedNoticeList,
+  rollbackFailedNoticeMark,
+  unseenCountsAfterUnseeing,
+  noticeBadgeToWrite,
+  noticeNoteKey,
+  type NotificationCounts,
   notificationOfRead,
   visibleNotifications,
   SIN_DATOS,
@@ -687,3 +703,203 @@ test("el panel deja la vista en Todo y en su categoría, marcada como tal", () =
     { key: "tip2", seen: false },
   ]);
 });
+
+function emptyCounts(partial: Partial<NotificationCounts>): NotificationCounts {
+  return {
+    all: null,
+    subscriptions: null,
+    purchases: null,
+    tips: null,
+    tags: null,
+    comments: null,
+    mentions: null,
+    likes: null,
+    promotions: null,
+    onlyfans: null,
+    ...partial,
+  };
+}
+
+test("al abrir el panel del chat, el botón y las pestañas bajan y la lista sigue mostrando las vistas", () => {
+  const row = (key: string, kind: "subscription" | "ppv" | "tip", seen = false) => ({
+    creatorId: "c-gaby",
+    key,
+    kind,
+    seen,
+    ofType: null,
+  });
+  // Caso de producción: Todo 6, Suscripciones 1, Compras 3, Propinas 2.
+  const items = [
+    row("sub1", "subscription"),
+    row("ppv1", "ppv"),
+    row("ppv2", "ppv"),
+    row("ppv3", "ppv"),
+    row("tip1", "tip"),
+    row("tip2", "tip"),
+  ];
+  const before = emptyCounts({
+    all: 6,
+    subscriptions: 1,
+    purchases: 3,
+    tips: 2,
+    tags: 0,
+    comments: 0,
+    mentions: 0,
+    likes: 0,
+    promotions: 0,
+    onlyfans: 0,
+  });
+  // Sin marcar al abrir, el botón se quedaría en 6: ese era el fallo.
+  assert.equal(chatNoticeButtonCount(before.all, 6), 6);
+  assert.deepEqual(keysToMarkOnPanelOpen(panelNoticeRows(items, "c-gaby", "all")), [
+    "sub1", "ppv1", "ppv2", "ppv3", "tip1", "tip2",
+  ]);
+  const after = chatNotificationPanelAfterOpen(items, before, "c-gaby", "all");
+  assert.deepEqual(after.keysToMark, ["sub1", "ppv1", "ppv2", "ppv3", "tip1", "tip2"]);
+  assert.equal(after.buttonCount, 0);
+  assert.equal(chatNoticeButtonCount(after.unseenCounts?.all, 6), 0);
+  assert.equal(after.unseenCounts?.all, 0);
+  assert.equal(after.unseenCounts?.subscriptions, 0);
+  assert.equal(after.unseenCounts?.purchases, 0);
+  assert.equal(after.unseenCounts?.tips, 0);
+  assert.equal(after.items.length, 6);
+  assert.equal(after.items.every((item) => item.seen), true);
+  assert.deepEqual(panelNoticeRows(after.items, "c-gaby", "all").map((item) => item.key), items.map((item) => item.key));
+  // Ya vistas no se vuelven a marcar.
+  const again = chatNotificationPanelAfterOpen(after.items, after.unseenCounts, "c-gaby", "all");
+  assert.deepEqual(again.keysToMark, []);
+  assert.equal(again.buttonCount, 0);
+  // Una nueva que llega después sí cuenta, hasta que se abra el panel otra vez.
+  assert.equal(chatNoticeButtonCount(1, 0), 1);
+});
+
+test("si hay más no vistas que las 10 visibles, «Ver más» deja el botón en 0 y las filas siguen", () => {
+  const visible = Array.from({ length: 10 }, (_, i) => ({
+    creatorId: "c-alba",
+    key: `tip${i}`,
+    kind: "tip" as const,
+    seen: false,
+    ofType: null,
+  }));
+  const hidden = Array.from({ length: 5 }, (_, i) => ({
+    creatorId: "c-alba",
+    key: `tip${i + 10}`,
+    kind: "tip" as const,
+    seen: false,
+    ofType: null,
+  }));
+  const before = emptyCounts({ all: 15, tips: 15, subscriptions: 0, purchases: 0, tags: 0, comments: 0, mentions: 0, likes: 0, promotions: 0, onlyfans: 0 });
+  const after = chatNotificationPanelAfterOpen(visible, before, "c-alba", "all");
+  assert.equal(after.keysToMark.length, 10);
+  assert.equal(after.buttonCount, 5);
+  assert.equal(after.unseenCounts?.tips, 5);
+  assert.equal(after.items.every((item) => item.seen), true);
+  assert.equal(noticePanelCanShowMore(after.unseenCounts?.all, 0), true);
+  const expanded = [...after.items, ...hidden];
+  const done = chatNotificationPanelAfterOpen(expanded, after.unseenCounts, "c-alba", "all");
+  assert.equal(done.keysToMark.length, 5);
+  assert.equal(done.buttonCount, 0);
+  assert.equal(done.unseenCounts?.all, 0);
+  assert.equal(done.unseenCounts?.tips, 0);
+  assert.equal(done.items.length, 15);
+  assert.equal(done.items.every((item) => item.seen), true);
+  assert.equal(noticePanelCanShowMore(done.unseenCounts?.all, 0), false);
+  const polled = mergeExpandedNoticeList(done.items.slice(0, 10), done.items);
+  assert.equal(polled.length, 15);
+  assert.equal(polled.every((item) => item.seen), true);
+});
+
+test("un recuento en vuelo no pisa el visto si el panel ya incrementó el id", () => {
+  assert.equal(notesResponseApplies({
+    requestId: 4,
+    creatorId: "c-gaby",
+    tab: "all",
+    currentId: 5,
+    currentCreatorId: "c-gaby",
+    currentTab: "all",
+  }), false);
+});
+
+test("unseenCountsAfterSeeing no toca pestañas ajenas ni inventa un total", () => {
+  assert.equal(unseenCountsAfterSeeing(null, [{ kind: "tip", seen: false }]), null);
+  const next = unseenCountsAfterSeeing(
+    emptyCounts({ all: 2, tips: 2, likes: 0 }),
+    [{ kind: "tip", seen: true, ofType: null }, { kind: "tip", seen: false, ofType: null }],
+  );
+  assert.equal(next?.all, 1);
+  assert.equal(next?.tips, 1);
+  assert.equal(next?.likes, 0);
+});
+
+test("el marked Set deja vistas las filas de un listado viejo y les resta el recuento (M3c/M3d)", () => {
+  const row = (key: string, kind: "tip" | "ppv", seen = false) => ({
+    creatorId: "c-gaby",
+    key,
+    kind,
+    seen,
+    ofType: null,
+  });
+  const incoming = [row("tip1", "tip"), row("ppv1", "ppv"), row("tip2", "tip")];
+  const marked = new Set([noticeNoteKey(incoming[0]!), noticeNoteKey(incoming[1]!)]);
+  const fetched = emptyCounts({ all: 3, tips: 2, purchases: 1, subscriptions: 0, tags: 0, comments: 0, mentions: 0, likes: 0, promotions: 0, onlyfans: 0 });
+  const applied = applyMarkedNoticeList(incoming, marked, fetched);
+  // M3c: las marcadas se ven como vistas aunque el listado las traiga sin ver.
+  assert.deepEqual(applied.items.map((item) => ({ key: item.key, seen: item.seen })), [
+    { key: "tip1", seen: true },
+    { key: "ppv1", seen: true },
+    { key: "tip2", seen: false },
+  ]);
+  assert.deepEqual(applied.staleUnseen.map((item) => item.key), ["tip1", "ppv1"]);
+  // M3d: el recuento traído (3) se resta con esas dos, no se deja en 3.
+  assert.equal(applied.unseenCounts?.all, 1);
+  assert.equal(applied.unseenCounts?.tips, 1);
+  assert.equal(applied.unseenCounts?.purchases, 0);
+  // Sin marcas, no se toca el recuento.
+  const plain = applyMarkedNoticeList(incoming, new Set(), fetched);
+  assert.equal(plain.staleUnseen.length, 0);
+  assert.equal(plain.unseenCounts?.all, 3);
+  assert.equal(plain.items.every((item) => item.seen === false), true);
+});
+
+test("si falla guardar el visto, se olvidan las claves y se restaura el recuento", () => {
+  const tip = { creatorId: "c-gaby", key: "tip1", kind: "tip" as const, seen: true, ofType: null };
+  const ppv = { creatorId: "c-gaby", key: "ppv1", kind: "ppv" as const, seen: true, ofType: null };
+  const marked = new Set([noticeNoteKey(tip), noticeNoteKey(ppv)]);
+  const counts = emptyCounts({ all: 0, tips: 0, purchases: 0, subscriptions: 0, tags: 0, comments: 0, mentions: 0, likes: 0, promotions: 0, onlyfans: 0 });
+  const rolled = rollbackFailedNoticeMark([tip, ppv], counts, marked, [tip]);
+  assert.deepEqual(rolled.items?.map((item) => ({ key: item.key, seen: item.seen })), [
+    { key: "tip1", seen: false },
+    { key: "ppv1", seen: true },
+  ]);
+  assert.equal(rolled.counts?.all, 1);
+  assert.equal(rolled.counts?.tips, 1);
+  assert.equal(rolled.counts?.purchases, 0);
+  assert.equal(marked.has(noticeNoteKey(tip)), false);
+  assert.equal(marked.has(noticeNoteKey(ppv)), true);
+  assert.equal(unseenCountsAfterUnseeing(null, [tip]), null);
+});
+
+test("noticeBadgeToWrite no escribe un 0 cuando el recuento es Sin datos", () => {
+  assert.equal(noticeBadgeToWrite(null), null);
+  assert.equal(noticeBadgeToWrite(emptyCounts({ all: null })), null);
+  assert.equal(noticeBadgeToWrite(emptyCounts({ all: 0, tips: 0 })), 0);
+  assert.equal(noticeBadgeToWrite(emptyCounts({ all: 6, tips: 2 })), 6);
+});
+
+test("un aviso de suscripción solo con @usuario localiza el hilo y puede abrir el chat", () => {
+  assert.equal(noticeHandleOf("@U453632410"), "u453632410");
+  assert.equal(noticeHandleOf("  "), null);
+  const threads = [
+    { creatorId: "jose", threadKey: "fan-ana", fanKey: "1", fanHandle: "ana" },
+    { creatorId: "jose", threadKey: "453632410", fanKey: "453632410", fanHandle: "u453632410" },
+  ];
+  const notice = { creatorId: "jose", threadKey: null, fanKey: null, fanHandle: "@U453632410", kind: "subscription" as const };
+  const thread = noticeThreadByIdentity(threads, notice);
+  assert.equal(thread?.threadKey, "453632410");
+  assert.equal(notificationCanOpenChat(notice.kind, thread), true);
+  assert.equal(notificationCanOpenChat("comment", thread), false);
+  assert.equal(notificationOpensChat("subscription"), true);
+  assert.equal(notificationCanOpenChat("subscription", { fanKey: null, threadKey: null }), false);
+  assert.equal(noticeThreadByIdentity(threads, { creatorId: "jose", fanHandle: "@nadie" }), undefined);
+});
+

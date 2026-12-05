@@ -11,6 +11,7 @@ import {
   ofListType,
   tabOf,
   PANEL_NOTICE_PAGE_SIZE,
+  noticePanelCanShowMore,
   NOTIFICATION_TABS,
   NOTIFICATION_RETENTION_DAYS,
   type ParsedNotification,
@@ -19,6 +20,8 @@ import {
   type NotificationRecord,
   type NotificationTab,
 } from "../../../src/lib/notifications.ts";
+
+import { applyNoticeFanTargets, resolveNoticeFansFromLocal } from "./notice-fan-resolve.ts";
 
 export type NotificationSql = {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
@@ -178,18 +181,55 @@ export type NotificationPage = {
   rows: NotificationRecord[];
 };
 
+const EXPANDED_UNSEEN_CAP = 1000;
+
 export async function listNotificationRows(
   sql: NotificationSql,
   creatorId: string,
   _userId: string, // El visto es compartido: no filtra por usuario.
-  options: { limit?: number; role?: "owner" | "member"; tab?: NotificationTab | null; unseenOnly?: boolean } = {},
+  options: {
+    limit?: number;
+    role?: "owner" | "member";
+    tab?: NotificationTab | null;
+    unseenOnly?: boolean;
+    expandUnseen?: boolean;
+    uncapped?: boolean;
+  } = {},
 ): Promise<NotificationPage> {
-  // Tope del panel: como máximo 10, sin página siguiente. Se ignora un limit mayor.
+  // Por defecto, como máximo 10, sin cursor. Se ignora un limit mayor.
+  // Con expandUnseen: las últimas 10 más todas las no vistas de la pestaña
+  // (ventana de 90 días, tope 1000) para que el recuento pueda llegar a 0.
+  if (options.expandUnseen) {
+    const [latest, unseen] = await Promise.all([
+      listNotificationRows(sql, creatorId, _userId, { role: options.role, tab: options.tab, limit: PANEL_NOTICE_PAGE_SIZE }),
+      listNotificationRows(sql, creatorId, _userId, {
+        role: options.role,
+        tab: options.tab,
+        unseenOnly: true,
+        uncapped: true,
+        limit: EXPANDED_UNSEEN_CAP,
+      }),
+    ]);
+    const keys = new Set(latest.rows.map((row) => row.key));
+    const rows = [...latest.rows];
+    for (const row of unseen.rows) {
+      if (keys.has(row.key)) continue;
+      keys.add(row.key);
+      rows.push(row);
+    }
+    rows.sort((left, right) => {
+      const byDate = (right.occurredAt ?? "").localeCompare(left.occurredAt ?? "");
+      return byDate !== 0 ? byDate : right.key.localeCompare(left.key);
+    });
+    return { rows };
+  }
   // Un limit 0 o negativo (o no numérico) es el tamaño del panel, no 1.
   const asked = options.limit;
-  const limit = typeof asked === "number" && Number.isFinite(asked) && asked > 0
-    ? Math.min(PANEL_NOTICE_PAGE_SIZE, Math.floor(asked))
-    : PANEL_NOTICE_PAGE_SIZE;
+  const limit = options.uncapped && typeof asked === "number" && Number.isFinite(asked) && asked > 0
+    ? Math.floor(asked)
+    : typeof asked === "number" && Number.isFinite(asked) && asked > 0
+      ? Math.min(PANEL_NOTICE_PAGE_SIZE, Math.floor(asked))
+      : PANEL_NOTICE_PAGE_SIZE;
   // Mismos kinds que el panel (también para la dueña): agency/other no ocupan el cupo de las últimas 10.
   const kinds = chatterVisibleKinds();
   const cutoff = notificationCutoff();
@@ -350,6 +390,7 @@ export async function notificationPageFor(
   tab?: NotificationTab | null,
   unseenOnly = false,
   limit?: number,
+  expandUnseen = false,
 ) {
   if (!canReadCreatorNotifications(access, creatorId)) {
     return {
@@ -361,24 +402,21 @@ export async function notificationPageFor(
       status: null as number | null,
       fanlinkUnread: null as number | null,
       unseenCounts: null as NotificationCounts | null,
+      hasMoreUnseen: false,
     };
   }
-  // La ruta del panel ignora un limit del cliente: siempre las últimas 10, sin página siguiente.
+  // La ruta del panel ignora un limit del cliente: por defecto las últimas 10, sin cursor.
+  // expandUnseen une esas 10 con las no vistas que quedaban fuera, para poder llegar a 0.
   void limit;
   const [page, sync] = await Promise.all([
-    listNotificationRows(sql, creatorId, access.userId, { role: access.role, tab, unseenOnly, limit: PANEL_NOTICE_PAGE_SIZE }),
+    listNotificationRows(sql, creatorId, access.userId, { role: access.role, tab, unseenOnly, limit: PANEL_NOTICE_PAGE_SIZE, expandUnseen }),
     notificationSyncState(sql, creatorId),
   ]);
   const unseenCounts = await countUnseenByTab(sql, creatorId, access.userId, access.role, sync);
-  return {
-    role: access.role,
-    unseenCounts,
-    syncedAt: sync.ok ? sync.syncedAt : null,
-    counts: sync.counts,
-    motivo: sync.motivo,
-    status: sync.status,
-    fanlinkUnread: unreadFromUnseen(unseenCounts, sync),
-    items: page.rows.flatMap((row) => {
+  const handles = page.rows.flatMap((row) => (!row.fanKey && !row.threadKey && row.fanHandle ? [row.fanHandle] : []));
+  const resolved = await resolveNoticeFansFromLocal(sql, creatorId, handles);
+  const rows = applyNoticeFanTargets(page.rows, resolved);
+  const items = rows.flatMap((row) => {
       const labels = notificationLabels(row, access.role);
       if (!labels) return [];
       return [
@@ -408,7 +446,18 @@ export async function notificationPageFor(
           labels,
         },
       ];
-    }),
+    });
+  const tabKey = tab && tab !== "all" ? tab : "all";
+  return {
+    role: access.role,
+    unseenCounts,
+    syncedAt: sync.ok ? sync.syncedAt : null,
+    counts: sync.counts,
+    motivo: sync.motivo,
+    status: sync.status,
+    fanlinkUnread: unreadFromUnseen(unseenCounts, sync),
+    items,
+    hasMoreUnseen: noticePanelCanShowMore(unseenCounts?.[tabKey], items.filter((item) => !item.seen).length),
   };
 }
 

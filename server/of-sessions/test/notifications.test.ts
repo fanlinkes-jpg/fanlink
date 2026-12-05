@@ -6,9 +6,9 @@ import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { notificationSyncState, countFanlinkUnread, countUnseenByTab, listNotificationRows, markNotificationPage, markNotificationsSeen, notificationPageFor, saveNotificationRead } from "../sync/notification-store.ts";
+import { notificationSyncState, countFanlinkUnread, countUnseenByTab, listNotificationRows, listUnseenNoticeBadges, markNotificationPage, markNotificationsSeen, notificationPageFor, saveNotificationRead } from "../sync/notification-store.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
-import { panelNoticeRows } from "../../../src/lib/notifications.ts";
+import { chatNotificationPanelAfterOpen, mergeExpandedNoticeList, panelNoticeRows } from "../../../src/lib/notifications.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -633,7 +633,7 @@ async function applyTwice(pg: PGlite) {
   await pg.exec(repair);
 }
 
-function item(key: string, kind: "agency" | "other" | "tip" | "ppv" | "like", occurredAt: string | null) {
+function item(key: string, kind: "agency" | "other" | "tip" | "ppv" | "like" | "subscription", occurredAt: string | null) {
   return {
     key,
     kind,
@@ -998,6 +998,120 @@ test("listNotificationRows con limit 0 o negativo devuelve 10", async () => {
     assert.equal(unset.rows.length, 10);
     assert.deepEqual(zero.rows.map((row) => row.key), unset.rows.map((row) => row.key));
     assert.equal(zero.rows[0]?.key, "tip14");
+  } finally {
+    await pg.close();
+  }
+});
+
+test("al marcar las visibles del panel, el contador baja, la lista sigue y otro dispositivo lo ve", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-gaby", {
+      captured: true,
+      reason: null,
+      items: [
+        item("sub1", "subscription", "2026-11-05T16:00:00.000Z"),
+        item("ppv1", "ppv", "2026-11-05T15:00:00.000Z"),
+        item("ppv2", "ppv", "2026-11-05T14:00:00.000Z"),
+        item("ppv3", "ppv", "2026-11-05T13:00:00.000Z"),
+        item("tip1", "tip", "2026-11-05T12:00:00.000Z"),
+        item("tip2", "tip", "2026-11-05T11:00:00.000Z"),
+      ],
+    });
+    const ana = { userId: "ana", role: "member" as const, creatorIds: ["c-gaby"] };
+    const before = await notificationPageFor(sql, ana, "c-gaby", "all");
+    assert.equal(before.unseenCounts?.all, 6);
+    assert.equal(before.unseenCounts?.subscriptions, 1);
+    assert.equal(before.unseenCounts?.purchases, 3);
+    assert.equal(before.unseenCounts?.tips, 2);
+    // Sin esta marca (abrir el panel), el botón se queda en 6: ese era el fallo.
+    const opened = chatNotificationPanelAfterOpen(
+      before.items.map((row) => ({ ...row, creatorId: "c-gaby" })),
+      before.unseenCounts,
+      "c-gaby",
+      "all",
+    );
+    assert.equal(opened.buttonCount, 0);
+    assert.equal(opened.keysToMark.length, 6);
+    await markNotificationPage(sql, ana, "c-gaby", opened.keysToMark);
+    const after = await notificationPageFor(sql, ana, "c-gaby", "all");
+    assert.equal(after.items.length, 6);
+    assert.equal(after.items.every((row) => row.seen), true);
+    assert.equal(after.unseenCounts?.all, 0);
+    assert.equal(after.unseenCounts?.subscriptions, 0);
+    assert.equal(after.unseenCounts?.purchases, 0);
+    assert.equal(after.unseenCounts?.tips, 0);
+    assert.equal(await countFanlinkUnread(sql, "c-gaby", "ana", "member"), 0);
+    // Mismo usuario en otro dispositivo, y otro chatter de la misma creadora.
+    const anaOtraSesion = await notificationPageFor(sql, ana, "c-gaby", "all");
+    assert.equal(anaOtraSesion.unseenCounts?.all, 0);
+    const bea = { userId: "bea", role: "member" as const, creatorIds: ["c-gaby"] };
+    const forBea = await notificationPageFor(sql, bea, "c-gaby", "all");
+    assert.equal(forBea.items.length, 6);
+    assert.equal(forBea.items.every((row) => row.seen), true);
+    assert.equal(forBea.unseenCounts?.all, 0);
+    const badges = await listUnseenNoticeBadges(sql, ["c-gaby"]);
+    assert.equal(badges[0]?.unread, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("si el panel solo muestra 10 de 15, «Ver más» deja el recuento en 0 y las filas siguen en la lista", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      items: Array.from({ length: 15 }, (_, i) => item(`tip${String(i).padStart(2, "0")}`, "tip", `2026-11-05T12:${String(i).padStart(2, "0")}:00.000Z`)),
+    });
+    const access = { userId: "chatter", role: "member" as const, creatorIds: ["c-alba"] };
+    const page = await notificationPageFor(sql, access, "c-alba", "all");
+    assert.equal(page.items.length, 10);
+    assert.equal(page.unseenCounts?.all, 15);
+    assert.equal(page.hasMoreUnseen, true);
+    const opened = chatNotificationPanelAfterOpen(
+      page.items.map((row) => ({ ...row, creatorId: "c-alba" })),
+      page.unseenCounts,
+      "c-alba",
+      "all",
+    );
+    assert.equal(opened.keysToMark.length, 10);
+    assert.equal(opened.buttonCount, 5);
+    await markNotificationPage(sql, access, "c-alba", opened.keysToMark);
+    const after = await notificationPageFor(sql, access, "c-alba", "all");
+    assert.equal(after.items.length, 10);
+    assert.equal(after.items.every((row) => row.seen), true);
+    assert.equal(after.unseenCounts?.all, 5);
+    assert.equal(after.unseenCounts?.tips, 5);
+    assert.equal(after.hasMoreUnseen, true);
+
+    const expanded = await notificationPageFor(sql, access, "c-alba", "all", false, undefined, true);
+    assert.equal(expanded.items.length, 15);
+    assert.equal(expanded.unseenCounts?.all, 5);
+    assert.equal(expanded.items.filter((row) => !row.seen).length, 5);
+    assert.equal(expanded.hasMoreUnseen, false);
+    const rest = expanded.items.filter((row) => !row.seen).map((row) => row.key);
+    const afterMore = chatNotificationPanelAfterOpen(
+      expanded.items.map((row) => ({ ...row, creatorId: "c-alba" })),
+      expanded.unseenCounts,
+      "c-alba",
+      "all",
+    );
+    assert.equal(afterMore.keysToMark.length, 5);
+    assert.equal(afterMore.buttonCount, 0);
+    await markNotificationPage(sql, access, "c-alba", rest);
+    const done = await notificationPageFor(sql, access, "c-alba", "all", false, undefined, true);
+    assert.equal(done.unseenCounts?.all, 0);
+    assert.equal(done.unseenCounts?.tips, 0);
+    assert.equal(done.hasMoreUnseen, false);
+    assert.equal(done.items.every((row) => row.seen), true);
+    const kept = mergeExpandedNoticeList(
+      done.items,
+      expanded.items.map((row) => ({ ...row, seen: true })),
+    );
+    assert.equal(kept.length, 15);
+    assert.equal(kept.every((row) => row.seen), true);
   } finally {
     await pg.close();
   }

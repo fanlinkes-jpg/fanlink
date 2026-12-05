@@ -45,6 +45,8 @@ export type NotificationList = {
   sessionNotice: string | null;
   /** No vistas por pestaña según el visto compartido del CRM (por notificación y creadora, no por usuario). Null si no puede leer la cuenta. */
   unseenCounts: NotificationCounts | null;
+  /** Quedan no vistas fuera de la página visible; el panel puede mostrar «Ver más». */
+  hasMoreUnseen?: boolean;
 };
 
 export type NotificationMarkResult = {
@@ -69,7 +71,7 @@ export const ensureNoticeTab = createServerFn({ method: "POST" })
 
 export const listCreatorNotifications = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .validator((input: { creatorId: string; tab?: NotificationTab | null; unseen?: boolean }) => input)
+  .validator((input: { creatorId: string; tab?: NotificationTab | null; unseen?: boolean; moreUnseen?: boolean }) => input)
   .handler(async ({ context, data }): Promise<NotificationList> => {
     const { getSql } = await import("@/lib/db");
     const { ensureStaff } = await import("@/lib/workspace-store");
@@ -78,7 +80,7 @@ export const listCreatorNotifications = createServerFn({ method: "GET" })
     const sql = await getSql();
     const devMode = !authConfigured && context.userId === DEV_USER_ID;
     const access = await ensureStaff(sql, context.userId, devMode);
-    const page = await notificationPageFor(sql, access, data.creatorId, data.tab, data.unseen === true);
+    const page = await notificationPageFor(sql, access, data.creatorId, data.tab, data.unseen === true, undefined, data.moreUnseen === true);
     const { getOfSessionManager } = await import("./of-sessions-runtime.server");
     let sessionNotice: string | null = null;
     try {
@@ -255,3 +257,61 @@ async function markReadEnabled(creatorId: string): Promise<boolean> {
     label: account.label,
   }).allowed;
 }
+
+export type NoticeFanResolveResult = {
+  fanKey: string;
+  threadKey: string | null;
+  fanHandle: string;
+} | null;
+
+/** Resuelve un fan por @usuario: primero el CRM, luego una lectura de OnlyFans (solo GET), con caché. */
+export const resolveNoticeFan = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; handle: string }) => input)
+  .handler(async ({ context, data }): Promise<NoticeFanResolveResult> => {
+    const { getSql } = await import("@/lib/db");
+    const { ensureStaff } = await import("@/lib/workspace-store");
+    const { DEV_USER_ID, authConfigured } = await import("@/lib/auth/verify.server");
+    const { canReadCreatorNotifications } = await import("@/lib/notifications");
+    const { resolveNoticeFan: resolve } = await import("../../server/of-sessions/sync/notice-fan-resolve.ts");
+    const sql = await getSql();
+    const devMode = !authConfigured && context.userId === DEV_USER_ID;
+    const access = await ensureStaff(sql, context.userId, devMode);
+    if (!canReadCreatorNotifications(access, data.creatorId)) return null;
+    const local = await resolve(sql, data.creatorId, data.handle);
+    if (local) return { fanKey: local.fanKey, threadKey: local.threadKey, fanHandle: local.fanHandle };
+    const { signedReadsBlocked } = await import("../../server/of-sessions/sync/session-link.ts");
+    const { getOfSessionManager } = await import("./of-sessions-runtime.server");
+    const { sessionForApi, signedHeaders } = await import("../../server/of-sessions/sync/of-chat-api.ts");
+    const { loadSignRules } = await import("../../server/of-sessions/sync/of-sign.ts");
+    const { netFetchOf } = await import("../../server/of-sessions/net/account-net.ts");
+    const { withAccountApi, awaitAccountGap, REQUEST_GAP_MS } = await import("../../server/of-sessions/sync/api-list-pace.ts");
+    const sessions = await getOfSessionManager();
+    const account = (await sessions.listAccounts()).find((item) => item.creatorId === data.creatorId);
+    if (!account || signedReadsBlocked(account)) return null;
+    let state;
+    try {
+      state = await sessions.readStorageState(account.id);
+    } catch {
+      return null;
+    }
+    const auth = sessionForApi(state, Date.now());
+    if ("reason" in auth) return null;
+    const rules = await loadSignRules(fetch, Date.now());
+    const ofFetch = netFetchOf(sessions, account.id, "api2-lectura");
+    const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+    const hit = await resolve(sql, data.creatorId, data.handle, {
+      request: (path) => withAccountApi(account.id, async () => {
+        await awaitAccountGap(account.id, () => Date.now(), sleep, REQUEST_GAP_MS);
+        const headers = signedHeaders(rules, path, auth, Date.now());
+        const response = await ofFetch(`https://onlyfans.com${path}`, { headers });
+        if (!response.ok) return { ok: false, status: response.status, body: null };
+        try {
+          return { ok: true, status: response.status, body: await response.json() };
+        } catch {
+          return { ok: false, status: response.status, body: null };
+        }
+      }),
+    });
+    return hit ? { fanKey: hit.fanKey, threadKey: hit.threadKey, fanHandle: hit.fanHandle } : null;
+  });
