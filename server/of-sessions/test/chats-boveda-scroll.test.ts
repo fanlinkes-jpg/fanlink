@@ -14,6 +14,12 @@ import { clearVaultPace } from "../sync/vault-pace.ts";
 import { clearVaultWalkCache, walkVault } from "../sync/vault-walk.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+// Los temporizadores de la cola no mantienen vivo el proceso: sin esto, en un proceso solo el test se cancela.
+function keepLoopAlive(): () => void {
+  const timer = setInterval(() => undefined, 100);
+  return () => clearInterval(timer);
+}
+
 const RULES = {
   static_param: "param",
   format: "1:{}:{:x}:2",
@@ -108,6 +114,8 @@ test("abrir una carpeta de un vídeo no recorre Toda la bóveda ni se queda más
 });
 
 test("el detalle del vídeo (loadMediaDetail) va en la cola de persona y no en la de fondo", async () => {
+  const stopAlive = keepLoopAlive();
+  try {
   clearSignRulesCache();
   clearAccountChatPace();
   clearAccountPauses();
@@ -141,12 +149,16 @@ test("el detalle del vídeo (loadMediaDetail) va en la cola de persona y no en l
   release();
   await Promise.all([hold, background, detail]);
   assert.ok(order.indexOf("detalle") < order.indexOf("fondo"), order.join(" "));
-  clearSignRulesCache();
-  clearAccountChatPace();
-  clearAccountPauses();
+  } finally {
+    stopAlive();
+    clearSignRulesCache();
+    clearAccountChatPace();
+    clearAccountPauses();
+  }
 });
 
 test("un trabajo de bóveda de UI se cuela delante de un fondo ya en cola", async () => {
+  const stopAlive = keepLoopAlive();
   clearAccountChatPace();
   const order: string[] = [];
   let release!: () => void;
@@ -164,6 +176,7 @@ test("un trabajo de bóveda de UI se cuela delante de un fondo ya en cola", asyn
   });
   release();
   await Promise.all([hold, background, ui]);
+  stopAlive();
   assert.deepEqual(order, ["ui", "fondo"]);
   clearAccountChatPace();
 });
