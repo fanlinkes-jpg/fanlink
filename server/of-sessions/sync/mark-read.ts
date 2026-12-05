@@ -13,11 +13,13 @@ import type { SignRules } from "./of-sign.ts";
 
 const HOST = "https://onlyfans.com";
 const jobs = new Map<string, Promise<MarkReadResult>>();
+const markAllJobs = new Map<string, Promise<MarkAllReadResult>>();
 
 export type MarkReadResult = { posted: boolean; status: number | null };
 
 export function clearMarkReadJobs(): void {
   jobs.clear();
+  markAllJobs.clear();
 }
 
 export function markReadGate(
@@ -128,4 +130,115 @@ function retryAfterMs(header: string | null, nowMs: number): number {
     if (Number.isFinite(at)) return Math.max(0, at - nowMs);
   }
   return backoffDelayMs(0, () => 0);
+}
+
+/** Ruta de «marcar todo como leído». Sin cuerpo. Sin probar contra OnlyFans: sale del JS público del cliente web (`chats/markAllChatAsRead`). */
+export const MARK_ALL_READ_PATH = "/api2/v2/chats/mark-as-read";
+
+/** Tope de chats por acción de selección. El CRM los marca de uno en uno, con el hueco normal entre peticiones de la cuenta. */
+export const MARK_SELECTION_MAX = 50;
+
+export type MarkAllReadResult = { done: boolean; status: number | null; cleared: number };
+
+/**
+ * «Marcar todo como leído» es una escritura real en OnlyFans y afecta a todos los chats de la cuenta.
+ * Va apagado salvo que FANLINK_CHAT_MARK_READ sea `true` Y la cuenta esté en FANLINK_MARK_ALL_READ_ACCOUNTS
+ * (ids de creadora separados por coma; no hay comodín). Hoy solo se prueba con Jose Vicente (ftzpx7r).
+ */
+export function markAllReadGate(flag: string | undefined, allowlist: string | undefined, creatorId: string): { allowed: boolean } {
+  if (flag !== "true") return { allowed: false };
+  const ids = (allowlist ?? "").split(",").map((item) => item.trim()).filter(Boolean);
+  return { allowed: ids.includes(creatorId) };
+}
+
+export function markAllChatsRead(input: {
+  accountId: string;
+  creatorId: string;
+  flag: string | undefined;
+  allowlist: string | undefined;
+  sql: ReadSql;
+  fetch: typeof fetch;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  rules: SignRules;
+  auth: { cookie: string; userId: string; xBc: string };
+  log?: (line: string) => void;
+  onSessionRejected?: () => Promise<void> | void;
+}): Promise<MarkAllReadResult> {
+  if (!markAllReadGate(input.flag, input.allowlist, input.creatorId).allowed) return Promise.resolve({ done: false, status: null, cleared: 0 });
+  const running = markAllJobs.get(input.accountId);
+  if (running) return running;
+  const job = withAccountApiChat(input.accountId, () => postMarkAll(input)).finally(() => {
+    if (markAllJobs.get(input.accountId) === job) markAllJobs.delete(input.accountId);
+  });
+  markAllJobs.set(input.accountId, job);
+  return job;
+}
+
+async function postMarkAll(input: Parameters<typeof markAllChatsRead>[0]): Promise<MarkAllReadResult> {
+  await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
+  const headers = signedHeaders(input.rules, MARK_ALL_READ_PATH, input.auth, input.now());
+  let status: number | null = null;
+  let retryHeader: string | null = null;
+  let confirmed = false;
+  try {
+    const response = await input.fetch(`${HOST}${MARK_ALL_READ_PATH}`, { method: "POST", headers });
+    status = response.status;
+    retryHeader = response.headers.get("retry-after");
+    if (status >= 200 && status < 300) {
+      // El cliente web de OnlyFans solo da el chat por leído si la respuesta trae `success`.
+      const body = await response.json().catch(() => null) as { success?: unknown } | null;
+      confirmed = body?.success === true;
+    } else {
+      await response.body?.cancel().catch(() => undefined);
+    }
+  } catch {
+    status = null;
+  }
+  input.log?.(`[fanlink:chat] creator=${input.creatorId} ruta=mark-all-read status=${status ?? "error"} confirmado=${confirmed ? "si" : "no"}`);
+  if (confirmed) {
+    const rows = await input.sql.query<{ thread_key: string }>(
+      "update of_chat_thread set unread = 0 where creator_id = $1 and coalesce(unread, 0) > 0 returning thread_key",
+      [input.creatorId],
+    );
+    for (const row of rows) noteUnreadMarked(input.creatorId, row.thread_key, input.now());
+    return { done: true, status, cleared: rows.length };
+  }
+  if (status === 401 || status === 429) {
+    pauseAccountFor(input.accountId, String(status), retryAfterMs(retryHeader, input.now()), input.now());
+  }
+  if (status === 401) await input.onSessionRejected?.();
+  return { done: false, status, cleared: 0 };
+}
+
+export type MarkSelectionResult = { marked: number; skipped: number; failed: number; stoppedBy: "pause" | "limit" | null };
+
+/**
+ * Marca como leída una selección de chats. Usa la ruta de siempre (`markOpenedChat`: un POST por hilo,
+ * mismo flag, misma pausa de cuenta, mismo hueco entre peticiones). Se corta al primer 401 o 429.
+ */
+export async function markChatsSelection(input: {
+  threadKeys: string[];
+  mark: (threadKey: string) => Promise<MarkReadResult>;
+  paused: () => boolean;
+}): Promise<MarkSelectionResult> {
+  const keys = [...new Set(input.threadKeys)].filter((key) => markReadPath(key) != null);
+  const out: MarkSelectionResult = { marked: 0, skipped: 0, failed: 0, stoppedBy: null };
+  for (const [index, key] of keys.entries()) {
+    if (index >= MARK_SELECTION_MAX) {
+      out.stoppedBy = "limit";
+      out.skipped += keys.length - index;
+      break;
+    }
+    if (input.paused()) {
+      out.stoppedBy = "pause";
+      out.skipped += keys.length - index;
+      break;
+    }
+    const result = await input.mark(key);
+    if (!result.posted) out.skipped += 1;
+    else if (result.status != null && result.status >= 200 && result.status < 300) out.marked += 1;
+    else out.failed += 1;
+  }
+  return out;
 }

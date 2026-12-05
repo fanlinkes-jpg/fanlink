@@ -56,7 +56,7 @@ function upsertSet(table: string, sets: UpsertSet): string {
   return `${sets.map(([column, expression]) => `${column} = ${expression}`).join(",\n           ")}\n         where ${guard}\n         returning 1 ${CHAT_READ_MARK}`;
 }
 
-function threadUpsertSet(keepSeen: boolean, keepSub: boolean): string {
+function threadUpsertSet(keepSeen: boolean, keepSub: boolean, keepFlags = false): string {
   const t = "of_chat_thread";
   const sets: UpsertSet = [
     ["fan_key", `coalesce(excluded.fan_key, ${t}.fan_key)`],
@@ -94,6 +94,10 @@ function threadUpsertSet(keepSeen: boolean, keepSub: boolean): string {
   if (keepSub) {
     sets.push(["sub_started_at", `coalesce(excluded.sub_started_at, ${t}.sub_started_at)`]);
     sets.push(["sub_months", `coalesce(excluded.sub_months, ${t}.sub_months)`]);
+  }
+  if (keepFlags) {
+    sets.push(["notifications_muted", `coalesce(excluded.notifications_muted, ${t}.notifications_muted)`]);
+    sets.push(["with_creator", `coalesce(excluded.with_creator, ${t}.with_creator)`]);
   }
   if (keepSeen) {
     sets.push(["last_seen_at", `case
@@ -204,6 +208,7 @@ export async function saveChatRead(
   // Fuera de la transacción: la conexión fijada es nueva cada vez y no recordaría la respuesta.
   const keepSeen = await threadHasColumn(sql, "last_seen_at");
   const keepSub = await threadHasColumn(sql, "sub_started_at");
+  const keepFlags = await threadHasColumn(sql, "notifications_muted");
   const keepHidden = await messageHasColumn(sql, "hidden");
   const keepPinned = await messageHasColumn(sql, "pinned");
   const keepBookmarked = await messageHasColumn(sql, "bookmarked");
@@ -218,10 +223,10 @@ export async function saveChatRead(
         `insert into of_chat_thread (
            creator_id, thread_key, fan_key, fan_handle, fan_name, last_message_at, excerpt, unread, synced_at, origin,
            last_from_fan, spent_cents, subscribes_cents, tips_cents, posts_cents, messages_cents,
-           avatar_url, is_online, sub_price_cents, sub_expires_at, renew_auto, fan_lists${keepSeen ? ", last_seen_at" : ""}${keepSub ? ", sub_started_at, sub_months" : ""}
-         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22${keepSeen ? ", $23" : ""}${keepSub ? `, $${keepSeen ? 24 : 23}, $${keepSeen ? 25 : 24}` : ""})
+           avatar_url, is_online, sub_price_cents, sub_expires_at, renew_auto, fan_lists${keepSeen ? ", last_seen_at" : ""}${keepSub ? ", sub_started_at, sub_months" : ""}${keepFlags ? ", notifications_muted, with_creator" : ""}
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22${keepSeen ? ", $23" : ""}${keepSub ? `, $${keepSeen ? 24 : 23}, $${keepSeen ? 25 : 24}` : ""}${keepFlags ? `, $${22 + (keepSeen ? 1 : 0) + (keepSub ? 2 : 0) + 1}, $${22 + (keepSeen ? 1 : 0) + (keepSub ? 2 : 0) + 2}` : ""})
          on conflict (creator_id, thread_key) do update set
-           ${threadUpsertSet(keepSeen, keepSub)}`,
+           ${threadUpsertSet(keepSeen, keepSub, keepFlags)}`,
         [
           creatorId,
           thread.threadKey,
@@ -247,6 +252,7 @@ export async function saveChatRead(
           thread.lists?.length ? thread.lists.join("\n") : null,
           ...(keepSeen ? [thread.lastSeenAt ?? null] : []),
           ...(keepSub ? [thread.subStartedAt ?? null, thread.subMonths ?? null] : []),
+          ...(keepFlags ? [thread.notificationsMuted ?? null, thread.withCreator ?? null] : []),
         ],
       )).length;
     }
@@ -580,7 +586,7 @@ export async function listChats(
   const threads = await sql.query<ThreadRow>(
     `select creator_id, thread_key, fan_key, fan_handle, fan_name, last_message_at, excerpt, unread, synced_at,
             last_from_fan, spent_cents, subscribes_cents, tips_cents, posts_cents, messages_cents,
-            avatar_url, is_online, sub_price_cents, sub_expires_at, renew_auto, fan_lists${await threadHasColumn(sql, "last_seen_at") ? ", last_seen_at" : ""}${await threadHasColumn(sql, "sub_started_at") ? ", sub_started_at, sub_months" : ""}
+            avatar_url, is_online, sub_price_cents, sub_expires_at, renew_auto, fan_lists${await threadHasColumn(sql, "last_seen_at") ? ", last_seen_at" : ""}${await threadHasColumn(sql, "sub_started_at") ? ", sub_started_at, sub_months" : ""}${await threadHasColumn(sql, "notifications_muted") ? ", notifications_muted, with_creator" : ""}
      from of_chat_thread where creator_id in (${filter})
      order by last_message_at desc nulls last`,
     creatorIds,
@@ -648,6 +654,8 @@ export async function listChats(
       subMonths: row.sub_months == null ? null : Number(row.sub_months),
       renewAuto: flagOrNull(row.renew_auto),
       lists: row.fan_lists ? row.fan_lists.split("\n").filter(Boolean) : null,
+      notificationsMuted: flagOrNull(row.notifications_muted ?? null),
+      withCreator: flagOrNull(row.with_creator ?? null),
       syncedAt: iso(row.synced_at) ?? "",
     }))),
     messages: messages.map((row) => ({
@@ -768,6 +776,8 @@ type ThreadRow = {
   sub_expires_at: Date | string | null;
   renew_auto: boolean | string | null;
   fan_lists: string | null;
+  notifications_muted?: boolean | string | null;
+  with_creator?: boolean | string | null;
 };
 
 type MessageRow = {
