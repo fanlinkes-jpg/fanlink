@@ -959,11 +959,15 @@ export async function listPendingOutbounds(
   stale: boolean;
   errorReason: string | null;
   dedupeKey: string | null;
+  createdAt: string | null;
+  claimedAt: string | null;
 }>> {
   if (!creatorIds.length) return [];
   await expireStuckPending(sql);
   const filter = creatorIds.map((_, index) => `$${index + 1}`).join(", ");
   const reasonSlot = `$${creatorIds.length + 1}`;
+  const hasLease = await leaseColumnsReady(sql);
+  const claimedSelect = hasLease ? "o.claimed_at" : "null::timestamptz as claimed_at";
   const rows = await sql.query<{
     id: string;
     creator_id: string;
@@ -977,9 +981,11 @@ export async function listPendingOutbounds(
     error_reason: string | null;
     dedupe_key: string | null;
     stale: boolean | string | null;
+    created_at: Date | string | null;
+    claimed_at: Date | string | null;
   }>(
     `select o.id, o.creator_id, o.thread_key, o.body, o.scheduled_at, coalesce(p.display_name, o.author_name) as author_name,
-            o.author_id, o.price_cents, o.status, o.error_reason, o.dedupe_key,
+            o.author_id, o.price_cents, o.status, o.error_reason, o.dedupe_key, o.created_at, ${claimedSelect},
             (o.status = 'sending' and o.dedupe_key is not null and (
               o.error_reason = ${reasonSlot}
               or (o.sending_at is not null and o.sending_at < now() - interval '10 minutes')
@@ -1006,6 +1012,8 @@ export async function listPendingOutbounds(
     stale: row.stale === true || row.stale === "t",
     errorReason: row.error_reason,
     dedupeKey: row.dedupe_key,
+    createdAt: row.created_at == null ? null : row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+    claimedAt: row.claimed_at == null ? null : row.claimed_at instanceof Date ? row.claimed_at.toISOString() : String(row.claimed_at),
   }));
 }
 

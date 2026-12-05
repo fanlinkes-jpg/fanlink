@@ -178,6 +178,49 @@ test("si el transporte no vuelve en 3 minutos, se libera el hilo y A queda pendi
   assert.equal(session.getJobs().find((job) => job.body === "texto B")?.state, "sent");
 });
 
+test("al vencer el tope de 3 min un temporizador relanza pump y libera el hilo", async () => {
+  assert.equal(SEND_INFLIGHT_MS, 180_000);
+  let n = 0;
+  let now = 0;
+  const calls: string[] = [];
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  let tid = 0;
+  const session = createChatSendSession({
+    uuid: () => `id-${++n}`,
+    now: () => now,
+    waitMs: 20,
+    inFlightMs: 80,
+    schedule: (fn, ms) => {
+      const id = ++tid;
+      timers.set(id, { at: now + Number(ms), fn });
+      return id;
+    },
+    cancel: (id) => {
+      timers.delete(Number(id));
+    },
+  });
+  session.setTransport((job) => {
+    calls.push(job.body);
+    if (job.body === "ppv A") return new Promise(() => undefined);
+    return Promise.resolve({ sent: true, reason: null, messageId: "b" });
+  });
+  session.submit({ ...draft, body: "ppv A", priceCents: 4000, realSend: true, now: 0 });
+  session.submit({ ...draft, body: "texto B", priceCents: null, realSend: true, now: 1_000 });
+  assert.deepEqual(calls, ["ppv A"]);
+  now = 80;
+  for (const [id, timer] of [...timers]) {
+    if (timer.at > now) continue;
+    timers.delete(id);
+    timer.fn();
+  }
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.state, "awaiting");
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.reason, "Pendiente de confirmar");
+  assert.deepEqual(calls, ["ppv A", "texto B"]);
+  assert.equal(session.getJobs().find((job) => job.body === "texto B")?.state, "sent");
+});
+
 test("un POST colgado en un hilo no frena el envío de otro hilo", async () => {
   let n = 0;
   const calls: string[] = [];

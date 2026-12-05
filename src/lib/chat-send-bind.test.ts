@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createChatSendTransport } from "./chat-send-transport.ts";
+import { createChatSendSession, type ComposerSend } from "./chat-send-session.ts";
+import { pendingBubbleActions } from "./send-queue.ts";
+
+const draft: ComposerSend = {
+  body: "hola",
+  creatorId: "c-1",
+  threadKey: "hilo",
+  fanKey: "7",
+  priceCents: null,
+  priceLabel: null,
+  vault: [],
+};
+
+test("si el transporte real lanza, queda Pendiente de confirmar y no se reintenta", async () => {
+  const throws = async () => {
+    throw new Error("socket hang up");
+  };
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    transport: createChatSendTransport(throws),
+    waitMs: 20,
+  });
+  session.submit({ ...draft, realSend: true, now: 1_000 });
+  await session.whenIdle();
+  assert.equal(session.getJobs()[0]?.state, "awaiting");
+  assert.equal(session.getJobs()[0]?.reason, "Pendiente de confirmar");
+  const actions = pendingBubbleActions(
+    { status: "pending", errorReason: "Pendiente de confirmar", authorId: "yo" },
+    "yo",
+    "owner",
+  );
+  assert.equal(actions.retry, false);
+  assert.equal(actions.review, true);
+});
+
+test("un timeout o abort del transporte real también queda Pendiente, sin reintentar", async () => {
+  for (const message of ["The operation was aborted due to timeout", "This operation was aborted"]) {
+    const session = createChatSendSession({
+      uuid: () => "id-1",
+      transport: createChatSendTransport(async () => {
+        const error = new Error(message);
+        error.name = message.includes("timeout") ? "TimeoutError" : "AbortError";
+        throw error;
+      }),
+      waitMs: 20,
+    });
+    session.submit({ ...draft, realSend: true, now: 1_000 });
+    await session.whenIdle();
+    assert.equal(session.getJobs()[0]?.state, "awaiting", message);
+    assert.equal(session.getJobs()[0]?.reason, "Pendiente de confirmar", message);
+    assert.equal(
+      pendingBubbleActions(
+        { status: "pending", errorReason: session.getJobs()[0]?.reason ?? null, authorId: "yo" },
+        "yo",
+        "owner",
+      ).retry,
+      false,
+    );
+  }
+});
+
+test("un rechazo explícito de OnlyFans sigue yendo a error con el motivo", async () => {
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    transport: createChatSendTransport(async () => ({ sent: false, reason: "OnlyFans dice: Wrong price", messageId: null })),
+    waitMs: 20,
+  });
+  session.submit({ ...draft, realSend: true, now: 1_000 });
+  await session.whenIdle();
+  assert.equal(session.getJobs()[0]?.state, "error");
+  assert.equal(session.getJobs()[0]?.reason, "OnlyFans dice: Wrong price");
+});

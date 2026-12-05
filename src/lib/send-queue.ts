@@ -1,4 +1,6 @@
 export const DOUBLE_ENTER_MS = 1_000;
+/** Tope de un pending sin motivo: como el de 3 min del POST en vuelo. Luego es «Pendiente de confirmar». */
+export const PENDING_EXPIRE_MS = 180_000;
 
 export type SendJobState = "queued" | "sending" | "error" | "awaiting" | "sent";
 
@@ -130,13 +132,15 @@ export function pendingCaption(item: {
 
 /** Acciones de la burbuja del servidor. Un error «no enviado» no ofrece revisar, sí descartar. */
 export function pendingBubbleActions(
-  item: { status: string; errorReason: string | null; dedupeKey?: string | null; authorId: string | null; stale?: boolean },
+  item: { status: string; errorReason: string | null; dedupeKey?: string | null; authorId: string | null; stale?: boolean; scheduledAt?: string | null; createdAt?: string | null; claimedAt?: string | null },
   userId: string | null,
   role: string | null,
+  now = Date.now(),
 ): { retry: boolean; discard: boolean; review: boolean; restore: boolean; resolveStale: boolean; menu: boolean } {
-  const mine = item.authorId != null && item.authorId === userId;
-  const failed = item.status === "error";
-  const awaiting = item.status === "pending" && item.errorReason === "Pendiente de confirmar";
+  const settled = settlePendingOut([item], now)[0] ?? item;
+  const mine = settled.authorId != null && settled.authorId === userId;
+  const failed = settled.status === "error";
+  const awaiting = settled.status === "pending" && settled.errorReason === "Pendiente de confirmar";
   const dry = item.errorReason === "Envío en seco";
   const retry = failed && mine && !item.dedupeKey && !dry && item.errorReason !== "Pendiente de confirmar";
   const discard = failed && mine;
@@ -217,21 +221,43 @@ export function priceLabelFromCents(cents: number | null): string | null {
 }
 
 /** Una fila propia en sending, o un pending no caducado, frena el hilo. Error, descartado y «Pendiente de confirmar» no. */
+export type PendingHoldItem = {
+  id: string;
+  creatorId: string;
+  threadKey: string | null;
+  status: string;
+  authorId: string | null;
+  stale?: boolean;
+  scheduledAt?: string | null;
+  errorReason?: string | null;
+  createdAt?: string | null;
+  claimedAt?: string | null;
+};
+
+/** Un pending sin motivo y no programado caduca al tope y pasa a «Pendiente de confirmar». */
+export function settlePendingOut<T extends {
+  status: string;
+  scheduledAt?: string | null;
+  errorReason?: string | null;
+  createdAt?: string | null;
+  claimedAt?: string | null;
+}>(items: readonly T[], now: number, capMs = PENDING_EXPIRE_MS): T[] {
+  return items.map((item) => {
+    if (item.status !== "pending" || item.scheduledAt) return item;
+    if (item.errorReason === "Pendiente de confirmar" || item.errorReason === "Envío en seco") return item;
+    const stamp = Date.parse(item.claimedAt ?? item.createdAt ?? "");
+    if (!Number.isFinite(stamp) || now - stamp < capMs) return item;
+    return { ...item, errorReason: "Pendiente de confirmar" };
+  });
+}
+
 export function holdsForUser(
-  items: readonly {
-    id: string;
-    creatorId: string;
-    threadKey: string | null;
-    status: string;
-    authorId: string | null;
-    stale?: boolean;
-    scheduledAt?: string | null;
-    errorReason?: string | null;
-  }[],
+  items: readonly PendingHoldItem[],
   userId: string | null,
+  now = Date.now(),
 ): LaneHold[] {
   if (!userId) return [];
-  return items.flatMap((item) => (
+  return settlePendingOut(items, now).flatMap((item) => (
     holdsAfterReload(item, userId)
       ? [{ clientId: item.id, creatorId: item.creatorId, threadKey: item.threadKey! }]
       : []

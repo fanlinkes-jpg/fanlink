@@ -1411,6 +1411,8 @@ async function pendingWithMatches(sql: Awaited<ReturnType<typeof getSql>>, creat
       errorReason: null,
       dedupeKey: null,
       matchedMessageKey: item.matchedMessageKey,
+      createdAt: null,
+      claimedAt: null,
     })),
   ];
 }

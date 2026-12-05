@@ -12,6 +12,8 @@ import {
   holdsForUser,
   pendingBesideLocal,
   pendingBubbleActions,
+  PENDING_EXPIRE_MS,
+  settlePendingOut,
   pendingCaption,
   reconcileBubbles,
   runnableJobIds,
@@ -230,6 +232,36 @@ test("tras recargar, un pending no caducado frena el hilo; uno ya confirmado o p
   assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...live, errorReason: "Envío en seco" }], "dueño")), ["b1"]);
   assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...live, scheduledAt: "2026-12-05T10:00:00.000Z" }], "dueño")), ["b1"]);
   assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...live, status: "error" }], "dueño")), ["b1"]);
+});
+
+test("un pending sin motivo y no programado caduca a Pendiente de confirmar y tiene acción en el menú", () => {
+  assert.equal(PENDING_EXPIRE_MS, 180_000);
+  const live = {
+    id: "p1",
+    creatorId: "4f47of3",
+    threadKey: "129488962",
+    status: "pending",
+    authorId: "dueño",
+    stale: false,
+    scheduledAt: null,
+    errorReason: null as string | null,
+    createdAt: "2026-12-05T01:00:00.000Z",
+    claimedAt: null as string | null,
+  };
+  const text = job({ clientId: "b1", creatorId: "4f47of3", threadKey: "129488962", body: "texto B", at: 2 });
+  const start = Date.parse(live.createdAt);
+  assert.deepEqual(runnableJobIds([text], holdsForUser([live], "dueño", start + 179_000)), []);
+  const expired = settlePendingOut([live], start + 180_000);
+  assert.equal(expired[0]?.errorReason, "Pendiente de confirmar");
+  assert.deepEqual(runnableJobIds([text], holdsForUser([live], "dueño", start + 180_000)), ["b1"]);
+  const actions = pendingBubbleActions(live, "dueño", "owner", start + 180_000);
+  assert.equal(actions.review, true);
+  assert.equal(actions.retry, false);
+  assert.equal(actions.menu, true);
+  const fresh = pendingBubbleActions(live, "dueño", "owner", start + 1_000);
+  assert.equal(fresh.review, false);
+  const pulsed = holdsForUser([{ ...live, claimedAt: "2026-12-05T01:02:50.000Z" }], "dueño", start + 180_000);
+  assert.deepEqual(runnableJobIds([text], pulsed), []);
 });
 
 test("beforeunload avisa mientras la cola del navegador no está vacía", () => {
