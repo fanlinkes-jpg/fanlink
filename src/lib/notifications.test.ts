@@ -44,6 +44,11 @@ import {
   unreadCount,
   canReadCreatorNotifications,
   notesResponseApplies,
+  keysToMarkOnPanelOpen,
+  unseenCountsAfterSeeing,
+  chatNoticeButtonCount,
+  chatNotificationPanelAfterOpen,
+  type NotificationCounts,
   notificationOfRead,
   visibleNotifications,
   SIN_DATOS,
@@ -686,4 +691,111 @@ test("el panel deja la vista en Todo y en su categoría, marcada como tal", () =
     { key: "tip1", seen: true },
     { key: "tip2", seen: false },
   ]);
+});
+
+function emptyCounts(partial: Partial<NotificationCounts>): NotificationCounts {
+  return {
+    all: null,
+    subscriptions: null,
+    purchases: null,
+    tips: null,
+    tags: null,
+    comments: null,
+    mentions: null,
+    likes: null,
+    promotions: null,
+    onlyfans: null,
+    ...partial,
+  };
+}
+
+test("al abrir el panel del chat, el botón y las pestañas bajan y la lista sigue mostrando las vistas", () => {
+  const row = (key: string, kind: "subscription" | "ppv" | "tip", seen = false) => ({
+    creatorId: "c-gaby",
+    key,
+    kind,
+    seen,
+    ofType: null,
+  });
+  // Caso de producción: Todo 6, Suscripciones 1, Compras 3, Propinas 2.
+  const items = [
+    row("sub1", "subscription"),
+    row("ppv1", "ppv"),
+    row("ppv2", "ppv"),
+    row("ppv3", "ppv"),
+    row("tip1", "tip"),
+    row("tip2", "tip"),
+  ];
+  const before = emptyCounts({
+    all: 6,
+    subscriptions: 1,
+    purchases: 3,
+    tips: 2,
+    tags: 0,
+    comments: 0,
+    mentions: 0,
+    likes: 0,
+    promotions: 0,
+    onlyfans: 0,
+  });
+  // Sin marcar al abrir, el botón se quedaría en 6: ese era el fallo.
+  assert.equal(chatNoticeButtonCount(before.all, 6), 6);
+  assert.deepEqual(keysToMarkOnPanelOpen(panelNoticeRows(items, "c-gaby", "all")), [
+    "sub1", "ppv1", "ppv2", "ppv3", "tip1", "tip2",
+  ]);
+  const after = chatNotificationPanelAfterOpen(items, before, "c-gaby", "all");
+  assert.deepEqual(after.keysToMark, ["sub1", "ppv1", "ppv2", "ppv3", "tip1", "tip2"]);
+  assert.equal(after.buttonCount, 0);
+  assert.equal(chatNoticeButtonCount(after.unseenCounts?.all, 6), 0);
+  assert.equal(after.unseenCounts?.all, 0);
+  assert.equal(after.unseenCounts?.subscriptions, 0);
+  assert.equal(after.unseenCounts?.purchases, 0);
+  assert.equal(after.unseenCounts?.tips, 0);
+  assert.equal(after.items.length, 6);
+  assert.equal(after.items.every((item) => item.seen), true);
+  assert.deepEqual(panelNoticeRows(after.items, "c-gaby", "all").map((item) => item.key), items.map((item) => item.key));
+  // Ya vistas no se vuelven a marcar.
+  const again = chatNotificationPanelAfterOpen(after.items, after.unseenCounts, "c-gaby", "all");
+  assert.deepEqual(again.keysToMark, []);
+  assert.equal(again.buttonCount, 0);
+  // Una nueva que llega después sí cuenta, hasta que se abra el panel otra vez.
+  assert.equal(chatNoticeButtonCount(1, 0), 1);
+});
+
+test("si hay más no vistas que las 10 visibles, el botón se queda con las que no se han visto", () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    creatorId: "c-alba",
+    key: `tip${i}`,
+    kind: "tip" as const,
+    seen: false,
+    ofType: null,
+  }));
+  const before = emptyCounts({ all: 15, tips: 15, subscriptions: 0, purchases: 0, tags: 0, comments: 0, mentions: 0, likes: 0, promotions: 0, onlyfans: 0 });
+  const after = chatNotificationPanelAfterOpen(items, before, "c-alba", "all");
+  assert.equal(after.keysToMark.length, 10);
+  assert.equal(after.buttonCount, 5);
+  assert.equal(after.unseenCounts?.tips, 5);
+  assert.equal(after.items.every((item) => item.seen), true);
+});
+
+test("un recuento en vuelo no pisa el visto si el panel ya incrementó el id", () => {
+  assert.equal(notesResponseApplies({
+    requestId: 4,
+    creatorId: "c-gaby",
+    tab: "all",
+    currentId: 5,
+    currentCreatorId: "c-gaby",
+    currentTab: "all",
+  }), false);
+});
+
+test("unseenCountsAfterSeeing no toca pestañas ajenas ni inventa un total", () => {
+  assert.equal(unseenCountsAfterSeeing(null, [{ kind: "tip", seen: false }]), null);
+  const next = unseenCountsAfterSeeing(
+    emptyCounts({ all: 2, tips: 2, likes: 0 }),
+    [{ kind: "tip", seen: true, ofType: null }, { kind: "tip", seen: false, ofType: null }],
+  );
+  assert.equal(next?.all, 1);
+  assert.equal(next?.tips, 1);
+  assert.equal(next?.likes, 0);
 });

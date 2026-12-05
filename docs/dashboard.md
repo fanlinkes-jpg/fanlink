@@ -128,15 +128,6 @@ Abrir la campana no lanza esa visita. Lee `of_notification`.
 
 ### Montaje en el chat
 
-Esta rama no edita la consola. El componente es `NotificationBell` en `src/features/notification-bell.tsx`. En la cabecera de la creadora, dentro de `src/features/real-chats.tsx`, el punto de montaje es:
+El botón «Notificaciones N» del chat está en `src/features/real-chats.tsx`, no usa `NotificationBell`. Al abrir el panel, las notificaciones visibles de esa pestaña quedan vistas en el CRM (`of_notification_seen`, por notificación y creadora, no por usuario). El panel sigue mostrando las últimas 10, también las ya vistas. El número del botón y el de las pestañas son las no vistas del CRM (`unseenCounts`): si es 0, no se pinta cifra. Se mantiene al recargar y en otros dispositivos. No se escribe en OnlyFans salvo con `FANLINK_NOTIF_MARK_READ=true`.
 
-```tsx
-<NotificationBell
-  creatorId={creatorId}
-  onOpenThread={({ creatorId: id, fanKey, threadKey }) => {
-    // Abrir el hilo de esa cuenta. fanKey o threadKey pueden ser null.
-  }}
-/>
-```
-
-En el dashboard la campana sale al elegir una sola creadora, no en Todas.
+La campana del Resumen (`NotificationBell` en `src/features/notification-bell.tsx`) no marca al abrir. En el dashboard sale al elegir una sola creadora, no en Todas.
