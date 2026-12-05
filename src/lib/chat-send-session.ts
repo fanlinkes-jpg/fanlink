@@ -2,6 +2,7 @@ import {
   acceptSend,
   applyDiscardResult,
   expireStuckSending,
+  laneKey,
   runnableJobIds,
   shouldWarnOnLeave,
   type LaneHold,
@@ -72,6 +73,8 @@ export function createChatSendSession(options?: {
   }));
   const listeners = new Set<() => void>();
   const running = new Set<string>();
+  /** POST aún vivo en el servidor, aunque la burbuja ya diga pendiente. */
+  const inFlight = new Set<string>();
   const waiters: Array<() => void> = [];
   let ownerId: string | null = null;
 
@@ -103,30 +106,55 @@ export function createChatSendSession(options?: {
     jobs = [];
     holds = [];
     running.clear();
+    inFlight.clear();
     waiters.splice(0);
     emit();
+  }
+
+  function applyTransportResult(clientId: string, result: SendTransportResult) {
+    const current = jobs.find((item) => item.clientId === clientId);
+    if (!current || current.state === "sent") return;
+    if (result.sent && result.messageId) {
+      patch(clientId, { state: "sent", messageId: result.messageId, reason: null });
+      releaseHold(clientId);
+      return;
+    }
+    if (result.reason === "Pendiente de confirmar") {
+      patch(clientId, { state: "awaiting", reason: result.reason });
+      releaseHold(clientId);
+      return;
+    }
+    if (current.state === "awaiting") return;
+    patch(clientId, { state: "error", reason: result.reason ?? "No se envió" });
   }
 
   async function deliver(job: OutboundSend) {
     const deadline = sendDeadline(options?.waitMs ?? SEND_WAIT_MS);
     const signal = deadline.signal;
+    const work = transport(job);
+    inFlight.add(job.clientId);
+    work.then(
+      (result) => applyTransportResult(job.clientId, result),
+      () => undefined,
+    ).finally(() => {
+      inFlight.delete(job.clientId);
+      pump();
+      settle();
+    });
     try {
-      const result = await waitForSend(transport(job), signal);
-      if (result.sent && result.messageId) {
-        patch(job.clientId, { state: "sent", messageId: result.messageId, reason: null });
-        releaseHold(job.clientId);
-        return;
-      }
-      if (result.reason === "Pendiente de confirmar") {
-        patch(job.clientId, { state: "awaiting", reason: result.reason });
-        releaseHold(job.clientId);
-        return;
-      }
-      patch(job.clientId, { state: "error", reason: result.reason ?? "No se envió" });
+      const result = await waitForSend(work, signal);
+      applyTransportResult(job.clientId, result);
     } catch (error) {
       const aborted = signal.aborted || (error instanceof Error && error.name === "AbortError");
-      const reason = aborted ? "No se envió" : error instanceof Error && error.message ? error.message : "No se envió";
-      patch(job.clientId, { state: "error", reason });
+      if (aborted) {
+        const current = jobs.find((item) => item.clientId === job.clientId);
+        if (!current || current.state === "sending") {
+          patch(job.clientId, { state: "awaiting", reason: "Pendiente de confirmar" });
+        }
+      } else if (!jobs.some((item) => item.clientId === job.clientId && item.state === "sent")) {
+        const reason = error instanceof Error && error.message ? error.message : "No se envió";
+        patch(job.clientId, { state: "error", reason });
+      }
     } finally {
       deadline.done();
     }
@@ -137,8 +165,8 @@ export function createChatSendSession(options?: {
     const expired = expireStuckSending(jobs, now, options?.waitMs ?? SEND_WAIT_MS);
     if (expired.expiredIds.length > 0) {
       jobs = expired.jobs.map((job) => (
-        expired.expiredIds.includes(job.clientId) && job.state === "error" && job.reason == null
-          ? { ...job, reason: "No se envió" }
+        expired.expiredIds.includes(job.clientId) && job.state === "awaiting" && !job.reason
+          ? { ...job, reason: "Pendiente de confirmar" }
           : job
       ));
       emit();
@@ -148,6 +176,8 @@ export function createChatSendSession(options?: {
       if (running.has(id)) continue;
       const job = jobs.find((item) => item.clientId === id);
       if (!job || job.state !== "queued") continue;
+      const busy = jobs.some((item) => laneKey(item) === laneKey(job) && inFlight.has(item.clientId));
+      if (busy) continue;
       running.add(id);
       patch(id, { state: "sending", reason: null, sendingAt: (options?.now ?? Date.now)() });
       const sending = jobs.find((item) => item.clientId === id) ?? job;

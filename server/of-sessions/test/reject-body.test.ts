@@ -184,3 +184,28 @@ test("safeText deja $ y € y recorta a 150", () => {
   const long = Array.from({ length: 80 }, () => "hola").join(" ");
   assert.equal(safeText(long).length, 150);
 });
+
+test("safeText mira @ = % : / en la palabra entera, antes de quitar signos", () => {
+  assert.equal(safeText("Hola @brianfan"), "Hola …");
+  assert.equal(safeText("clave =abc123 mal"), "clave … mal");
+  assert.doesNotMatch(safeText("Hola @brianfan"), /brianfan/);
+  assert.doesNotMatch(safeText("clave =abc123 mal"), /abc123/);
+});
+
+test("el tope de 5 dígitos suma todos los de la palabra, también con separadores", () => {
+  assert.equal(safeText("tarjeta 1234-5678-9012-3456"), "tarjeta …");
+  assert.equal(safeText("tel 600.123.456"), "tel …");
+  assert.doesNotMatch(safeText("tarjeta 1234-5678-9012-3456"), /1234/);
+  assert.doesNotMatch(safeText("tel 600.123.456"), /600/);
+  assert.equal(safeText("ok 1234 bien"), "ok 1234 bien");
+});
+
+test("el code del log solo es numérico o un guion", () => {
+  assert.match(rejectLogLine(400, JSON.stringify({ error: { code: 0, message: "Wrong price" } })), /code=0 /);
+  assert.match(rejectLogLine(400, JSON.stringify({ error: { code: "409", message: "Wrong price" } })), /code=409 /);
+  const secret = "abcdefSECRETtoken123";
+  const line = rejectLogLine(400, JSON.stringify({ error: { code: secret, message: "Wrong price" } }));
+  assert.match(line, /code=- /);
+  assert.doesNotMatch(line, /SECRET/);
+  assert.doesNotMatch(line, /abcdef/);
+});

@@ -111,7 +111,7 @@ test("caso Eris: un PPV en error «no enviado» o descartado no frena los textos
     authorId: "dueño",
   };
   const holds = holdsForUser([item], "dueño");
-  assert.equal(holds.length, 1);
+  assert.equal(holds.length, 0);
   const text = job({ clientId: "nuevo", creatorId: "4f47of3", threadKey: "129488962", body: "aqui bb", at: 2 });
   assert.deepEqual(runnableJobIds([text], holds), ["nuevo"]);
   const withError = [
@@ -126,19 +126,6 @@ test("caso Eris: un PPV en error «no enviado» o descartado no frena los textos
   assert.deepEqual(runnableJobIds([text], awaiting), ["nuevo"]);
 });
 
-test("un error ya guardado ya no frena el hilo; el reintento de ese id puede salir primero", () => {
-  const holds = [{ clientId: "a1", creatorId: "c-1", threadKey: "hilo-a" }];
-  const waiting = [job({ clientId: "a2", threadKey: "hilo-a", at: 2 })];
-  assert.deepEqual(runnableJobIds(waiting, holds), ["a2"]);
-  const retried = [
-    job({ clientId: "a1", threadKey: "hilo-a", at: 1, state: "queued" }),
-    ...waiting,
-  ];
-  assert.deepEqual(runnableJobIds(retried, holds), ["a1"]);
-  assert.equal(runnableJobIds(retried, holds).includes("a2"), false);
-  const sent = retried.map((item) => item.clientId === "a1" ? { ...item, state: "sent" as const } : item);
-  assert.deepEqual(runnableJobIds(sent, []), ["a2"]);
-});
 
 test("la burbuja dice Enviando, Pendiente de confirmar o No se envió", () => {
   assert.equal(bubbleCaption("queued", null), "Enviando…");
@@ -186,18 +173,35 @@ test("la burbuja de un error «no enviado» ofrece Descartar, no Marcar como rev
   );
   assert.equal(staleError.review, false);
   assert.equal(staleError.discard, true);
-  assert.equal(staleError.retry, true);
+  assert.equal(staleError.retry, false);
+  assert.equal(staleError.restore, false);
   assert.equal(staleError.menu, true);
 });
 
-test("un sending que no vuelve caduca a error y no se reenvía", () => {
+test("un sending que no vuelve caduca a pendiente de confirmar y no se reenvía", () => {
   const jobs = [job({ clientId: "a", threadKey: "h", state: "sending", at: 1_000 })];
   const early = expireStuckSending(jobs, 1_000 + 44_000, 45_000);
   assert.equal(early.expiredIds.length, 0);
   assert.equal(early.jobs[0]?.state, "sending");
   const late = expireStuckSending(jobs, 1_000 + 45_000, 45_000);
   assert.deepEqual(late.expiredIds, ["a"]);
-  assert.equal(late.jobs[0]?.state, "error");
+  assert.equal(late.jobs[0]?.state, "awaiting");
+});
+
+test("una fila sending no stale frena el hilo; error y descartado no", () => {
+  const sending = {
+    id: "a1",
+    creatorId: "4f47of3",
+    threadKey: "129488962",
+    status: "sending",
+    authorId: "dueño",
+    stale: false,
+  };
+  const text = job({ clientId: "b1", creatorId: "4f47of3", threadKey: "129488962", body: "texto B", at: 2 });
+  assert.deepEqual(runnableJobIds([text], holdsForUser([sending], "dueño")), []);
+  assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...sending, stale: true }], "dueño")), ["b1"]);
+  assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...sending, status: "error" }], "dueño")), ["b1"]);
+  assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...sending, status: "discarded" }], "dueño")), ["b1"]);
 });
 
 test("beforeunload avisa mientras la cola del navegador no está vacía", () => {
@@ -234,18 +238,18 @@ test("un rechazo recupera el borrador con texto, precio y piezas", () => {
   assert.equal(again.vault.length, 1);
 });
 
-test("holdsForUser solo lista el error propio; ya no frena el hilo", () => {
+test("holdsForUser solo lista el sending propio no caducado; el error no frena el hilo", () => {
   const items = [
-    { id: "ajeno", creatorId: "c-1", threadKey: "hilo", status: "error", authorId: "otro" },
-    { id: "mio", creatorId: "c-1", threadKey: "hilo", status: "error", authorId: "yo" },
-    { id: "espera", creatorId: "c-1", threadKey: "hilo", status: "pending", authorId: "yo" },
+    { id: "ajeno", creatorId: "c-1", threadKey: "hilo", status: "sending", authorId: "otro", stale: false },
+    { id: "mio", creatorId: "c-1", threadKey: "hilo", status: "sending", authorId: "yo", stale: false },
+    { id: "error", creatorId: "c-1", threadKey: "hilo", status: "error", authorId: "yo" },
   ];
   assert.deepEqual(holdsForUser(items, "yo").map((hold) => hold.clientId), ["mio"]);
   assert.deepEqual(holdsForUser(items, "otro").map((hold) => hold.clientId), ["ajeno"]);
   assert.deepEqual(holdsForUser(items, null), []);
   const waiting = [job({ clientId: "siguiente", threadKey: "hilo", at: 2 })];
-  assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "otro")), ["siguiente"]);
-  assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "yo")), ["siguiente"]);
+  assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "otro")), []);
+  assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "yo")), []);
   assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "nadie")), ["siguiente"]);
 });
 

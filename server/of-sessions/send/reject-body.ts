@@ -14,10 +14,11 @@ export function safeText(raw: unknown): string {
     .split(/\s+/)
     .filter(Boolean)
     .map((word) => {
+      if (/[@=%:/\\]/.test(word)) return "…";
+      const digits = word.replace(/\D/g, "");
+      if (digits.length >= 5) return "…";
       const core = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
       if (!core) return "";
-      if (/[@=%:/\\]/.test(core)) return "…";
-      if (/\d{5,}/.test(core)) return "…";
       if (core.length >= 8 && /\d/.test(core) && /\p{L}/u.test(core)) return "…";
       if (core.length >= 24) return "…";
       return word.replace(/[^\p{L}\p{N}.,;!?¿¡()'"$€-]/gu, "");
@@ -35,7 +36,7 @@ function pick(raw: string | null | undefined): { code: string; message: string }
     const message = obj ? obj.message : typeof error === "string" ? error : json?.message;
     const code = obj?.code;
     return {
-      code: typeof code === "number" || typeof code === "string" ? String(code).replace(/[^\w.-]/g, "").slice(0, 20) : "",
+      code: numericRejectCode(code),
       message: safeText(message),
     };
   } catch {
@@ -53,4 +54,10 @@ export function rejectLogLine(status: number, raw: string | null | undefined): s
 export function rejectReason(raw: string | null | undefined): string | null {
   const got = pick(raw);
   return got?.message ? `OnlyFans dice: ${got.message}` : null;
+}
+
+function numericRejectCode(code: unknown): string {
+  if (typeof code === "number" && Number.isFinite(code)) return String(Math.trunc(code)).slice(0, 20);
+  if (typeof code === "string" && /^\d{1,20}$/.test(code.trim())) return code.trim();
+  return "";
 }

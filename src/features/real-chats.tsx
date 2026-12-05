@@ -2267,9 +2267,6 @@ export function RealChatsPage() {
                       const actions = pendingBubbleActions(item, user?.id ?? null, teamAccess?.role ?? null);
                       return (
                         <p className="mt-1 flex justify-end gap-2 text-[10px]">
-                          {actions.retry ? <button type="button" className="text-[#2456c7]" onClick={() => retrySend(item.id)}>Reintentar</button> : null}
-                          {actions.discard ? <button type="button" className="text-[#2456c7]" onClick={() => void discardSend(item.id)}>Descartar</button> : null}
-                          {actions.restore ? <button type="button" className="text-[#2456c7]" onClick={() => restoreDraft(recovered)}>Recuperar</button> : null}
                           {actions.review ? <button type="button" className="text-[#2456c7]" onClick={() => void reviewSend(item.id)}>Marcar como revisado</button> : null}
                           {actions.menu ? (
                             <PendingSendMenu

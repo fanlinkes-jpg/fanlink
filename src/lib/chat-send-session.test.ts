@@ -53,7 +53,7 @@ test("si el primero falla, el siguiente del hilo sí sale y el otro hilo tambié
   assert.equal(session.getJobs().find((job) => job.body === "uno")?.state, "error");
 });
 
-test("un hold del servidor (PPV en error) no frena un texto nuevo; setHolds no deja la cola parada", async () => {
+test("un hold de error (PPV «no enviado») no frena un texto nuevo; un sending no stale sí", async () => {
   let n = 0;
   const session = createChatSendSession({ uuid: () => `id-${++n}` });
   const sent: string[] = [];
@@ -61,30 +61,86 @@ test("un hold del servidor (PPV en error) no frena un texto nuevo; setHolds no d
     sent.push(job.body);
     return { sent: true, reason: null, messageId: "m" };
   });
-  session.setHolds([{ clientId: "4c7c0601-9bc1-495a-9539-bdfcfb1f9321", creatorId: "c-1", threadKey: "hilo" }]);
+  session.setHolds([]);
   session.submit({ ...draft, body: "aqui bb", realSend: true, now: 1_000 });
   await session.whenIdle();
   assert.deepEqual(sent, ["aqui bb"]);
   assert.equal(session.getJobs()[0]?.state, "sent");
+  session.reset();
+  n = 0;
+  sent.length = 0;
+  session.setTransport(async (job) => {
+    sent.push(job.body);
+    return { sent: true, reason: null, messageId: "m" };
+  });
+  session.setHolds([{ clientId: "en-curso", creatorId: "c-1", threadKey: "hilo" }]);
+  session.submit({ ...draft, body: "despues", realSend: true, now: 2_000 });
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  assert.equal(session.getJobs()[0]?.state, "queued");
+  session.setHolds([]);
+  await session.whenIdle();
+  assert.deepEqual(sent, ["despues"]);
 });
 
-test("la cola vive en memoria, no en localStorage; un sending colgado caduca sin reenviar", async () => {
+test("la cola vive en memoria, no en localStorage; un sending colgado caduca a pendiente sin reenviar", async () => {
   let now = 1_000;
   let posts = 0;
   const session = createChatSendSession({
     uuid: () => "id-1",
     now: () => now,
     waitMs: 45_000,
-    transport: () => new Promise(() => undefined),
+    transport: () => {
+      posts += 1;
+      return new Promise(() => undefined);
+    },
   });
   session.submit({ ...draft, realSend: true, now: 1_000 });
   assert.equal(session.getJobs()[0]?.state, "sending");
+  assert.equal(posts, 1);
   assert.equal(typeof localStorage, "undefined");
   now = 1_000 + 45_000;
   session.setHolds([]);
-  assert.equal(session.getJobs()[0]?.state, "error");
-  assert.equal(session.getJobs()[0]?.reason, "No se envió");
-  assert.equal(posts, 0);
+  assert.equal(session.getJobs()[0]?.state, "awaiting");
+  assert.equal(session.getJobs()[0]?.reason, "Pendiente de confirmar");
+  assert.equal(posts, 1);
+});
+
+test("si el POST de A sigue vivo a los 45 s, el texto B del mismo hilo no sale antes", async () => {
+  let n = 0;
+  let now = 0;
+  const calls: string[] = [];
+  let finishA: (result: { sent: boolean; reason: string | null; messageId: string | null }) => void = () => undefined;
+  const session = createChatSendSession({
+    uuid: () => `id-${++n}`,
+    now: () => now,
+    waitMs: 45_000,
+  });
+  session.setTransport((job) => {
+    calls.push(job.body);
+    if (job.body === "ppv A") {
+      return new Promise((resolve) => {
+        finishA = resolve;
+      });
+    }
+    return Promise.resolve({ sent: true, reason: null, messageId: "b" });
+  });
+  session.submit({ ...draft, body: "ppv A", priceCents: 4000, realSend: true, now: 0 });
+  session.submit({ ...draft, body: "texto B", priceCents: null, realSend: true, now: 1_000 });
+  assert.deepEqual(calls, ["ppv A"]);
+  now = 45_000;
+  session.setHolds([{ clientId: "id-1", creatorId: "c-1", threadKey: "hilo" }]);
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.state, "awaiting");
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.reason, "Pendiente de confirmar");
+  assert.deepEqual(calls, ["ppv A"]);
+  assert.equal(session.getJobs().find((job) => job.body === "texto B")?.state, "queued");
+  session.setHolds([]);
+  assert.deepEqual(calls, ["ppv A"], "sin el POST de A terminado, B no sale aunque se quite el hold");
+  finishA({ sent: true, reason: null, messageId: "a" });
+  await session.whenIdle();
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.state, "sent");
+  assert.deepEqual(calls, ["ppv A", "texto B"]);
+  assert.equal(session.getJobs().find((job) => job.body === "texto B")?.state, "sent");
 });
 
 test("desmontar la página no vacía la cola", () => {
@@ -168,7 +224,7 @@ test("un envío casado deja el id y sale de pendiente", async () => {
   assert.equal(session.getJobs().length, 1);
 });
 
-test("si el transporte no contesta en el plazo, queda en error y no se reenvía", async () => {
+test("si el transporte no contesta en el plazo, queda pendiente de confirmar y no se reenvía", async () => {
   assert.equal(SEND_WAIT_MS, 45_000);
   let calls = 0;
   const session = createChatSendSession({ uuid: () => "id-lento", waitMs: 20 });
@@ -179,6 +235,6 @@ test("si el transporte no contesta en el plazo, queda en error y no se reenvía"
   session.submit({ ...draft, realSend: true, now: 1_000 });
   await session.whenIdle();
   assert.equal(calls, 1);
-  assert.equal(session.getJobs()[0]?.state, "error");
-  assert.equal(session.getJobs()[0]?.reason, "No se envió");
+  assert.equal(session.getJobs()[0]?.state, "awaiting");
+  assert.equal(session.getJobs()[0]?.reason, "Pendiente de confirmar");
 });

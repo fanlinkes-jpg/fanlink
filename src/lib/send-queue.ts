@@ -69,14 +69,11 @@ export function laneKey(job: { creatorId: string; threadKey: string }): string {
 }
 
 /**
- * Un envío por hilo, en orden. Un hilo en error frena a los siguientes de ese hilo.
- * Otro hilo no espera. Awaiting y enviado no se vuelven a lanzar.
- * Un error, un descartado o un hold del servidor no frena el hilo: los textos
- * nuevos salen. Solo un envío en curso («sending») espera a terminar o caducar.
- * `holds` se conserva en la firma por si la UI anuncia un error anterior.
+ * Un envío por hilo, en orden. Un error o un descartado no frena los textos nuevos.
+ * Una fila «sending» que aún no está caducada (hold) sí los frena, para no adelantar
+ * un POST que sigue vivo. Awaiting y enviado no se vuelven a lanzar.
  */
 export function runnableJobIds(jobs: readonly SendJob[], holds: readonly LaneHold[] = []): string[] {
-  void holds;
   const lanes = new Map<string, SendJob[]>();
   for (const job of jobs) {
     const key = laneKey(job);
@@ -86,6 +83,13 @@ export function runnableJobIds(jobs: readonly SendJob[], holds: readonly LaneHol
   }
   const ids: string[] = [];
   for (const list of lanes.values()) {
+    const head = list[0];
+    if (!head) continue;
+    const blocked = holds.some((hold) => (
+      hold.creatorId === head.creatorId
+      && hold.threadKey === head.threadKey
+    ));
+    if (blocked) continue;
     for (const job of list) {
       if (job.state === "sent" || job.state === "awaiting" || job.state === "error") continue;
       if (job.state === "sending") break;
@@ -134,7 +138,7 @@ export function pendingBubbleActions(
   const failed = item.status === "error";
   const awaiting = item.status === "pending" && item.errorReason === "Pendiente de confirmar";
   const dry = item.errorReason === "Envío en seco";
-  const retry = failed && mine && !item.dedupeKey && !dry;
+  const retry = failed && mine && !item.dedupeKey && !dry && item.errorReason !== "Pendiente de confirmar";
   const discard = failed && mine;
   const review = awaiting && role === "owner";
   const restore = retry;
@@ -154,7 +158,7 @@ export function expireStuckSending<T extends SendJob>(
       : job.at;
     if (job.state !== "sending" || now - started < waitMs) return job;
     expiredIds.push(job.clientId);
-    return { ...job, state: "error" as const };
+    return { ...job, state: "awaiting" as const };
   });
   return { jobs: expiredIds.length > 0 ? next : [...jobs], expiredIds };
 }
@@ -211,14 +215,14 @@ export function priceLabelFromCents(cents: number | null): string | null {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-/** Errores propios en el servidor, para pintarlos. Ya no frenan los textos nuevos. */
+/** Una fila propia en sending que no está caducada frena el hilo. Error y descartado no. */
 export function holdsForUser(
-  items: readonly { id: string; creatorId: string; threadKey: string | null; status: string; authorId: string | null }[],
+  items: readonly { id: string; creatorId: string; threadKey: string | null; status: string; authorId: string | null; stale?: boolean }[],
   userId: string | null,
 ): LaneHold[] {
   if (!userId) return [];
   return items.flatMap((item) => (
-    item.status === "error" && item.authorId === userId && item.threadKey
+    item.status === "sending" && item.stale !== true && item.authorId === userId && item.threadKey
       ? [{ clientId: item.id, creatorId: item.creatorId, threadKey: item.threadKey }]
       : []
   ));
