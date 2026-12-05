@@ -51,7 +51,6 @@ export function NotificationBell({
   const [role, setRole] = useState<"owner" | "member" | null>(null);
   const [counts, setCounts] = useState<NotificationCounts | null>(null);
   const [motivo, setMotivo] = useState<string | null>(null);
-  const [markOnOnlyfans, setMarkOnOnlyfans] = useState(false);
   const [fanlinkUnread, setFanlinkUnread] = useState<number | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
@@ -66,7 +65,6 @@ export function NotificationBell({
         setRole(data.role);
         setCounts(data.unseenCounts);
         setMotivo(data.motivo);
-        setMarkOnOnlyfans(data.markOnOnlyfans);
         setFanlinkUnread(data.fanlinkUnread);
         setSessionNotice(data.sessionNotice);
       } catch {
@@ -89,7 +87,6 @@ export function NotificationBell({
     const data = await markCreatorNotificationsRead({ data: { creatorId, keys } });
     if (data.unseenCounts) setCounts(data.unseenCounts);
     if (data.motivo) setMotivo(data.motivo);
-    setMarkOnOnlyfans(data.markOnOnlyfans);
     setFanlinkUnread(data.fanlinkUnread);
     const chosen = new Set(data.keys);
     setItems((current) => (current ?? []).map((item) => (
@@ -98,28 +95,23 @@ export function NotificationBell({
   }
 
   const visibleNotice = visibleSessionNotice(sessionNotice, sessionAdmin);
-  const bell = notificationBellCount({
-    markOnOnlyfans,
-    counts: items == null ? null : counts,
-    fanlinkTotal: items == null ? null : fanlinkUnread,
-    role,
-  });
+  const bellCount = notificationBellCount(items == null ? null : fanlinkUnread);
 
   return (
     <>
       <button
         type="button"
-        aria-label={visibleNotice ?? bellLabel(bell, motivo, sessionAdmin)}
+        aria-label={visibleNotice ?? bellLabel(bellCount, motivo, sessionAdmin)}
         onClick={() => {
           setOpen(true);
         }}
         className="relative grid h-8 w-8 place-items-center rounded-lg border border-line bg-surface text-fg"
       >
         <Bell className="h-4 w-4" />
-        {visibleNotice || bell.count == null || bell.count === 0 ? null : (
-          <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-danger px-1 text-[10px] font-semibold text-white">{bell.count}</span>
+        {visibleNotice || bellCount == null || bellCount === 0 ? null : (
+          <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-danger px-1 text-[10px] font-semibold text-white">{bellCount}</span>
         )}
-        {!visibleNotice && bell.count == null ? (
+        {!visibleNotice && bellCount == null ? (
           <span className="absolute -top-2 -right-2 rounded bg-raised px-1 text-[9px] text-muted">{SIN_DATOS}</span>
         ) : null}
       </button>
@@ -322,10 +314,9 @@ function pillCount(counts: NotificationCounts | null, id: NotificationTab): stri
   return String(counts[id]);
 }
 
-function bellLabel(bell: { count: number | null; source: "onlyfans" | "fanlink" }, motivo: string | null, sessionAdmin = false): string {
-  const where = bell.source === "onlyfans" ? "OnlyFans" : "Fanlink";
-  if (bell.count == null) return `Notificaciones de ${where}, ${motivo && motivo !== "ok" ? motivoVisible(motivo, sessionAdmin) : SIN_DATOS}`;
-  return `Notificaciones de ${where}, ${bell.count} sin leer`;
+function bellLabel(count: number | null, motivo: string | null, sessionAdmin = false): string {
+  if (count == null) return `Notificaciones de Fanlink, ${motivo && motivo !== "ok" ? motivoVisible(motivo, sessionAdmin) : SIN_DATOS}`;
+  return `Notificaciones de Fanlink, ${count} sin leer`;
 }
 
 function statusLine(motivo: string | null, syncedAt: string | null, sessionAdmin = false): string {

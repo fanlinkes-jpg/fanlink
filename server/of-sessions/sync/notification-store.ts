@@ -384,8 +384,11 @@ export async function notificationPageFor(
       unseenCounts: null as NotificationCounts | null,
     };
   }
+  // La ruta del panel ignora limit y cursor del cliente: siempre las últimas 10, sin página siguiente.
+  void cursor;
+  void limit;
   const [page, sync] = await Promise.all([
-    listNotificationRows(sql, creatorId, access.userId, { cursor, role: access.role, tab, unseenOnly, limit }),
+    listNotificationRows(sql, creatorId, access.userId, { cursor: null, role: access.role, tab, unseenOnly, limit: PANEL_NOTICE_PAGE_SIZE }),
     notificationSyncState(sql, creatorId),
   ]);
   const unseenCounts = await countUnseenByTab(sql, creatorId, access.userId, access.role, sync);

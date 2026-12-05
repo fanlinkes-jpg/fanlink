@@ -957,3 +957,28 @@ test("el panel pide como mucho 10 por pestaña, no deja cargar más y no las mar
   }
 });
 
+test("la ruta del panel, con limit 20 o 50, devuelve como máximo 10 y sin cursor", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      items: Array.from({ length: 15 }, (_, i) => item(`tip${String(i).padStart(2, "0")}`, "tip", `2026-11-05T12:${String(i).padStart(2, "0")}:00.000Z`)),
+    });
+    const access = { userId: "dueña", role: "owner" as const, creatorIds: ["c-alba"] };
+    const later = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner", tab: "tips", limit: 5 });
+    assert.ok(later.nextCursor);
+    const page20 = await notificationPageFor(sql, access, "c-alba", later.nextCursor, "tips", false, 20);
+    const page50 = await notificationPageFor(sql, access, "c-alba", null, "tips", false, 50);
+    assert.equal(page20.items.length, 10);
+    assert.equal(page20.nextCursor, null);
+    assert.equal(page50.items.length, 10);
+    assert.equal(page50.nextCursor, null);
+    // Ignora el cursor: sigue siendo la primera página (las más nuevas), no las 5 que faltarían.
+    assert.deepEqual(page20.items.map((row) => row.key), page50.items.map((row) => row.key));
+    assert.equal(page20.items[0]?.key, "tip14");
+  } finally {
+    await pg.close();
+  }
+});
+

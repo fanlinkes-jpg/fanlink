@@ -725,17 +725,8 @@ export function newTagsCountOf(value: unknown): number | null {
  * también con el marcado en OnlyFans encendido. Los unread_counts de OnlyFans no pintan
  * este número. Null si la lista no cargó: la burbuja dice «Sin datos», no 0.
  */
-export function notificationBellCount(input: {
-  markOnOnlyfans: boolean;
-  counts: NotificationCounts | null;
-  /** Total de no vistas del CRM en el servidor. Null si la lista no cargó: la burbuja dice «Sin datos», no 0. */
-  fanlinkTotal: number | null;
-  role: "owner" | "member" | null;
-}): { count: number | null; source: "onlyfans" | "fanlink" } {
-  void input.markOnOnlyfans;
-  void input.counts;
-  void input.role;
-  return { count: input.fanlinkTotal, source: "fanlink" };
+export function notificationBellCount(fanlinkTotal: number | null): number | null {
+  return fanlinkTotal;
 }
 
 /**
