@@ -7,7 +7,17 @@ import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
 import { useCreatorSessions } from "@/lib/use-creator-sessions";
 
 /** La columna de creadoras, la misma en Operativa, Mensajes y Funciones. */
-export function CreatorRail() {
+export function CreatorRail({
+  expanded,
+  onToggle,
+  onShowTip,
+  onHideTip,
+}: {
+  expanded: boolean;
+  onToggle: () => void;
+  onShowTip: (label: string, node: HTMLElement) => void;
+  onHideTip: () => void;
+}) {
   const creators = useCrm((s) => s.creators);
   const creatorId = useCrm((s) => s.creatorId);
   const setCreator = useCrm((s) => s.setCreator);
@@ -52,6 +62,10 @@ export function CreatorRail() {
       creatorId={selected}
       avatars={avatars}
       badges={badges}
+      expanded={expanded}
+      onToggle={onToggle}
+      onShowTip={onShowTip}
+      onHideTip={onHideTip}
       onSelect={(id) => {
         writeInboxCreator(window.localStorage, id);
         setCreator(id);
