@@ -94,9 +94,9 @@ import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
 import { idleListGet, idleRefreshEnv, refreshIdleSpend, refreshIdleVault } from "../../server/of-sessions/sync/idle-refresh-run.ts";
 import { claimFirstSync, releaseFirstSync, shouldKickCreatorRead } from "./first-sync.ts";
-import { bindSignedViews, listOnlineFansView, loadMoreChatsSignedView, markAllChatsReadView, markChatOpenedView, markChatsReadView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
+import { bindSignedViews, listOnlineFansView, loadMoreChatsSignedView, markChatOpenedView, markChatsReadView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
 
-export { listOnlineFansView, markAllChatsReadView, markChatOpenedView, markChatsReadView, readVisibleFanSpendView, searchChatsView };
+export { listOnlineFansView, markChatOpenedView, markChatsReadView, readVisibleFanSpendView, searchChatsView };
 export { timedServerFn };
 import { loadSignRules, startSignRulesWarmer } from "../../server/of-sessions/sync/of-sign.ts";
 import { prepareVaultSend } from "../../server/of-sessions/sync/vault-store.ts";

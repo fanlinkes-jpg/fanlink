@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { isMobileChat, visualViewportBox } from "@/lib/mobile-thread";
 import { AtSign, Gift, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Info, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
-import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, markAllChatsRead, markChatsRead, type CreatorChatList } from "@/lib/of-sessions";
+import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, markChatsRead, type CreatorChatList } from "@/lib/of-sessions";
 import { openThreadGapBanner } from "../../server/of-sessions/sync/open-thread-banner.ts";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
@@ -1693,18 +1693,12 @@ export function RealChatsPage() {
     setMarkListBusy(true);
     setListMenuNote(null);
     void run().then((result) => {
-      setListMenuNote(result.reason ?? (result.marked > 0 ? `${result.marked} ${result.marked === 1 ? "chat marcado" : "chats marcados"} como leído.` : "No había chats sin leer."));
+      setListMenuNote(result.reason ?? (result.marked > 0 ? `${result.marked} ${result.marked === 1 ? "chat marcado" : "chats marcados"} como leído.` : "Esos chats ya estaban leídos."));
       if (result.ok) done?.();
       return refresh();
     }).catch((err: unknown) => {
       setListMenuNote(sessionErrorText(err));
     }).finally(() => setMarkListBusy(false));
-  }
-
-  function markAllListRead() {
-    const creator = inboxCreator;
-    if (!creator) return;
-    markListRead(() => markAllChatsRead({ data: { creatorId: creator } }));
   }
 
   function markPickedRead() {
@@ -2231,7 +2225,7 @@ export function RealChatsPage() {
           {inboxCreator ? (selecting ? (
             <ChatListSelectionBar count={picked.length} busy={markListBusy} onMarkRead={markPickedRead} onCancel={() => { setSelecting(false); setPicked([]); }} />
           ) : (
-            <ChatListMenu view={listView} onView={setListView} selecting={selecting} onSelecting={(next) => { setSelecting(next); setPicked([]); }} onMarkAll={markAllListRead} markAllBusy={markListBusy} />
+            <ChatListMenu view={listView} onView={setListView} selecting={selecting} onSelecting={(next) => { setSelecting(next); setPicked([]); }} />
           )) : null}
           {listMenuNote ? <p role="status" className="text-[11px] text-[#8a5a12]">{listMenuNote}</p> : null}
           <div className="flex gap-2">

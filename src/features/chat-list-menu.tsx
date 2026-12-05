@@ -15,25 +15,16 @@ export function ChatListMenu({
   onView,
   selecting,
   onSelecting,
-  onMarkAll,
-  markAllBusy = false,
-  canMarkAll = true,
 }: {
   view: ChatListView;
   onView: (next: ChatListView) => void;
   selecting: boolean;
   onSelecting: (next: boolean) => void;
-  /** Marca como leídos todos los chats de la creadora elegida. Escribe en OnlyFans. */
-  onMarkAll: () => void;
-  markAllBusy?: boolean;
-  canMarkAll?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [confirming, setConfirming] = useState(false);
   const changes = chatListViewChanges(view);
   const close = () => {
     setOpen(false);
-    setConfirming(false);
   };
   return (
     <div className="flex items-center justify-between gap-2 text-xs text-[#6d7585]">
@@ -46,7 +37,7 @@ export function ChatListMenu({
           aria-expanded={open}
           title="Orden y filtros"
           className="relative rounded p-1 text-[#6d7585] hover:bg-[#f3f4f6] hover:text-[#1d2433]"
-          onClick={() => { setOpen((value) => !value); setConfirming(false); }}
+          onClick={() => { setOpen((value) => !value); }}
         >
           <ArrowUpDown className="h-4 w-4" />
           {changes > 0 ? <span aria-hidden="true" className="absolute right-0 top-0 h-2 w-2 rounded-full bg-[#3b6cff]" /> : null}
@@ -73,19 +64,6 @@ export function ChatListMenu({
                   Ocultar chats con creadoras
                 </label>
               </div>
-              {confirming ? (
-                <div className="space-y-2 border-b border-[#e6e8ee] px-3 py-2">
-                  <p>¿Marcar todos los chats de esta cuenta como leídos?</p>
-                  <div className="flex gap-2">
-                    <button type="button" className="rounded-full bg-[#3b6cff] px-3 py-1 text-white" onClick={() => { close(); onMarkAll(); }}>Sí, marcar</button>
-                    <button type="button" className="rounded-full bg-[#f3f4f6] px-3 py-1 text-[#6d7585]" onClick={() => setConfirming(false)}>No</button>
-                  </div>
-                </div>
-              ) : (
-                <button type="button" role="menuitem" disabled={markAllBusy || !canMarkAll} className="block w-full px-3 py-2 text-left hover:bg-[#f4f7ff] disabled:cursor-not-allowed disabled:text-[#a3aab8]" onClick={() => setConfirming(true)}>
-                  {markAllBusy ? "Marcando…" : "Marcar todo como leído"}
-                </button>
-              )}
               <button type="button" role="menuitem" className="block w-full border-t border-[#e6e8ee] px-3 py-2 text-left hover:bg-[#f4f7ff]" onClick={() => { close(); onSelecting(!selecting); }}>
                 {selecting ? "Cancelar selección" : "Seleccionar"}
               </button>

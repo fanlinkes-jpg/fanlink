@@ -447,19 +447,7 @@ export const markChatOpened = createServerFn({ method: "POST" })
     return timedServerFn("markChatOpened", data.creatorId, () => markChatOpenedView(context.userId, data));
   });
 
-/**
- * «Marcar todo como leído» de una creadora (menú de la lista de chats). Escritura real en OnlyFans.
- * `reason` es un texto para el chatter cuando `ok` es false. Sin probar contra OnlyFans.
- */
-export const markAllChatsRead = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator((input: { creatorId: string }) => ({ creatorId: String(input.creatorId ?? "").slice(0, 80) }))
-  .handler(async ({ context, data }): Promise<{ ok: boolean; marked: number; reason: string | null }> => {
-    const { markAllChatsReadView, timedServerFn } = await import("./of-sessions-runtime.server");
-    return timedServerFn("markAllChatsRead", data.creatorId, () => markAllChatsReadView(context.userId, data));
-  });
-
-/** Marca como leídos los chats elegidos con «Seleccionar». Máximo 50 por vez. `reason` es un texto para el chatter. */
+/** Marca como leídos los chats elegidos con «Seleccionar». Máximo 50 por llamada (el cliente manda tandas de 50 con `markInBatches`). Pide FANLINK_CHAT_MARK_READ=true; vale para cualquier cuenta con permiso (FANLINK_CHAT_MARK_READ_ACCOUNTS solo restringe si se define). `reason` es un texto para el chatter. */
 export const markChatsRead = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; threadKeys: string[] }) => ({
