@@ -4,7 +4,8 @@ import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
-import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
+import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
+import { openThreadGapBanner } from "../../server/of-sessions/sync/open-thread-banner.ts";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
 import { applyFlagOverrides, flagKey, patchedFlag } from "../../server/of-sessions/sync/fan-flags.ts";
@@ -228,6 +229,8 @@ function FanLink({ item, href, copied, onCopy }: { item: string; href: string | 
   );
 }
 
+/** Mientras un hilo sigue abierto y visible, se vuelve a pedir su página reciente. El servidor limita a una cada 15 s por hilo (entre todas las pestañas) y FANLINK_OPEN_THREAD_REFRESH=0 lo apaga. */
+const OPEN_THREAD_REFRESH_MS = 45_000;
 const CHAT_MARKS_KEY = "fanlink.chat.marks";
 
 function readChatMarks(): { hidden: string[]; muted: string[] } {
@@ -657,6 +660,8 @@ export function RealChatsPage() {
   const savedRange = useRef<Range | null>(null);
   const olderLock = useRef(false);
   const [olderBusy, setOlderBusy] = useState(false);
+  /** Hilo (`creador:hilo`) al que aún le faltan mensajes por traer de OnlyFans. */
+  const [openGap, setOpenGap] = useState<string | null>(null);
   const [threadHistory, setThreadHistory] = useState<Record<string, { done: boolean; messages: NonNullable<CreatorChatList["messages"]> }>>({});
   const listLock = useRef(false);
   const pendingRef = useRef(pendingOut);
@@ -1152,12 +1157,39 @@ export function RealChatsPage() {
     if (!selected) return;
     const key = `${selected.creatorId}:${selected.threadKey}`;
     let stop = false;
-    void readThreadHistory({ data: { creatorId: selected.creatorId, threadKey: selected.threadKey } }).then((page) => {
+    const creatorId = selected.creatorId;
+    const threadKey = selected.threadKey;
+    const readStored = () => readThreadHistory({ data: { creatorId, threadKey } }).then((page) => {
       if (stop) return;
       setThreadHistory((current) => keepThread(current, key, page.messages as NonNullable<CreatorChatList["messages"]>, page.done));
     }).catch(() => undefined);
+    // Primero lo guardado; después la página reciente de OnlyFans (venga de donde venga el mensaje).
+    // Solo se vuelve a leer y a refrescar la lista si entró algo nuevo o cambiado: ya sea por esta
+    // petición (saved) o porque otra pestaña lo guardó en el servidor (changedAt).
+    let seenChange: number | null = null;
+    let followUp: number | undefined;
+    // Solo la apertura del hilo es de una persona que espera; los refrescos siguientes van de fondo en el servidor.
+    const pullRecent = (first = false) => refreshOpenThread({ data: { creatorId, threadKey, first } }).then(async (got) => {
+      if (stop) return;
+      // Si quedan mensajes por traer entre lo guardado y lo reciente, se avisa y se sigue pronto (el servidor limita a una petición cada 15 s).
+      setOpenGap((current) => (got.gap ? key : current === key ? null : current));
+      window.clearTimeout(followUp);
+      if (got.gap) followUp = window.setTimeout(() => { if (!stop && document.visibilityState === "visible") void pullRecent(); }, 16_000);
+      const previous = seenChange;
+      if (got.changedAt != null) seenChange = Math.max(seenChange ?? 0, got.changedAt);
+      const fromOtherTab = previous != null && got.changedAt != null && got.changedAt > previous;
+      if (got.saved <= 0 && !fromOtherTab) return;
+      await readStored();
+      void refresh();
+    }).catch(() => undefined);
+    void readStored().then(() => pullRecent(true));
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void pullRecent();
+    }, OPEN_THREAD_REFRESH_MS);
     return () => {
       stop = true;
+      window.clearInterval(timer);
+      window.clearTimeout(followUp);
     };
   }, [selected?.creatorId, selected?.threadKey]);
   useEffect(() => {
@@ -2242,7 +2274,7 @@ export function RealChatsPage() {
               </div>
             ) : null}
             <div className="relative min-h-0 flex-1">
-            {olderBusy ? <p className="pointer-events-none absolute inset-x-0 top-2 z-10 text-center text-xs text-[#6d7585]">Cargando mensajes anteriores…</p> : null}
+            {openThreadGapBanner(openGap, openThread, olderBusy) ? <p role="status" className="pointer-events-none absolute inset-x-0 top-2 z-10 text-center text-xs text-[#6d7585]">{openThreadGapBanner(openGap, openThread, olderBusy)}</p> : null}
             <ol ref={threadBox} data-thread-scroll style={{ scrollBehavior: "auto" }} {...stickBottom.intent} onLoadCapture={stickBottom.follow} onLoadedMetadataCapture={stickBottom.follow} className="h-full space-y-4 overflow-y-auto [overflow-anchor:none] bg-[#fbfcfe] px-[max(1rem,calc((100%-760px)/2))] py-6" onScroll={(event) => {
               const node = event.currentTarget;
               stickBottom.noteScroll(node);

@@ -438,10 +438,16 @@ export function newFanEvents(
   knownKeys: ReadonlySet<string>,
   messages: ChatMessage[],
   names: ReadonlyMap<string, string | null>,
+  after: string | null = null,
 ): FanMessageEvent[] {
   const events: FanMessageEvent[] = [];
+  const afterMs = after ? Date.parse(after) : Number.NaN;
   for (const message of messages) {
     if (!message.fromFan || knownKeys.has(message.messageKey)) continue;
+    if (Number.isFinite(afterMs)) {
+      const at = Date.parse(message.sentAt);
+      if (!Number.isFinite(at) || at < afterMs) continue;
+    }
     const excerpt = excerptOf(message.body);
     if (!excerpt) continue;
     events.push({

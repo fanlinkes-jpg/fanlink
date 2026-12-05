@@ -5,6 +5,7 @@ import { ONLINE_STALE_REASON } from "../send/online-claim.ts";
 import { newFanEvents, collapseFans, type ChatMessage, type ChatThread, type ChatUser, type FanMessageEvent } from "./chats.ts";
 import { decodeMedia, encodeMedia, oldestCursor } from "./history.ts";
 import { withSqlTransaction, type ReadSql } from "./store.ts";
+import type { OpenThreadGap } from "./open-thread-refresh.ts";
 
 const ORIGIN = "onlyfans";
 const RECENT_MESSAGES = 60;
@@ -51,20 +52,26 @@ export async function saveChatRead(
     list?: "full" | "head" | "none";
     /** Momento en que empezó la lectura. Una lista anterior a marcar leído no repone el número. */
     startedAt?: string;
-    /** false en historial: no avisa de mensajes viejos que se acaban de guardar. */
+    /** `keep`: no toca el estado de sincronización (un refresco de un hilo no borra un error previo de la lista). */
+    syncState?: "write" | "keep";
+    /** false en historial y en las páginas del hueco: no avisa de mensajes viejos que se acaban de guardar. */
     alerts?: boolean;
+    /** Solo avisa de mensajes del fan con sent_at >= este momento (ISO). */
+    alertsAfter?: string;
   },
   now = new Date(),
 ): Promise<FanMessageEvent[]> {
   const syncedAt = now.toISOString();
-  const known = await sql.query<{ message_key: string }>(
-    "select message_key from of_chat_message where creator_id = $1",
-    [creatorId],
-  );
   const names = new Map(read.threads.map((thread) => [thread.fanKey ?? "", thread.fanName]));
-  const events = read.alerts === false
-    ? []
-    : newFanEvents(creatorId, new Set(known.map((row) => row.message_key)), read.messages, names);
+  let events: Awaited<ReturnType<typeof newFanEvents>> = [];
+  if (read.alerts !== false) {
+    const keys = read.messages.map((message) => message.messageKey).filter(Boolean);
+    const known = keys.length === 0 ? [] : await sql.query<{ message_key: string }>(
+      "select message_key from of_chat_message where creator_id = $1 and message_key = any($2::text[])",
+      [creatorId, keys],
+    );
+    events = newFanEvents(creatorId, new Set(known.map((row) => row.message_key)), read.messages, names, read.alertsAfter ?? null);
+  }
   const failed = Boolean(clean(read.reason));
   const previous = await sql.query<{ chat_failures: number | string | null }>(
     "select chat_failures from of_sync_state where creator_id = $1",
@@ -253,7 +260,7 @@ export async function saveChatRead(
         [event.id, event.creatorId, event.fanKey, event.fanName, event.excerpt, event.sentAt],
       );
     }
-    await sql.query(
+    if (read.syncState !== "keep") await sql.query(
       `insert into of_sync_state (
          creator_id, origin, chat_synced_at, chat_last_attempt_at, chat_failures, chat_status, chat_reason
        ) values ($1, $2, $3, $4, $5, $6, $7)
@@ -273,6 +280,84 @@ export async function saveChatRead(
     }
   }
   return events;
+}
+
+/** Lo que decide si un mensaje ya guardado cambió: texto, precio, compra y visto. */
+export function messageSignature(message: { body: string; priceCents: number | null; purchased: boolean | null; seen: boolean | null }): string {
+  const body = (message.body || " ").trim();
+  return JSON.stringify([body, message.priceCents ?? null, message.purchased ?? null, message.seen ?? null]);
+}
+
+/** Firma de lo guardado para esas claves de un hilo. Una clave que no aparece no está guardada. */
+export async function storedMessageSignatures(
+  sql: ReadSql,
+  creatorId: string,
+  threadKey: string,
+  keys: string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (keys.length === 0) return out;
+  const rows = await sql.query<{ message_key: string; body: string | null; price_cents: number | string | null; purchased: boolean | null; seen: boolean | null }>(
+    "select message_key, body, price_cents, purchased, seen from of_chat_message where creator_id = $1 and thread_key = $2 and message_key = any($3::text[])",
+    [creatorId, threadKey, keys],
+  );
+  for (const row of rows) {
+    out.set(row.message_key, messageSignature({
+      body: row.body ?? "",
+      priceCents: row.price_cents == null ? null : Number(row.price_cents),
+      purchased: row.purchased ?? null,
+      seen: row.seen ?? null,
+    }));
+  }
+  return out;
+}
+
+/** Hueco abierto del hilo (refresco al abrir), o null si no hay. */
+export async function readOpenGap(sql: ReadSql, creatorId: string, threadKey: string): Promise<OpenThreadGap | null> {
+  const rows = await sql.query<{ cursor: string; linked_top: string | null; upper_cursor: string | null }>(
+    "select cursor, linked_top, upper_cursor from of_chat_open_gap where creator_id = $1 and thread_key = $2",
+    [creatorId, threadKey],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return { cursor: row.cursor, linkedTop: row.linked_top ?? null, upperCursor: row.upper_cursor ?? null };
+}
+
+/** Guarda el hueco del hilo; `null` lo cierra. */
+export async function writeOpenGap(sql: ReadSql, creatorId: string, threadKey: string, gap: OpenThreadGap | null): Promise<void> {
+  if (gap == null) {
+    await sql.query("delete from of_chat_open_gap where creator_id = $1 and thread_key = $2", [creatorId, threadKey]);
+    return;
+  }
+  await sql.query(
+    `insert into of_chat_open_gap (creator_id, thread_key, cursor, linked_top, upper_cursor) values ($1, $2, $3, $4, $5)
+     on conflict (creator_id, thread_key) do update set
+       cursor = excluded.cursor, linked_top = excluded.linked_top, upper_cursor = excluded.upper_cursor, updated_at = now()`,
+    [creatorId, threadKey, gap.cursor, gap.linkedTop, gap.upperCursor ?? null],
+  );
+}
+
+/** Mensaje guardado más nuevo del hilo que es estrictamente más antiguo que `below`. */
+export async function storedTopBelow(sql: ReadSql, creatorId: string, threadKey: string, below: string): Promise<string | null> {
+  if (!/^[0-9]+$/.test(below)) return null;
+  const rows = await sql.query<{ message_key: string }>(
+    `select message_key from of_chat_message
+      where creator_id = $1 and thread_key = $2 and message_key ~ '^[0-9]+$'
+        and message_key::numeric < $3::numeric
+      order by message_key::numeric desc
+      limit 1`,
+    [creatorId, threadKey, below],
+  );
+  return rows[0]?.message_key ?? null;
+}
+
+/** Hay algún mensaje guardado de ese hilo. */
+export async function threadHasStoredMessages(sql: ReadSql, creatorId: string, threadKey: string): Promise<boolean> {
+  const rows = await sql.query<{ one: number }>(
+    "select 1 as one from of_chat_message where creator_id = $1 and thread_key = $2 limit 1",
+    [creatorId, threadKey],
+  );
+  return rows.length > 0;
 }
 
 /** Rellena nombre, foto y gasto cuando la lista de chats venía sin la ficha. No pisa un dato que ya existe. */

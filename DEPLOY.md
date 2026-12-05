@@ -381,6 +381,17 @@ Cualquier conversación que queda a la vista en el CRM (clic, flechas, la primer
 
 Un HTTP 200 de la lista firmada pone `connection` en `live` y no borra `sessionRejected`. Si `sessionRejected` es cierto o `connection` es `login_required`, la lista, las notificaciones y los fans en línea no piden esa cuenta y la pantalla dice «Sesión caducada, reconecta». Un 401 de fans en línea o de la bóveda no marca la sesión hasta confirmarlo con la lista de chats o con `users/me` de invitado, y esa confirmación no se repite durante 30 s. Reconectar borra ese margen. Solo el login que termina bien pone `sessionRejected` en false y la conexión en Aceptada. `users/me` con HTTP 200 e `isAuth` distinto de true, o sin id o sin username, es sesión caducada. `FANLINK_ENABLE_SEND`, `FANLINK_CHAT_MARK_READ`, `FANLINK_NOTIF_MARK_READ` y `FANLINK_ENABLE_ONLINE_BROADCAST` siguen sin definirse en este despliegue.
 
+## 5c. Refresco del hilo abierto
+
+Encendido si no se define. Solo lectura: no usa `FANLINK_ENABLE_SEND` y no cambia `FANLINK_SESSION_KEY`. Hacen falta las migraciones `0089_hueco_hilo_abierto.sql` (tabla `of_chat_open_gap`) y `0092_hueco_hilo_abierto_enlace.sql` (columnas `linked_top` y `upper_cursor`, con `if not exists`); `scripts/migrate.mjs` las aplica solas, en ese orden. La 0089 no se toca una vez aplicada: lo nuevo va en la 0092.
+
+```bash
+# apagar el refresco (0, off, false o no); sin la variable queda encendido
+export FANLINK_OPEN_THREAD_REFRESH=0
+```
+
+Al abrir un hilo, y cada 45 s mientras sigue abierto y visible, se pide `GET /api2/v2/chats/{fan}/messages` (página más reciente) y se guarda. Como mucho una petición cada 15 s por hilo entre todas las pestañas, pasando por la cola y el ritmo de la cuenta; la apertura va con prioridad de persona y los refrescos de 45 s de fondo. Respeta la pausa de la cuenta (`accountPause`) y un 429 deja la espera. Si hay más de 50 mensajes sin enlazar con lo guardado, o una página falla, se guarda lo recogido y el cursor del hueco, y los refrescos siguientes (cada 16 s mientras haya hueco) siguen hacia atrás hasta enlazar. El enlace del hueco es el `linked_top` (el mensaje más nuevo de la historia ya continua), no un mensaje suelto reciente. Con el hueco abierto se pide primero la página reciente y después el hueco. No se avisa de mensajes viejos ni de las páginas del hueco (`alerts: false`); en la página reciente solo si el `sent_at` tiene menos de 15 minutos. Log: `[fanlink:chat] hilo abierto creator=... estado=... nuevos=N hueco=si|no prioridad=ui|background`, sin ids de hilo ni textos. Rollback: poner la variable a `0` y reiniciar; la tabla puede quedarse. Sin probar contra OnlyFans.
+
 ## 6. Bandeja
 
 Mensajes es la bandeja del CRM. No se monta la página de OnlyFans dentro del chat. Con el directo apagado, o en este proceso de despliegue (el socket solo existe con `npm run dev`), esa bandeja sigue siendo la pantalla. No se borra hasta que el directo funcione aquí.
