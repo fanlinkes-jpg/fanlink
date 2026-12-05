@@ -6,9 +6,9 @@ import { type SendAccount } from "../send/gate.ts";
 import { canSeeOnlineFans, onlineBroadcastGate, visibleOnlineCreatorIds } from "../send/online-broadcast.ts";
 import type { SessionManager } from "../sessions/session-manager.ts";
 import { accountPause, noteAccountBlock } from "./backoff.ts";
-import { awaitAccountGap, REQUEST_GAP_MS, withAccountApiChat } from "./api-list-pace.ts";
+import { accountApiYieldWaiting, awaitAccountGap, REQUEST_GAP_MS, startAccountChatSearch, withAccountApiChat } from "./api-list-pace.ts";
 import { markOpenedChat, markOpenRejected, markReadGate } from "./mark-read.ts";
-import { backgroundChatListCap, CHAT_LIST_PAGE, fetchSignedChatListPage, fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
+import { backgroundChatListCap, CHAT_LIST_PAGE, type ChatSearchPartialReason, chatSearchPartialNote, fetchSignedChatListPage, fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
 import { netFetchOf } from "../net/account-net.ts";
 import { loadSignRules } from "./of-sign.ts";
 import { mergeOnlineAccounts, type OnlineFan } from "./online-fans.ts";
@@ -253,6 +253,12 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   hits: ChatSearchHit[];
   reason: string | null;
   hasMore: boolean;
+  /**
+   * Contrato (seguimiento #37): por qué solo viene una parte, o null. Valores: `yielded`, `time_limit`, `superseded`,
+   * `rate_limited`, `session_rejected`, `signature_rejected`, `unavailable`, `page_limit`. El texto para el chatter
+   * ya va en `reason`, en lenguaje sencillo; el frontend puede ignorar este campo.
+   */
+  partialReason: ChatSearchPartialReason | null;
   untested: true;
 }> {
   const kit = bound();
@@ -264,39 +270,45 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   assertCreatorAccess(access, creatorId);
   const sessions = await kit.sessions();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
-  if (!account) return { ok: false, hits: [], reason: "Sin datos", hasMore: false, untested: true };
+  if (!account) return { ok: false, hits: [], reason: "Sin datos", hasMore: false, partialReason: null, untested: true };
   if (signedReadsBlocked(account)) {
-    return { ok: false, hits: [], reason: SESSION_EXPIRED_LABEL, hasMore: false, untested: true };
+    return { ok: false, hits: [], reason: SESSION_EXPIRED_LABEL, hasMore: false, partialReason: null, untested: true };
   }
   let state;
   try {
     state = await sessions.readStorageState(account.id);
   } catch {
-    return { ok: false, hits: [], reason: "No se pudo leer.", hasMore: false, untested: true };
+    return { ok: false, hits: [], reason: "No se pudo leer.", hasMore: false, partialReason: null, untested: true };
   }
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  // Seguimiento #37: si este chatter lanza otra búsqueda en esta cuenta, esta deja de pedir páginas.
+  const search = startAccountChatSearch(account.id, userId);
   const read = await withAccountApiChat(account.id, () => fetchSignedChatSearch(state, {
     fetch: netFetchOf(sessions, account.id, "api2-lectura"),
     now: () => Date.now(),
     accountId: account.id,
     sleep,
     usersGap: () => awaitAccountGap(account.id, () => Date.now(), sleep, REQUEST_GAP_MS),
+    // Seguimiento #37: la búsqueda va entera en un solo trabajo de la cola; antes de CADA petición (páginas,
+    // /users/list y fichas) mira si hay un envío esperando y, si lo hay, suelta el turno y devuelve lo reunido.
+    shouldYield: () => accountApiYieldWaiting(account.id),
+    shouldAbort: () => search.superseded(),
   }, { query: input.query, offset: 0 }));
   if (read.sessionRejected) {
     const epoch = sessions.sessionGeneration(account.id);
     sessions.noteApiSessionRejected(account.id, epoch);
     if (read.threads.length === 0) {
-      return { ok: false, hits: [], reason: read.reason ?? SESSION_EXPIRED_LABEL, hasMore: false, untested: true };
+      return { ok: false, hits: [], reason: read.reason ?? SESSION_EXPIRED_LABEL, hasMore: false, partialReason: null, untested: true };
     }
   }
   if (read.retryAfterMs > 0) {
     noteAccountBlock(account.id, "429");
     if (read.threads.length === 0) {
-      return { ok: false, hits: [], reason: read.reason, hasMore: false, untested: true };
+      return { ok: false, hits: [], reason: read.reason, hasMore: false, partialReason: null, untested: true };
     }
   }
   if (read.reason && read.threads.length === 0) {
-    return { ok: false, hits: [], reason: read.reason, hasMore: false, untested: true };
+    return { ok: false, hits: [], reason: read.reason, hasMore: false, partialReason: null, untested: true };
   }
   if (read.threads.length > 0) {
     await saveChatRead(await kit.sql(), creatorId, {
@@ -322,7 +334,16 @@ export async function searchChatsView(userId: string, input: { creatorId: string
     spentCents: thread.spentCents,
   }));
   const partial = read.threads.length > 0 && (Boolean(read.reason) || read.hasMore);
-  return { ok: true, hits, reason: partial ? "Hay más resultados en OnlyFans." : null, hasMore: read.hasMore || Boolean(read.reason && read.threads.length > 0), untested: true };
+  const partialReason = partial ? read.partialReason ?? (read.reason ? "unavailable" : "page_limit") : null;
+  return {
+    ok: true,
+    hits,
+    // El texto de siempre «Hay más resultados en OnlyFans.» ahora lleva el motivo en lenguaje sencillo.
+    reason: partial ? chatSearchPartialNote(partialReason) : null,
+    hasMore: read.hasMore || Boolean(read.reason && read.threads.length > 0),
+    partialReason,
+    untested: true,
+  };
 }
 
 

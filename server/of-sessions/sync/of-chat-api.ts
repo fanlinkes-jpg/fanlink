@@ -932,6 +932,49 @@ export function backgroundChatListCap(): number {
 /** Páginas de 10 que junta una búsqueda de la lupa. Tope para no encadenar lecturas sin fin. Sin probar contra OnlyFans. */
 export const CHAT_SEARCH_MAX_PAGES = 5;
 
+/**
+ * Por qué una búsqueda de la lupa devuelve solo una parte (contrato de `partialReason`). Es un código estable, sin texto:
+ * el aviso para el chatter sale de `chatSearchPartialNote`. Sin probar contra OnlyFans.
+ * - `yielded`: había un envío esperando en la cola de la cuenta y la búsqueda le dejó el turno.
+ * - `time_limit`: llegó al tope de tiempo total (`CHAT_SEARCH_MAX_TOTAL_MS`).
+ * - `superseded`: el chatter ya lanzó otra búsqueda en esa cuenta.
+ * - `rate_limited`: OnlyFans respondió 429 en una página posterior.
+ * - `session_rejected`: OnlyFans respondió 401 en una página posterior.
+ * - `signature_rejected`: OnlyFans respondió 400 (firma) en una página posterior.
+ * - `unavailable`: 5xx, respuesta rara o corte de red en una página posterior.
+ * - `page_limit`: se juntaron `CHAT_SEARCH_MAX_PAGES` páginas y OnlyFans dice que hay más.
+ */
+export type ChatSearchPartialReason =
+  | "yielded"
+  | "time_limit"
+  | "superseded"
+  | "rate_limited"
+  | "session_rejected"
+  | "signature_rejected"
+  | "unavailable"
+  | "page_limit";
+
+/**
+ * Tope de tiempo total de una búsqueda de la lupa, contado desde que arranca su trabajo (no desde que esperó en cola).
+ * Se mira antes de cada petición, salvo la primera. Con el hueco de 1,5 s entre peticiones son unas 8. Sin probar contra OnlyFans.
+ */
+export const CHAT_SEARCH_MAX_TOTAL_MS = 12_000;
+
+/** Aviso para el chatter: el motivo en lenguaje sencillo, sin códigos ni nombres de rutas. */
+export function chatSearchPartialNote(reason: ChatSearchPartialReason | null): string {
+  const base = "Hay más resultados en OnlyFans.";
+  switch (reason) {
+    case "yielded": return `${base} La búsqueda se paró un momento para dejar pasar un mensaje que se estaba enviando. Vuelve a buscar en unos segundos.`;
+    case "time_limit": return `${base} La búsqueda tardaba mucho y se paró. Escribe algo más concreto o vuelve a buscar.`;
+    case "superseded": return "Búsqueda cancelada porque se empezó otra.";
+    case "rate_limited": return `${base} OnlyFans pidió ir más despacio. Vuelve a buscar en un minuto.`;
+    case "session_rejected": return `${base} La sesión de esta cuenta caducó. Pulsa Reconectar y vuelve a buscar.`;
+    case "signature_rejected":
+    case "unavailable": return `${base} OnlyFans no respondió a la última parte de la búsqueda. Vuelve a buscar en unos minutos.`;
+    default: return base;
+  }
+}
+
 type ChatSearchPage = {
   threads: ChatThread[];
   hasMore: boolean;
@@ -942,6 +985,59 @@ type ChatSearchPage = {
   retryAfterMs: number;
   status: number | null;
 };
+
+type ChatSearchDeps = {
+  fetch: typeof fetch;
+  now: () => number;
+  rules?: SignRules;
+  /**
+   * Hueco entre la búsqueda y la ficha de usuarios. Con él, los hilos que llegan sin nombre
+   * (la lupa usa skip_users=all, como la web de OnlyFans) se completan con /users/list.
+   */
+  usersGap?: () => Promise<void>;
+  /** CDF-49: el primer GET también respeta el hueco de 1,5 s (la búsqueda va como chat). */
+  accountId?: string;
+  sleep?: (ms: number) => Promise<void>;
+  /** Hay un envío (o la bóveda) esperando en la cola de la cuenta: la búsqueda suelta el turno antes de su siguiente petición. */
+  shouldYield?: () => boolean;
+  /** Ya hay otra búsqueda más nueva en esa cuenta: esta deja de pedir. */
+  shouldAbort?: () => boolean;
+  /** Tope de tiempo total (por defecto `CHAT_SEARCH_MAX_TOTAL_MS`). */
+  maxTotalMs?: number;
+};
+
+/** Estado compartido por las peticiones de UNA búsqueda: cuándo empezó, cuántas hizo y por qué se paró. */
+type SearchRun = { startedAt: number; requests: number; stop: ChatSearchPartialReason | null };
+
+function searchStopReason(deps: ChatSearchDeps, run: SearchRun): ChatSearchPartialReason | null {
+  if (deps.shouldAbort?.()) return "superseded";
+  // La primera petición de la búsqueda siempre sale: sin ella una cola de envíos seguidos la dejaría sin avanzar nunca.
+  if (run.requests === 0) return null;
+  if (deps.shouldYield?.()) return "yielded";
+  if (deps.now() - run.startedAt >= (deps.maxTotalMs ?? CHAT_SEARCH_MAX_TOTAL_MS)) return "time_limit";
+  return null;
+}
+
+/**
+ * Turno de una petición de la búsqueda (página, /users/list o ficha). Se mira ANTES del hueco de 1,5 s y otra vez
+ * después, porque un envío puede llegar mientras se espera el hueco. Devuelve false si hay que parar: la petición no sale.
+ */
+async function searchTurn(deps: ChatSearchDeps, run: SearchRun, gap?: () => Promise<void>): Promise<boolean> {
+  const before = searchStopReason(deps, run);
+  if (before) { run.stop = before; return false; }
+  if (gap) await gap();
+  const after = searchStopReason(deps, run);
+  if (after) { run.stop = after; return false; }
+  run.requests += 1;
+  return true;
+}
+
+function partialReasonOfFailure(page: { status: number | null; sessionRejected: boolean; signatureRejected: boolean; retryAfterMs: number }): ChatSearchPartialReason {
+  if (page.sessionRejected || page.status === 401) return "session_rejected";
+  if (page.retryAfterMs > 0 || page.status === 429) return "rate_limited";
+  if (page.signatureRejected || page.status === 400) return "signature_rejected";
+  return "unavailable";
+}
 
 function searchHasMore(body: unknown, count: number): boolean {
   if (!body || typeof body !== "object") return count >= CHAT_SEARCH_LIMIT;
@@ -965,7 +1061,8 @@ const SEARCH_NAME_LOOKUPS = 5;
 
 async function fillSearchNames(
   threads: ChatThread[],
-  deps: { fetch: typeof fetch; now: () => number; usersGap?: () => Promise<void> },
+  deps: ChatSearchDeps,
+  run: SearchRun,
   rules: SignRules,
   auth: Exclude<ReturnType<typeof sessionForApi>, { reason: string }>,
 ): Promise<ChatThread[]> {
@@ -974,7 +1071,9 @@ async function fillSearchNames(
   const usersPath = deps.usersGap ? usersListPath(unnamed(threads)) : null;
   if (!usersPath || !deps.usersGap) return threads;
   let named = threads;
-  await deps.usersGap();
+  // Seguimiento #37: antes de cada petición (también /users/list y cada ficha) se mira si hay que ceder; si se para
+  // aquí, se devuelven los hilos como están (los que no tienen nombre salen como «Fan»).
+  if (!(await searchTurn(deps, run, deps.usersGap))) return named;
   const users = await getJson(deps.fetch, usersPath, signedHeaders(rules, usersPath, auth, deps.now()), deps.now()).catch(() => null);
   if (users?.ok) named = applyUserDirectory(named, parseUsersDirectory(users.body));
   // Si /users/list falla o no trae al fan, se pide su ficha (GET /users/{id}, la misma ruta que ya lee el gasto).
@@ -982,7 +1081,7 @@ async function fillSearchNames(
   for (const id of unnamed(named).slice(0, SEARCH_NAME_LOOKUPS)) {
     const path = userSpendPath(id);
     if (!path) continue;
-    await deps.usersGap();
+    if (!(await searchTurn(deps, run, deps.usersGap))) return named;
     const card = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now()).catch(() => null);
     if (!card?.ok) continue;
     const people = parseUsersDirectory(card.body).filter((user) => user.id === id);
@@ -993,14 +1092,8 @@ async function fillSearchNames(
 
 async function fetchSignedChatSearchPage(
   state: StorageStateFile,
-  deps: {
-    fetch: typeof fetch;
-    now: () => number;
-    rules?: SignRules;
-    usersGap?: () => Promise<void>;
-    accountId?: string;
-    sleep?: (ms: number) => Promise<void>;
-  },
+  deps: ChatSearchDeps,
+  run: SearchRun,
   input: { query: string; offset: number; firstGet?: boolean },
 ): Promise<ChatSearchPage> {
   const offset = Number.isFinite(input.offset) ? Math.max(0, Math.floor(input.offset)) : 0;
@@ -1012,9 +1105,16 @@ async function fetchSignedChatSearchPage(
   if ("reason" in auth) {
     return { threads: [], hasMore: false, nextOffset: offset, reason: auth.reason, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
   }
-  const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
   // CDF-49: el primer GET de la lupa iba sin hueco y, al ir como chat, podía pegarse a menos de 1,5 s.
-  if (input.firstGet && deps.accountId && deps.sleep) await awaitAccountGap(deps.accountId, deps.now, deps.sleep, REQUEST_GAP_MS);
+  // Las páginas siguientes esperan el hueco de `usersGap` (como antes).
+  const gap = input.firstGet
+    ? (deps.accountId && deps.sleep ? () => awaitAccountGap(deps.accountId!, deps.now, deps.sleep!, REQUEST_GAP_MS) : undefined)
+    : deps.usersGap;
+  if (!(await searchTurn(deps, run, gap))) {
+    // Se paró antes de pedir esta página: aún hay más (así se llegó hasta aquí).
+    return { threads: [], hasMore: !input.firstGet, nextOffset: offset, reason: null, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
+  }
+  const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
   const page = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now());
   if (!page.ok) {
     return {
@@ -1028,7 +1128,7 @@ async function fetchSignedChatSearchPage(
       status: page.status,
     };
   }
-  const threads = await fillSearchNames(parseChatList(page.body, auth.userId), deps, rules, auth);
+  const threads = await fillSearchNames(parseChatList(page.body, auth.userId), deps, run, rules, auth);
   return {
     threads,
     hasMore: threads.length > 0 && searchHasMore(page.body, threads.length),
@@ -1045,38 +1145,32 @@ async function fetchSignedChatSearchPage(
  * Búsqueda de la lupa. Pide la página de 10 y, si OnlyFans indica que hay más, sigue por offset
  * hasta CHAT_SEARCH_MAX_PAGES. Así pueden salir conversaciones antiguas que no caben en la primera página.
  * Si una página posterior falla, se devuelven las anteriores. Sin probar contra OnlyFans.
+ *
+ * Seguimiento #37: va entera en un solo trabajo de la cola de la cuenta, así que entre petición y petición mira
+ * `shouldYield` (envío esperando), `shouldAbort` (otra búsqueda más nueva) y el tope de tiempo. Si para, devuelve lo
+ * reunido con `hasMore: true` y `partialReason`. La primera petición siempre sale.
  */
-export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
-  fetch: typeof fetch;
-  now: () => number;
-  rules?: SignRules;
-  /**
-   * Hueco entre la búsqueda y la ficha de usuarios. Con él, los hilos que llegan sin nombre
-   * (la lupa usa skip_users=all, como la web de OnlyFans) se completan con /users/list.
-   */
-  usersGap?: () => Promise<void>;
-  /** CDF-49: el primer GET también respeta el hueco de 1,5 s (la búsqueda va como chat). */
-  accountId?: string;
-  sleep?: (ms: number) => Promise<void>;
-}, input: { query: string; offset?: number }): Promise<{
+export async function fetchSignedChatSearch(state: StorageStateFile, deps: ChatSearchDeps, input: { query: string; offset?: number }): Promise<{
   threads: ChatThread[];
   hasMore: boolean;
   reason: string | null;
+  /** Por qué solo viene una parte. Null si vino todo o si no vino nada por un fallo (entonces va `reason`). */
+  partialReason: ChatSearchPartialReason | null;
   sessionRejected: boolean;
   signatureRejected: boolean;
   retryAfterMs: number;
   status: number | null;
 }> {
   let offset = Number.isFinite(input.offset ?? 0) ? Math.max(0, Math.floor(input.offset ?? 0)) : 0;
+  const run: SearchRun = { startedAt: deps.now(), requests: 0, stop: null };
   const collected: ChatThread[] = [];
   const seen = new Set<string>();
   let hasMore = false;
   let status: number | null = null;
   for (let pages = 0; pages < CHAT_SEARCH_MAX_PAGES; pages += 1) {
-    if (pages > 0 && deps.usersGap) await deps.usersGap();
     let page: ChatSearchPage;
     try {
-      page = await fetchSignedChatSearchPage(state, deps, { query: input.query, offset, firstGet: pages === 0 });
+      page = await fetchSignedChatSearchPage(state, deps, run, { query: input.query, offset, firstGet: pages === 0 });
     } catch {
       // Corte de red u otra excepción: no tirar las páginas que ya llegaron.
       if (collected.length > 0) {
@@ -1084,6 +1178,7 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
           threads: collected,
           hasMore: true,
           reason: "No se pudo leer.",
+          partialReason: "unavailable",
           sessionRejected: false,
           signatureRejected: false,
           retryAfterMs: 0,
@@ -1094,6 +1189,7 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
         threads: [],
         hasMore: false,
         reason: "No se pudo leer.",
+        partialReason: null,
         sessionRejected: false,
         signatureRejected: false,
         retryAfterMs: 0,
@@ -1107,6 +1203,7 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
           threads: collected,
           hasMore: true,
           reason: page.reason,
+          partialReason: partialReasonOfFailure(page),
           sessionRejected: page.sessionRejected,
           signatureRejected: page.signatureRejected,
           retryAfterMs: page.retryAfterMs,
@@ -1117,6 +1214,7 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
         threads: [],
         hasMore: false,
         reason: page.reason,
+        partialReason: null,
         sessionRejected: page.sessionRejected,
         signatureRejected: page.signatureRejected,
         retryAfterMs: page.retryAfterMs,
@@ -1130,6 +1228,18 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
       collected.push(thread);
       fresh += 1;
     }
+    if (run.stop) {
+      return {
+        threads: collected,
+        hasMore: page.hasMore && collected.length > 0,
+        reason: null,
+        partialReason: run.stop,
+        sessionRejected: false,
+        signatureRejected: false,
+        retryAfterMs: 0,
+        status,
+      };
+    }
     const advanced = page.nextOffset > offset;
     hasMore = page.hasMore && advanced && fresh > 0;
     if (!hasMore) break;
@@ -1139,6 +1249,7 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
     threads: collected,
     hasMore,
     reason: null,
+    partialReason: hasMore ? "page_limit" : null,
     sessionRejected: false,
     signatureRejected: false,
     retryAfterMs: 0,
