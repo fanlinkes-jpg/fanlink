@@ -7,6 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { clearAccountChatPace } from "../sync/api-list-pace.ts";
 import { clearAccountPauses } from "../sync/backoff.ts";
 import { clearSignRulesCache } from "../sync/of-sign.ts";
+import type { Account } from "../types.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 import type { ReadSql } from "../sync/store.ts";
 import { clearVaultPace } from "../sync/vault-pace.ts";
@@ -217,8 +218,31 @@ test("la vista de la carpeta: un trozo sin medios con más páginas no es error 
       },
       access: { role: "owner" as const, perms: ["vault"] },
       sessions: {
-        listAccounts: async () => [{ id: "acc-vista", creatorId: "3zk7kbr", status: "active", hasStorageState: true }],
+        listAccounts: async () => [{
+          id: "acc-vista",
+          creatorId: "3zk7kbr",
+          label: "Prueba",
+          status: "active" as const,
+          loginInProgress: false,
+          sessionRejected: false,
+          hasStorageState: true,
+          connection: "live" as const,
+          identityState: "unavailable" as const,
+          identityLabel: null,
+          identityHandle: null,
+          identityName: null,
+          identityUserId: null,
+          identityCheckedAt: null,
+          identityReason: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          lastCheckedAt: null,
+          lastError: null,
+        } satisfies Account],
         readStorageState: async () => storedState(),
+        borrowProfile: async () => {
+          throw new Error("no");
+        },
       },
     };
     // Los conteos de la carpeta llegan por la lectura de listas, como en producción.
