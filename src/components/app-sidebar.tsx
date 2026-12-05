@@ -1,5 +1,5 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { useState, type ComponentType, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -26,7 +26,13 @@ import {
 import { parseScreen, screenLabel, screensFor } from "@/lib/dashboard-config";
 import type { TeamAccess } from "@/lib/access-policy";
 
-const SIDEBAR_KEY = "fanlink.sidebar-expanded";
+export {
+  readCreatorRailExpanded,
+  readSidebarExpanded,
+  useCreatorRailExpanded,
+  useSidebarExpanded,
+} from "@/lib/panel-expanded";
+
 
 const BLOCK_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   dashboard: DashboardMoneyIcon,
@@ -43,49 +49,6 @@ const BLOCK_ICONS: Record<string, ComponentType<{ className?: string }>> = {
 const MAIN_IDS = ["dashboard", "operativa", "chat", "funciones-inteligentes"] as const;
 const REST_IDS = ["proxys"] as const;
 
-const CREATOR_RAIL_KEY = "fanlink.creator-rail-expanded";
-
-function readPanelExpanded(key: string, fallback: boolean): boolean {
-  try {
-    const raw = window.localStorage.getItem(key);
-    return raw === null ? fallback : raw === "1";
-  } catch {
-    return fallback;
-  }
-}
-
-export function readSidebarExpanded(): boolean {
-  return readPanelExpanded(SIDEBAR_KEY, false);
-}
-
-/** Plegado/desplegado recordado en localStorage (solo "1"/"0", nunca datos sensibles). */
-function usePanelExpanded(key: string, fallback: () => boolean): [boolean, () => void] {
-  const [expanded, setExpanded] = useState(false);
-  useEffect(() => {
-    setExpanded(readPanelExpanded(key, fallback()));
-  }, [key]);
-  const toggle = () => {
-    setExpanded((current) => {
-      const next = !current;
-      try {
-        window.localStorage.setItem(key, next ? "1" : "0");
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  };
-  return [expanded, toggle];
-}
-
-export function useSidebarExpanded(): [boolean, () => void] {
-  return usePanelExpanded(SIDEBAR_KEY, () => false);
-}
-
-/** Columna de creadoras: mismo patrón que el menú. Sin preferencia guardada, desplegada en escritorio y plegada en móvil. */
-export function useCreatorRailExpanded(): [boolean, () => void] {
-  return usePanelExpanded(CREATOR_RAIL_KEY, () => window.matchMedia?.("(min-width: 768px)").matches ?? true);
-}
 
 /** Apartado del submenú: solo el activo va en azul con su marca en la línea vertical; el hover es un gris tenue y distinto. */
 function subItemClass(on: boolean): string {

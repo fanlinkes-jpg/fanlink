@@ -323,7 +323,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   const marked = (value: string) => find && find.query
     ? highlightParts(value, find.query).map((part, index) => part.hit ? <mark key={index} className="rounded bg-[#ffe58f] px-0.5">{part.text}</mark> : <span key={index}>{part.text}</span>)
     : value;
-  const hasBubble = slides.length > 0 || message.body || pill != null;
+  const hasBubble = slides.length > 0 || message.body || pill != null || tip != null;
   // Con autor, la hora, el doble check y el nombre van debajo de la burbuja, como en Infloww.
   const caption = !message.fromFan && Boolean(message.authorName?.trim());
   const footer = pill != null || (!caption && Boolean(who || when || read != null));
@@ -346,15 +346,15 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
     <li data-message-id={message.messageKey} className={`${message.fromFan ? "" : "text-right"} `} data-layout={layout.layout} data-automatic={message.automatic ? "1" : "0"} data-unsended={message.unsended ? "1" : undefined}>
       <div className={`group relative inline-flex max-w-full items-start gap-1 ${message.fromFan ? "" : "flex-row-reverse"}`}>
       {hasBubble ? (
-      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.unsended ? "border border-dashed border-[#b9c6e4] bg-[#f5f7fc] text-[#5b6478] shadow-none" : tip ? "w-[min(78%,300px)] border border-[#dcd3ff] bg-[linear-gradient(160deg,#ffffff_0%,#f5f2ff_55%,#eef2ff_100%)] shadow-[0_10px_28px_-14px_rgba(91,76,255,0.45)]" : message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
+      <div className={`inline-flex flex-col overflow-hidden rounded-[22px] text-left text-[15px] leading-relaxed text-[#1d2433] shadow-[0_1px_3px_rgba(29,36,51,0.08),0_6px_18px_-8px_rgba(29,36,51,0.12)] ${tip ? "min-w-[260px] max-w-[300px]" : slides.length > 0 ? "w-[70%] max-w-[380px]" : "max-w-[70%]"} ${message.unsended ? "border border-dashed border-[#b9c6e4] bg-[#f5f7fc] text-[#5b6478] shadow-none" : tip ? "border border-[#dcd3ff] bg-[linear-gradient(160deg,#ffffff_0%,#f5f2ff_55%,#eef2ff_100%)] shadow-[0_10px_28px_-14px_rgba(91,76,255,0.45)]" : message.fromFan ? "border border-[#eceff5] bg-white" : "bg-[#e3edff]"} ${find?.active || find?.flash ? "ring-2 ring-[#ffb020] ring-offset-2" : ""}`}>
         <div className={message.unsended ? "flex flex-col opacity-75 saturate-[.55]" : "contents"} data-unsended-content={message.unsended ? "1" : undefined}>
         {message.replyBody ? <MessageReplyQuote body={message.replyBody} /> : null}
         {tip ? (
           <div className="flex items-center gap-3 px-4 pt-4" data-tip="1">
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-[#7b5cff] to-[#3b6cff] text-white shadow-[0_6px_14px_-6px_rgba(59,108,255,0.7)]"><Gift className="h-5 w-5" aria-hidden /></span>
-            <div className="min-w-0">
+            <div>
               <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5b4cff]">Propina</p>
-              {tip.money ? <p className="font-['Sora'] text-[26px] font-semibold leading-tight tracking-[-0.02em] text-[#111827]">{tip.money}</p> : null}
+              {tip.money ? <p className="whitespace-nowrap font-['Sora'] text-[26px] font-semibold leading-tight tracking-[-0.02em] text-[#111827]">{tip.money}</p> : null}
             </div>
           </div>
         ) : null}
