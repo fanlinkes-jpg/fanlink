@@ -48,7 +48,9 @@ test("las pestañas de creadora caben en 1280 y los badges no se pisan", async (
       const scroller = node.parentElement;
       if (scroller) scroller.scrollLeft = scroller.scrollWidth;
     });
-    assert.match(await onlyfans.innerText(), /OnlyFans\s+3/);
+    // Pastillas: no vistas del CRM. Jose no tiene avisos de OnlyFans guardados, no el 3 de unread_counts.
+    assert.match(await onlyfans.innerText(), /OnlyFans/);
+    assert.doesNotMatch(await onlyfans.innerText(), /\d/);
     assert.match(await page.locator("img[src^='data:image/svg+xml']").nth(1).getAttribute("src") ?? "", /^data:image\/svg\+xml/);
     await page.screenshot({ path: shotFile("notificaciones-of.png") });
     await page.getByRole("button", { name: "Cerrar notificaciones" }).evaluate((node) => (node as HTMLButtonElement).click());

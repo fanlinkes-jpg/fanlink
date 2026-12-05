@@ -5,6 +5,8 @@ export const SIN_DATOS = "Sin datos";
 /** Primera página de la lista. El cliente web usa 10 (`Jg` en el bundle). */
 export const NOTIFICATION_LIST_LIMIT = 10;
 export const NOTIFICATION_PAGE_SIZE = 50;
+/** Primera página del panel del chat: las últimas 10, también las ya vistas. */
+export const PANEL_NOTICE_PAGE_SIZE = 10;
 export const NOTIFICATION_RETENTION_DAYS = 90;
 
 export const NOTIFICATION_KINDS = [
@@ -101,17 +103,15 @@ export function kindsForTab(tab: NotificationTab): NotificationKind[] {
  */
 /**
  * Lista del panel de notificaciones del chat, para Todo y para cada categoría (las dos salen de aquí).
- * Una notificación vista en el CRM sale de las dos pestañas a la vez; el historial guardado no se toca.
- * `kept` (claves `creatorId:key`) son las que el chatter marcó con el panel abierto: siguen a la vista
- * hasta cerrarlo, para que no desaparezcan bajo el cursor.
+ * Muestra también las ya vistas, marcadas como tales. Los contadores (pastillas y campana) no salen de aquí:
+ * solo cuentan las no vistas. Agency y tipos desconocidos no se listan, tampoco para la dueña.
  */
 export function panelNoticeRows<T extends { creatorId: string; key: string; kind: NotificationKind; seen: boolean; ofType?: string | null }>(
   rows: readonly T[],
   creatorId: string | null,
   tab: NotificationTab,
-  kept: ReadonlySet<string> = new Set(),
 ): T[] {
-  const visible = notesForCreator(rows, creatorId).filter((item) => !isOwnerOnlyKind(item.kind) && (!item.seen || kept.has(`${item.creatorId}:${item.key}`)));
+  const visible = notesForCreator(rows, creatorId).filter((item) => !isOwnerOnlyKind(item.kind));
   return noticesForOfTab(visible, tab);
 }
 
@@ -126,19 +126,6 @@ export function noticesForOfTab<T extends { ofType?: string | null; kind?: Notif
     out.push(row);
   }
   return out;
-}
-
-/**
- * El número de la pestaña es el de no leídas de OnlyFans. La lista es la página
- * de ese type, que puede incluir leídas.
- */
-export function ofTabListNote(input: { tab: NotificationTab; unread: number | null; listed: number }): string | null {
-  if (input.unread == null || input.unread <= 0) return null;
-  if (input.listed === input.unread) return null;
-  if (input.tab === "tags" && input.listed === 0) {
-    return `${input.unread} no leídas. La lista de etiquetas de OnlyFans aún no ha traído ninguna.`;
-  }
-  return `${input.unread} no leídas. La lista es la página de OnlyFans para esta pestaña.`;
 }
 
 export const TAB_LABEL: Record<NotificationTab, string> = {
