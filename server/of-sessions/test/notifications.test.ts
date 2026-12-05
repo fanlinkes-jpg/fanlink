@@ -122,7 +122,7 @@ test("el chatter no recibe páginas vacías ni la cuenta de otra persona", async
     const foreign = await notificationPageFor(sql, chatter, "c-nora");
     assert.deepEqual(foreign.items, []);
     await assert.rejects(() => markNotificationPage(sql, chatter, "c-nora", ["tip"]), /cuenta/);
-    const own = await notificationPageFor(sql, chatter, "c-alba", null);
+    const own = await notificationPageFor(sql, chatter, "c-alba");
     assert.deepEqual(own.items.map((row) => row.kind), ["tip", "ppv"]);
     assert.equal(own.items[0]?.amountCents, 500);
     const still = (await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" })).rows.find((row) => row.key === "tip");
@@ -664,7 +664,7 @@ test("la dueña no cuenta avisos de agencia: el panel tampoco los muestra", asyn
     assert.equal(owner.tips, 1);
     assert.equal(owner.onlyfans, 0);
     const access = { userId: "dueña", role: "owner" as const, creatorIds: ["c-alba"] };
-    const page = await notificationPageFor(sql, access, "c-alba", null, "all", true);
+    const page = await notificationPageFor(sql, access, "c-alba", "all", true);
     assert.equal(page.unseenCounts?.all, 1);
     assert.equal(page.unseenCounts?.tips, 1);
     const rows = (await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" })).rows.map((row) => ({
@@ -701,7 +701,7 @@ test("el visto de una creadora no afecta a otra", async () => {
     assert.equal(nora.all, 1);
     assert.equal(nora.tips, 1);
     const accessNora = { userId: "bea", role: "member" as const, creatorIds: ["c-nora"] };
-    const page = await notificationPageFor(sql, accessNora, "c-nora", null, "all", true);
+    const page = await notificationPageFor(sql, accessNora, "c-nora", "all", true);
     assert.deepEqual(page.items.map((row) => row.key), ["tip1"]);
     assert.equal(page.unseenCounts?.all, 1);
   } finally {
@@ -723,7 +723,7 @@ test("una notificación marcada como vista sigue en la lista pero no cuenta", as
     });
     const access = { userId: "ana", role: "member" as const, creatorIds: ["c-alba"] };
     await markNotificationPage(sql, access, "c-alba", ["tip1"]);
-    const page = await notificationPageFor(sql, access, "c-alba", null, "tips", false, 10);
+    const page = await notificationPageFor(sql, access, "c-alba", "tips", false, 10);
     assert.deepEqual(page.items.map((row) => ({ key: row.key, seen: row.seen })), [
       { key: "tip1", seen: true },
       { key: "tip2", seen: false },
@@ -769,7 +769,7 @@ test("el total y los chats de OnlyFans se guardan, se mezclan sin perder claves 
     assert.equal(first.chatUnread, 6);
     // El badge y la campana usan las no vistas del CRM (2), no el 10 de OnlyFans.
     const access = { userId: "dueña", role: "owner" as const, creatorIds: ["3zk7kbr"] };
-    const page = await notificationPageFor(sql, access, "3zk7kbr", null);
+    const page = await notificationPageFor(sql, access, "3zk7kbr");
     assert.equal(page.fanlinkUnread, 2);
     assert.equal(page.unseenCounts?.all, 2);
     assert.equal(page.counts?.tags, 9);
@@ -819,13 +819,13 @@ test("vista en el CRM sale de Todo y de su categoría, baja los dos contadores y
     assert.equal(after.tips, 1);
     assert.equal(after.likes, 1);
     const access = { userId: "chatter", role: "member" as const, creatorIds: ["c-alba"] };
-    const todo = await notificationPageFor(sql, access, "c-alba", null, "all");
+    const todo = await notificationPageFor(sql, access, "c-alba", "all");
     assert.deepEqual(todo.items.map((row) => ({ key: row.key, seen: row.seen })), [
       { key: "tip1", seen: true },
       { key: "tip2", seen: false },
       { key: "like1", seen: false },
     ]);
-    const tips = await notificationPageFor(sql, access, "c-alba", null, "tips");
+    const tips = await notificationPageFor(sql, access, "c-alba", "tips");
     assert.deepEqual(tips.items.map((row) => ({ key: row.key, seen: row.seen })), [
       { key: "tip1", seen: true },
       { key: "tip2", seen: false },
@@ -854,18 +854,18 @@ test("dos chatters: uno marca la notificación y al otro le sigue en la lista, m
     });
     const ana = { userId: "ana", role: "member" as const, creatorIds: ["c-alba"] };
     const bea = { userId: "bea", role: "member" as const, creatorIds: ["c-alba"] };
-    const beforeBea = await notificationPageFor(sql, bea, "c-alba", null, "tips");
+    const beforeBea = await notificationPageFor(sql, bea, "c-alba", "tips");
     assert.deepEqual(beforeBea.items.map((row) => row.key), ["tip1", "tip2"]);
     assert.equal(beforeBea.unseenCounts?.tips, 2);
     await markNotificationPage(sql, ana, "c-alba", ["tip1"]);
-    const afterBea = await notificationPageFor(sql, bea, "c-alba", null, "tips");
+    const afterBea = await notificationPageFor(sql, bea, "c-alba", "tips");
     assert.deepEqual(afterBea.items.map((row) => ({ key: row.key, seen: row.seen })), [
       { key: "tip1", seen: true },
       { key: "tip2", seen: false },
     ]);
     assert.equal(afterBea.unseenCounts?.tips, 1);
     assert.equal(afterBea.unseenCounts?.all, 1);
-    const todoBea = await notificationPageFor(sql, bea, "c-alba", null, "all");
+    const todoBea = await notificationPageFor(sql, bea, "c-alba", "all");
     assert.deepEqual(todoBea.items.map((row) => ({ key: row.key, seen: row.seen })), [
       { key: "tip1", seen: true },
       { key: "tip2", seen: false },
@@ -896,7 +896,7 @@ test("12 avisos de agencia y 2 propinas: la dueña ve las 2 propinas, no una pá
       ],
     });
     const access = { userId: "dueña", role: "owner" as const, creatorIds: ["c-alba"] };
-    const page = await notificationPageFor(sql, access, "c-alba", null, "all", false, 10);
+    const page = await notificationPageFor(sql, access, "c-alba", "all", false, 10);
     assert.deepEqual(page.items.map((row) => row.key), ["tip1", "tip2"]);
   } finally {
     await pg.close();
@@ -942,7 +942,7 @@ test("el panel pide como mucho 10 por pestaña, no deja cargar más y no las mar
       items: Array.from({ length: 15 }, (_, i) => item(`tip${String(i).padStart(2, "0")}`, "tip", `2026-11-05T12:${String(i).padStart(2, "0")}:00.000Z`)),
     });
     const access = { userId: "chatter", role: "member" as const, creatorIds: ["c-alba"] };
-    const page = await notificationPageFor(sql, access, "c-alba", null, "tips", false, 10);
+    const page = await notificationPageFor(sql, access, "c-alba", "tips", false, 10);
     assert.equal(page.items.length, 10);
     assert.equal(page.items.every((row) => row.seen === false), true);
     const stored = await listNotificationRows(sql, "c-alba", "chatter", { role: "member", tab: "tips", limit: 50 });
@@ -967,8 +967,8 @@ test("la ruta del panel, con limit 20 o 50, devuelve como máximo 10 y sin curso
     const rows50 = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner", tab: "tips", limit: 50 });
     assert.equal(rows20.rows.length, 10);
     assert.equal(rows50.rows.length, 10);
-    const page20 = await notificationPageFor(sql, access, "c-alba", "no-debe-paginar", "tips", false, 20);
-    const page50 = await notificationPageFor(sql, access, "c-alba", null, "tips", false, 50);
+    const page20 = await notificationPageFor(sql, access, "c-alba", "tips", false, 20);
+    const page50 = await notificationPageFor(sql, access, "c-alba", "tips", false, 50);
     assert.equal(page20.items.length, 10);
     assert.equal(page50.items.length, 10);
     // Ignora el cursor: sigue siendo la primera página (las más nuevas), no una página posterior.

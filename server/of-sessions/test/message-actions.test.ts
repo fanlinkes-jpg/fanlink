@@ -18,6 +18,7 @@ import {
   ofErrorText,
   publicOfActionReason,
   clearUnsendAttempts,
+  hasUnsendAttempt,
   MESSAGE_ACTION_TIMEOUT_REASON,
   UNSEND_NOT_FOUND_REASON,
   readReportReasons,
@@ -435,7 +436,7 @@ test("un 200 con cuerpo vacío o no JSON no confirma anular; un 204 sí (sin pro
   assert.equal(noContent.wrote, true);
 });
 
-test("un 404 en el primer intento de anular es un fallo; tras un intento previo (retried), el 404 cuenta como hecho", async () => {
+test("un 404 en el primer intento de anular es un fallo; dos 404 seguidos también", async () => {
   const request = { action: "unsend" as const, messageId: "9", fanId: "2" };
   const first = await writeMessageAction({
     flag: "true",
@@ -448,6 +449,7 @@ test("un 404 en el primer intento de anular es un fallo; tras un intento previo 
   assert.equal(first.ok, false);
   assert.equal(first.wrote, false);
   assert.equal(first.reason, UNSEND_NOT_FOUND_REASON);
+  assert.equal(hasUnsendAttempt(account.accountId, account.creatorId, request.messageId), false);
   // En el primer intento también se rechaza un 404 HTML o un {}.
   const html = await writeMessageAction({
     flag: "true",
@@ -481,7 +483,23 @@ test("un 404 en el primer intento de anular es un fallo; tras un intento previo 
   assert.equal(like.ok, false);
   assert.equal(like.wrote, false);
 
-  // El llamador pasa retried tras un tope o un wrote:false.
+  // Un segundo 404 no se da por hecho: el 404 no registra intento previo.
+  const second = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: harness(404, { error: { message: "Not Found" } }).deps,
+    request,
+    retried: hasUnsendAttempt(account.accountId, account.creatorId, request.messageId),
+  });
+  assert.equal(second.ok, false);
+  assert.equal(second.wrote, false);
+  assert.equal(second.reason, UNSEND_NOT_FOUND_REASON);
+});
+
+test("tras un tope, un 404 en el 1:1 sí cuenta como anulado", async () => {
+  const request = { action: "unsend" as const, messageId: "9", fanId: "2" };
   const hungFetch = (async () => new Promise<Response>(() => undefined)) as typeof fetch;
   const timedOut = await writeMessageAction({
     flag: "true",
@@ -495,6 +513,7 @@ test("un 404 en el primer intento de anular es un fallo; tras un intento previo 
   assert.equal(timedOut.ok, false);
   assert.equal(timedOut.wrote, false);
   assert.equal(timedOut.reason, MESSAGE_ACTION_TIMEOUT_REASON);
+  assert.equal(hasUnsendAttempt(account.accountId, account.creatorId, request.messageId), true);
   const retried = await writeMessageAction({
     flag: "true",
     allowlist: "c1",
@@ -502,7 +521,7 @@ test("un 404 en el primer intento de anular es un fallo; tras un intento previo 
     state: state(),
     deps: harness(404, { error: { message: "Not Found" } }).deps,
     request,
-    retried: true,
+    retried: hasUnsendAttempt(account.accountId, account.creatorId, request.messageId),
   });
   assert.equal(retried.ok, true);
   assert.equal(retried.wrote, true);

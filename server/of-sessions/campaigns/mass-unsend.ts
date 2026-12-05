@@ -21,7 +21,7 @@
  *   exacto). Con la compuerta cerrada no se llama a OnlyFans (gatedUnsendWriter devuelve unsend null).
  */
 import type { ReadSql } from "../sync/store.ts";
-import { numericId, UNSEND_ACTION, type MessageActionRequest, type MessageActionResult } from "../sync/message-actions.ts";
+import { isUnsendPriorAttemptReason, numericId, UNSEND_ACTION, UNSEND_NETWORK_REASON, type MessageActionRequest, type MessageActionResult } from "../sync/message-actions.ts";
 import { massSendGate, type MassEnv, type MassGate } from "../../../src/lib/mass/gates.ts";
 import { readDraftMeta, recipientHasColumn, stopMassQueue } from "./mass-wizard-store.ts";
 
@@ -214,9 +214,9 @@ export async function unsendMassDraft(
     }
     let result: MessageActionResult;
     try {
-      result = await input.unsend(plan.request, { retried: Boolean(target.unsendError) });
+      result = await input.unsend(plan.request, { retried: isUnsendPriorAttemptReason(target.unsendError) });
     } catch {
-      result = { ok: false, reason: "No se ha podido hablar con OnlyFans.", wrote: false, action: UNSEND_ACTION };
+      result = { ok: false, reason: UNSEND_NETWORK_REASON, wrote: false, action: UNSEND_ACTION };
     }
     if (result.ok && result.wrote) {
       await markUnsent(sql, input.draftId, target.fanKey, input.by);

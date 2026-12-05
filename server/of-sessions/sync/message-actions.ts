@@ -301,9 +301,10 @@ export function ofActionAccepted(status: number | null, data: unknown, kind: OfA
 export const UNSEND_NOT_FOUND_REASON = "OnlyFans no ha encontrado este mensaje. No se da por anulado.";
 
 /**
- * Un 404 solo cuenta como anulado si el llamador pasa retried (hubo un intento previo: tope
- * o wrote:false). En el primer intento es un error, también con un HTML o un {}: si OnlyFans
- * cambiara la ruta, no se daría por hecho. Sin probar contra OnlyFans el cuerpo de ese 404.
+ * Un 404 solo cuenta como anulado si el llamador pasa retried (intento previo: tope, fallo de
+ * red o 5xx sin respuesta clara). En el primer intento es un error, también con un HTML o un
+ * {}: si OnlyFans cambiara la ruta, no se daría por hecho. Un 404 o un 4xx no registran ese
+ * intento. Sin probar contra OnlyFans el cuerpo de ese 404.
  */
 export function ofUnsendAlreadyGone(status: number | null, retried: boolean): boolean {
   return retried === true && status === 404;
@@ -342,6 +343,17 @@ export const MESSAGE_ACTION_TIMEOUT_REASON = "OnlyFans no ha contestado a tiempo
 
 export function isUnsendTimeoutReason(reason: string | null | undefined): boolean {
   return reason === MESSAGE_ACTION_TIMEOUT_REASON;
+}
+
+export const UNSEND_NETWORK_REASON = "No se ha podido hablar con OnlyFans.";
+/** 5xx de anular sin texto útil: no se sabe si OnlyFans aplicó el DELETE. */
+export const UNSEND_UNCLEAR_SERVER_REASON = "OnlyFans no ha confirmado la anulación.";
+
+/** Intento previo que permite contar un 404 como anulado: tope, red o 5xx sin respuesta clara. Nunca un 404 ni un 4xx. */
+export function isUnsendPriorAttemptReason(reason: string | null | undefined): boolean {
+  return isUnsendTimeoutReason(reason)
+    || reason === UNSEND_NETWORK_REASON
+    || reason === UNSEND_UNCLEAR_SERVER_REASON;
 }
 
 /** Resuelve con `work`, o rechaza en cuanto `signal` aborta (aunque `work` nunca termine). */
@@ -399,7 +411,7 @@ async function call(
   } finally {
     clearTimeout(hold);
   }
-  // 404 = éxito solo con un intento previo registrado (tope, etc.). En el primero es un error.
+  // 404 = éxito solo con retried (tope, red o 5xx poco claro). En el primero es un error.
   if (kind === "unsend" && response.status === 404) {
     if (ofUnsendAlreadyGone(response.status, retried)) {
       return { ok: true, status: response.status, reason: null, data };
@@ -409,6 +421,9 @@ async function call(
   if (response.status === 401) return { ok: false, status: 401, reason: "OnlyFans ha rechazado la sesión. Pulsa Reconectar.", data };
   if (response.status === 429) return { ok: false, status: 429, reason: "OnlyFans pide esperar. Inténtalo en unos minutos.", data };
   if (!response.ok) {
+    if (kind === "unsend" && response.status >= 500 && !ofErrorText(data)) {
+      return { ok: false, status: response.status, reason: UNSEND_UNCLEAR_SERVER_REASON, data };
+    }
     return {
       ok: false,
       status: response.status,
@@ -437,7 +452,7 @@ export async function writeMessageAction(input: {
   request: MessageActionRequest;
   /** Solo para pruebas: por defecto MESSAGE_ACTION_TIMEOUT_MS. */
   timeoutMs?: number;
-  /** El llamador lo pasa tras un tope o un wrote:false de un intento previo de anular ese mensaje. */
+  /** El llamador lo pasa tras un tope, un fallo de red o un 5xx sin respuesta clara de anular ese mensaje. */
   retried?: boolean;
 }): Promise<MessageActionResult> {
   const gate = chatSendGate(input.flag, input.allowlist, input.account);
@@ -445,9 +460,16 @@ export async function writeMessageAction(input: {
   const plan = messageActionPlan(input.request);
   if (!plan.ok) return { ok: false, reason: plan.reason, wrote: false, action: input.request.action };
   const kind: OfActionKind = input.request.action === UNSEND_ACTION ? "unsend" : "default";
-  const page = await call(input.state, input.deps, plan.path, plan.method, plan.body, input.timeoutMs, kind, input.retried === true);
-  // Tras un DELETE que no confirma (tope o wrote:false), el llamador podrá pasar retried.
-  if (kind === "unsend" && !page.ok) {
+  let page: { ok: boolean; status: number | null; reason: string | null; data: unknown };
+  try {
+    page = await call(input.state, input.deps, plan.path, plan.method, plan.body, input.timeoutMs, kind, input.retried === true);
+  } catch (error) {
+    if (kind !== "unsend") throw error;
+    rememberUnsendAttempt(input.account.accountId, input.account.creatorId, input.request.messageId);
+    return { ok: false, reason: UNSEND_NETWORK_REASON, wrote: false, action: input.request.action };
+  }
+  // Solo un tope, un fallo de red o un 5xx poco claro registran el intento; un 404 o un 4xx no.
+  if (kind === "unsend" && !page.ok && isUnsendPriorAttemptReason(page.reason)) {
     rememberUnsendAttempt(input.account.accountId, input.account.creatorId, input.request.messageId);
   }
   return { ok: page.ok, reason: page.reason, wrote: page.ok, action: input.request.action };

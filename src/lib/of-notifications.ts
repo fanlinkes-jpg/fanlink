@@ -78,7 +78,7 @@ export const listCreatorNotifications = createServerFn({ method: "GET" })
     const sql = await getSql();
     const devMode = !authConfigured && context.userId === DEV_USER_ID;
     const access = await ensureStaff(sql, context.userId, devMode);
-    const page = await notificationPageFor(sql, access, data.creatorId, null, data.tab, data.unseen === true);
+    const page = await notificationPageFor(sql, access, data.creatorId, data.tab, data.unseen === true);
     const { getOfSessionManager } = await import("./of-sessions-runtime.server");
     let sessionNotice: string | null = null;
     try {
