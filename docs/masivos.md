@@ -12,7 +12,7 @@ El envío real de un masivo solo es posible si se cumplen las tres cosas (`src/l
 - `FANLINK_ENABLE_MASS_SEND=true` (exactamente `true`),
 - la cuenta está en `FANLINK_MASS_TEST_ACCOUNTS`.
 
-`FANLINK_MASS_TEST_ACCOUNTS` es una lista propia de masivos, separada de `FANLINK_SEND_ALLOW_ACCOUNTS`. Solo acepta ids de cuenta completos con forma de UUID. `*`, `all`, `true`, handles o trozos de id se ignoran. Por defecto está vacía, y `FANLINK_ENABLE_MASS_SEND` está en `false`. El código no lleva ninguna cuenta escrita: el id de la cuenta de prueba lo confirma el Servidor en la base el día de la prueba.
+`FANLINK_MASS_TEST_ACCOUNTS` es una lista propia de masivos, separada de `FANLINK_SEND_ALLOW_ACCOUNTS`. Solo acepta el id de la sesión de OnlyFans (`of_session_account.id`), un UUID entero. `*`, `all`, `true`, handles, el `creator_id` del CRM o trozos de id se ignoran. Por defecto está vacía, y `FANLINK_ENABLE_MASS_SEND` está en `false`. El código no lleva ninguna cuenta escrita: el id de la cuenta de prueba lo confirma el Servidor en la base el día de la prueba.
 
 **Cómo sale.** No es el envío 1:1 del chat (ese va por Chromium y `of_chat_outbound`). El masivo va firmado desde Node, como el broadcast de fans en línea: `POST /api2/v2/chats/{fan}/messages` (`server/of-sessions/send/mass-transport*.ts`). Su reserva por fan vive en `of_mass_recipient`. **Sin probar como masivo contra OnlyFans**.
 
@@ -151,7 +151,7 @@ Desde Mensajes masivos, cada fila tiene **Ver informe** (`/#masivos:<id>`).
 
 Lo hace el Servidor con el dueño. Este repo no enciende las banderas ni envía nada.
 
-1. El Servidor confirma en la base el id (UUID) de la creadora de Jose. No dar por bueno ningún id escrito en un documento.
+1. El Servidor confirma en la base el id de la sesión de OnlyFans de Jose (`of_session_account.id`, un UUID). No es el `creator_id` del CRM (ese no es un UUID) ni el handle. No dar por bueno ningún id escrito en un documento.
 2. En el servidor, solo para esa prueba: `FANLINK_ENABLE_SEND=true`, `FANLINK_ENABLE_MASS_SEND=true` (exactamente `true`), `FANLINK_MASS_TEST_ACCOUNTS=<ese id>` (una sola cuenta), `FANLINK_MASS_TEST_MAX_FANS=3` y `FANLINK_MASS_DRY_RUN=true` (vale cualquier valor que no sea exactamente `false`). Aplicar con `docker compose up -d --force-recreate app` (reiniciar el contenedor no vuelve a leer el `.env`).
 3. En el CRM, la dueña o un admin, en una sola pestaña: masivo **general**, nunca «Todos los fans», una lista de **1 a 3 fans**, **solo texto**, gratis, un mensaje (por ejemplo `Hola {name}, prueba Fanlink`). Guardar.
 4. **Dry-run primero**: «Enviar ahora» → «Probar sin enviar». Debe decir a quién iría (1–3 nombres) y no cambiar nada. El Servidor ve la línea `[fanlink:masivo] … modo=prueba resultado=simulado`.

@@ -31,7 +31,7 @@ import {
 } from "./mass-wizard-store.ts";
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
-const MIGRATIONS = ["0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql", "0083_masivos_informe.sql", "0084_masivos_reserva.sql"];
+const MIGRATIONS = ["0003_of_sessions.sql", "0011_campaign_drafts.sql", "0014_fan_segments.sql", "0038_vault_fan_filter.sql", "0071_masivos_inteligentes.sql", "0082_masivos_asistente.sql", "0083_masivos_informe.sql", "0084_masivos_reserva.sql"];
 /** Cuenta de prueba inventada (UUID). */
 const CUENTA = "11111111-2222-4333-8444-555555555555";
 const OPEN: LaunchEnv = { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_MASS_TEST_ACCOUNTS: CUENTA, FANLINK_MASS_TEST_MAX_FANS: "3", FANLINK_MASS_DRY_RUN: "false" };
@@ -40,6 +40,7 @@ const OPEN: LaunchEnv = { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND:
 async function db(): Promise<{ pg: PGlite; sql: ReadSql }> {
   const lite = new PGlite();
   for (const file of MIGRATIONS) await lite.exec(await readFile(path.join(dir, file), "utf8"));
+  await lite.exec(`insert into of_session_account (id, creator_id, label, status) values ('${CUENTA}', '${CUENTA}', 'Prueba', 'active')`);
   const raw: ReadSql = { query: async <T>(text: string, params?: unknown[]) => (await lite.query<T>(text, params)).rows };
   let tail: Promise<unknown> = Promise.resolve();
   let inTx = false;

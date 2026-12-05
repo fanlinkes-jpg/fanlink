@@ -306,9 +306,10 @@ export async function confirmMassLaunchView(userId: string, input: { id: string;
     env,
     mode: input.mode,
     names: async (creatorId) => new Map((await loadSmartFans(sql, creatorId)).map((fan) => [fan.fanKey, { name: fan.name ?? null, nickname: fan.nickname ?? null }])),
-    bind: async ({ creatorId, wizard, names }) => {
+    bind: async ({ creatorId, accountId, wizard, names }) => {
       // Solo con la compuerta abierta se carga el transporte firmado (y con él la red).
-      if (!massSendGate(creatorId, env).open) return { ok: false, reason: "FANLINK_ENABLE_MASS_SEND está apagado." };
+      // La lista de prueba es el UUID de la sesión (account.id), no el creatorId del CRM.
+      if (!massSendGate(accountId, env).open) return { ok: false, reason: "FANLINK_ENABLE_MASS_SEND está apagado." };
       const { bindLiveMassDeliver } = await import("../../server/of-sessions/send/mass-transport-live.ts");
       const { getOfSessionManager } = await import("@/lib/of-sessions-runtime.server");
       return bindLiveMassDeliver({ creatorId, wizard, sessions: await getOfSessionManager(), env: process.env, names });

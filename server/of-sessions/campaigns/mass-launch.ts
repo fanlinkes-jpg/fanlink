@@ -26,6 +26,7 @@ import {
   recordRecipient,
   recoverStuckRecipients,
   releaseLaunchLock,
+  sessionAccountId,
   touchLaunchLock,
   type TrackingRow,
 } from "./mass-wizard-store.ts";
@@ -34,7 +35,7 @@ export type LaunchEnv = MassEnv & { FANLINK_MASS_TEST_MAX_FANS?: string; FANLINK
 
 export type FanNames = ReadonlyMap<string, { name: string | null; nickname: string | null }>;
 
-export type BindDeliver = (input: { creatorId: string; wizard: MassWizard; names: FanNames }) => Promise<
+export type BindDeliver = (input: { creatorId: string; accountId: string; wizard: MassWizard; names: FanNames }) => Promise<
   { ok: true; deliver: (recipient: RunnerRecipient, ctx: DeliverContext) => Promise<DeliverResult> } | { ok: false; reason: string }
 >;
 
@@ -64,6 +65,8 @@ export function shortAccount(id: string): string {
 
 type Preflight = {
   creatorId: string;
+  /** UUID de of_session_account.id. Null si no hay sesión: la compuerta queda cerrada. */
+  accountId: string | null;
   wizard: MassWizard;
   rows: TrackingRow[];
   pending: TrackingRow[];
@@ -81,7 +84,9 @@ export async function massPreflight(sql: ReadSql, draftId: string, env: LaunchEn
   const wizard = loaded.wizard;
   const first = wizard.messages[0];
   const maxFans = massTestMaxFans(env.FANLINK_MASS_TEST_MAX_FANS);
-  const gate = massSendGate(meta.creatorId, env);
+  // FANLINK_MASS_TEST_ACCOUNTS compara el UUID de la sesión (account.id), no el creatorId del CRM.
+  const accountId = await sessionAccountId(sql, meta.creatorId);
+  const gate = massSendGate(accountId ?? "", env);
   const priced = Boolean(
     first && (Object.values(first.prices).some((value) => typeof value === "number" && value > 0) || pending.some((row) => row.priceCents && row.priceCents > 0)),
   );
@@ -101,7 +106,7 @@ export async function massPreflight(sql: ReadSql, draftId: string, env: LaunchEn
           maxFans,
           alreadyUsed: await countMassTestUse(sql, meta.creatorId),
         });
-  return { creatorId: meta.creatorId, wizard, rows, pending, maxFans, gateReason: gate.open ? null : gate.reason, block };
+  return { creatorId: meta.creatorId, accountId, wizard, rows, pending, maxFans, gateReason: gate.open ? null : gate.reason, block };
 }
 
 export async function runMassLaunch(
@@ -151,12 +156,12 @@ export async function runMassLaunch(
       text: piece && firstFan ? fillMassName(piece.body, names.get(firstFan.fanKey) ?? { name: null, nickname: null }) : "",
       blocked: pre.gateReason ?? pre.block,
     };
-    log(outcome, outcome.fans, pre.creatorId);
+    log(outcome, outcome.fans, pre.accountId ?? pre.creatorId);
     return outcome;
   }
   const blocked = (reason: string): LaunchOutcome => {
     const outcome: LaunchOutcome = { status: "bloqueado", reason, attempted: 0 };
-    log(outcome, pre.pending.length, pre.creatorId);
+    log(outcome, pre.pending.length, pre.accountId ?? pre.creatorId);
     return outcome;
   };
   if (pre.gateReason) return blocked(pre.gateReason);
@@ -166,12 +171,12 @@ export async function runMassLaunch(
   try {
     const stuckAfterLock = stuck + (await recoverStuckRecipients(sql, input.draftId, lockId));
     const names = await input.names(pre.creatorId);
-    const bound = await input.bind({ creatorId: pre.creatorId, wizard: pre.wizard, names });
+    const bound = await input.bind({ creatorId: pre.creatorId, accountId: pre.accountId ?? "", wizard: pre.wizard, names });
     if (!bound.ok) return blocked(bound.reason);
     const rows = await loadRecipients(sql, input.draftId);
     const meta = await readDraftMeta(sql, input.draftId);
     const outcome = await runMassBatch({
-      accountId: pre.creatorId,
+      accountId: pre.accountId ?? "",
       env: input.env,
       runState: meta?.runState ?? "cancelado",
       recipients: rows.map((row) => ({ fanKey: row.fanKey, state: row.state, priceCents: row.priceCents })),
@@ -184,7 +189,7 @@ export async function runMassLaunch(
       },
     });
     const final: LaunchOutcome = stuckAfterLock && outcome.status !== "bloqueado" ? { ...outcome, check: outcome.check + stuckAfterLock } : outcome;
-    log(final, rows.filter((row) => row.state === "pendiente").length, pre.creatorId);
+    log(final, rows.filter((row) => row.state === "pendiente").length, pre.accountId ?? pre.creatorId);
     return final;
   } finally {
     await releaseLaunchLock(sql, input.draftId, lockId);

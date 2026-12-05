@@ -163,6 +163,17 @@ export async function listMassRows(sql: ReadSql, creatorIds: readonly string[] |
 
 export type TrackingRow = { fanKey: string; state: RecipientState; sentAt: string | null; lastError: string | null; priceCents: number | null };
 
+/**
+ * Id de la sesión de OnlyFans (`of_session_account.id`, un UUID). Es el identificador que
+ * admite FANLINK_MASS_TEST_ACCOUNTS. No es el creator_id del CRM (por ejemplo ftzpx7r).
+ * Sin fila, null: la compuerta queda cerrada.
+ */
+export async function sessionAccountId(sql: ReadSql, creatorId: string): Promise<string | null> {
+  const rows = await sql.query<{ id: string }>("select id from of_session_account where creator_id = $1", [creatorId]);
+  const id = rows[0]?.id?.trim() ?? "";
+  return id || null;
+}
+
 export async function readDraftMeta(sql: ReadSql, id: string): Promise<{ creatorId: string; runState: RunState } | null> {
   const rows = await sql.query<{ creator_id: string; run_state: string | null }>("select creator_id, run_state from of_campaign_draft where id = $1", [id]);
   const row = rows[0];
