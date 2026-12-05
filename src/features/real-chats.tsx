@@ -896,11 +896,16 @@ export function RealChatsPage() {
   });
   const selected = inbox.selected;
 
-  // «Abrir chat» desde otra pantalla: se elige cuando el hilo ya está en la lista filtrada por creadora.
+  // «Abrir chat» desde otra pantalla: primero cambia a la creadora del aviso y luego elige el hilo.
   // Si se elegía antes, la selección volvía al primer hilo y abría otro fan.
   useEffect(() => {
     const pending = peekOpenThread();
     if (!pending) return;
+    if (pending.creatorId !== inboxCreator) {
+      writeInboxCreator(window.localStorage, pending.creatorId);
+      setCreator(pending.creatorId);
+      return;
+    }
     const thread = threads.find((row) => row.creatorId === pending.creatorId && (
       (pending.threadKey != null && row.threadKey === pending.threadKey)
       || (pending.fanKey != null && (row.fanKey === pending.fanKey || row.threadKey === pending.fanKey))
@@ -908,7 +913,7 @@ export function RealChatsPage() {
     if (!thread) return;
     clearOpenThread();
     chooseThread(thread);
-  }, [threads]);
+  }, [threads, inboxCreator, setCreator]);
   const threadVaultId = selected ? `${selected.creatorId}:${selected.threadKey}` : null;
   if (threadVaultId !== vaultThread.current) {
     const nextCreator = chatVaultCreator(selected, inboxCreator);

@@ -38,3 +38,33 @@ test("el feed de avisos solo trae lo nuevo, de las creadoras permitidas y sin ti
     await db.close();
   }
 });
+
+test("un mensaje antiguo recién guardado no avisa, y el nombre sale del hilo si faltaba", async () => {
+  const { db, sql } = await migratedDb();
+  try {
+    const since = new Date(Date.now() - 60_000).toISOString();
+    const old = new Date(Date.now() - 3_600_000).toISOString();
+    const now = new Date().toISOString();
+    await sql.query(
+      "insert into of_fan_message_event (id, creator_id, fan_key, fan_name, excerpt, sent_at, created_at) values ('old-sent','c-1','f9',null,'Cuando estaba suscrito',$1,now())",
+      [old],
+    );
+    const stale = await loadAlertFeed(sql, { creatorIds: ["c-1"], since, allowMessages: true });
+    assert.equal(stale.events.some((event) => event.id === "m:old-sent"), false);
+    await sql.query(
+      `insert into of_chat_thread (creator_id, thread_key, fan_key, fan_name, last_message_at, excerpt, unread, synced_at, origin)
+       values ('c-1','t9','f9','Nadia',now(),'hola',0,now(),'onlyfans')`,
+    );
+    await sql.query(
+      "insert into of_fan_message_event (id, creator_id, fan_key, fan_name, excerpt, sent_at) values ('new-sent','c-1','f9',null,'Pussy baby',$1)",
+      [now],
+    );
+    const fresh = await loadAlertFeed(sql, { creatorIds: ["c-1"], since, allowMessages: true });
+    const message = fresh.events.find((event) => event.id === "m:new-sent");
+    assert.equal(message?.fanName, "Nadia");
+    assert.equal(message?.threadKey, "t9");
+    assert.equal(message?.excerpt, "Pussy baby");
+  } finally {
+    await db.close();
+  }
+});
