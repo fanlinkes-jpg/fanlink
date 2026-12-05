@@ -192,6 +192,13 @@ test("safeText mira @ = % : / en la palabra entera, antes de quitar signos", () 
   assert.doesNotMatch(safeText("clave =abc123 mal"), /abc123/);
 });
 
+test("safeText sustituye desde 20 letras sin dígitos, no desde 24", () => {
+  assert.equal(safeText("abcdefghijklmnopqrs"), "abcdefghijklmnopqrs");
+  assert.equal(safeText("abcdefghijklmnopqrst"), "…");
+  assert.equal(safeText("abcdefghijklmnopqrstuvwx"), "…");
+  assert.doesNotMatch(safeText("abcdefghijklmnopqrstuvwx"), /abcdefghijklmnopqrstuvwx/);
+});
+
 test("el tope de 5 dígitos suma todos los de la palabra, también con separadores", () => {
   assert.equal(safeText("tarjeta 1234-5678-9012-3456"), "tarjeta …");
   assert.equal(safeText("tel 600.123.456"), "tel …");

@@ -70,7 +70,7 @@ export function laneKey(job: { creatorId: string; threadKey: string }): string {
 
 /**
  * Un envío por hilo, en orden. Un error o un descartado no frena los textos nuevos.
- * Una fila «sending» que aún no está caducada (hold) sí los frena, para no adelantar
+ * Una fila «sending» o un pending no caducado (hold) sí los frena, para no adelantar
  * un POST que sigue vivo. Awaiting y enviado no se vuelven a lanzar.
  */
 export function runnableJobIds(jobs: readonly SendJob[], holds: readonly LaneHold[] = []): string[] {
@@ -130,10 +130,10 @@ export function pendingCaption(item: {
 
 /** Acciones de la burbuja del servidor. Un error «no enviado» no ofrece revisar, sí descartar. */
 export function pendingBubbleActions(
-  item: { status: string; errorReason: string | null; dedupeKey?: string | null; authorId: string | null },
+  item: { status: string; errorReason: string | null; dedupeKey?: string | null; authorId: string | null; stale?: boolean },
   userId: string | null,
   role: string | null,
-): { retry: boolean; discard: boolean; review: boolean; restore: boolean; menu: boolean } {
+): { retry: boolean; discard: boolean; review: boolean; restore: boolean; resolveStale: boolean; menu: boolean } {
   const mine = item.authorId != null && item.authorId === userId;
   const failed = item.status === "error";
   const awaiting = item.status === "pending" && item.errorReason === "Pendiente de confirmar";
@@ -142,7 +142,8 @@ export function pendingBubbleActions(
   const discard = failed && mine;
   const review = awaiting && role === "owner";
   const restore = retry;
-  return { retry, discard, review, restore, menu: discard || retry || restore };
+  const resolveStale = item.status === "sending" && item.stale === true;
+  return { retry, discard, review, restore, resolveStale, menu: discard || retry || restore || review || resolveStale };
 }
 
 /** Un «sending» que no vuelve pasa a error. No reenvía. */
@@ -215,17 +216,43 @@ export function priceLabelFromCents(cents: number | null): string | null {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-/** Una fila propia en sending que no está caducada frena el hilo. Error y descartado no. */
+/** Una fila propia en sending, o un pending no caducado, frena el hilo. Error, descartado y «Pendiente de confirmar» no. */
 export function holdsForUser(
-  items: readonly { id: string; creatorId: string; threadKey: string | null; status: string; authorId: string | null; stale?: boolean }[],
+  items: readonly {
+    id: string;
+    creatorId: string;
+    threadKey: string | null;
+    status: string;
+    authorId: string | null;
+    stale?: boolean;
+    scheduledAt?: string | null;
+    errorReason?: string | null;
+  }[],
   userId: string | null,
 ): LaneHold[] {
   if (!userId) return [];
   return items.flatMap((item) => (
-    item.status === "sending" && item.stale !== true && item.authorId === userId && item.threadKey
-      ? [{ clientId: item.id, creatorId: item.creatorId, threadKey: item.threadKey }]
+    holdsAfterReload(item, userId)
+      ? [{ clientId: item.id, creatorId: item.creatorId, threadKey: item.threadKey! }]
       : []
   ));
+}
+
+function holdsAfterReload(
+  item: {
+    threadKey: string | null;
+    status: string;
+    authorId: string | null;
+    stale?: boolean;
+    scheduledAt?: string | null;
+    errorReason?: string | null;
+  },
+  userId: string,
+): boolean {
+  if (item.authorId !== userId || !item.threadKey || item.stale === true) return false;
+  if (item.status === "sending") return true;
+  if (item.status !== "pending" || item.scheduledAt) return false;
+  return item.errorReason !== "Pendiente de confirmar" && item.errorReason !== "Envío en seco";
 }
 
 /** Descartar solo saca el envío si el servidor dijo que sí. Un 403 deja la cola igual. */

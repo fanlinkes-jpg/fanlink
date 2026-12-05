@@ -435,19 +435,31 @@ function languageLabelOf(code: string): string {
 const COMPOSER_LABELS: Record<string, string> = { es: "español", en: "inglés", pt: "portugués", de: "alemán" };
 
 function PendingSendMenu({
-  retry,
-  discard,
-  restore,
+  retry = false,
+  discard = false,
+  restore = false,
+  review = false,
+  markedSent = false,
+  markedFailed = false,
   onRetry,
   onDiscard,
   onRestore,
+  onReview,
+  onMarkedSent,
+  onMarkedFailed,
 }: {
-  retry: boolean;
-  discard: boolean;
-  restore: boolean;
-  onRetry: () => void;
-  onDiscard: () => void;
-  onRestore: () => void;
+  retry?: boolean;
+  discard?: boolean;
+  restore?: boolean;
+  review?: boolean;
+  markedSent?: boolean;
+  markedFailed?: boolean;
+  onRetry?: () => void;
+  onDiscard?: () => void;
+  onRestore?: () => void;
+  onReview?: () => void;
+  onMarkedSent?: () => void;
+  onMarkedFailed?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -457,9 +469,12 @@ function PendingSendMenu({
         <>
           <button type="button" aria-label="Cerrar menú del envío" className="fixed inset-0 z-20 cursor-default" onClick={() => setOpen(false)} />
           <span role="menu" className="absolute right-0 z-30 mt-1 min-w-[9rem] rounded-lg border border-[#e6e8ee] bg-white py-1 text-left text-[11px] shadow-lg">
-            {retry ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onRetry(); }}>Reintentar</button> : null}
-            {discard ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onDiscard(); }}>Descartar</button> : null}
-            {restore ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onRestore(); }}>Recuperar</button> : null}
+            {markedSent ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onMarkedSent?.(); }}>Salió</button> : null}
+            {markedFailed ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onMarkedFailed?.(); }}>No salió</button> : null}
+            {review ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onReview?.(); }}>Marcar como revisado</button> : null}
+            {retry ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onRetry?.(); }}>Reintentar</button> : null}
+            {discard ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onDiscard?.(); }}>Descartar</button> : null}
+            {restore ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onRestore?.(); }}>Recuperar</button> : null}
           </span>
         </>
       ) : null}
@@ -489,18 +504,28 @@ function OutboundBubbleView({
       </div>
       {job.priceLabel ? <p className="mt-1 text-[10px] text-[#6d7585]">Precio {job.priceLabel}</p> : null}
       {caption ? <p className="mt-1 text-[10px] text-[#8a5a12]">{caption}</p> : null}
-      {job.state === "error" ? (
-        <p className="mt-1 flex justify-end gap-2 text-[10px]">
-          {job.reason === "Envío en seco" ? null : <button type="button" className="text-[#2456c7]" onClick={onRetry}>Reintentar</button>}
-          <button type="button" className="text-[#2456c7]" onClick={onDiscard}>Descartar</button>
-          {job.reason === "Envío en seco" ? null : <button type="button" className="text-[#2456c7]" onClick={onRestore}>Recuperar</button>}
-        </p>
-      ) : null}
-      {job.state === "awaiting" && onReview ? (
-        <p className="mt-1 flex justify-end text-[10px]">
-          <button type="button" className="text-[#2456c7]" onClick={onReview}>Marcar como revisado</button>
-        </p>
-      ) : null}
+      {(() => {
+        const dry = job.reason === "Envío en seco";
+        const retry = job.state === "error" && !dry;
+        const discard = job.state === "error";
+        const restore = retry;
+        const review = job.state === "awaiting" && Boolean(onReview);
+        if (!retry && !discard && !restore && !review) return null;
+        return (
+          <p className="mt-1 flex justify-end text-[10px]">
+            <PendingSendMenu
+              retry={retry}
+              discard={discard}
+              restore={restore}
+              review={review}
+              onRetry={onRetry}
+              onDiscard={onDiscard}
+              onRestore={onRestore}
+              onReview={onReview}
+            />
+          </p>
+        );
+      })()}
     </li>
   );
 }
@@ -2257,27 +2282,25 @@ export function RealChatsPage() {
                     <p className="inline-block max-w-[70%] rounded-2xl border border-dashed border-[#c5cad6] px-3 py-2 text-sm">{item.body}</p>
                     {recovered.priceLabel ? <p className="mt-1 text-[10px] text-[#6d7585]">Precio {recovered.priceLabel}</p> : null}
                     <p className="mt-1 text-[10px] text-[#8a5a12]">{pendingCaption(item)}</p>
-                    {item.status === "sending" && item.stale ? (
-                      <p className="mt-1 flex justify-end gap-2 text-[10px]">
-                        <button type="button" className="text-[#2456c7]" onClick={() => void resolveStale(item.id, "sent")}>Salió</button>
-                        <button type="button" className="text-[#2456c7]" onClick={() => void resolveStale(item.id, "error")}>No salió</button>
-                      </p>
-                    ) : null}
                     {(() => {
                       const actions = pendingBubbleActions(item, user?.id ?? null, teamAccess?.role ?? null);
+                      if (!actions.menu) return null;
                       return (
-                        <p className="mt-1 flex justify-end gap-2 text-[10px]">
-                          {actions.review ? <button type="button" className="text-[#2456c7]" onClick={() => void reviewSend(item.id)}>Marcar como revisado</button> : null}
-                          {actions.menu ? (
-                            <PendingSendMenu
-                              retry={actions.retry}
-                              discard={actions.discard}
-                              restore={actions.restore}
-                              onRetry={() => retrySend(item.id)}
-                              onDiscard={() => void discardSend(item.id)}
-                              onRestore={() => restoreDraft(recovered)}
-                            />
-                          ) : null}
+                        <p className="mt-1 flex justify-end text-[10px]">
+                          <PendingSendMenu
+                            retry={actions.retry}
+                            discard={actions.discard}
+                            restore={actions.restore}
+                            review={actions.review}
+                            markedSent={actions.resolveStale}
+                            markedFailed={actions.resolveStale}
+                            onRetry={() => retrySend(item.id)}
+                            onDiscard={() => void discardSend(item.id)}
+                            onRestore={() => restoreDraft(recovered)}
+                            onReview={() => void reviewSend(item.id)}
+                            onMarkedSent={() => void resolveStale(item.id, "sent")}
+                            onMarkedFailed={() => void resolveStale(item.id, "error")}
+                          />
                         </p>
                       );
                     })()}

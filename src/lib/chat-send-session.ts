@@ -15,11 +15,13 @@ export const REAL_SEND_OFF_REASON = "Envío real desactivado";
  * Tope de espera del transporte en el navegador. Con prioridad «send», la cola
  * solo retrasa el envío lo que tarde la petición en curso más el hueco de 1,5 s;
  * los 45 s cubren la respuesta de OnlyFans o el navegador, no la espera en cola.
- * Si se cumple, el envío queda en error. No se reintenta solo. Un reintento
- * del usuario reutiliza el mismo clientId: el servidor no lo vuelve a mandar
- * si esa clave ya existe (replayOf / claimSend).
+ * Si se cumple, la burbuja pasa a «Pendiente de confirmar». No se reintenta solo.
+ * Un reintento del usuario reutiliza el mismo clientId: el servidor no lo vuelve
+ * a mandar si esa clave ya existe (replayOf / claimSend).
  */
 export const SEND_WAIT_MS = 45_000;
+/** Tope del POST en vuelo: como el margen de 3 minutos del lease. Luego se libera el hilo. */
+export const SEND_INFLIGHT_MS = 180_000;
 
 function cleanTag(value: string | null | undefined): string | null {
   const handle = value?.replace(/^@/, "").trim() ?? "";
@@ -63,6 +65,7 @@ export function createChatSendSession(options?: {
   uuid?: () => string;
   transport?: SendTransport;
   waitMs?: number;
+  inFlightMs?: number;
 }) {
   let jobs: OutboundSend[] = [];
   let holds: LaneHold[] = [];
@@ -73,8 +76,8 @@ export function createChatSendSession(options?: {
   }));
   const listeners = new Set<() => void>();
   const running = new Set<string>();
-  /** POST aún vivo en el servidor, aunque la burbuja ya diga pendiente. */
-  const inFlight = new Set<string>();
+  /** POST aún vivo: clientId → instante en que salió. */
+  const inFlight = new Map<string, number>();
   const waiters: Array<() => void> = [];
   let ownerId: string | null = null;
 
@@ -124,15 +127,15 @@ export function createChatSendSession(options?: {
       releaseHold(clientId);
       return;
     }
-    if (current.state === "awaiting") return;
-    patch(clientId, { state: "error", reason: result.reason ?? "No se envió" });
+    // Rechazo tardío de OnlyFans: sent:false con motivo. Una excepción no llega aquí.
+    patch(clientId, { state: "error", reason: chatterReason(result.reason) });
   }
 
   async function deliver(job: OutboundSend) {
     const deadline = sendDeadline(options?.waitMs ?? SEND_WAIT_MS);
     const signal = deadline.signal;
     const work = transport(job);
-    inFlight.add(job.clientId);
+    inFlight.set(job.clientId, (options?.now ?? Date.now)());
     work.then(
       (result) => applyTransportResult(job.clientId, result),
       () => undefined,
@@ -145,13 +148,15 @@ export function createChatSendSession(options?: {
       const result = await waitForSend(work, signal);
       applyTransportResult(job.clientId, result);
     } catch (error) {
+      const current = jobs.find((item) => item.clientId === job.clientId);
       const aborted = signal.aborted || (error instanceof Error && error.name === "AbortError");
-      if (aborted) {
-        const current = jobs.find((item) => item.clientId === job.clientId);
+      if (current?.state === "sent") {
+        // ya confirmado
+      } else if (aborted || current?.state === "awaiting") {
         if (!current || current.state === "sending") {
           patch(job.clientId, { state: "awaiting", reason: "Pendiente de confirmar" });
         }
-      } else if (!jobs.some((item) => item.clientId === job.clientId && item.state === "sent")) {
+      } else {
         const reason = error instanceof Error && error.message ? error.message : "No se envió";
         patch(job.clientId, { state: "error", reason });
       }
@@ -170,6 +175,15 @@ export function createChatSendSession(options?: {
           : job
       ));
       emit();
+    }
+    const flightMs = options?.inFlightMs ?? SEND_INFLIGHT_MS;
+    for (const [id, started] of [...inFlight]) {
+      if (now - started < flightMs) continue;
+      inFlight.delete(id);
+      const current = jobs.find((item) => item.clientId === id);
+      if (current && current.state === "sending") {
+        patch(id, { state: "awaiting", reason: "Pendiente de confirmar" });
+      }
     }
     const ids = runnableJobIds(jobs, holds);
     for (const id of ids) {
@@ -326,6 +340,12 @@ function abortError(): Error {
   const error = new Error("No se envió");
   error.name = "AbortError";
   return error;
+}
+
+/** Motivo para el chatter: sin URLs ni texto interminable. */
+export function chatterReason(reason: string | null | undefined): string {
+  const text = (reason ?? "").replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
+  return (text || "No se envió").slice(0, 180);
 }
 
 export const chatSendSession = createChatSendSession();

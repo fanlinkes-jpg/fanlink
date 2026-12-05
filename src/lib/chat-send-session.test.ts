@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createChatSendSession, REAL_SEND_OFF_REASON, SEND_WAIT_MS, type ComposerSend } from "./chat-send-session.ts";
+import { chatterReason, createChatSendSession, REAL_SEND_OFF_REASON, SEND_INFLIGHT_MS, SEND_WAIT_MS, type ComposerSend } from "./chat-send-session.ts";
 
 const draft: ComposerSend = {
   body: "hola",
@@ -141,6 +141,114 @@ test("si el POST de A sigue vivo a los 45 s, el texto B del mismo hilo no sale a
   assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.state, "sent");
   assert.deepEqual(calls, ["ppv A", "texto B"]);
   assert.equal(session.getJobs().find((job) => job.body === "texto B")?.state, "sent");
+});
+
+
+test("si el transporte no vuelve en 3 minutos, se libera el hilo y A queda pendiente sin reenvío", async () => {
+  assert.equal(SEND_INFLIGHT_MS, 180_000);
+  let n = 0;
+  let now = 0;
+  const calls: string[] = [];
+  const session = createChatSendSession({
+    uuid: () => `id-${++n}`,
+    now: () => now,
+    waitMs: 20,
+    inFlightMs: 80,
+  });
+  session.setTransport((job) => {
+    calls.push(job.body);
+    if (job.body === "ppv A") return new Promise(() => undefined);
+    return Promise.resolve({ sent: true, reason: null, messageId: "b" });
+  });
+  session.submit({ ...draft, body: "ppv A", priceCents: 4000, realSend: true, now: 0 });
+  session.submit({ ...draft, body: "texto B", priceCents: null, realSend: true, now: 1_000 });
+  assert.deepEqual(calls, ["ppv A"]);
+  now = 20;
+  session.setHolds([]);
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.state, "awaiting");
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.reason, "Pendiente de confirmar");
+  assert.deepEqual(calls, ["ppv A"]);
+  assert.equal(session.getJobs().find((job) => job.body === "texto B")?.state, "queued");
+  now = 80;
+  session.setHolds([]);
+  await session.whenIdle();
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.state, "awaiting");
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.reason, "Pendiente de confirmar");
+  assert.deepEqual(calls, ["ppv A", "texto B"], "A no se reenvía; B sale al vencer el tope");
+  assert.equal(session.getJobs().find((job) => job.body === "texto B")?.state, "sent");
+});
+
+test("un POST colgado en un hilo no frena el envío de otro hilo", async () => {
+  let n = 0;
+  const calls: string[] = [];
+  const session = createChatSendSession({
+    uuid: () => `id-${++n}`,
+    now: () => 0,
+    waitMs: 20,
+  });
+  session.setTransport((job) => {
+    calls.push(`${job.threadKey}:${job.body}`);
+    if (job.threadKey === "hilo-a") return new Promise(() => undefined);
+    return Promise.resolve({ sent: true, reason: null, messageId: "b" });
+  });
+  session.submit({ ...draft, body: "ppv A", threadKey: "hilo-a", realSend: true, now: 0 });
+  session.submit({ ...draft, body: "texto B", threadKey: "hilo-b", realSend: true, now: 1 });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(calls, ["hilo-a:ppv A", "hilo-b:texto B"]);
+  assert.equal(session.getJobs().find((job) => job.body === "texto B")?.state, "sent");
+  assert.equal(session.getJobs().find((job) => job.body === "ppv A")?.state, "sending");
+});
+
+test("un rechazo de OnlyFans después de 45 s pasa a error con el motivo, no se queda pendiente", async () => {
+  let now = 0;
+  let finish: (result: { sent: boolean; reason: string | null; messageId: string | null }) => void = () => undefined;
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    now: () => now,
+    waitMs: 45_000,
+  });
+  session.setTransport(() => new Promise((resolve) => {
+    finish = resolve;
+  }));
+  session.submit({ ...draft, body: "ppv", realSend: true, now: 0 });
+  now = 45_000;
+  session.setHolds([]);
+  assert.equal(session.getJobs()[0]?.state, "awaiting");
+  finish({ sent: false, reason: "OnlyFans dice: Wrong price https://onlyfans.com/foo", messageId: null });
+  await Promise.resolve();
+  await session.whenIdle();
+  assert.equal(session.getJobs()[0]?.state, "error");
+  assert.equal(session.getJobs()[0]?.reason, "OnlyFans dice: Wrong price");
+});
+
+test("si el transporte lanza después de 45 s, sigue pendiente de confirmar", async () => {
+  let now = 0;
+  let fail: (error: Error) => void = () => undefined;
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    now: () => now,
+    waitMs: 45_000,
+  });
+  session.setTransport(() => new Promise((_, reject) => {
+    fail = reject;
+  }));
+  session.submit({ ...draft, body: "ppv", realSend: true, now: 0 });
+  now = 45_000;
+  session.setHolds([]);
+  assert.equal(session.getJobs()[0]?.state, "awaiting");
+  fail(new Error("socket hang up"));
+  await Promise.resolve();
+  await session.whenIdle();
+  assert.equal(session.getJobs()[0]?.state, "awaiting");
+  assert.equal(session.getJobs()[0]?.reason, "Pendiente de confirmar");
+});
+
+test("chatterReason quita URLs y no deja un motivo vacío", () => {
+  assert.equal(chatterReason("OnlyFans dice: Wrong price"), "OnlyFans dice: Wrong price");
+  assert.equal(chatterReason("mira https://onlyfans.com/x acaba"), "mira acaba");
+  assert.equal(chatterReason("   "), "No se envió");
+  assert.equal(chatterReason(null), "No se envió");
 });
 
 test("desmontar la página no vacía la cola", () => {

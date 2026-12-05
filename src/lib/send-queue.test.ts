@@ -122,7 +122,7 @@ test("caso Eris: un PPV en error «no enviado» o descartado no frena los textos
   const discardedHold = holdsForUser([{ ...item, status: "discarded" }], "dueño");
   assert.deepEqual(discardedHold, []);
   assert.deepEqual(runnableJobIds([text], discardedHold), ["nuevo"]);
-  const awaiting = holdsForUser([{ ...item, status: "pending" }], "dueño");
+  const awaiting = holdsForUser([{ ...item, status: "pending", errorReason: "Pendiente de confirmar" }], "dueño");
   assert.deepEqual(runnableJobIds([text], awaiting), ["nuevo"]);
 });
 
@@ -160,6 +160,7 @@ test("la burbuja de un error «no enviado» ofrece Descartar, no Marcar como rev
   );
   assert.equal(awaiting.review, true);
   assert.equal(awaiting.discard, false);
+  assert.equal(awaiting.menu, true);
   const chatter = pendingBubbleActions(
     { status: "pending", errorReason: "Pendiente de confirmar", authorId: "chatter" },
     "chatter",
@@ -176,6 +177,14 @@ test("la burbuja de un error «no enviado» ofrece Descartar, no Marcar como rev
   assert.equal(staleError.retry, false);
   assert.equal(staleError.restore, false);
   assert.equal(staleError.menu, true);
+  const staleSending = pendingBubbleActions(
+    { status: "sending", errorReason: null, authorId: "dueño", stale: true },
+    "dueño",
+    "owner",
+  );
+  assert.equal(staleSending.resolveStale, true);
+  assert.equal(staleSending.menu, true);
+  assert.equal(staleSending.review, false);
 });
 
 test("un sending que no vuelve caduca a pendiente de confirmar y no se reenvía", () => {
@@ -202,6 +211,25 @@ test("una fila sending no stale frena el hilo; error y descartado no", () => {
   assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...sending, stale: true }], "dueño")), ["b1"]);
   assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...sending, status: "error" }], "dueño")), ["b1"]);
   assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...sending, status: "discarded" }], "dueño")), ["b1"]);
+});
+
+test("tras recargar, un pending no caducado frena el hilo; uno ya confirmado o programado no", () => {
+  const live = {
+    id: "p1",
+    creatorId: "4f47of3",
+    threadKey: "129488962",
+    status: "pending",
+    authorId: "dueño",
+    stale: false,
+    scheduledAt: null,
+    errorReason: null,
+  };
+  const text = job({ clientId: "b1", creatorId: "4f47of3", threadKey: "129488962", body: "texto B", at: 2 });
+  assert.deepEqual(runnableJobIds([text], holdsForUser([live], "dueño")), []);
+  assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...live, errorReason: "Pendiente de confirmar" }], "dueño")), ["b1"]);
+  assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...live, errorReason: "Envío en seco" }], "dueño")), ["b1"]);
+  assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...live, scheduledAt: "2026-12-05T10:00:00.000Z" }], "dueño")), ["b1"]);
+  assert.deepEqual(runnableJobIds([text], holdsForUser([{ ...live, status: "error" }], "dueño")), ["b1"]);
 });
 
 test("beforeunload avisa mientras la cola del navegador no está vacía", () => {

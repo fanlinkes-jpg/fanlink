@@ -20,7 +20,7 @@ export function safeText(raw: unknown): string {
       const core = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
       if (!core) return "";
       if (core.length >= 8 && /\d/.test(core) && /\p{L}/u.test(core)) return "…";
-      if (core.length >= 24) return "…";
+      if (core.length >= 20) return "…";
       return word.replace(/[^\p{L}\p{N}.,;!?¿¡()'"$€-]/gu, "");
     })
     .filter(Boolean);
