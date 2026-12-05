@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bubbleBlocks, bubblePriceLabel } from "./chat-bubble.ts";
+import { bubbleBlocks, bubblePriceLabel, tipOf } from "./chat-bubble.ts";
 
 test("varios medios van en carrusel y el precio queda entre el medio y el texto", () => {
   const one = bubbleBlocks({ mediaCount: 1, priceCents: 500, body: "hola" });
@@ -60,4 +60,26 @@ test("los checks solo salen en mensajes propios", () => {
   assert.equal(readState({ fromFan: false, seen: false }), "enviado");
   assert.equal(readState({ fromFan: false, seen: null }), null);
   assert.equal(readState({ fromFan: true, seen: true }), null);
+});
+
+test("una propina solo se detecta si el mensaje es del fan, también con miles", () => {
+  assert.deepEqual(tipOf({ fromFan: true, eventKind: "propina", eventCents: 2500, body: "I sent you a $25.00 tip" }), { money: "$25.00" });
+  assert.deepEqual(tipOf({ fromFan: true, eventKind: "propina", eventCents: 700, body: " " }), { money: "$7.00" });
+  assert.deepEqual(tipOf({ fromFan: true, eventKind: null, eventCents: null, body: "Sent you a $10 tip, thank you" }), { money: "$10.00" });
+  assert.deepEqual(tipOf({ fromFan: true, eventKind: null, eventCents: null, body: "I sent you a $1,000.00 tip" }), { money: "$1000.00" });
+  assert.deepEqual(tipOf({ fromFan: true, eventKind: null, eventCents: null, body: "I sent you a $1,000 tip" }), { money: "$1000.00" });
+  assert.deepEqual(tipOf({ fromFan: true, eventKind: "propina", eventCents: 100000, body: null }), { money: "$1000.00" });
+  // Mensaje en vivo sin texto (body ""): sigue siendo propina, y real-chats.tsx lo pinta porque hasBubble cuenta la propina.
+  assert.deepEqual(tipOf({ fromFan: true, eventKind: "propina", eventCents: 2500, body: "" }), { money: "$25.00" });
+});
+
+test("tipOf no marca un mensaje que no es una propina del fan", () => {
+  assert.equal(tipOf({ fromFan: false, eventKind: "propina", eventCents: 500, body: "I sent you a $5.00 tip" }), null);
+  assert.equal(tipOf({ fromFan: false, eventKind: null, eventCents: null, body: "I sent you a $5.00 tip" }), null);
+  assert.equal(tipOf({ fromFan: true, eventKind: null, eventCents: null, body: "hola" }), null);
+  assert.equal(tipOf({ fromFan: true, eventKind: "compra", eventCents: 500, body: "purchased your message" }), null);
+  assert.equal(tipOf({ fromFan: true, eventKind: "compra", eventCents: null, body: "I sent you a $5 tip" }), null);
+  assert.equal(tipOf({ fromFan: true, eventKind: null, eventCents: null, body: "I sent you a $5,5 tip" }), null);
+  assert.equal(tipOf({ fromFan: true, eventKind: null, eventCents: null, body: "I sent you a €10 tip" }), null);
+  assert.equal(tipOf({ eventKind: "propina", eventCents: 2500, body: "I sent you a $25.00 tip" }), null);
 });
