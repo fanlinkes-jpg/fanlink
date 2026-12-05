@@ -1,4 +1,4 @@
-import { accountApiSendWaiting, awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
+import { accountApiYieldWaiting, awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
 import { collectFanSpend } from "./fan-spend.ts";
 import { signedHeaders } from "./of-chat-api.ts";
 import type { SignRules } from "./of-sign.ts";
@@ -64,7 +64,7 @@ export async function runVisibleFanSpend(input: {
     log: input.log,
     request: async (path) => {
       // CDF-49: entre fan y fan, si hay un envío esperando, se suelta el turno (no se pide este fan).
-      if (accountApiSendWaiting(input.accountId)) {
+      if (accountApiYieldWaiting(input.accountId)) {
         return { ok: false, status: 0, body: null, retryAfterMs: 0, sessionRejected: false, yielded: true };
       }
       // Todos los GET (también los /users/{id}) respetan el hueco por cuenta: lastRequestAt reserva el turno.

@@ -4,7 +4,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
-import { clearAccountChatPace } from "../sync/api-list-pace.ts";
+import {
+  accountApiVaultWaiting, accountApiYieldWaiting, accountVaultOpen, clearAccountChatPace, closeAccountVault, noteVaultOpen,
+  VAULT_OPEN_MAX_MS, VAULT_OPEN_MS, VAULT_OPEN_REST_MS, withAccountApi, withAccountApiChat, withAccountApiSend, withAccountApiVault,
+} from "../sync/api-list-pace.ts";
+import { fetchSignedChats } from "../sync/of-chat-api.ts";
 import { clearSignRulesCache } from "../sync/of-sign.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 import type { Account } from "../types.ts";
@@ -198,6 +202,112 @@ test("el espejo avisa de que la precarga sigue (loading) para que el panel lo vu
   }
 });
 
+const tickMs = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("bóveda abierta y pullList en curso: la página de bóveda sale antes del siguiente hilo (de extremo a extremo)", async () => {
+  clearSignRulesCache();
+  clearVaultWalkCache();
+  clearAccountChatPace();
+  const db = await freshDb();
+  const calls: string[] = [];
+  let vaultRead: Promise<unknown> | undefined;
+  const hits = { media: [] as string[] };
+  const vaultFetch = vaultOf(100, hits);
+  const deps = { ...setup(db, (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const href = String(input);
+    if (href.includes("/vault/media")) calls.push("vault");
+    else if (href.includes("/messages")) calls.push(`hilo:${href.match(/chats\/(\d+)\/messages/)?.[1] ?? "?"}`);
+    return vaultFetch(input, init);
+  }) as typeof fetch) };
+  try {
+    const chatsFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const href = String(input);
+      if (href.includes("dynamic-rules")) return vaultFetch(input, init);
+      if (href.includes("/messages")) {
+        calls.push(`hilo:${href.match(/chats\/(\d+)\/messages/)?.[1] ?? "?"}`);
+        // El chatter abre la bóveda mientras se lee el primer hilo; se espera a que su petición esté en cola.
+        if (!vaultRead) {
+          vaultRead = readChatVaultView({ creatorId: "3zk7kbr", listId: "all", offset: 0 }, deps);
+          const limit = Date.now() + 3_000;
+          while (!accountApiVaultWaiting("acc-carga") && Date.now() < limit) await tickMs();
+        }
+        return Response.json({ list: [], hasMore: false });
+      }
+      return Response.json({ list: [], hasMore: false });
+    }) as typeof fetch;
+    const pulled = await withAccountApiChat("acc-carga", () => fetchSignedChats(vaultState(), {
+      fetch: chatsFetch,
+      now: () => 1_700_000_000_000,
+      accountId: "acc-carga",
+      shouldYield: () => accountApiYieldWaiting("acc-carga"),
+    }, { openThreadKeys: ["11", "22", "33"], list: "none", messages: "open", messagePageCap: 1 }));
+    assert.equal(pulled.yielded, true, "el pullList cedió el turno");
+    const view = await vaultRead as { items: unknown[] };
+    assert.equal(view.items.length, 40);
+    assert.deepEqual(calls.slice(0, 2), ["hilo:11", "vault"], `orden: ${calls.join(",")}`);
+    assert.equal(calls.includes("hilo:22"), false, "el siguiente hilo no salió antes que la bóveda");
+  } finally {
+    await pendingVaultThumbs();
+    clearVaultWalkCache();
+    clearAccountChatPace();
+    await db.close();
+  }
+});
+
+test("con la bóveda abierta su petición va delante del chat y del fondo; un envío va delante de la bóveda", async () => {
+  clearAccountChatPace();
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const blocker = withAccountApi("acc-open", () => gate);
+  await tickMs();
+  const chat = withAccountApiChat("acc-open", async () => { order.push("chat"); });
+  const bg = withAccountApi("acc-open", async () => { order.push("fondo"); });
+  const vault = withAccountApiVault("acc-open", async () => { order.push("bóveda"); });
+  const send = withAccountApiSend("acc-open", async () => { order.push("envío"); });
+  release();
+  await Promise.all([blocker, chat, bg, vault, send]);
+  assert.deepEqual(order.slice(0, 3), ["envío", "bóveda", "chat"], order.join(","));
+  clearAccountChatPace();
+});
+
+test("al cerrar la bóveda vuelve la prioridad normal: el chat va delante de lo que quede de bóveda", async () => {
+  clearAccountChatPace();
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const blocker = withAccountApi("acc-close", () => gate);
+  await tickMs();
+  const vault = withAccountApiVault("acc-close", async () => { order.push("bóveda"); });
+  const chat = withAccountApiChat("acc-close", async () => { order.push("chat"); });
+  assert.equal(accountVaultOpen("acc-close"), true);
+  closeAccountVault("acc-close");
+  assert.equal(accountVaultOpen("acc-close"), false);
+  assert.equal(accountApiVaultWaiting("acc-close"), false);
+  release();
+  await Promise.all([blocker, vault, chat]);
+  assert.deepEqual(order, ["chat", "bóveda"], order.join(","));
+  clearAccountChatPace();
+});
+
+test("la prioridad de bóveda abierta caduca sola a los 8 s sin peticiones y tiene tope seguido de 60 s", () => {
+  clearAccountChatPace();
+  noteVaultOpen("acc-ttl", 1_000);
+  assert.equal(accountVaultOpen("acc-ttl", 1_000 + VAULT_OPEN_MS - 1), true);
+  assert.equal(accountVaultOpen("acc-ttl", 1_000 + VAULT_OPEN_MS), false);
+  // Si sigue pidiendo sin parar, tras 60 s seguidos la prioridad descansa 5 s y el chat avanza; luego vuelve.
+  const end = 1_000 + VAULT_OPEN_MAX_MS;
+  for (let at = 1_000; at < end; at += 4_000) noteVaultOpen("acc-cap", at);
+  assert.equal(accountVaultOpen("acc-cap", end - 1), true);
+  noteVaultOpen("acc-cap", end + 1_000);
+  assert.equal(accountVaultOpen("acc-cap", end + 1_001), false, "descansa");
+  noteVaultOpen("acc-cap", end + 2_000);
+  assert.equal(accountVaultOpen("acc-cap", end + 2_001), false, "sigue descansando");
+  noteVaultOpen("acc-cap", end + 1_000 + VAULT_OPEN_REST_MS);
+  assert.equal(accountVaultOpen("acc-cap", end + 1_001 + VAULT_OPEN_REST_MS), true, "vuelve tras el descanso");
+  clearAccountChatPace();
+});
+
 function asSql(db: PGlite): ReadSql {
   return {
     async query<T>(text: string, params?: unknown[]): Promise<T[]> {
@@ -206,6 +316,8 @@ function asSql(db: PGlite): ReadSql {
     },
   };
 }
+
+function vaultState(): StorageStateFile { return storedState(); }
 
 function storedState(): StorageStateFile {
   return {

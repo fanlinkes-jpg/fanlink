@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { clearAccountChatPace, withAccountApi, withAccountApiChat, withAccountApiVault } from "../sync/api-list-pace.ts";
+import { clearAccountChatPace, withAccountApi, withAccountApiChat, withAccountApiUi, withAccountApiVault } from "../sync/api-list-pace.ts";
 
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -8,7 +8,50 @@ let keep: ReturnType<typeof setInterval> | undefined;
 before(() => { keep = setInterval(() => undefined, 1000); });
 after(() => { if (keep) clearInterval(keep); });
 
-test("CDF-49: el chat pasa delante de la bóveda y del fondo; tras un chat se cede un turno a la bóveda", async () => {
+test("CDF-49: sin la bóveda abierta (ui normal) el chat va delante y tras un chat se cede un turno a la ui", async () => {
+  clearAccountChatPace();
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  // Una página de bóveda ya en curso: no se corta.
+  const v1 = withAccountApiUi("acc-49", async () => { order.push("v1"); await gate; });
+  await tick();
+  const v2 = withAccountApiUi("acc-49", async () => { order.push("v2"); });
+  const v3 = withAccountApiUi("acc-49", async () => { order.push("v3"); });
+  const bg = withAccountApi("acc-49", async () => { order.push("bg"); });
+  const c1 = withAccountApiChat("acc-49", async () => { order.push("c1"); });
+  const c2 = withAccountApiChat("acc-49", async () => { order.push("c2"); });
+  release();
+  await Promise.all([v1, v2, v3, c1, c2]);
+  // Tras un chat se cede un turno a la bóveda, para que el chat continuo no la deje parada.
+  // El fondo queda frenado por la bóveda (VAULT_HOLD_MS); no lo esperamos aquí.
+  // Sin bóveda abierta no hay freno de fondo: el fondo puede colarse en un hueco, pero el orden de lo demás se mantiene.
+  assert.deepEqual(order.filter((step) => step !== "bg"), ["v1", "c1", "v2", "c2", "v3"]);
+  await bg;
+  assert.ok(order.includes("bg"));
+  clearAccountChatPace();
+});
+
+test("CDF-49: sin la bóveda abierta, entre dos peticiones de chat cabe como mucho una petición ui", async () => {
+  clearAccountChatPace();
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const c1 = withAccountApiChat("acc-49b", async () => { order.push("c1"); await gate; });
+  await tick();
+  const vs = [1, 2, 3].map((n) => withAccountApiUi("acc-49b", async () => {
+    order.push(`v${n}`);
+    // Mientras corre la primera página llega otra petición de chat.
+    if (n === 1) void withAccountApiChat("acc-49b", async () => { order.push("c2"); });
+  }));
+  release();
+  await Promise.all([c1, ...vs]);
+  await tick();
+  assert.deepEqual(order, ["c1", "v1", "c2", "v2", "v3"]);
+  clearAccountChatPace();
+});
+
+test("CDF-49: con la bóveda abierta sus páginas van delante del chat y del fondo", async () => {
   clearAccountChatPace();
   const order: string[] = [];
   let release!: () => void;
@@ -23,15 +66,15 @@ test("CDF-49: el chat pasa delante de la bóveda y del fondo; tras un chat se ce
   const c2 = withAccountApiChat("acc-49", async () => { order.push("c2"); });
   release();
   await Promise.all([v1, v2, v3, c1, c2]);
-  // Tras un chat se cede un turno a la bóveda, para que el chat continuo no la deje parada.
+  // Bóveda abierta: máxima prioridad tras un envío (el chat espera).
   // El fondo queda frenado por la bóveda (VAULT_HOLD_MS); no lo esperamos aquí.
-  assert.deepEqual(order, ["v1", "c1", "v2", "c2", "v3"]);
+  assert.deepEqual(order, ["v1", "v2", "v3", "c1", "c2"]);
   await bg;
   assert.deepEqual(order.slice(-1), ["bg"]);
   clearAccountChatPace();
 });
 
-test("CDF-49: entre dos peticiones de chat cabe como mucho una página de bóveda", async () => {
+test("CDF-49: con la bóveda abierta, un chat que llega no se cuela entre sus páginas", async () => {
   clearAccountChatPace();
   const order: string[] = [];
   let release!: () => void;
@@ -46,7 +89,7 @@ test("CDF-49: entre dos peticiones de chat cabe como mucho una página de bóved
   release();
   await Promise.all([c1, ...vs]);
   await tick();
-  assert.deepEqual(order, ["c1", "v1", "c2", "v2", "v3"]);
+  assert.deepEqual(order, ["c1", "v1", "v2", "v3", "c2"]);
   clearAccountChatPace();
 });
 
