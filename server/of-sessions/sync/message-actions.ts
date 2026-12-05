@@ -329,6 +329,9 @@ async function call(
   const headers: Record<string, string> = { ...signedHeaders(rules, path, auth, deps.now()) };
   if (body) headers["content-type"] = "application/json";
   const signal = AbortSignal.timeout(timeoutMs);
+  // AbortSignal.timeout no mantiene el event loop (timer unref). Si fetch es una promesa zombi
+  // (no respeta la señal y no deja socket), este timer sí dispara el tope.
+  const hold = setTimeout(() => undefined, timeoutMs + 25);
   let response: Response;
   let data: unknown = null;
   try {
@@ -348,6 +351,8 @@ async function call(
   } catch (error) {
     if (signal.aborted) return { ok: false, status: null, reason: MESSAGE_ACTION_TIMEOUT_REASON, data: null };
     throw error;
+  } finally {
+    clearTimeout(hold);
   }
   // Si el tope se agotó y OnlyFans sí lo aplicó, el reintento ve que el mensaje ya no existe.
   if (kind === "unsend" && ofUnsendAlreadyGone(response.status)) {
