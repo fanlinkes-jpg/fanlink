@@ -8,7 +8,7 @@ import { PGlite } from "@electric-sql/pglite";
 import type { ReadSql } from "../sync/store.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 import type { SignRules } from "../sync/of-sign.ts";
-import { messageActionPlan, writeMessageAction } from "../sync/message-actions.ts";
+import { messageActionPlan, UNSEND_NOT_FOUND_REASON, writeMessageAction } from "../sync/message-actions.ts";
 import { emptyWizard, type MassWizard } from "../../../src/lib/mass/wizard.ts";
 import { listMassReportRows, loadRecipients, readDraftMeta, recordRecipient, saveWizardDraft } from "./mass-wizard-store.ts";
 import { UNSEND_BAD_FAN, UNSEND_DRY_RUN_REASON, UNSEND_NO_MESSAGE_ID, gatedUnsendWriter, massUnsendGate, unsendMassDraft, unsendRequestFor, type UnsendWriter } from "./mass-unsend.ts";
@@ -55,7 +55,7 @@ function harness(flag: string | undefined, reply: (path: string) => { status: nu
       return { status: out.status, ok: out.status >= 200 && out.status < 300, json: async () => out.payload } as unknown as Response;
     }) as typeof fetch,
   };
-  const unsend: UnsendWriter = (request) => writeMessageAction({ flag, allowlist: undefined, account, state: state(), deps, request });
+  const unsend: UnsendWriter = (request, opts) => writeMessageAction({ flag, allowlist: undefined, account, state: state(), deps, request, retried: opts?.retried });
   return { calls, unsend };
 }
 
@@ -448,6 +448,30 @@ test("compuerta abierta con la cuenta de prueba: sale el DELETE; si se cierra a 
     const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend: guarded.unsend });
     assert.equal(calls.filter((call) => call.method === "DELETE").length, 1);
     assert.equal(result.anulados, 1);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("un 404 en el primer intento del masivo no se marca; tras un wrote:false, el reintento 404 sí", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }]);
+    const first = harness("true", () => ({ status: 404, payload: { error: { message: "Not Found" } } }));
+    const failed = await unsendMassDraft(sql, { draftId: "m1", by, unsend: first.unsend });
+    assert.equal(failed.anulados, 0);
+    assert.equal(failed.fallidos, 1);
+    const row = await unsentAt(sql, "111");
+    assert.equal(row.unsent_at, null);
+    assert.equal(row.unsend_error, UNSEND_NOT_FOUND_REASON);
+
+    // El unsend_error (wrote:false) es el intento previo: el llamador pasa retried.
+    const retry = harness("true", () => ({ status: 404, payload: { error: { message: "Not Found" } } }));
+    const ok = await unsendMassDraft(sql, { draftId: "m1", by, unsend: retry.unsend });
+    assert.equal(ok.anulados, 1);
+    assert.equal(ok.fallidos, 0);
+    assert.ok((await unsentAt(sql, "111")).unsent_at);
+    assert.equal((await unsentAt(sql, "111")).unsend_error, null);
   } finally {
     await pg.close();
   }

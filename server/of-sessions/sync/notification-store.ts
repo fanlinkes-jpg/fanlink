@@ -182,11 +182,10 @@ export async function listNotificationRows(
   sql: NotificationSql,
   creatorId: string,
   _userId: string, // El visto es compartido: no filtra por usuario.
-  options: { limit?: number; cursor?: string | null; role?: "owner" | "member"; tab?: NotificationTab | null; unseenOnly?: boolean } = {},
+  options: { limit?: number; role?: "owner" | "member"; tab?: NotificationTab | null; unseenOnly?: boolean } = {},
 ): Promise<NotificationPage> {
-  // Tope del panel: como máximo 10, sin página siguiente. Se ignora el cursor y un limit mayor.
+  // Tope del panel: como máximo 10, sin página siguiente. Se ignora un limit mayor.
   // Un limit 0 o negativo (o no numérico) es el tamaño del panel, no 1.
-  void options.cursor;
   const asked = options.limit;
   const limit = typeof asked === "number" && Number.isFinite(asked) && asked > 0
     ? Math.min(PANEL_NOTICE_PAGE_SIZE, Math.floor(asked))
@@ -369,7 +368,7 @@ export async function notificationPageFor(
   void cursor;
   void limit;
   const [page, sync] = await Promise.all([
-    listNotificationRows(sql, creatorId, access.userId, { cursor: null, role: access.role, tab, unseenOnly, limit: PANEL_NOTICE_PAGE_SIZE }),
+    listNotificationRows(sql, creatorId, access.userId, { role: access.role, tab, unseenOnly, limit: PANEL_NOTICE_PAGE_SIZE }),
     notificationSyncState(sql, creatorId),
   ]);
   const unseenCounts = await countUnseenByTab(sql, creatorId, access.userId, access.role, sync);

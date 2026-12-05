@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { beforeEach, test } from "node:test";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 import {
   bookmarkBody,
@@ -17,11 +17,16 @@ import {
   ofUnsendAlreadyGone,
   ofErrorText,
   publicOfActionReason,
+  clearUnsendAttempts,
+  MESSAGE_ACTION_TIMEOUT_REASON,
+  UNSEND_NOT_FOUND_REASON,
   readReportReasons,
   reportReasonsPath,
   writeMessageAction,
 } from "../sync/message-actions.ts";
 import type { SignRules } from "../sync/of-sign.ts";
+
+beforeEach(() => clearUnsendAttempts());
 
 const rules: SignRules = {
   staticParam: "param",
@@ -365,7 +370,7 @@ test("ofActionAccepted y el motivo público no filtran secretos", () => {
   assert.equal(publicOfActionReason(400, { error: { message: "Nope" } }, "fallback"), "Nope");
 });
 
-test("anular: sin evidencia del cuerpo real, un HTML o null no confirma y un 204 o un objeto JSON sí (sin probar contra OnlyFans)", () => {
+test("anular: sin evidencia del cuerpo real, un HTML, un null o un {} no confirma; un 204, success:true o un id en el cuerpo sí (sin probar contra OnlyFans)", () => {
   // Otras acciones siguen igual: un 200 sin objeto no se rechaza (p. ej. un like).
   assert.equal(ofActionAccepted(200, null), true);
   assert.equal(ofActionAccepted(200, "<html></html>"), true);
@@ -374,13 +379,15 @@ test("anular: sin evidencia del cuerpo real, un HTML o null no confirma y un 204
   assert.equal(ofActionAccepted(200, "<html></html>", "unsend"), false);
   assert.equal(ofActionAccepted(200, [], "unsend"), false);
   assert.equal(ofActionAccepted(200, { success: true }, "unsend"), true);
-  assert.equal(ofActionAccepted(200, {}, "unsend"), true);
+  assert.equal(ofActionAccepted(200, { id: "9" }, "unsend"), true);
+  assert.equal(ofActionAccepted(200, {}, "unsend"), false);
   assert.equal(ofActionAccepted(200, { success: false }, "unsend"), false);
   assert.equal(ofActionAccepted(204, null, "unsend"), true);
   assert.equal(ofActionAccepted(204, "<html></html>", "unsend"), true);
-  assert.equal(ofUnsendAlreadyGone(404), true);
-  assert.equal(ofUnsendAlreadyGone(200), false);
-  assert.equal(ofUnsendAlreadyGone(400), false);
+  assert.equal(ofUnsendAlreadyGone(404, false), false);
+  assert.equal(ofUnsendAlreadyGone(404, true), true);
+  assert.equal(ofUnsendAlreadyGone(200, true), false);
+  assert.equal(ofUnsendAlreadyGone(400, true), false);
 });
 
 
@@ -428,17 +435,40 @@ test("un 200 con cuerpo vacío o no JSON no confirma anular; un 204 sí (sin pro
   assert.equal(noContent.wrote, true);
 });
 
-test("si anular se reintenta y OnlyFans responde 404, cuenta como hecho: el mensaje ya no existe", async () => {
-  const gone = await writeMessageAction({
+test("un 404 en el primer intento de anular es un fallo; tras un intento previo (retried), el 404 cuenta como hecho", async () => {
+  const request = { action: "unsend" as const, messageId: "9", fanId: "2" };
+  const first = await writeMessageAction({
     flag: "true",
     allowlist: "c1",
     account,
     state: state(),
     deps: harness(404, { error: { message: "Not Found" } }).deps,
-    request: { action: "unsend", messageId: "9", fanId: "2" },
+    request,
   });
-  assert.equal(gone.ok, true);
-  assert.equal(gone.wrote, true);
+  assert.equal(first.ok, false);
+  assert.equal(first.wrote, false);
+  assert.equal(first.reason, UNSEND_NOT_FOUND_REASON);
+  // En el primer intento también se rechaza un 404 HTML o un {}.
+  const html = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: harness(404, "<html>Not Found</html>").deps,
+    request: { action: "unsend", messageId: "10", fanId: "2" },
+  });
+  assert.equal(html.ok, false);
+  assert.equal(html.wrote, false);
+  const empty = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: harness(404, {}).deps,
+    request: { action: "unsend", messageId: "11", fanId: "2" },
+  });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.wrote, false);
   // Un like u otra acción no se da por hecha con un 404.
   const like = await writeMessageAction({
     flag: "true",
@@ -450,6 +480,32 @@ test("si anular se reintenta y OnlyFans responde 404, cuenta como hecho: el mens
   });
   assert.equal(like.ok, false);
   assert.equal(like.wrote, false);
+
+  // El llamador pasa retried tras un tope o un wrote:false.
+  const hungFetch = (async () => new Promise<Response>(() => undefined)) as typeof fetch;
+  const timedOut = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: { rules, now: () => 1_700_000_000_000, fetch: hungFetch },
+    request,
+    timeoutMs: 60,
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.wrote, false);
+  assert.equal(timedOut.reason, MESSAGE_ACTION_TIMEOUT_REASON);
+  const retried = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: harness(404, { error: { message: "Not Found" } }).deps,
+    request,
+    retried: true,
+  });
+  assert.equal(retried.ok, true);
+  assert.equal(retried.wrote, true);
 });
 
 test("un fetch que no respeta la señal también suelta el turno al agotar el tope y no se da por hecha", async () => {

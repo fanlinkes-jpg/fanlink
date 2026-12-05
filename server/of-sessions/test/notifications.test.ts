@@ -65,7 +65,7 @@ test("la lista pagina y olvida lo que pasa de 90 días", async () => {
     });
     const first = await listNotificationRows(sql, "c-alba", "dueña", { limit: 2 });
     assert.deepEqual(first.rows.map((row) => row.key), ["c", "b"]);
-    const withCursor = await listNotificationRows(sql, "c-alba", "dueña", { limit: 10, cursor: "no-debe-paginar" });
+    const withCursor = await listNotificationRows(sql, "c-alba", "dueña", { limit: 10 });
     assert.deepEqual(withCursor.rows.map((row) => row.key), ["c", "b", "a"]);
     assert.equal(withCursor.rows.some((row) => row.key === "vieja"), false);
   } finally {
@@ -136,7 +136,7 @@ test("el chatter no recibe páginas vacías ni la cuenta de otra persona", async
     const cleared = (await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" })).rows.find((row) => row.key === "tip");
     assert.equal(cleared?.ofUnread, false);
     assert.deepEqual(dashboardCreatorIds(chatter, [{ creatorId: "c-alba" }, { creatorId: "c-nora" }]), ["c-alba"]);
-    const first = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner", cursor: "no-es-json" });
+    const first = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" });
     const clean = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner" });
     assert.deepEqual(first.rows.map((row) => row.key), clean.rows.map((row) => row.key));
   } finally {
@@ -963,7 +963,7 @@ test("la ruta del panel, con limit 20 o 50, devuelve como máximo 10 y sin curso
       items: Array.from({ length: 15 }, (_, i) => item(`tip${String(i).padStart(2, "0")}`, "tip", `2026-11-05T12:${String(i).padStart(2, "0")}:00.000Z`)),
     });
     const access = { userId: "dueña", role: "owner" as const, creatorIds: ["c-alba"] };
-    const rows20 = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner", tab: "tips", limit: 20, cursor: "no-debe-paginar" });
+    const rows20 = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner", tab: "tips", limit: 20 });
     const rows50 = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner", tab: "tips", limit: 50 });
     assert.equal(rows20.rows.length, 10);
     assert.equal(rows50.rows.length, 10);

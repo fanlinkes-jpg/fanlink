@@ -300,7 +300,9 @@ test("un 200 con el cuerpo colgado también agota el tope: no se da por hecha (o
 
 test("cableado: «Anular envío» del masivo usa el carril chat en lote y la anulación suelta del chatter, el carril chat normal", async () => {
   const source = await readFile(path.join(root, "src/lib/of-sessions-runtime.server.ts"), "utf8");
-  assert.match(source, /gatedUnsendWriter\(account\.id, process\.env, \(request\) => withAccountApiChatBulk\(account\.id, \(\) => writeMessageAction\(/);
+  assert.match(source, /gatedUnsendWriter\(account\.id, process\.env, \(request, opts\) => withAccountApiChatBulk\(account\.id, \(\) => writeMessageAction\(/);
+  assert.match(source, /retried: opts\?\.retried/);
+  assert.match(source, /const retried = request\.action === "unsend" && hasUnsendAttempt\(/);
   assert.match(source, /const wrote = await withAccountApiChat\(account\.id, \(\) => writeMessageAction\(/);
 });
 
