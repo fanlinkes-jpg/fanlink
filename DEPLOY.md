@@ -488,6 +488,23 @@ La UI pinta primero lo ya sincronizado y refresca detrás. `readChatVault` devue
 | Notificaciones | inmediato | se piden al momento; cabeza 45 s | store de avisos + API |
 | Estado de la sesión | inmediato | 2 s si hay login en curso, 15 s si no | sesiones en memoria / store |
 
+### Rendimiento del chat: bandeja, contadores y cursor (migración 0090)
+
+**Sin probar contra OnlyFans.** Nada de esto toca el ritmo de peticiones a OnlyFans, el límite de envíos por minuto ni el carril de envío.
+
+- **Migración `0090_indice_chat_hilo.sql`** (la 0089 queda reservada para el hueco de #35). Dos `CREATE INDEX IF NOT EXISTS` sobre `of_chat_message`: `(creator_id, thread_key, sent_at desc)` y `(creator_id, synced_at desc)`. No cambian datos ni columnas. **Sin `CONCURRENTLY`**: `scripts/migrate.mjs` aplica cada fichero dentro de `BEGIN/COMMIT` y no lo admite. Mientras se crean (unos segundos con ~160k filas, estimación) se bloquean las escrituras en `of_chat_message`; las lecturas siguen. **Antes de aplicarla, Servidor hace copia de seguridad de la base.** Volver atrás: `drop index if exists of_chat_message_thread_sent_idx, of_chat_message_synced_idx;` (el código funciona sin ellos, solo más lento).
+- **Bandeja (`listChats`, modo resumen)**: por hilo, el último mensaje, el último propio y hasta 2 de propina o compra, buscados por el índice nuevo, en vez de tres `row_number()` sobre todos los mensajes. Fuera del hilo abierto el cuerpo va recortado a 500 caracteres y sin `media_preview` ni `media_json`; el hilo abierto sale completo. Los mismos mensajes que antes (prueba contra el SQL anterior).
+- **Histórico abierto (`listOpenHistory`) y cursor del primer mensaje (`noteHistoryCursor`)**: usan el mismo índice; ya no recorren ni ordenan toda la tabla de la creadora.
+- **Contadores ligeros** (`listChatCounters`, serverFn GET): solo hilos y no leídos. Los usan la columna de creadoras y el icono de Mensajes; ya no piden hilos ni mensajes.
+- **`synced_at`**: el guardado solo escribe filas que cambian (`ON CONFLICT DO UPDATE ... WHERE ... IS DISTINCT FROM`), así que releer lo mismo no mueve el cursor del tiempo real. Único lector de `synced_at`: `/api/chat-live`.
+- **SSE `/api/chat-live`**: parámetro `scope` (la creadora de la bandeja); sin él se usa `creatorId`, y sin ninguno el cursor global como antes. Memo de 1 s con una sola consulta a la vez.
+- **Memos en memoria**, con una sola carga a la vez y invalidación al escribir (`FANLINK_CHAT_VIEW_MEMO_MS`, 1500 por defecto, máx. 10000, 0 la apaga; `FANLINK_ACCESS_MEMO_MS`, 3000, 0 la apaga). Ventanas de antigüedad: bandeja ≤1,5 s y acceso/permisos ≤3 s (se invalida antes si cambia `staff_profile` o `creator_grant` por esta instancia). Si hubiera varias instancias, cada una tiene su memo.
+- **`information_schema`**: `threadHasColumn`/`messageHasColumn` y los chequeos de columnas de `of_chat_outbound` se recuerdan por proceso cuando existen; antes eran 6 consultas por `listChats`.
+- **Reglas de firma**: un temporizador de 60 s las renueva en segundo plano 10 min antes de caducar; si la descarga falla se queda la guardada.
+- **Gasto visible**: cada GET `/users/{id}` pasa por el carril de la UI por separado (antes todo el barrido ocupaba el carril), así un envío entra entre dos. El hueco de 1,5 s por cuenta no cambia.
+- **Logs**: `[fanlink:serverfn] fn=<nombre> cuenta=<marca> ms=<n>` ahora también en `listChatCounters`, `listChatFanCards`, `markChatOpened`, `readThreadHistory`, `loadMoreChats`, `searchCreatorChats` y `sendChatMessage`.
+- **Pendiente (no incluido)**: ETag/304 y `since` en `listCreatorChats` y paginación de hilos (cambian el contrato con el front, que el frontend hará aparte).
+
 ### Refresco de reposo (datos persistentes)
 
 Con la cuenta en reposo (sin actividad del chatter durante `FANLINK_IDLE_REFRESH_IDLE_MIN` minutos, 5 por defecto, y sin peticiones urgentes en cola) un planificador por cuenta refresca de una en una, de forma incremental, el gasto, las listas, la bóveda y los mensajes antiguos. Cede en cuanto llega una petición de la UI. Ritmo suave: una lectura firmada a la vez, pausa `FANLINK_IDLE_REFRESH_GAP_MS` (2,5 s) más jitter (1,5 s) y tope diario `FANLINK_IDLE_REFRESH_DAILY_PAGES` (80). Se apaga con `FANLINK_IDLE_REFRESH=false` o con `FANLINK_SYNC_ENABLED=false`. Solo usa las rutas api2 que ya recorre el código. Log: `[fanlink:reposo] tipo=spend paginas=3 cupo=77 cuenta=<marca>`. Sin probar contra OnlyFans ni en el servidor.
