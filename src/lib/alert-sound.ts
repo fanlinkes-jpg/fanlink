@@ -37,6 +37,33 @@ export function canPlayAlertSound(now: number, lastPlayedAt: number | null, gapM
   return now - lastPlayedAt >= gapMs;
 }
 
+/** Mismo id que la campana: `m:` + (`creadora:messageKey` recortado a 120). */
+export function fanMessageAlertId(creatorId: string, messageKey: string): string {
+  return `m:${`${creatorId}:${messageKey}`.slice(0, 120)}`;
+}
+
+const heardAlertIds = new Set<string>();
+const HEARD_ALERT_MAX = 400;
+
+/** Marca ids ya avisados. Devuelve los que aún no habían sonado (campana y chat lo comparten). */
+export function claimAlertIds(ids: readonly string[]): string[] {
+  const fresh: string[] = [];
+  for (const id of ids) {
+    if (heardAlertIds.has(id)) continue;
+    heardAlertIds.add(id);
+    fresh.push(id);
+  }
+  if (heardAlertIds.size > HEARD_ALERT_MAX) {
+    const extra = heardAlertIds.size - HEARD_ALERT_MAX;
+    let dropped = 0;
+    for (const id of heardAlertIds) {
+      heardAlertIds.delete(id);
+      if (++dropped >= extra) break;
+    }
+  }
+  return fresh;
+}
+
 function triangle(t: number, freq: number): number {
   const phase = (t * freq) % 1;
   return phase < 0.5 ? 4 * phase - 1 : 3 - 4 * phase;
