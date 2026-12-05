@@ -93,6 +93,7 @@ test("abrir una carpeta de un vídeo no recorre Toda la bóveda ni se queda más
     allOffsets.length = 0;
     clock = 0;
     const opened = await walkVault({ ...deps, listId: "cosquillas", offset: 0, singlePage: true, follow: false, background: false });
+    console.info(`[medida] carpeta abierta: ${clock} ms virtuales, páginas de Todas pedidas=${allOffsets.length}`);
     assert.equal(allOffsets.length, 0, `no debe pedir Todas al abrir: ${allOffsets.length} p\u00e1ginas, ${clock} ms virtuales`);
     assert.ok(clock < 8_000, `abrir carpeta tardó ${clock} ms (objetivo: pocos segundos)`);
     assert.equal(opened.status ?? 200, 200);
