@@ -176,7 +176,6 @@ export async function saveNotificationRead(
 
 export type NotificationPage = {
   rows: NotificationRecord[];
-  nextCursor: string | null;
 };
 
 export async function listNotificationRows(
@@ -186,8 +185,12 @@ export async function listNotificationRows(
   options: { limit?: number; cursor?: string | null; role?: "owner" | "member"; tab?: NotificationTab | null; unseenOnly?: boolean } = {},
 ): Promise<NotificationPage> {
   // Tope del panel: como máximo 10, sin página siguiente. Se ignora el cursor y un limit mayor.
+  // Un limit 0 o negativo (o no numérico) es el tamaño del panel, no 1.
   void options.cursor;
-  const limit = Math.min(PANEL_NOTICE_PAGE_SIZE, Math.max(1, options.limit ?? PANEL_NOTICE_PAGE_SIZE));
+  const asked = options.limit;
+  const limit = typeof asked === "number" && Number.isFinite(asked) && asked > 0
+    ? Math.min(PANEL_NOTICE_PAGE_SIZE, Math.floor(asked))
+    : PANEL_NOTICE_PAGE_SIZE;
   // Mismos kinds que el panel (también para la dueña): agency/other no ocupan el cupo de las últimas 10.
   const kinds = chatterVisibleKinds();
   const cutoff = notificationCutoff();
@@ -281,8 +284,7 @@ export async function listNotificationRows(
     ];
   });
   const page = mapped.slice(0, limit);
-  const nextCursor = null;
-  return { rows: page, nextCursor };
+  return { rows: page };
 }
 
 /** Los contadores de pestañas y, aparte, `chats`. Null si no hay nada que guardar. */
@@ -356,7 +358,6 @@ export async function notificationPageFor(
       role: access.role,
       syncedAt: null as string | null,
       items: [] as NotificationListRow[],
-      nextCursor: null as string | null,
       counts: null as NotificationCounts | null,
       motivo: null as string | null,
       status: null as number | null,
@@ -380,7 +381,6 @@ export async function notificationPageFor(
     motivo: sync.motivo,
     status: sync.status,
     fanlinkUnread: unreadFromUnseen(unseenCounts, sync),
-    nextCursor: page.nextCursor,
     items: page.rows.flatMap((row) => {
       const labels = notificationLabels(row, access.role);
       if (!labels) return [];

@@ -36,7 +36,6 @@ export type NotificationList = {
   role: "owner" | "member";
   syncedAt: string | null;
   items: NotificationListItem[];
-  nextCursor: string | null;
   counts: NotificationCounts | null;
   motivo: string | null;
   status: number | null;

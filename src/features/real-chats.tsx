@@ -730,7 +730,7 @@ export function RealChatsPage() {
     return () => clearInterval(timer);
   }, []);
 
-  async function loadNotes(tab: NotificationTab = noteFilter, cursor: string | null = null) {
+  async function loadNotes(tab: NotificationTab = noteFilter) {
     const creator = inboxCreator;
     const requestId = notesLive.current.seq + 1;
     notesLive.current.seq = requestId;
@@ -773,8 +773,8 @@ export function RealChatsPage() {
     setNoteNotice(notices.length > 0 ? notices.join(" · ") : null);
     const incoming = pages.flatMap((entry) => entry.page?.items.map((item) => ({ ...item, creatorId: entry.id })) ?? [])
       .sort((left, right) => (right.occurredAt ?? "").localeCompare(left.occurredAt ?? ""));
-    setNotes((current) => (cursor ? [...(current ?? []), ...incoming] : incoming));
-    if (tab === "tags" && !cursor && notesOpenRef.current && tagsMarkedFor.current !== creator) {
+    setNotes(incoming);
+    if (tab === "tags" && notesOpenRef.current && tagsMarkedFor.current !== creator) {
       const unreadOf = pages[0]?.page?.counts?.tags ?? 0;
       if (unreadOf > 0) {
         tagsMarkedFor.current = creator;
@@ -806,9 +806,9 @@ export function RealChatsPage() {
     setNotes(null);
     setNoteCounts(null);
     setNoteNotice(null);
-    void loadNotes("all", null);
+    void loadNotes("all");
     const timer = setInterval(() => {
-      void loadNotes(notesLive.current.tab, null);
+      void loadNotes(notesLive.current.tab);
     }, 20_000);
     return () => clearInterval(timer);
   }, [inboxCreator, creators.length]);
@@ -1976,7 +1976,7 @@ export function RealChatsPage() {
                     <h2 className="text-base font-semibold">Notificaciones</h2>
                     <button type="button" aria-label="Actualizar notificaciones" className="grid h-8 w-8 place-items-center rounded-full text-[#6d7585] hover:bg-[#f4f7ff]" onClick={() => void loadNotes()}><RefreshCw className="h-4 w-4" /></button>
                   </div>
-                  <NoteTabRow filter={noteFilter} counts={noteCounts} onSelect={(id) => { setNoteFilter(id); if (inboxCreator) void ensureNoticeTab({ data: { creatorId: inboxCreator, tab: id } }).catch(() => undefined); void loadNotes(id, null); }} />
+                  <NoteTabRow filter={noteFilter} counts={noteCounts} onSelect={(id) => { setNoteFilter(id); if (inboxCreator) void ensureNoticeTab({ data: { creatorId: inboxCreator, tab: id } }).catch(() => undefined); void loadNotes(id); }} />
                   <ul className="min-h-0 flex-1 divide-y divide-[#eceff3] overflow-y-auto px-4">
                     {noteNotice ? <li className="py-6 text-sm text-[#8a5a12]">{noteNotice}</li> : null}
                     {notes == null && !noteNotice ? <li className="py-6 text-sm text-[#6d7585]">Sin datos</li> : null}

@@ -4,7 +4,6 @@ export const SIN_DATOS = "Sin datos";
 
 /** Primera página de la lista. El cliente web usa 10 (`Jg` en el bundle). */
 export const NOTIFICATION_LIST_LIMIT = 10;
-export const NOTIFICATION_PAGE_SIZE = 50;
 /** Primera página del panel del chat: las últimas 10, también las ya vistas. */
 export const PANEL_NOTICE_PAGE_SIZE = 10;
 export const NOTIFICATION_RETENTION_DAYS = 90;
@@ -353,23 +352,6 @@ export function kindLabel(kind: NotificationKind): string {
       const exhaustive: never = kind;
       return exhaustive;
     }
-  }
-}
-
-export function encodeNotificationCursor(cursor: { at: string | null; key: string }): string {
-  return JSON.stringify({ at: cursor.at, key: cursor.key });
-}
-
-export function decodeNotificationCursor(value: string | null | undefined): { at: string | null; key: string } | null {
-  if (!value) return null;
-  try {
-    const parsed = JSON.parse(value) as { at?: unknown; key?: unknown };
-    if (!parsed || typeof parsed.key !== "string" || !parsed.key) return null;
-    const at = typeof parsed.at === "string" && parsed.at ? parsed.at : null;
-    if (at && Number.isNaN(Date.parse(at))) return null;
-    return { at, key: parsed.key };
-  } catch {
-    return null;
   }
 }
 

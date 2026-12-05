@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
 import {
-  decodeNotificationCursor,
   filterNotifications,
   isNotificationResponseUrl,
   mergeKind,
@@ -276,8 +275,6 @@ test("filtra por pestaña, texto y fechas, y cuenta no leídas", () => {
   assert.equal(notificationSha256("abc"), createHash("sha256").update("abc").digest("hex"));
   assert.equal(notificationSha256(""), createHash("sha256").update("").digest("hex"));
   assert.notEqual(longA, longB);
-  assert.equal(decodeNotificationCursor("no-es-json"), null);
-  assert.equal(decodeNotificationCursor('{"at":"ayer","key":"x"}'), null);
   assert.equal(redactedNotificationUrl("https://onlyfans.com/api2/v2/users/notifications?offset=0&token=sekret"), "https://onlyfans.com/api2/v2/users/notifications");
   assert.equal(redactedNotificationUrl("https://user:secret@onlyfans.com/api2/v2/users/notifications"), null);
   const now = new Date("2026-11-13T12:00:00.000Z");
