@@ -355,13 +355,14 @@ function unrefTimer(timer: unknown): void {
   }
 }
 
-export function sendDeadline(ms: number): { signal: AbortSignal; done: () => void } {
+export function sendDeadline(ms: number): { signal: AbortSignal; done: () => void; timer: ReturnType<typeof setTimeout> } {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   unrefTimer(timer);
   return {
     signal: controller.signal,
     done: () => clearTimeout(timer),
+    timer,
   };
 }
 

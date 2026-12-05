@@ -415,23 +415,12 @@ test("el temporizador del tope de vuelo hace unref (falla si falta unref)", { ti
 });
 
 test("sendDeadline hace unref y done limpia el temporizador", { timeout: 5_000 }, () => {
-  const created: NodeJS.Timeout[] = [];
-  const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
-    const timer = realSetTimeout(fn, ms, ...args) as NodeJS.Timeout;
-    created.push(timer);
-    return timer;
-  }) as typeof setTimeout;
-  try {
-    const open = sendDeadline(45_000);
-    assert.equal(created.length, 1);
-    assert.equal(created[0]?.hasRef(), false, "sin unref este timer retendría el proceso 45 s");
-    const cleared = sendDeadline(45_000);
-    assert.equal(created.length, 2);
-    assert.equal(created[1]?.hasRef(), false);
-    cleared.done();
-    open.done();
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-  }
+  const open = sendDeadline(45_000);
+  const openTimer = open.timer as NodeJS.Timeout;
+  assert.equal(typeof openTimer.hasRef, "function");
+  assert.equal(openTimer.hasRef(), false, "sin unref este timer retendría el proceso 45 s");
+  const cleared = sendDeadline(45_000);
+  assert.equal((cleared.timer as NodeJS.Timeout).hasRef(), false);
+  cleared.done();
+  open.done();
 });
