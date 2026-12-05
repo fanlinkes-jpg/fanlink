@@ -70,6 +70,20 @@ test("CDF-51: un hit de OnlyFans fuera de la bandeja cargada entra con build", (
   assert.deepEqual(mergeChatSearchHits(local, remote, local, "jose").map((row) => row.threadKey), ["1"]);
 });
 
+test("un hilo guardado sin nombre ni @ no tapa el nombre que devuelve la búsqueda de OnlyFans", () => {
+  type Row = { creatorId: string; threadKey: string; fanName: string | null; fanHandle: string | null; spentCents: number | null };
+  const stored: Row[] = [{ creatorId: "liz", threadKey: "777", fanName: null, fanHandle: null, spentCents: 462571 }];
+  const remote = [{ creatorId: "liz", threadKey: "777", fanName: "Andresy", fanHandle: "andresy_fan" }];
+  const merged = mergeChatSearchHits<Row, typeof remote[number]>([], remote, stored, "liz", () => true, (hit) => ({ ...hit, spentCents: null }));
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0]?.fanName, "Andresy");
+  assert.equal(merged[0]?.fanHandle, "andresy_fan");
+  assert.equal(merged[0]?.spentCents, 462571);
+  // Lo que el hilo guardado ya tiene no se pisa.
+  const named: Row[] = [{ creatorId: "liz", threadKey: "777", fanName: "Propio", fanHandle: null, spentCents: null }];
+  assert.equal(mergeChatSearchHits<Row, typeof remote[number]>([], remote, named, "liz", () => true, (hit) => ({ ...hit, spentCents: null }))[0]?.fanName, "Propio");
+});
+
 test("CDF-51: la respuesta de OnlyFans solo vale si la consulta y la creadora siguen siendo las enviadas", () => {
   const sent = { creator: "jose", query: " juan " };
   assert.equal(searchResponseCurrent(sent, { creator: "jose", query: "juan" }), true);

@@ -67,6 +67,23 @@ export function canSearchChatsOnOnlyFans(query: string): boolean {
   return chatSearchPath(query) != null;
 }
 
+const HIT_FILL_KEYS = ["fanName", "fanHandle", "avatarUrl"] as const;
+
+/**
+ * Una fila guardada sin nombre ni @ (hilo viejo, sin ficha) no tapa los datos que OnlyFans acaba de devolver:
+ * solo se rellenan los campos que la fila guardada tiene vacíos.
+ */
+function fillFromHit<T extends object>(stored: T, fromHit: T | null): T {
+  if (!fromHit) return stored;
+  const base = stored as Record<string, unknown>;
+  const hit = fromHit as Record<string, unknown>;
+  const patch: Record<string, unknown> = {};
+  for (const key of HIT_FILL_KEYS) {
+    if (key in hit && !base[key] && hit[key]) patch[key] = hit[key];
+  }
+  return Object.keys(patch).length > 0 ? ({ ...stored, ...patch } as T) : stored;
+}
+
 /**
  * Junta los resultados locales con los de OnlyFans, sin mezclar creadoras ni repetir hilos.
  * Un hit de OnlyFans que no está en la bandeja cargada (fan antiguo) se añade con `build`;
@@ -86,7 +103,8 @@ export function mergeChatSearchHits<T extends { creatorId: string; threadKey: st
     if (creatorId && hit.creatorId !== creatorId) continue;
     const key = `${hit.creatorId}:${hit.threadKey}`;
     if (keys.has(key)) continue;
-    const full = allThreads.find((thread) => thread.creatorId === hit.creatorId && thread.threadKey === hit.threadKey) ?? build?.(hit) ?? null;
+    const stored = allThreads.find((thread) => thread.creatorId === hit.creatorId && thread.threadKey === hit.threadKey) ?? null;
+    const full = stored ? fillFromHit(stored, build?.(hit) ?? null) : build?.(hit) ?? null;
     if (!full || !keep(full)) continue;
     keys.add(key);
     listed.push(full);

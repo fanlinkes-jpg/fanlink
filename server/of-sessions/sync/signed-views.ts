@@ -252,6 +252,7 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   ok: boolean;
   hits: ChatSearchHit[];
   reason: string | null;
+  hasMore: boolean;
   untested: true;
 }> {
   const kit = bound();
@@ -263,15 +264,15 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   assertCreatorAccess(access, creatorId);
   const sessions = await kit.sessions();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
-  if (!account) return { ok: false, hits: [], reason: "Sin datos", untested: true };
+  if (!account) return { ok: false, hits: [], reason: "Sin datos", hasMore: false, untested: true };
   if (signedReadsBlocked(account)) {
-    return { ok: false, hits: [], reason: SESSION_EXPIRED_LABEL, untested: true };
+    return { ok: false, hits: [], reason: SESSION_EXPIRED_LABEL, hasMore: false, untested: true };
   }
   let state;
   try {
     state = await sessions.readStorageState(account.id);
   } catch {
-    return { ok: false, hits: [], reason: "No se pudo leer.", untested: true };
+    return { ok: false, hits: [], reason: "No se pudo leer.", hasMore: false, untested: true };
   }
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const read = await withAccountApiChat(account.id, () => fetchSignedChatSearch(state, {
@@ -284,14 +285,18 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   if (read.sessionRejected) {
     const epoch = sessions.sessionGeneration(account.id);
     sessions.noteApiSessionRejected(account.id, epoch);
-    return { ok: false, hits: [], reason: read.reason ?? SESSION_EXPIRED_LABEL, untested: true };
+    if (read.threads.length === 0) {
+      return { ok: false, hits: [], reason: read.reason ?? SESSION_EXPIRED_LABEL, hasMore: false, untested: true };
+    }
   }
   if (read.retryAfterMs > 0) {
     noteAccountBlock(account.id, "429");
-    return { ok: false, hits: [], reason: read.reason, untested: true };
+    if (read.threads.length === 0) {
+      return { ok: false, hits: [], reason: read.reason, hasMore: false, untested: true };
+    }
   }
   if (read.reason && read.threads.length === 0) {
-    return { ok: false, hits: [], reason: read.reason, untested: true };
+    return { ok: false, hits: [], reason: read.reason, hasMore: false, untested: true };
   }
   if (read.threads.length > 0) {
     await saveChatRead(await kit.sql(), creatorId, {
@@ -316,7 +321,8 @@ export async function searchChatsView(userId: string, input: { creatorId: string
     lastSeenAt: thread.lastSeenAt ?? null,
     spentCents: thread.spentCents,
   }));
-  return { ok: true, hits, reason: null, untested: true };
+  const partial = read.threads.length > 0 && (Boolean(read.reason) || read.hasMore);
+  return { ok: true, hits, reason: partial ? "Hay más resultados en OnlyFans." : null, hasMore: read.hasMore || Boolean(read.reason && read.threads.length > 0), untested: true };
 }
 
 

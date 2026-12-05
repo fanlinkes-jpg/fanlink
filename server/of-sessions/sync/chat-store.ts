@@ -72,7 +72,7 @@ function threadUpsertSet(keepSeen: boolean, keepSub: boolean): string {
              when ${t}.last_message_at is null or excluded.last_message_at >= ${t}.last_message_at then excluded.excerpt
              else ${t}.excerpt
            end`],
-    ["unread", "excluded.unread"],
+    ["unread", `coalesce(excluded.unread, ${t}.unread)`],
     ["synced_at", "excluded.synced_at", false],
     ["last_from_fan", `case
              when excluded.last_message_at is null then ${t}.last_from_fan
