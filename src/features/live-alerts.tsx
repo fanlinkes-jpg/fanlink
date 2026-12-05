@@ -44,15 +44,18 @@ export function LiveAlerts() {
   const since = useRef<string | null>(null);
 
   useEffect(() => {
+    // En iOS, touchstart no siempre desbloquea el audio; valen touchend, clic y tecla.
     const onGesture = () => { void unlockAlertSound(); };
-    window.addEventListener("pointerdown", onGesture);
+    window.addEventListener("touchend", onGesture, { passive: true });
+    window.addEventListener("click", onGesture);
     window.addEventListener("keydown", onGesture);
     const onVisible = () => {
       if (document.visibilityState === "visible") void unlockAlertSound();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      window.removeEventListener("pointerdown", onGesture);
+      window.removeEventListener("touchend", onGesture);
+      window.removeEventListener("click", onGesture);
       window.removeEventListener("keydown", onGesture);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -170,14 +173,24 @@ export function LiveAlerts() {
                 {ALERT_LABELS[kind]}
               </label>
             ))}
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={prefs.sound} onChange={(event) => {
-                const sound = event.target.checked;
-                update({ ...prefs, sound });
-                if (sound) void unlockAlertSound().then(() => { playAlertSound(true, { force: true }); });
-              }} />
-              Sonido
-            </label>
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={prefs.sound} onChange={(event) => {
+                  const sound = event.target.checked;
+                  update({ ...prefs, sound });
+                  if (sound) void unlockAlertSound().then(() => { playAlertSound(true, { force: true }); });
+                }} />
+                Sonido
+              </label>
+              <button
+                type="button"
+                className="shrink-0 text-xs text-[#2456c7] underline"
+                data-testid="live-alerts-test-sound"
+                onClick={() => { void unlockAlertSound().then(() => { playAlertSound(true, { force: true }); }); }}
+              >
+                Probar sonido
+              </button>
+            </div>
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={prefs.system} onChange={(event) => (event.target.checked ? void enableSystem() : update({ ...prefs, system: false }))} />
               Notificación del navegador

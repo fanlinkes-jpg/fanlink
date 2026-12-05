@@ -1,7 +1,9 @@
 /**
  * Timbre de la campana de avisos: dos notas ascendentes, tipo campanita/marimba.
- * El AudioContext se reutiliza y se desbloquea en el primer gesto del usuario
- * (Chrome y Safari lo exigen; si no, el oscilador arranca en silencio).
+ * En el móvil la vía principal es un HTMLAudioElement (un archivo en public/),
+ * porque en iOS Safari el Web Audio queda en silencio con el interruptor de
+ * silencio y a menudo pasa a «interrupted». El AudioContext queda de respaldo.
+ * Hay que desbloquearlo en un gesto del usuario (touchend, clic o tecla).
  */
 export const ALERT_SOUND_GAP_MS = 1_500;
 
@@ -13,6 +15,8 @@ export const ALERT_CHIME_NOTES = [
   { freq: 1046.5, start: 0.14, duration: 0.3, peak: 0.15 },
 ] as const;
 
+const CHIME_M4A = "/aviso.m4a";
+const CHIME_MP3 = "/aviso.mp3";
 const ATTACK_S = 0.01;
 const FLOOR = 0.0001;
 const HARMONIC_GAIN = 0.2;
@@ -49,7 +53,7 @@ function envelope(t: number, start: number, duration: number, peak: number): num
   return peak * (FLOOR / peak) ** ((u - ATTACK_S) / (duration - ATTACK_S));
 }
 
-/** Misma forma de onda que oye el usuario, para el preview y para Web Audio. */
+/** Misma forma de onda que el archivo de public/ y el respaldo de Web Audio. */
 export function renderAlertChimePcm(sampleRate: number): Float32Array {
   const rate = Math.max(1, sampleRate);
   const length = Math.max(1, Math.ceil(ALERT_CHIME_DURATION_S * rate));
@@ -82,9 +86,49 @@ export function renderAlertChimePcm(sampleRate: number): Float32Array {
 
 type AudioContextLike = AudioContext;
 
+let element: HTMLAudioElement | null = null;
 let ctx: AudioContextLike | null = null;
 let lastPlayedAt: number | null = null;
 let resumePending = false;
+
+function setPlaybackSession(): void {
+  try {
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (session) session.type = "playback";
+  } catch {
+    // Sin la API (antes de iOS 16.4) o si el navegador la rechaza.
+  }
+}
+
+function chimeSrc(audio: HTMLAudioElement): string {
+  const m4a = audio.canPlayType('audio/mp4; codecs="mp4a.40.2"') || audio.canPlayType("audio/mp4") || audio.canPlayType("audio/aac");
+  return m4a ? CHIME_M4A : CHIME_MP3;
+}
+
+function getElement(): HTMLAudioElement | null {
+  if (typeof Audio === "undefined") return null;
+  if (element) return element;
+  try {
+    const audio = new Audio();
+    audio.preload = "auto";
+    audio.setAttribute("playsinline", "true");
+    audio.setAttribute("webkit-playsinline", "true");
+    audio.src = chimeSrc(audio);
+    // En iOS Safari un Audio fuera del DOM a veces no desbloquea.
+    if (typeof document !== "undefined" && document.body) {
+      audio.setAttribute("hidden", "true");
+      audio.style.position = "absolute";
+      audio.style.width = "0";
+      audio.style.height = "0";
+      document.body.appendChild(audio);
+    }
+    audio.load();
+    element = audio;
+    return audio;
+  } catch {
+    return null;
+  }
+}
 
 function AudioContextCtor(): (typeof AudioContext) | undefined {
   if (typeof window === "undefined") return undefined;
@@ -108,25 +152,55 @@ function getContext(): AudioContextLike | null {
   return ctx;
 }
 
-/**
- * Hay que llamarlo en un clic, toque o tecla. En iOS, además, un AudioContext
- * nuevo o en segundo plano vuelve a suspenderse: por eso se reintenta en cada gesto.
- */
-export async function unlockAlertSound(): Promise<boolean> {
+function contextNeedsResume(audio: AudioContextLike): boolean {
+  const state = audio.state as string;
+  return state === "suspended" || state === "interrupted";
+}
+
+async function resumeContext(): Promise<boolean> {
   const audio = getContext();
   if (!audio) return false;
   try {
-    if (audio.state === "suspended") await audio.resume();
-    const buffer = audio.createBuffer(1, 1, audio.sampleRate);
-    const source = audio.createBufferSource();
-    source.buffer = buffer;
-    source.connect(audio.destination);
-    source.start(0);
-    if (audio.state === "suspended") await audio.resume();
+    if (contextNeedsResume(audio)) await audio.resume();
+    if (audio.state === "closed") return false;
+    if (contextNeedsResume(audio)) await audio.resume();
     return audio.state === "running";
   } catch {
     return false;
   }
+}
+
+/**
+ * Hay que llamarlo en touchend, clic o tecla. En iOS, touchstart no siempre
+ * desbloquea el audio; por eso no se usa.
+ */
+export async function unlockAlertSound(): Promise<boolean> {
+  setPlaybackSession();
+  let unlocked = false;
+  const el = getElement();
+  if (el) {
+    try {
+      el.muted = false;
+      el.volume = 0;
+      el.currentTime = 0;
+      const play = el.play();
+      if (play) await play;
+      el.pause();
+      el.currentTime = 0;
+      el.volume = 1;
+      unlocked = true;
+    } catch {
+      try {
+        el.pause();
+        el.currentTime = 0;
+        el.volume = 1;
+      } catch {
+        // El elemento puede no estar listo todavía.
+      }
+    }
+  }
+  const contextOk = await resumeContext();
+  return unlocked || contextOk;
 }
 
 function scheduleAlertChime(audio: AudioContextLike, when = audio.currentTime): void {
@@ -140,9 +214,7 @@ function scheduleAlertChime(audio: AudioContextLike, when = audio.currentTime): 
   source.stop(when + buffer.duration);
 }
 
-export function playAlertSound(enabled: boolean, opts?: { force?: boolean; now?: number }): boolean {
-  const now = opts?.now ?? Date.now();
-  if (decideAlertSound({ enabled, now, lastPlayedAt, force: opts?.force }) !== "play") return false;
+function playWebAudioFallback(): boolean {
   const audio = getContext();
   if (!audio) return false;
 
@@ -167,4 +239,33 @@ export function playAlertSound(enabled: boolean, opts?: { force?: boolean; now?:
     // El navegador ha bloqueado el audio: el aviso en pantalla sigue saliendo.
   });
   return false;
+}
+
+function playHtmlAudio(el: HTMLAudioElement): boolean {
+  try {
+    setPlaybackSession();
+    el.pause();
+    el.muted = false;
+    el.volume = 1;
+    el.currentTime = 0;
+    const play = el.play();
+    if (play) {
+      void play.catch(() => {
+        playWebAudioFallback();
+      });
+    }
+    lastPlayedAt = Date.now();
+    return true;
+  } catch {
+    return playWebAudioFallback();
+  }
+}
+
+export function playAlertSound(enabled: boolean, opts?: { force?: boolean; now?: number }): boolean {
+  const now = opts?.now ?? Date.now();
+  if (decideAlertSound({ enabled, now, lastPlayedAt, force: opts?.force }) !== "play") return false;
+  setPlaybackSession();
+  const el = getElement();
+  if (el) return playHtmlAudio(el);
+  return playWebAudioFallback();
 }
