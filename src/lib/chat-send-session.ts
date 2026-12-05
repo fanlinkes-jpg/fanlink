@@ -9,7 +9,14 @@ import {
 } from "./send-queue.ts";
 
 export const REAL_SEND_OFF_REASON = "Envío real desactivado";
-/** Si el transporte no contesta, el envío queda en error. No se reintenta solo. */
+/**
+ * Tope de espera del transporte en el navegador. Con prioridad «send», la cola
+ * solo retrasa el envío lo que tarde la petición en curso más el hueco de 1,5 s;
+ * los 45 s cubren la respuesta de OnlyFans o el navegador, no la espera en cola.
+ * Si se cumple, el envío queda en error. No se reintenta solo. Un reintento
+ * del usuario reutiliza el mismo clientId: el servidor no lo vuelve a mandar
+ * si esa clave ya existe (replayOf / claimSend).
+ */
 export const SEND_WAIT_MS = 45_000;
 
 function cleanTag(value: string | null | undefined): string | null {

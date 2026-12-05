@@ -117,12 +117,17 @@ export function accountApiUrgentWaiting(accountId: string): boolean {
   return (pendingApi.get(accountId) ?? []).some((job) => job.priority !== "background");
 }
 
+/** Hay un envío de mensaje o PPV del chat esperando en la cola (aún no en curso). */
+export function accountApiSendWaiting(accountId: string): boolean {
+  return (pendingApi.get(accountId) ?? []).some((job) => job.priority === "send");
+}
+
 /**
- * Prioridad en la cola por cuenta. CDF-49: «chat» (hilo, subir historial, marcar leído, buscador, gasto del fan)
- * va por delante de «ui» (bóveda que mira una persona, escrituras de bóveda, difusión) y esta por delante del fondo.
- * No cambia el ritmo total: misma cola, misma concurrencia y mismo hueco entre peticiones.
+ * Prioridad en la cola por cuenta. CDF-49: «send» (mensaje y PPV del chat) va por delante de todo;
+ * luego «chat» (hilo, historial, marcar leído, buscador, gasto del fan), luego «ui» (bóveda, difusión)
+ * y el fondo. No cambia el ritmo total: misma cola, una petición a la vez y el mismo hueco.
  */
-export type AccountApiPriority = "chat" | "ui" | "background";
+export type AccountApiPriority = "send" | "chat" | "ui" | "background";
 
 type AccountApiJob = {
   priority: AccountApiPriority;
@@ -137,6 +142,11 @@ const pendingApi = new Map<string, AccountApiJob[]>();
  */
 export function withAccountApi<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background"): Promise<T> {
   return withAccountChatReader(accountId, run, priority);
+}
+
+/** CDF-49: el envío de mensaje y PPV del chat no espera detrás de nada de esta cola. */
+export function withAccountApiSend<T>(accountId: string, run: () => Promise<T>): Promise<T> {
+  return withAccountChatReader(accountId, run, "send");
 }
 
 /** CDF-49: lo que el chatter espera en la conversación. Pasa delante de la bóveda y del fondo. */
@@ -226,6 +236,14 @@ export function withAccountApiVault<T>(accountId: string, run: () => Promise<T>)
   }, "ui");
 }
 
+function firstPendingIndex(queue: AccountApiJob[], order: AccountApiPriority[]): number {
+  for (const priority of order) {
+    const index = queue.findIndex((job) => job.priority === priority);
+    if (index >= 0) return index;
+  }
+  return -1;
+}
+
 function pumpAccountApi(accountId: string): void {
   if ((inflight.get(accountId) ?? 0) > 0) return;
   const queue = pendingApi.get(accountId);
@@ -233,10 +251,9 @@ function pumpAccountApi(accountId: string): void {
     pendingApi.delete(accountId);
     return;
   }
-  // CDF-49: primero lo del chat; la bóveda (ui) solo arranca si no hay nada de chat esperando,
-  // así que entre dos peticiones de chat cabe como mucho una página de bóveda (la que ya estaba en curso).
-  const chat = queue.findIndex((job) => job.priority === "chat");
-  const index = chat >= 0 ? chat : queue.findIndex((job) => job.priority === "ui");
+  // CDF-49: send, luego chat, luego la bóveda (ui). El fondo solo si no hay nada de persona
+  // y no está el freno de la bóveda. Entre dos envíos o chats cabe como mucho la petición ya en curso.
+  const index = firstPendingIndex(queue, ["send", "chat", "ui"]);
   // Con la bóveda abierta solo arranca lo que espera una persona; el fondo espera al timer del freno.
   if (index < 0 && accountBackgroundHeld(accountId)) return;
   const job = index >= 0 ? queue.splice(index, 1)[0] : queue.shift();

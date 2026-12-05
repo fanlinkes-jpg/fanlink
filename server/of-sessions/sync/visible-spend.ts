@@ -1,4 +1,4 @@
-import { awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
+import { accountApiSendWaiting, awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
 import { collectFanSpend } from "./fan-spend.ts";
 import { signedHeaders } from "./of-chat-api.ts";
 import type { SignRules } from "./of-sign.ts";
@@ -61,6 +61,10 @@ export async function runVisibleFanSpend(input: {
     now: input.now(),
     log: input.log,
     request: async (path) => {
+      // CDF-49: entre fan y fan, si hay un envío esperando, se suelta el turno (no se pide este fan).
+      if (accountApiSendWaiting(input.accountId)) {
+        return { ok: false, status: 0, body: null, retryAfterMs: 0, sessionRejected: false, yielded: true };
+      }
       // Todos los GET (también los /users/{id}) respetan el hueco por cuenta: lastRequestAt reserva el turno.
       await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
       const response = await input.fetch(`https://onlyfans.com${path}`, {
@@ -81,9 +85,10 @@ export async function runVisibleFanSpend(input: {
     },
   });
   if (result.stopped?.sessionRejected) await input.onSessionRejected?.();
-  if (result.stopped && result.stopped.retryAfterMs > 0) input.onBlock?.("429");
+  // Un yield por envío no es un 429: no se pausa la cuenta.
+  if (result.stopped && result.stopped.retryAfterMs > 0 && !result.stopped.yielded) input.onBlock?.("429");
   if (result.stopped?.status === 400) input.onBlock?.("400");
-  const stoppedEarly = result.stopped != null && (result.stopped.sessionRejected || result.stopped.retryAfterMs > 0 || result.stopped.status === 400);
+  const stoppedEarly = result.stopped != null && (result.stopped.sessionRejected || result.stopped.retryAfterMs > 0 || result.stopped.status === 400 || result.stopped.yielded === true);
   const byFan: Record<string, number | null> = {};
   for (const id of fanIds) {
     if (!result.byFan.has(id)) {

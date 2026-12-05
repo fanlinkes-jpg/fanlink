@@ -82,7 +82,7 @@ import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api
 import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
-import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
+import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiSend, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
 import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts";
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
@@ -2086,7 +2086,7 @@ export async function resolveChatSendHooks(
       return deliverPpvPost({
         ...posted,
         dryRun: ppvDryRun(process.env),
-        request: (path, payload) => withAccountApiUi(account.id, async () => {
+        request: (path, payload) => withAccountApiSend(account.id, async () => {
           await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
           const response = await sessions.netFetch(account.id, "api2-envio")(`https://onlyfans.com${path}`, {
             method: "POST",
@@ -2116,7 +2116,7 @@ export async function resolveChatSendHooks(
       return deliverTextReplyPost({
         ...posted,
         dryRun: ppvDryRun(process.env),
-        request: (path, payload) => withAccountApiUi(account.id, async () => {
+        request: (path, payload) => withAccountApiSend(account.id, async () => {
           await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
           const response = await sessions.netFetch(account.id, "api2-envio")(`https://onlyfans.com${path}`, {
             method: "POST",
