@@ -9,7 +9,8 @@
  * está leída en este repo y aquí no se usa. SIN PROBAR CONTRA ONLYFANS para mensajes salidos de un masivo.
  *
  * Reglas:
- * - Si quedan pendientes, primero para la cola del CRM igual que «Cancelar» (stopMassQueue).
+ * - Si quedan pendientes, primero para la cola del CRM igual que «Cancelar» (stopMassQueue), también con la
+ *   compuerta cerrada: parar lo que el CRM aún no ha enviado es seguro y no toca OnlyFans.
  * - Sin id de mensaje o con un fan no numérico no se llama a OnlyFans: cuenta como no anulado, con motivo.
  * - Solo se marca anulado (unsent_at) cuando OnlyFans confirma. Si falla, se guarda el motivo en unsend_error.
  * - Tope por pulsación (UNSEND_BATCH_MAX): el resto queda para otra pulsación. Los fans que ya fallaron pasan al
@@ -17,8 +18,7 @@
  * - Cada fan se reserva (unsend_claimed_at, caduca a los 2 min) justo antes del DELETE: dos pulsaciones a la vez
  *   (dos pestañas o dos admins) no repiten el borrado; la segunda ve cuántos están «en curso».
  * Interruptores: los mismos que el envío real de masivos (massUnsendGate = massSendGate + FANLINK_MASS_DRY_RUN=false
- *   exacto). Con la compuerta cerrada no se llama a OnlyFans (gatedUnsendWriter devuelve unsend null). Además,
- *   el writer del servidor sigue pasando por writeMessageAction (FANLINK_ENABLE_SEND + FANLINK_SEND_ALLOW_ACCOUNTS).
+ *   exacto). Con la compuerta cerrada no se llama a OnlyFans (gatedUnsendWriter devuelve unsend null).
  */
 import type { ReadSql } from "../sync/store.ts";
 import { numericId, UNSEND_ACTION, type MessageActionRequest, type MessageActionResult } from "../sync/message-actions.ts";

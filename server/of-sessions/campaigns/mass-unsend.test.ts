@@ -392,6 +392,8 @@ for (const [name, accountId, env] of [
   ["masivo apagado (FANLINK_ENABLE_MASS_SEND)", JOSE, { ...OPEN_ENV, FANLINK_ENABLE_MASS_SEND: "false" }],
   ["solo FANLINK_ENABLE_SEND=true", JOSE, { FANLINK_ENABLE_SEND: "true" }],
   ["FANLINK_MASS_DRY_RUN=true", JOSE, { ...OPEN_ENV, FANLINK_MASS_DRY_RUN: "true" }],
+  ["FANLINK_MASS_DRY_RUN vacío", JOSE, { ...OPEN_ENV, FANLINK_MASS_DRY_RUN: "" }],
+  ["FANLINK_MASS_DRY_RUN=False", JOSE, { ...OPEN_ENV, FANLINK_MASS_DRY_RUN: "False" }],
   ["FANLINK_MASS_DRY_RUN sin definir", JOSE, { ...OPEN_ENV, FANLINK_MASS_DRY_RUN: undefined }],
 ] as const) {
   test(`compuerta cerrada (${name}): ningún DELETE`, async () => {
@@ -410,6 +412,26 @@ for (const [name, accountId, env] of [
     }
   });
 }
+
+test("con la compuerta cerrada, el clic para la cola del CRM y no llama a OnlyFans", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql, [{ fanKey: "111", messageId: "9001" }], ["222"]);
+    const { calls, unsend } = harness("true");
+    const guarded = gatedUnsendWriter(JOSE, { ...OPEN_ENV, FANLINK_MASS_DRY_RUN: "true" }, unsend);
+    assert.equal(guarded.unsend, null);
+    const result = await unsendMassDraft(sql, { draftId: "m1", by, unsend: guarded.unsend, closedReason: guarded.closedReason });
+    assert.equal(calls.length, 0);
+    assert.equal(result.anulados, 0);
+    assert.equal(result.colaParada, true);
+    assert.equal((await unsentAt(sql, "111")).unsent_at, null);
+    assert.equal((await readDraftMeta(sql, "m1"))?.runState, "cancelado");
+    const states = Object.fromEntries((await loadRecipients(sql, "m1")).map((row) => [row.fanKey, row.state]));
+    assert.deepEqual(states, { "111": "enviado", "222": "omitido" });
+  } finally {
+    await pg.close();
+  }
+});
 
 test("compuerta abierta con la cuenta de prueba: sale el DELETE; si se cierra a mitad, no sale ninguno más", async () => {
   const { pg, sql } = await db();
