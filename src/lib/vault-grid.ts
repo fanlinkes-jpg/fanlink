@@ -30,6 +30,8 @@ export const VAULT_MODAL_FRAME_CLASS = [
   "flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[#e6e8ee] bg-white shadow-xl",
   "h-[min(900px,calc(100dvh-2rem))] w-[min(1200px,calc(100vw-2rem))]",
   "max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)]",
+  // Móvil: pantalla completa, sin márgenes ni esquinas.
+  "max-md:h-dvh max-md:max-h-dvh max-md:w-screen max-md:max-w-none max-md:rounded-none max-md:border-0",
 ].join(" ");
 
-export const VAULT_MODAL_BACKDROP_CLASS = "fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4";
+export const VAULT_MODAL_BACKDROP_CLASS = "fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4 max-md:p-0";

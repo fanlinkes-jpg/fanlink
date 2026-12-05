@@ -94,10 +94,25 @@ export function readState(message: { fromFan: boolean; seen?: boolean | null }):
   return null;
 }
 
-/** Propina: por el evento de la API (eventKind) o, si no viene, por el texto de OnlyFans «I sent you a $25.00 tip». */
-export function tipOf(message: { body: string | null; eventKind?: "compra" | "propina" | null; eventCents?: number | null }): { money: string | null } | null {
-  const match = (message.body ?? "").match(/sent you a \$(\d+(?:[.,]\d{1,2})?) tip/i);
-  if (message.eventKind !== "propina" && !match) return null;
-  const cents = message.eventCents ?? (match?.[1] ? Math.round(Number(match[1].replace(",", ".")) * 100) : null);
-  return { money: cents != null ? `$${(cents / 100).toFixed(2)}` : null };
+/** Propina: solo si el mensaje es del fan. Por el evento de la API (eventKind) o, si no viene, por el texto de OnlyFans «I sent you a $25.00 tip», incluidos importes con miles ($1,000.00). */
+export function tipOf(message: { body: string | null; fromFan?: boolean; eventKind?: "compra" | "propina" | null; eventCents?: number | null }): { money: string | null } | null {
+  if (message.fromFan !== true) return null;
+  const textCents = tipCentsFromText(message.body ?? "");
+  if (message.eventKind === "propina") {
+    const cents = message.eventCents ?? textCents;
+    return { money: cents != null ? moneyOf(cents) : null };
+  }
+  if (message.eventKind == null && textCents != null) return { money: moneyOf(textCents) };
+  return null;
+}
+
+function tipCentsFromText(body: string): number | null {
+  const match = body.match(/sent you a \$(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?) tip/i);
+  if (!match?.[1]) return null;
+  const cents = Math.round(Number(match[1].replaceAll(",", "")) * 100);
+  return Number.isFinite(cents) ? cents : null;
+}
+
+function moneyOf(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
 }
