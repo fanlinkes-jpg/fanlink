@@ -10,6 +10,13 @@ test("hilo=1 abre el hilo en móvil; el resto se ignora", () => {
   assert.deepEqual(parseMensajesSearch({}), {});
 });
 
+test("ficha=1 solo vale dentro de un hilo", () => {
+  assert.deepEqual(parseMensajesSearch({ hilo: "1", ficha: "1" }), { hilo: 1, ficha: 1 });
+  assert.deepEqual(parseMensajesSearch({ hilo: 1, ficha: 1 }), { hilo: 1, ficha: 1 });
+  assert.deepEqual(parseMensajesSearch({ hilo: 1, ficha: "0" }), { hilo: 1 });
+  assert.deepEqual(parseMensajesSearch({ ficha: 1 }), {});
+});
+
 test("móvil es por debajo de 768 px y sin matchMedia no lo es", () => {
   assert.equal(MOBILE_CHAT_QUERY, "(max-width: 767px)");
   assert.equal(isMobileChat(undefined), false);

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "@tanstack/react-router";
+import { isMobileChat } from "@/lib/mobile-thread";
 import { MediaLightbox } from "@/features/media-lightbox";
 import { SfwMedia } from "@/components/sfw-media";
 import { queryVaultMirror } from "@/lib/of-sessions";
@@ -128,6 +130,36 @@ export function VaultBrowser({
   const pickedCards = useRef(new Map<string, VaultCard>());
   /** Móvil: primero la cuadrícula de carpetas y, al tocar una, sus medios. En escritorio no cuenta. */
   const [mobileView, setMobileView] = useState<"carpetas" | "medios">("carpetas");
+  // Móvil: entrar en una carpeta añade una entrada al historial; «atrás» vuelve a la cuadrícula. En escritorio no se toca el historial.
+  const router = useRouter({ warn: false });
+  const pushedFolder = useRef(false);
+  useEffect(() => {
+    const history = router?.history;
+    if (!history) return;
+    const stop = history.subscribe(({ action, location }) => {
+      if (action.type === "PUSH" || action.type === "REPLACE" || !pushedFolder.current) return;
+      if ((location.state as { vaultFolder?: unknown } | undefined)?.vaultFolder === 1) return;
+      pushedFolder.current = false;
+      setMobileView("carpetas");
+    });
+    return () => {
+      stop();
+      // Si se cierra la bóveda con una carpeta abierta, quita su entrada (solo si seguimos en ella).
+      if (pushedFolder.current && (history.location.state as { vaultFolder?: unknown } | undefined)?.vaultFolder === 1) history.back();
+      pushedFolder.current = false;
+    };
+  }, [router]);
+  function showFolderMedia() {
+    setMobileView("medios");
+    const history = router?.history;
+    if (!history || pushedFolder.current || typeof window === "undefined" || !isMobileChat(window.matchMedia?.bind(window))) return;
+    pushedFolder.current = true;
+    history.push(history.location.href, { vaultFolder: 1 });
+  }
+  function showFolderGrid() {
+    if (pushedFolder.current && router?.history) router.history.back();
+    else setMobileView("carpetas");
+  }
   const [ready, setReady] = useState(false);
   const [preview, setPreview] = useState<VaultCard | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
@@ -282,7 +314,7 @@ export function VaultBrowser({
     if (folder) openVaultFolder(folder);
     else openAllMedia();
     gridBox.current?.scrollTo({ top: 0 });
-    setMobileView("medios");
+    showFolderMedia();
   }
   const mobileGrid = mobileView === "carpetas";
   if (layout === "of") {
@@ -295,7 +327,7 @@ export function VaultBrowser({
               <input aria-label="Buscar listas" value={listText} placeholder="Buscar" onChange={(event) => setListText(event.target.value)} className="ml-auto h-8 w-28 rounded-full border border-[#e6e8ee] px-3 text-xs max-md:h-11 max-md:w-36" />
             </div>
             {/* Móvil: con una carpeta abierta, fila fija de chips; la cuadrícula de carpetas es la primera vista. */}
-            {mobileGrid ? null : <FolderChips tiles={folderTiles} activeKey={activeTile} onOpen={openTile} onBack={() => setMobileView("carpetas")} />}
+            {mobileGrid ? null : <FolderChips tiles={folderTiles} activeKey={activeTile} onOpen={openTile} onBack={showFolderGrid} />}
             <div className="hidden min-h-0 flex-1 overflow-y-auto py-2 md:block">
               <p className="px-4 pb-2 pt-2 text-[11px] font-semibold tracking-wide text-[#8a96a3]">DEFAULT</p>
               <VaultFolder

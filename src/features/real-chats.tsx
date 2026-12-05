@@ -673,8 +673,11 @@ export function RealChatsPage() {
   // Móvil (<768 px): el hilo se abre a pantalla completa con `?hilo=1`; «atrás» vuelve a la lista.
   const navigate = useNavigate();
   const router = useRouter();
-  const mobileThread = (useSearch({ strict: false }) as { hilo?: unknown }).hilo === 1;
+  const mobileSearch = useSearch({ strict: false }) as { hilo?: unknown; ficha?: unknown };
+  const mobileThread = mobileSearch.hilo === 1;
+  const mobileFicha = mobileThread && mobileSearch.ficha === 1;
   const pushedThread = useRef(false);
+  const pushedFicha = useRef(false);
   const threadPane = useRef<HTMLElement>(null);
   const fileBox = useRef<HTMLInputElement>(null);
   const savedRange = useRef<Range | null>(null);
@@ -1138,10 +1141,11 @@ export function RealChatsPage() {
   useEffect(() => {
     if (!insightsOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setInsightsOpen(false);
+      if (event.key === "Escape") closeInsights();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [insightsOpen]);
   useEffect(() => {
     const params = new URLSearchParams();
@@ -1683,7 +1687,37 @@ export function RealChatsPage() {
 
   useEffect(() => {
     if (!mobileThread) pushedThread.current = false;
+    // Móvil: al salir del hilo («atrás») el panel de la bóveda, los GIF, etc. no se queda encima de la lista.
+    if (!mobileThread && typeof window !== "undefined" && isMobileChat(window.matchMedia?.bind(window))) setPanel(null);
   }, [mobileThread]);
+
+  /** Solo en móvil, dentro del hilo: abre la ficha del fan con `?hilo=1&ficha=1` (una entrada más en el historial). En escritorio solo abre el panel. */
+  function openInsights(tab: "Insights" | "Ventas" | "Notas") {
+    setInsightsTab(tab);
+    setInsightsOpen(true);
+    if (typeof window === "undefined" || !mobileThread || mobileFicha || !isMobileChat(window.matchMedia?.bind(window))) return;
+    pushedFicha.current = true;
+    void navigate({ to: "/mensajes", search: { hilo: 1, ficha: 1 } });
+  }
+
+  /** «Atrás» del móvil, «Volver al chat» y la X hacen lo mismo: quitan la entrada de la ficha y dejan el hilo abierto. */
+  function closeInsights() {
+    if (mobileFicha && pushedFicha.current) {
+      pushedFicha.current = false;
+      router.history.back();
+      return;
+    }
+    setInsightsOpen(false);
+    if (mobileFicha) void navigate({ to: "/mensajes", search: { hilo: 1 }, replace: true });
+  }
+
+  // Quitar `ficha` de la URL (atrás del móvil o del navegador) cierra la ficha y deja el hilo.
+  useEffect(() => {
+    if (mobileFicha) return;
+    pushedFicha.current = false;
+    if (mobileThread && isMobileChat(window.matchMedia?.bind(window))) setInsightsOpen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mobileFicha]);
 
   // Con el teclado abierto (iOS no encoge 100dvh) el hilo móvil sigue al viewport visual.
   useEffect(() => {
@@ -2013,7 +2047,7 @@ export function RealChatsPage() {
                         <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
                         <button type="button" aria-label={isMuted(selected) ? "Activar avisos" : "Silenciar avisos"} aria-pressed={isMuted(selected)} title={isMuted(selected) ? "Avisos silenciados (CRM)" : "Silenciar avisos (CRM)"} className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${isMuted(selected) ? "!text-[#b42318]" : ""}`} onClick={toggleMuted}>{isMuted(selected) ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
                         <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                        <button type="button" aria-label="Nota" title="Nota de la creadora" className="rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => { setInsightsTab("Notas"); setInsightsOpen(true); }}><StickyNote className="h-4 w-4" /></button>
+                        <button type="button" aria-label="Nota" title="Nota de la creadora" className="rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => openInsights("Notas")}><StickyNote className="h-4 w-4" /></button>
                         <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
                         <button type="button" aria-label={flagFor(selected)?.pinnedAt ? "Desfijar chat" : "Fijar chat"} aria-pressed={Boolean(flagFor(selected)?.pinnedAt)} title="Fijar arriba de la lista (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.pinnedAt ? "!text-[#2456c7]" : ""}`} onClick={() => setFlag({ pinned: !flagFor(selected)?.pinnedAt })}><Pin className="h-4 w-4" fill={flagFor(selected)?.pinnedAt ? "currentColor" : "none"} /></button>
                       </>
@@ -2319,7 +2353,7 @@ export function RealChatsPage() {
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433] max-md:inline-flex max-md:items-center max-md:gap-1 max-md:border max-md:border-[#d8deea] max-md:text-[#1d2433]" onClick={() => { setInsightsTab("Insights"); setInsightsOpen(true); }}><Info className="h-3.5 w-3.5 md:hidden" aria-hidden />Ficha del fan</button> : null}
+                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433] max-md:inline-flex max-md:items-center max-md:gap-1 max-md:border max-md:border-[#d8deea] max-md:text-[#1d2433]" onClick={() => openInsights("Insights")}><Info className="h-3.5 w-3.5 md:hidden" aria-hidden />Ficha del fan</button> : null}
                 <button type="button" aria-label="Recargar" title="Recargar" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setRefreshSpin(true); void Promise.resolve(refresh()).finally(() => setTimeout(() => setRefreshSpin(false), 400)); }}><RefreshCw className={`h-4 w-4 ${refreshSpin ? "animate-spin" : ""}`} aria-hidden /></button>
                 <button type="button" aria-label="Menú" title="Menú" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setFanMenu((open) => !open); setRenaming(false); setFanAction(null); setListConfirm(null); setFanActionError(null); }} aria-expanded={fanMenu}><EllipsisVertical className="h-4 w-4" aria-hidden /></button>
               </div>
@@ -2731,11 +2765,11 @@ export function RealChatsPage() {
       {galleryOpen && selected ? <ChatGalleryPanel messages={messages} onClose={() => setGalleryOpen(false)} onJump={(key) => { setGalleryOpen(false); jumpToMessage(key); }} /> : null}
       {insightsOpen ? (
         <div className="fixed inset-0 z-50">
-          <button type="button" className="absolute inset-0 bg-black/30" aria-label="Cerrar ficha" onClick={() => setInsightsOpen(false)} />
+          <button type="button" className="absolute inset-0 bg-black/30" aria-label="Cerrar ficha" onClick={closeInsights} />
           <div role="dialog" aria-label="Ficha del fan" className="absolute inset-y-0 right-0 flex w-[min(100%,380px)] min-h-0 flex-col bg-white shadow-xl max-md:h-dvh max-md:w-full max-md:pb-[env(safe-area-inset-bottom)]">
             <div className="flex shrink-0 items-center justify-end border-b border-[#e6e8ee] bg-white px-2 py-1">
-              <button type="button" aria-label="Volver al chat" className="flex h-10 items-center gap-1 rounded-full pl-1 pr-3 text-sm font-medium text-[#1d2433] hover:bg-[#f1f4fa] md:hidden" onClick={() => setInsightsOpen(false)}><ChevronLeft className="h-5 w-5" aria-hidden />Volver al chat</button>
-              <button type="button" aria-label="Cerrar" className="ml-auto rounded px-2 py-1 text-sm max-md:flex max-md:h-10 max-md:w-10 max-md:items-center max-md:justify-center max-md:rounded-full max-md:text-base" onClick={() => setInsightsOpen(false)}>X</button>
+              <button type="button" aria-label="Volver al chat" className="flex h-10 items-center gap-1 rounded-full pl-1 pr-3 text-sm font-medium text-[#1d2433] hover:bg-[#f1f4fa] md:hidden" onClick={closeInsights}><ChevronLeft className="h-5 w-5" aria-hidden />Volver al chat</button>
+              <button type="button" aria-label="Cerrar" className="ml-auto rounded px-2 py-1 text-sm max-md:flex max-md:h-10 max-md:w-10 max-md:items-center max-md:justify-center max-md:rounded-full max-md:text-base" onClick={closeInsights}>X</button>
             </div>
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {selected ? (
