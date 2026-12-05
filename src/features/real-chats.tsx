@@ -601,6 +601,7 @@ export function RealChatsPage() {
   const [ofVault, setOfVault] = useState<Array<{ id: string; title: string; kind: "foto" | "video" | "audio" | "gif" | null }>>([]);
   const [vaultReload, setVaultReload] = useState(0);
   const [vaultReading, setVaultReading] = useState(false);
+  const [vaultMore, setVaultMore] = useState(false);
   const vaultPage = useRef({ listId: "all", offset: 0, busy: false });
   const vaultGen = useRef(0);
   const vaultPending = useRef<{ listId: string; offset: number } | null>(null);
@@ -927,6 +928,7 @@ export function RealChatsPage() {
     vaultPending.current = null;
     vaultPage.current = { listId: moved.listId, offset: 0, busy: false };
     setOfVault([]);
+    setVaultMore(false);
     if (thumbPage.listId !== moved.listId || thumbPage.offset !== 0) {
       setThumbPage({ listId: moved.listId, offset: 0 });
     }
@@ -1378,20 +1380,32 @@ export function RealChatsPage() {
       const result = await readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: offset > 0 } });
       if (!stillCurrent()) return;
       setOfVault((current) => offset === 0 ? result.items : mergeVaultPage(current, result.items));
-      if (offset === 0 && result.cached) {
+      const step = result.nextOffset > offset ? result.nextOffset : offset + 40;
+      const refreshing = offset === 0 && result.cached;
+      if (refreshing) {
+        // La copia en disco pinta al instante, pero «hay más» solo vale con la lectura en vivo: hasta entonces
+        // la carpeta sigue ocupada (no salen páginas paralelas con otro orden) y las peticiones esperan en pending.
         void readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: true } }).then((fresh) => {
           if (!stillCurrent()) return;
           setOfVault(fresh.items);
           if (fresh.items.length === 0 && listId !== "all" && fresh.reason === VAULT_FOLDER_READ_ERROR) setError(fresh.reason);
           setVaultReload((value) => value + 1);
-          const step = fresh.nextOffset > offset ? fresh.nextOffset : offset + 40;
-          vaultPage.current = { listId, offset: fresh.hasMore ? step : -1, busy: false };
-        }).catch(() => undefined);
+          const freshStep = fresh.nextOffset > offset ? fresh.nextOffset : offset + 40;
+          vaultPage.current = { listId, offset: fresh.hasMore ? freshStep : -1, busy: false };
+          setVaultMore(fresh.hasMore);
+        }).catch(() => {
+          if (!stillCurrent()) return;
+          vaultPage.current = { listId, offset: result.hasMore ? step : -1, busy: false };
+        }).finally(() => {
+          if (!stillCurrent()) return;
+          const pending = takeVaultPending();
+          if (pending) void loadOfVault(pending.listId, pending.offset);
+        });
       }
       setVaultReload((value) => value + 1);
       setThumbPage({ listId, offset });
-      const step = result.nextOffset > offset ? result.nextOffset : offset + 40;
-      vaultPage.current = { listId, offset: result.hasMore ? step : -1, busy: false };
+      vaultPage.current = { listId, offset: result.hasMore ? step : -1, busy: refreshing };
+      setVaultMore(result.hasMore);
       if (offset === 0 && result.items.length === 0 && listId === "all") setError(result.reason ?? "La bóveda de OnlyFans ha llegado vacía.");
       // CDF-49: con la copia en caché y la lectura en vivo en marcha, el error espera a la respuesta en vivo.
       if (offset === 0 && result.items.length === 0 && listId !== "all" && result.reason === VAULT_FOLDER_READ_ERROR && !result.cached) setError(result.reason);
@@ -1399,6 +1413,7 @@ export function RealChatsPage() {
       if (!stillCurrent()) return;
       vaultPage.current = { listId, offset, busy: false };
       if (offset === 0) setOfVault([]);
+      setVaultMore(false);
       setError(sessionErrorText(err));
     } finally {
       if (stillCurrent()) {
@@ -2304,7 +2319,8 @@ export function RealChatsPage() {
                       onClose={() => setPanel(null)}
                       reading={vaultReading}
                       thumbPage={thumbPage}
-                      onVaultMore={() => void loadOfVault(vaultPage.current.listId, vaultPage.current.offset)}
+                      onVaultMore={() => { if (vaultPage.current.offset >= 0) void loadOfVault(vaultPage.current.listId, vaultPage.current.offset); }}
+                      vaultMore={vaultMore}
                       onOpenFolder={(listId) => void loadOfVault(listId ?? "all", 0)}
                     />
                 </VaultModalFrame>,
@@ -2338,7 +2354,8 @@ export function RealChatsPage() {
                     onClose={() => setPanel(null)}
                     reading={vaultReading}
                     thumbPage={thumbPage}
-                    onVaultMore={() => void loadOfVault(vaultPage.current.listId, vaultPage.current.offset)}
+                    onVaultMore={() => { if (vaultPage.current.offset >= 0) void loadOfVault(vaultPage.current.listId, vaultPage.current.offset); }}
+                      vaultMore={vaultMore}
                     onOpenFolder={(listId) => void loadOfVault(listId ?? "all", 0)}
                   />
                 </div>
@@ -2770,6 +2787,7 @@ function ComposerPanelBody({
   reading = false,
   thumbPage = { listId: "all", offset: 0 },
   onVaultMore,
+  vaultMore = false,
   onOpenFolder,
 }: {
   panel: Exclude<ComposerPanel, "guiones" | null>;
@@ -2799,6 +2817,7 @@ function ComposerPanelBody({
   reading?: boolean;
   thumbPage?: { listId: string; offset: number };
   onVaultMore?: () => void;
+  vaultMore?: boolean;
   onOpenFolder?: (listId: string | null) => void;
 }) {
   switch (panel) {
@@ -2807,7 +2826,7 @@ function ComposerPanelBody({
         <div role="region" aria-label="Panel Add from media vault" className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {reading ? <p className="px-4 py-2 text-sm text-[#8a96a3]">Leyendo la bóveda de OnlyFans…</p> : null}
           {creatorId && creatorId !== "all" ? (
-            <VaultBrowser layout="of" creatorId={creatorId} fanKey={fanKey} reloadToken={vaultReload} thumbPage={thumbPage} pageItems={ofVault} reading={reading} onAttach={onVault} onClose={onClose} onMore={onVaultMore} onOpenFolder={onOpenFolder} />
+            <VaultBrowser layout="of" creatorId={creatorId} fanKey={fanKey} reloadToken={vaultReload} thumbPage={thumbPage} pageItems={ofVault} reading={reading} canMore={vaultMore} onAttach={onVault} onClose={onClose} onMore={onVaultMore} onOpenFolder={onOpenFolder} />
           ) : <p className="p-4 text-sm text-[#8a96a3]">Sin datos</p>}
         </div>
       );

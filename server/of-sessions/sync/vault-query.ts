@@ -1,6 +1,7 @@
 import { creatorIdsForChats } from "../../../src/lib/access-policy.ts";
 import { VAULT_FOLDER_READ_ERROR, VAULT_FOLDER_STALE } from "../../../src/lib/vault-folder-label.ts";
-import { folderReadMark } from "./vault-pace.ts";
+import { folderReadMark, vaultTailBusy } from "./vault-pace.ts";
+import { vaultRefreshBusy } from "./vault-refresh.ts";
 import { emptyVaultQuery, folderAndChildren, searchVaultLists, vaultQueryForCreator, vaultQueryFromUnknown, type VaultQuery } from "./vault-filter.ts";
 import { itemSaleBlocked } from "./vault-block.ts";
 import { folderMediaCap, suggestVaultPrice, vaultFolderMark, vaultKindOf, type VaultFile, type VaultKind } from "./vault-model.ts";
@@ -59,6 +60,8 @@ export type VaultMirrorResult = {
   items: VaultCard[];
   query: VaultQuery;
   error?: string;
+  /** La precarga de fondo de esta bóveda sigue leyendo: el panel vuelve a pedir el espejo. */
+  loading?: boolean;
 };
 
 /** Un chatter no puede pedir otro id ni quitar el filtro: siempre es el suyo. */
@@ -161,6 +164,7 @@ export async function queryVaultForActor(sql: ReadSql, actor: VaultActor, body: 
       lists,
       items: cards,
       query,
+      loading: vaultTailBusy(creatorId) || vaultRefreshBusy(creatorId),
     },
   };
 }
