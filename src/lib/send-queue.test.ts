@@ -8,8 +8,11 @@ import {
   draftFromPending,
   draftFromRejected,
   enterSendsMessage,
+  expireStuckSending,
   holdsForUser,
   pendingBesideLocal,
+  pendingBubbleActions,
+  pendingCaption,
   reconcileBubbles,
   runnableJobIds,
   shouldWarnOnLeave,
@@ -37,13 +40,13 @@ test("la cola del hilo va en orden y un hilo no bloquea a otro", () => {
   assert.deepEqual(runnableJobIds(after), ["a2", "b1"]);
 });
 
-test("si uno falla, los siguientes de ese hilo esperan y el otro hilo no", () => {
+test("si uno falla, los textos nuevos del mismo hilo salen y el otro hilo también", () => {
   const jobs = [
     job({ clientId: "a1", threadKey: "hilo-a", state: "error" }),
     job({ clientId: "a2", threadKey: "hilo-a", at: 2 }),
     job({ clientId: "b1", threadKey: "hilo-b", at: 3 }),
   ];
-  assert.deepEqual(runnableJobIds(jobs), ["b1"]);
+  assert.deepEqual(runnableJobIds(jobs).sort(), ["a2", "b1"]);
   const retried = jobs.map((item) => item.clientId === "a1" ? { ...item, state: "queued" as const } : item);
   assert.deepEqual(runnableJobIds(retried), ["a1", "b1"]);
   assert.equal(runnableJobIds(retried).includes("a2"), false);
@@ -99,15 +102,40 @@ test("la burbuja de un hilo no aparece en otro hilo ni en otra creadora", () => 
   assert.deepEqual(pendingForThread(pending, { creatorId: "c-1", threadKey: "otro" }).map((item) => item.id), ["c"]);
 });
 
-test("un error ya guardado frena el hilo hasta que ese id se reintenta", () => {
+test("caso Eris: un PPV en error «no enviado» o descartado no frena los textos nuevos", () => {
+  const item = {
+    id: "4c7c0601-9bc1-495a-9539-bdfcfb1f9321",
+    creatorId: "4f47of3",
+    threadKey: "129488962",
+    status: "error",
+    authorId: "dueño",
+  };
+  const holds = holdsForUser([item], "dueño");
+  assert.equal(holds.length, 1);
+  const text = job({ clientId: "nuevo", creatorId: "4f47of3", threadKey: "129488962", body: "aqui bb", at: 2 });
+  assert.deepEqual(runnableJobIds([text], holds), ["nuevo"]);
+  const withError = [
+    job({ clientId: item.id, creatorId: "4f47of3", threadKey: "129488962", body: "desbloquea aqui bb", at: 1, state: "error" }),
+    text,
+  ];
+  assert.deepEqual(runnableJobIds(withError, holds), ["nuevo"]);
+  const discardedHold = holdsForUser([{ ...item, status: "discarded" }], "dueño");
+  assert.deepEqual(discardedHold, []);
+  assert.deepEqual(runnableJobIds([text], discardedHold), ["nuevo"]);
+  const awaiting = holdsForUser([{ ...item, status: "pending" }], "dueño");
+  assert.deepEqual(runnableJobIds([text], awaiting), ["nuevo"]);
+});
+
+test("un error ya guardado ya no frena el hilo; el reintento de ese id puede salir primero", () => {
   const holds = [{ clientId: "a1", creatorId: "c-1", threadKey: "hilo-a" }];
   const waiting = [job({ clientId: "a2", threadKey: "hilo-a", at: 2 })];
-  assert.deepEqual(runnableJobIds(waiting, holds), []);
+  assert.deepEqual(runnableJobIds(waiting, holds), ["a2"]);
   const retried = [
     job({ clientId: "a1", threadKey: "hilo-a", at: 1, state: "queued" }),
     ...waiting,
   ];
   assert.deepEqual(runnableJobIds(retried, holds), ["a1"]);
+  assert.equal(runnableJobIds(retried, holds).includes("a2"), false);
   const sent = retried.map((item) => item.clientId === "a1" ? { ...item, state: "sent" as const } : item);
   assert.deepEqual(runnableJobIds(sent, []), ["a2"]);
 });
@@ -118,8 +146,58 @@ test("la burbuja dice Enviando, Pendiente de confirmar o No se envió", () => {
   assert.equal(bubbleCaption("awaiting", null), "Pendiente de confirmar");
   assert.equal(bubbleCaption("error", "Envío real desactivado"), "No se envió: Envío real desactivado");
   assert.equal(bubbleCaption("error", "Envío en seco"), "Envío en seco");
-  assert.equal(bubbleCaption("error", "  "), "No se envió: No se envió");
+  assert.equal(bubbleCaption("error", "  "), "No se envió");
+  assert.equal(bubbleCaption("error", "no enviado"), "No se envió");
   assert.equal(bubbleCaption("sent", null), null);
+});
+
+test("la burbuja de un error «no enviado» ofrece Descartar, no Marcar como revisado", () => {
+  const eris = {
+    status: "error" as const,
+    errorReason: "no enviado",
+    dedupeKey: "k",
+    authorId: "dueño",
+    scheduledAt: null,
+    authorName: "FANLINK",
+  };
+  assert.equal(pendingCaption(eris), "No se envió");
+  const owner = pendingBubbleActions(eris, "dueño", "owner");
+  assert.equal(owner.review, false);
+  assert.equal(owner.discard, true);
+  assert.equal(owner.retry, false);
+  assert.equal(owner.menu, true);
+  const awaiting = pendingBubbleActions(
+    { status: "pending", errorReason: "Pendiente de confirmar", authorId: "dueño" },
+    "dueño",
+    "owner",
+  );
+  assert.equal(awaiting.review, true);
+  assert.equal(awaiting.discard, false);
+  const chatter = pendingBubbleActions(
+    { status: "pending", errorReason: "Pendiente de confirmar", authorId: "chatter" },
+    "chatter",
+    "member",
+  );
+  assert.equal(chatter.review, false);
+  const staleError = pendingBubbleActions(
+    { status: "error", errorReason: "Pendiente de confirmar", authorId: "chatter" },
+    "chatter",
+    "member",
+  );
+  assert.equal(staleError.review, false);
+  assert.equal(staleError.discard, true);
+  assert.equal(staleError.retry, true);
+  assert.equal(staleError.menu, true);
+});
+
+test("un sending que no vuelve caduca a error y no se reenvía", () => {
+  const jobs = [job({ clientId: "a", threadKey: "h", state: "sending", at: 1_000 })];
+  const early = expireStuckSending(jobs, 1_000 + 44_000, 45_000);
+  assert.equal(early.expiredIds.length, 0);
+  assert.equal(early.jobs[0]?.state, "sending");
+  const late = expireStuckSending(jobs, 1_000 + 45_000, 45_000);
+  assert.deepEqual(late.expiredIds, ["a"]);
+  assert.equal(late.jobs[0]?.state, "error");
 });
 
 test("beforeunload avisa mientras la cola del navegador no está vacía", () => {
@@ -156,7 +234,7 @@ test("un rechazo recupera el borrador con texto, precio y piezas", () => {
   assert.equal(again.vault.length, 1);
 });
 
-test("solo el error del propio usuario frena el hilo", () => {
+test("holdsForUser solo lista el error propio; ya no frena el hilo", () => {
   const items = [
     { id: "ajeno", creatorId: "c-1", threadKey: "hilo", status: "error", authorId: "otro" },
     { id: "mio", creatorId: "c-1", threadKey: "hilo", status: "error", authorId: "yo" },
@@ -166,8 +244,8 @@ test("solo el error del propio usuario frena el hilo", () => {
   assert.deepEqual(holdsForUser(items, "otro").map((hold) => hold.clientId), ["ajeno"]);
   assert.deepEqual(holdsForUser(items, null), []);
   const waiting = [job({ clientId: "siguiente", threadKey: "hilo", at: 2 })];
-  assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "otro")), []);
-  assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "yo")), []);
+  assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "otro")), ["siguiente"]);
+  assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "yo")), ["siguiente"]);
   assert.deepEqual(runnableJobIds(waiting, holdsForUser(items, "nadie")), ["siguiente"]);
 });
 

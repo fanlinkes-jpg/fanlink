@@ -15,6 +15,7 @@ export type VaultAttachment = { id: string; name: string; free?: boolean };
 
 /** Lo que el compositor suelta al pulsar Enter. La cola solo mira el cuerpo y el hilo. */
 export type OutboundSend = SendJob & {
+  sendingAt?: number;
   fanKey: string | null;
   priceCents: number | null;
   priceLabel: string | null;
@@ -70,10 +71,12 @@ export function laneKey(job: { creatorId: string; threadKey: string }): string {
 /**
  * Un envío por hilo, en orden. Un hilo en error frena a los siguientes de ese hilo.
  * Otro hilo no espera. Awaiting y enviado no se vuelven a lanzar.
- * `holds` son errores que ya están en el servidor: el hilo no sigue hasta reintentar
- * o descartar ese id. Si el reintento ya está en cola, sale el primero.
+ * Un error, un descartado o un hold del servidor no frena el hilo: los textos
+ * nuevos salen. Solo un envío en curso («sending») espera a terminar o caducar.
+ * `holds` se conserva en la firma por si la UI anuncia un error anterior.
  */
 export function runnableJobIds(jobs: readonly SendJob[], holds: readonly LaneHold[] = []): string[] {
+  void holds;
   const lanes = new Map<string, SendJob[]>();
   for (const job of jobs) {
     const key = laneKey(job);
@@ -83,17 +86,9 @@ export function runnableJobIds(jobs: readonly SendJob[], holds: readonly LaneHol
   }
   const ids: string[] = [];
   for (const list of lanes.values()) {
-    const head = list[0];
-    if (!head) continue;
-    const blocked = holds.some((hold) => (
-      hold.creatorId === head.creatorId
-      && hold.threadKey === head.threadKey
-      && !list.some((job) => job.clientId === hold.clientId && (job.state === "queued" || job.state === "sending"))
-    ));
-    if (blocked) continue;
     for (const job of list) {
-      if (job.state === "sent" || job.state === "awaiting") continue;
-      if (job.state === "error" || job.state === "sending") break;
+      if (job.state === "sent" || job.state === "awaiting" || job.state === "error") continue;
+      if (job.state === "sending") break;
       ids.push(job.clientId);
       break;
     }
@@ -105,8 +100,63 @@ export function bubbleCaption(state: SendJobState, reason: string | null): strin
   if (state === "queued" || state === "sending") return "Enviando…";
   if (state === "awaiting") return "Pendiente de confirmar";
   if (state === "error" && reason?.trim() === "Envío en seco") return "Envío en seco";
-  if (state === "error") return `No se envió: ${reason?.trim() || "No se envió"}`;
+  if (state === "error") {
+    const text = reason?.trim();
+    if (!text || text === "no enviado") return "No se envió";
+    return `No se envió: ${text}`;
+  }
   return null;
+}
+
+/** Pieza del servidor (pendingOut). «Marcar como revisado» solo si sigue pendiente de confirmar. */
+export function pendingCaption(item: {
+  scheduledAt: string | null;
+  authorName: string | null;
+  status: "pending" | "error" | "sending";
+  stale?: boolean;
+  errorReason: string | null;
+}): string {
+  if (item.status === "sending" && item.stale) return "Hay que resolver";
+  if (item.status === "sending") return "Enviando…";
+  if (item.status === "error") return bubbleCaption("error", item.errorReason) ?? "No se envió";
+  if (item.scheduledAt) return `Pendiente · programado ${item.scheduledAt.slice(0, 16).replace("T", " ")} · ${item.authorName ?? "Sin datos"} · no enviado`;
+  if (item.errorReason === "Pendiente de confirmar") return "Pendiente de confirmar";
+  return "Pendiente · no enviado";
+}
+
+/** Acciones de la burbuja del servidor. Un error «no enviado» no ofrece revisar, sí descartar. */
+export function pendingBubbleActions(
+  item: { status: string; errorReason: string | null; dedupeKey?: string | null; authorId: string | null },
+  userId: string | null,
+  role: string | null,
+): { retry: boolean; discard: boolean; review: boolean; restore: boolean; menu: boolean } {
+  const mine = item.authorId != null && item.authorId === userId;
+  const failed = item.status === "error";
+  const awaiting = item.status === "pending" && item.errorReason === "Pendiente de confirmar";
+  const dry = item.errorReason === "Envío en seco";
+  const retry = failed && mine && !item.dedupeKey && !dry;
+  const discard = failed && mine;
+  const review = awaiting && role === "owner";
+  const restore = retry;
+  return { retry, discard, review, restore, menu: discard || retry || restore };
+}
+
+/** Un «sending» que no vuelve pasa a error. No reenvía. */
+export function expireStuckSending<T extends SendJob>(
+  jobs: readonly T[],
+  now: number,
+  waitMs: number,
+): { jobs: T[]; expiredIds: string[] } {
+  const expiredIds: string[] = [];
+  const next = jobs.map((job) => {
+    const started = "sendingAt" in job && typeof (job as T & { sendingAt?: number }).sendingAt === "number"
+      ? (job as T & { sendingAt?: number }).sendingAt ?? job.at
+      : job.at;
+    if (job.state !== "sending" || now - started < waitMs) return job;
+    expiredIds.push(job.clientId);
+    return { ...job, state: "error" as const };
+  });
+  return { jobs: expiredIds.length > 0 ? next : [...jobs], expiredIds };
 }
 
 /**
@@ -161,7 +211,7 @@ export function priceLabelFromCents(cents: number | null): string | null {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-/** Solo el error del usuario que mira frena su cola. El de otro chatter no. */
+/** Errores propios en el servidor, para pintarlos. Ya no frenan los textos nuevos. */
 export function holdsForUser(
   items: readonly { id: string; creatorId: string; threadKey: string | null; status: string; authorId: string | null }[],
   userId: string | null,

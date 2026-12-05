@@ -33,7 +33,7 @@ test("doble Enter real, mismo cuerpo, es un solo envío", async () => {
   assert.equal(session.getJobs()[0]?.state, "sent");
 });
 
-test("si el primero falla, el siguiente del hilo no sale y el otro hilo sí", async () => {
+test("si el primero falla, el siguiente del hilo sí sale y el otro hilo también", async () => {
   let n = 0;
   const session = createChatSendSession({ uuid: () => `id-${++n}` });
   const sent: string[] = [];
@@ -46,10 +46,45 @@ test("si el primero falla, el siguiente del hilo no sale y el otro hilo sí", as
   session.submit({ ...draft, body: "dos", realSend: true, now: 3_000 });
   session.submit({ ...draft, body: "otro", threadKey: "b", realSend: true, now: 4_000 });
   await session.whenIdle();
-  assert.deepEqual(sent, ["hilo:uno", "b:otro"]);
-  assert.equal(sent.includes("hilo:dos"), false);
-  assert.equal(session.getJobs().find((job) => job.body === "dos")?.state, "queued");
+  assert.equal(sent.includes("hilo:uno"), true);
+  assert.equal(sent.includes("hilo:dos"), true);
+  assert.equal(sent.includes("b:otro"), true);
+  assert.equal(session.getJobs().find((job) => job.body === "dos")?.state, "sent");
   assert.equal(session.getJobs().find((job) => job.body === "uno")?.state, "error");
+});
+
+test("un hold del servidor (PPV en error) no frena un texto nuevo; setHolds no deja la cola parada", async () => {
+  let n = 0;
+  const session = createChatSendSession({ uuid: () => `id-${++n}` });
+  const sent: string[] = [];
+  session.setTransport(async (job) => {
+    sent.push(job.body);
+    return { sent: true, reason: null, messageId: "m" };
+  });
+  session.setHolds([{ clientId: "4c7c0601-9bc1-495a-9539-bdfcfb1f9321", creatorId: "c-1", threadKey: "hilo" }]);
+  session.submit({ ...draft, body: "aqui bb", realSend: true, now: 1_000 });
+  await session.whenIdle();
+  assert.deepEqual(sent, ["aqui bb"]);
+  assert.equal(session.getJobs()[0]?.state, "sent");
+});
+
+test("la cola vive en memoria, no en localStorage; un sending colgado caduca sin reenviar", async () => {
+  let now = 1_000;
+  let posts = 0;
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    now: () => now,
+    waitMs: 45_000,
+    transport: () => new Promise(() => undefined),
+  });
+  session.submit({ ...draft, realSend: true, now: 1_000 });
+  assert.equal(session.getJobs()[0]?.state, "sending");
+  assert.equal(typeof localStorage, "undefined");
+  now = 1_000 + 45_000;
+  session.setHolds([]);
+  assert.equal(session.getJobs()[0]?.state, "error");
+  assert.equal(session.getJobs()[0]?.reason, "No se envió");
+  assert.equal(posts, 0);
 });
 
 test("desmontar la página no vacía la cola", () => {

@@ -1,6 +1,7 @@
 import {
   acceptSend,
   applyDiscardResult,
+  expireStuckSending,
   runnableJobIds,
   shouldWarnOnLeave,
   type LaneHold,
@@ -132,13 +133,23 @@ export function createChatSendSession(options?: {
   }
 
   function pump() {
+    const now = (options?.now ?? Date.now)();
+    const expired = expireStuckSending(jobs, now, options?.waitMs ?? SEND_WAIT_MS);
+    if (expired.expiredIds.length > 0) {
+      jobs = expired.jobs.map((job) => (
+        expired.expiredIds.includes(job.clientId) && job.state === "error" && job.reason == null
+          ? { ...job, reason: "No se envió" }
+          : job
+      ));
+      emit();
+    }
     const ids = runnableJobIds(jobs, holds);
     for (const id of ids) {
       if (running.has(id)) continue;
       const job = jobs.find((item) => item.clientId === id);
       if (!job || job.state !== "queued") continue;
       running.add(id);
-      patch(id, { state: "sending", reason: null });
+      patch(id, { state: "sending", reason: null, sendingAt: (options?.now ?? Date.now)() });
       const sending = jobs.find((item) => item.clientId === id) ?? job;
       void deliver({ ...sending, state: "sending" }).finally(() => {
         running.delete(id);
@@ -191,6 +202,7 @@ export function createChatSendSession(options?: {
     },
     setHolds(next: LaneHold[]) {
       holds = next;
+      pump();
     },
     /** Enter envía. Mayúsculas+Enter es un salto de línea y no encola. */
     press(input: ComposerSend & { key: string; shiftKey: boolean; composing?: boolean; realSend: boolean; now?: number }): PressResult {

@@ -53,6 +53,8 @@ import {
   draftFromRejected,
   holdsForUser,
   pendingBesideLocal,
+  pendingBubbleActions,
+  pendingCaption,
   reconcileBubbles,
   type OutboundSend,
 } from "@/lib/send-queue";
@@ -431,6 +433,39 @@ function languageLabelOf(code: string): string {
 }
 
 const COMPOSER_LABELS: Record<string, string> = { es: "español", en: "inglés", pt: "portugués", de: "alemán" };
+
+function PendingSendMenu({
+  retry,
+  discard,
+  restore,
+  onRetry,
+  onDiscard,
+  onRestore,
+}: {
+  retry: boolean;
+  discard: boolean;
+  restore: boolean;
+  onRetry: () => void;
+  onDiscard: () => void;
+  onRestore: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="relative inline-block">
+      <button type="button" aria-label="Opciones del envío" aria-expanded={open} className="px-1 text-[#2456c7]" onClick={() => setOpen((value) => !value)}>•••</button>
+      {open ? (
+        <>
+          <button type="button" aria-label="Cerrar menú del envío" className="fixed inset-0 z-20 cursor-default" onClick={() => setOpen(false)} />
+          <span role="menu" className="absolute right-0 z-30 mt-1 min-w-[9rem] rounded-lg border border-[#e6e8ee] bg-white py-1 text-left text-[11px] shadow-lg">
+            {retry ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onRetry(); }}>Reintentar</button> : null}
+            {discard ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onDiscard(); }}>Descartar</button> : null}
+            {restore ? <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-[#2456c7] hover:bg-[#f4f7ff]" onClick={() => { setOpen(false); onRestore(); }}>Recuperar</button> : null}
+          </span>
+        </>
+      ) : null}
+    </span>
+  );
+}
 
 function OutboundBubbleView({
   job,
@@ -1350,6 +1385,10 @@ export function RealChatsPage() {
       setError(sessionErrorText(err));
       return;
     }
+    const nextPending = pendingRef.current.filter((item) => item.id !== clientId);
+    pendingRef.current = nextPending;
+    setPendingOut(nextPending);
+    chatSendSession.setHolds(holdsForUser(nextPending, user?.id ?? null));
     chatSendSession.remove(clientId);
     await refresh();
   }
@@ -2212,31 +2251,39 @@ export function RealChatsPage() {
               ))}
               {pendingBesideLocal(pendingForThread(unmatchedPending(pendingOut), selected), jobList).map((item) => {
                 const recovered = draftFromPending(item);
-                const mine = item.authorId != null && item.authorId === user?.id;
                 return (
                   <li key={item.id} className="text-right">
                     {item.vault.length > 0 ? <VaultThumbRow creatorId={item.creatorId} pieces={item.vault} /> : null}
                     <p className="inline-block max-w-[70%] rounded-2xl border border-dashed border-[#c5cad6] px-3 py-2 text-sm">{item.body}</p>
                     {recovered.priceLabel ? <p className="mt-1 text-[10px] text-[#6d7585]">Precio {recovered.priceLabel}</p> : null}
-                    <p className="mt-1 text-[10px] text-[#8a5a12]">{item.status === "error" ? bubbleCaption("error", item.errorReason) : pendingCaption(item)}</p>
+                    <p className="mt-1 text-[10px] text-[#8a5a12]">{pendingCaption(item)}</p>
                     {item.status === "sending" && item.stale ? (
                       <p className="mt-1 flex justify-end gap-2 text-[10px]">
                         <button type="button" className="text-[#2456c7]" onClick={() => void resolveStale(item.id, "sent")}>Salió</button>
                         <button type="button" className="text-[#2456c7]" onClick={() => void resolveStale(item.id, "error")}>No salió</button>
                       </p>
                     ) : null}
-                    {item.status === "error" && mine ? (
-                      <p className="mt-1 flex justify-end gap-2 text-[10px]">
-                        {item.dedupeKey || item.errorReason === "Envío en seco" ? null : <button type="button" className="text-[#2456c7]" onClick={() => retrySend(item.id)}>Reintentar</button>}
-                        <button type="button" className="text-[#2456c7]" onClick={() => void discardSend(item.id)}>Descartar</button>
-                        {item.dedupeKey || item.errorReason === "Envío en seco" ? null : <button type="button" className="text-[#2456c7]" onClick={() => restoreDraft(recovered)}>Recuperar</button>}
-                      </p>
-                    ) : null}
-                    {item.errorReason === "Pendiente de confirmar" && teamAccess?.role === "owner" ? (
-                      <p className="mt-1 flex justify-end text-[10px]">
-                        <button type="button" className="text-[#2456c7]" onClick={() => void reviewSend(item.id)}>Marcar como revisado</button>
-                      </p>
-                    ) : null}
+                    {(() => {
+                      const actions = pendingBubbleActions(item, user?.id ?? null, teamAccess?.role ?? null);
+                      return (
+                        <p className="mt-1 flex justify-end gap-2 text-[10px]">
+                          {actions.retry ? <button type="button" className="text-[#2456c7]" onClick={() => retrySend(item.id)}>Reintentar</button> : null}
+                          {actions.discard ? <button type="button" className="text-[#2456c7]" onClick={() => void discardSend(item.id)}>Descartar</button> : null}
+                          {actions.restore ? <button type="button" className="text-[#2456c7]" onClick={() => restoreDraft(recovered)}>Recuperar</button> : null}
+                          {actions.review ? <button type="button" className="text-[#2456c7]" onClick={() => void reviewSend(item.id)}>Marcar como revisado</button> : null}
+                          {actions.menu ? (
+                            <PendingSendMenu
+                              retry={actions.retry}
+                              discard={actions.discard}
+                              restore={actions.restore}
+                              onRetry={() => retrySend(item.id)}
+                              onDiscard={() => void discardSend(item.id)}
+                              onRestore={() => restoreDraft(recovered)}
+                            />
+                          ) : null}
+                        </p>
+                      );
+                    })()}
                   </li>
                 );
               })}
@@ -2961,16 +3008,6 @@ function selectionOffsets(root: HTMLElement): { start: number; end: number } {
   before.setEnd(range.startContainer, range.startOffset);
   const start = before.toString().length;
   return { start, end: start + range.toString().length };
-}
-
-function pendingCaption(item: { scheduledAt: string | null; authorName: string | null; status: "pending" | "error" | "sending"; stale?: boolean; errorReason: string | null }): string {
-  if (item.status === "sending" && item.stale) return "Hay que resolver";
-  if (item.status === "sending") return "Enviando…";
-  if (item.status === "error" && item.errorReason === "no enviado") return "no enviado";
-  if (item.status === "error") return `No se envió: ${item.errorReason ?? "No se envió"}`;
-  if (item.scheduledAt) return `Pendiente · programado ${item.scheduledAt.slice(0, 16).replace("T", " ")} · ${item.authorName ?? "Sin datos"} · no enviado`;
-  if (item.errorReason === "Pendiente de confirmar") return "Pendiente de confirmar";
-  return "Pendiente · no enviado";
 }
 
 function chatPhase(data: CreatorChatList | null, creatorId: string | null, running: boolean): ChatSyncInput {
