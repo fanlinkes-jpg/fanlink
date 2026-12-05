@@ -1,3 +1,4 @@
+import { clampVaultOffset } from "../../../src/lib/vault-offset.ts";
 import type { Page } from "playwright";
 import { logSafeText, urlLogShape } from "../live/log-safe.ts";
 import { parseVaultBundle, vaultFolderMark } from "./vault-model.ts";
@@ -33,7 +34,6 @@ export function parseVaultPayload(payload: unknown): VaultFile[] {
 
 const VAULT_LIST_CAP = 100;
 const VAULT_MEDIA_CAP = 40;
-const VAULT_OFFSET_CAP = 2_000;
 
 /** El fetch suelto no firma la petición: OnlyFans la rechaza y el panel queda vacío. */
 export function chooseVaultPayloads(direct: readonly unknown[], fromPage: readonly unknown[]): unknown[] {
@@ -72,7 +72,7 @@ function trimVaultPayloads(payloads: readonly unknown[]): unknown[] {
 
 /** Una página por clic. Copia el JSON que OnlyFans pide al abrir /my/vault. No hace un fetch sin firma. */
 export async function readVaultFromPage(page: Page, listId = "all", offset = 0): Promise<unknown[]> {
-  const cleanOffset = Number.isFinite(offset) && offset > 0 ? Math.min(VAULT_OFFSET_CAP, Math.floor(offset)) : 0;
+  const cleanOffset = clampVaultOffset(offset);
   const cleanList = listId.trim().slice(0, 80) || "all";
   const fromPage = await readOpenedVault(page, cleanList, cleanOffset);
   const counts = countVault(fromPage);
@@ -121,7 +121,7 @@ async function openFolder(page: Page, found: unknown[], pending: Array<Promise<v
 }
 
 async function scrollForMore(page: Page, found: unknown[], pending: Array<Promise<void>>, offset: number): Promise<void> {
-  const target = Math.min(VAULT_OFFSET_CAP, offset + 1);
+  const target = clampVaultOffset(offset + 1);
   const deadline = Date.now() + 8_000;
   while (Date.now() < deadline && countVault(found).files < target && countVault(found).files < VAULT_MEDIA_CAP) {
     await page.mouse.wheel(0, 1_400).catch(() => undefined);

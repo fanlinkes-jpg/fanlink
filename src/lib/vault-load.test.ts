@@ -114,3 +114,14 @@ test("un id numérico de la lista casa con el string de la UI y no hereda Todos"
   assert.deepEqual(nextVaultLibrary("2901", [{ id: "todos" }], [{ id: "clip-a" }]), [{ id: "todos" }]);
   assert.deepEqual(nextVaultLibrary(null, [], [{ id: "todos" }]), [{ id: "todos" }]);
 });
+
+test("vaultNeedsMore: una rejilla que no desborda pide la página siguiente sin scroll", async () => {
+  const { vaultNeedsMore } = await import("./vault-load.ts");
+  const base = { scrollTop: 0, clientHeight: 600, scrollHeight: 600, hasMore: true, reading: false };
+  assert.equal(vaultNeedsMore(base), true);
+  assert.equal(vaultNeedsMore({ ...base, hasMore: false }), false);
+  assert.equal(vaultNeedsMore({ ...base, reading: true }), false);
+  assert.equal(vaultNeedsMore({ ...base, clientHeight: 0, scrollHeight: 0 }), false);
+  assert.equal(vaultNeedsMore({ ...base, scrollHeight: 4_000 }), false);
+  assert.equal(vaultNeedsMore({ ...base, scrollHeight: 4_000, scrollTop: 3_300 }), true);
+});

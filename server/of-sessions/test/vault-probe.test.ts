@@ -108,8 +108,9 @@ test("el sondeo guarda la forma y no un secreto", () => {
   assert.equal(sanitizeVaultShape(100000), "id");
   assert.equal(sanitizeVaultShape(22), 22);
   const lines: string[] = [];
-  assert.equal(boundVaultOffset(9000, 40, (line) => lines.push(line)), VAULT_OFFSET_CAP);
-  assert.match(lines[0] ?? "", /corte offset tope=2000 pedido=9000 desde=40/);
+  assert.equal(boundVaultOffset(VAULT_OFFSET_CAP + 3000, 40, (line) => lines.push(line)), VAULT_OFFSET_CAP);
+  assert.match(lines[0] ?? "", new RegExp(`corte offset tope=${VAULT_OFFSET_CAP} pedido=${VAULT_OFFSET_CAP + 3000} desde=40`));
+  assert.equal(boundVaultOffset(9000, 40, () => undefined), 9000);
   assert.equal(boundVaultOffset(80, 40, () => undefined), 80);
   assert.equal(readProbeFolders(["--account", "3zk7kbr", "--folders"]), true);
   const picked = pickSmallVideoFolder([{

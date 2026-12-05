@@ -11,6 +11,7 @@ import { fetchSignedVault } from "../../../server/of-sessions/sync/of-chat-api.t
 import { persistVaultRead } from "../../../server/of-sessions/sync/vault-store.ts";
 import { rememberVaultThumbs } from "../../../server/of-sessions/sync/vault-thumbs.ts";
 import { vaultTailBusy } from "../../../server/of-sessions/sync/vault-pace.ts";
+import { refreshVaultInBackground, vaultHasMirrorLists } from "../../../server/of-sessions/sync/vault-refresh.ts";
 import { errorCode, vaultAccountProblem, vaultDiag } from "../../../server/of-sessions/sync/vault-diag.ts";
 import { continueVaultSlowly, walkVault } from "../../../server/of-sessions/sync/vault-walk.ts";
 import { openProfileThumbs } from "../../../server/of-sessions/sync/vault-owner.ts";
@@ -25,7 +26,11 @@ export const Route = createFileRoute("/api/vault-query")({
           const access = await ensureStaff(sql, userId, !authConfigured && userId === DEV_USER_ID);
           const creatorIds = await scopedCreatorIds(sql, access);
           const raw = await request.text();
-          if (creatorAllowed({ userId: access.userId, role: access.role, perms: access.perms, creatorIds }, bodyCreatorId(raw))) await refreshVault(sql, raw);
+          const askedCreator = bodyCreatorId(raw);
+          // Las carpetas salen de la copia al momento: el refresco de OnlyFans va por detrás y no se espera (salvo la primera vez, 3 s).
+          if (creatorAllowed({ userId: access.userId, role: access.role, perms: access.perms, creatorIds }, askedCreator)) {
+            await refreshVaultInBackground({ creatorId: askedCreator, run: () => refreshVault(sql, raw), hasMirror: () => vaultHasMirrorLists(sql, askedCreator) });
+          }
           return handleVaultQuery(new Request(request.url, { method: "POST", headers: { "content-type": "application/json" }, body: raw }), {
             session: async () => ({ userId: access.userId, role: access.role, perms: access.perms, creatorIds }),
             sql,

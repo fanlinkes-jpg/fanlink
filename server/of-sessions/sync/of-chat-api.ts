@@ -1,3 +1,4 @@
+import { clampVaultOffset } from "../../../src/lib/vault-offset.ts";
 import { effectiveUserAgent } from "../sessions/native-identity.ts";
 import { domainMatches, isCookieUnexpired, type StorageCookie, type StorageStateFile } from "../sessions/storage-state.ts";
 import { backoffDelayMs } from "./backoff.ts";
@@ -45,6 +46,8 @@ export type SignedChats = {
   rotatedCookies: StorageCookie[];
   /** Hubo al menos un HTTP 200. Un 401 no cuenta como lectura buena. */
   accepted?: boolean;
+  /** La lectura soltó el turno entre dos peticiones porque había algo más urgente esperando: va a medias y no es un fallo. */
+  yielded?: boolean;
 };
 
 export type SignedChatOptions = {
@@ -72,6 +75,8 @@ export type SignedChatDeps = {
   /** Solo para el log si falta unreadMessagesCount. No entra en el motivo. */
   creatorId?: string | null;
   log?: (line: string) => void;
+  /** Se mira ANTES de cada petición (entre hilo e hilo, entre páginas de lista y entre fans del gasto). Si dice true, la lectura termina ahí. */
+  shouldYield?: () => boolean;
 };
 
 export function sessionForApi(state: StorageStateFile, nowMs: number): { cookie: string; userId: string; xBc: string } | { reason: string } {
@@ -119,6 +124,12 @@ export async function fetchSignedChats(state: StorageStateFile, deps: SignedChat
   let accepted = false;
 
   let failure: string | null = null;
+  let yielded = false;
+  const yieldNow = (): boolean => {
+    if (yielded) return true;
+    if (deps.shouldYield?.() === true) yielded = true;
+    return yielded;
+  };
   const take = (page: JsonPage): SignedChats | null => {
     rotatedCookies.push(...page.rotatedCookies);
     if (page.ok && page.status === 200) accepted = true;
@@ -151,6 +162,7 @@ export async function fetchSignedChats(state: StorageStateFile, deps: SignedChat
 
   if (messageMode === "open") {
     for (const threadKey of opened) {
+      if (yieldNow()) break;
       const read = await readMessagePages(request, threadKey, threadKey, auth.userId, pageCap);
       messages = mergeMessages(messages, read.messages);
       const stopped = take(read.page);
@@ -164,6 +176,7 @@ export async function fetchSignedChats(state: StorageStateFile, deps: SignedChat
     let pages = 0;
     const known = new Set<string>();
     while (pages < maxPages && threads.length < cap) {
+      if (yieldNow()) break;
       pages += 1;
       const listPath = chatListPagePath(offset);
       const list = await request(listPath);
@@ -194,6 +207,8 @@ export async function fetchSignedChats(state: StorageStateFile, deps: SignedChat
       threads,
       visibleIds: [],
       request: async (path) => {
+        // Entre fan y fan también se cede el turno.
+        if (yieldNow()) return { ok: false, status: 0, body: null, retryAfterMs: 0, sessionRejected: false, yielded: true };
         const page = await request(path);
         return {
           ok: page.ok,
@@ -237,6 +252,7 @@ export async function fetchSignedChats(state: StorageStateFile, deps: SignedChat
     retryAfterMs: 0,
     rotatedCookies,
     accepted,
+    ...(yielded ? { yielded: true } : {}),
   };
 }
 
@@ -376,10 +392,8 @@ export async function fetchSignedVault(state: StorageStateFile, deps: {
   if ("reason" in auth) return { ...empty, reason: auth.reason };
   const rules = await loadSignRules(deps.fetch, deps.now());
   const list = listId.trim().slice(0, 80) || "all";
-  const skip = Number.isFinite(offset) && offset > 0 ? Math.min(2_000, Math.floor(offset)) : 0;
-  const listSkip = Number.isFinite(options?.listOffset) && (options?.listOffset ?? 0) > 0
-    ? Math.min(2_000, Math.floor(options?.listOffset ?? 0))
-    : 0;
+  const skip = clampVaultOffset(offset);
+  const listSkip = clampVaultOffset(options?.listOffset);
   const wantLists = options?.includeLists ?? skip === 0;
   const wantMedia = options?.includeMedia !== false;
   const payloads: unknown[] = [];

@@ -9,8 +9,8 @@ import { openProfileThumbs } from "./vault-owner.ts";
 import { loadVaultMirror, mirroredFolderItems, persistVaultRead } from "./vault-store.ts";
 import { VAULT_MEDIA_LIMIT } from "./of-chat-api.ts";
 import { rememberVaultThumbs, type ThumbBrowser } from "./vault-thumbs.ts";
-import { walkVault } from "./vault-walk.ts";
-import { vaultPageWaitMs } from "./vault-pace.ts";
+import { continueVaultSlowly, vaultEndSeen, walkVault } from "./vault-walk.ts";
+import { vaultTailBusy } from "./vault-pace.ts";
 
 
 export type VaultReadPurpose = "chat" | "masivo";
@@ -43,6 +43,8 @@ export type VaultReadDeps = {
   access: { role: "owner" | "member"; perms: readonly string[]; creatorIds?: readonly string[] };
   openBrowser?: () => Promise<ThumbBrowser | null>;
   sleep?: (ms: number) => Promise<void>;
+  /** Precarga de fondo del resto de la lista tras la primera página (producción la activa). Sin probar contra OnlyFans. */
+  prefetch?: boolean;
 };
 
 export type VaultPageResult = {
@@ -83,13 +85,14 @@ export async function readChatVaultView(
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   if (!input.refresh) {
     try {
-      const cached = await cachedVaultPage(deps.sql, input.creatorId, list, offset);
+      const cached = await cachedVaultPage(deps.sql, input.creatorId, list, offset, now());
       if (cached) return cached;
     } catch {
       // Sin cache usable: se lee en vivo.
     }
   }
-  if (offset > 0) await sleep(vaultPageWaitMs(Math.random()));
+  // Sin espera propia por página: el hueco de 1,5 s por cuenta (readVaultPath) ya separa las peticiones.
+  // Antes cada página esperaba 3-4,5 s más, también cuando la persona ya estaba mirando.
   const walked = await walkVault({
     creatorId: input.creatorId,
     listId: list,
@@ -128,6 +131,10 @@ export async function readChatVaultView(
     return { items: [], reason: walked.reason ?? "No se ha podido leer la bóveda.", hasMore: false, nextOffset: offset, cached: walked.cached };
   }
   enqueueVaultThumbs(rememberPageThumbs({ ...deps, now }, account.id, input.creatorId, saved, state, list, offset));
+  // Al abrir una lista (offset 0), el resto se precarga de fondo. En otra página solo si no hay ya una precarga en curso.
+  if (deps.prefetch === true && walked.hasMore && !walked.cached && (offset === 0 || !vaultTailBusy(input.creatorId))) {
+    continueVaultSlowly({ creatorId: input.creatorId, accountId: account.id, listId: list, offset: walked.nextOffset, state, fetch: deps.fetch, now, sql: deps.sql, sleep, follow: false, prefetch: true });
+  }
   return {
     items: walked.items.map((item) => ({ id: item.id, title: item.title ?? "", kind: item.kind })),
     reason: null,
@@ -138,7 +145,7 @@ export async function readChatVaultView(
 }
 
 /** Página ya sincronizada en disco: se pinta al instante y el cliente pide el refresco. */
-export async function cachedVaultPage(sql: ReadSql, creatorId: string, listId: string, offset: number): Promise<VaultPageResult | null> {
+export async function cachedVaultPage(sql: ReadSql, creatorId: string, listId: string, offset: number, now = Date.now()): Promise<VaultPageResult | null> {
   const start = Math.max(0, Math.floor(offset));
   const limit = VAULT_MEDIA_LIMIT;
   const source = listId && listId !== "all"
@@ -149,7 +156,8 @@ export async function cachedVaultPage(sql: ReadSql, creatorId: string, listId: s
   return {
     items: slice.map((item) => ({ id: item.id, title: item.title ?? "", kind: item.kind })),
     reason: null,
-    hasMore: source.length > start + slice.length,
+    // La copia en disco puede ser solo lo leído hasta ahora: sin que OnlyFans haya dicho que se acabó, hay más.
+    hasMore: source.length > start + slice.length || !vaultEndSeen(creatorId, listId || "all", now),
     nextOffset: start + slice.length,
     cached: true,
   };

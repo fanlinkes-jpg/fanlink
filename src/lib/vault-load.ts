@@ -125,3 +125,13 @@ export function nextVaultLibrary<T>(openFolderId: unknown, library: readonly T[]
   if (openFolderId != null && String(openFolderId).trim() !== "") return [...library];
   return [...incoming];
 }
+
+/**
+ * La rejilla pide la página siguiente al llegar al final. Si no desborda (pocos medios, filtro de tipo,
+ * ventana alta) nunca hay scroll y el evento no sale: este mismo criterio, mirado al pintar, la pide.
+ */
+export function vaultNeedsMore(view: { scrollTop: number; clientHeight: number; scrollHeight: number; hasMore: boolean; reading: boolean }): boolean {
+  if (!view.hasMore || view.reading) return false;
+  if (view.clientHeight <= 0) return false;
+  return view.scrollTop + view.clientHeight >= view.scrollHeight - 160;
+}
