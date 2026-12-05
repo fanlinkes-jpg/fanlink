@@ -3,10 +3,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
-import { clearAccountChatPace } from "../sync/api-list-pace.ts";
+import { clearAccountChatPace, withAccountApiChat, withAccountApiSend } from "../sync/api-list-pace.ts";
+import { markChatMessageUnsent, patchChatMessageFlags } from "../sync/message-actions.ts";
 import { chatViewMemoMs, isChatWrite } from "../sync/chat-view-cache.ts";
-import { listChatCounters, listChats, listOpenHistory, noteHistoryCursor, saveChatRead } from "../sync/chat-store.ts";
-import { readLiveCursor } from "../sync/live.ts";
+import { listChatCounters, listChats, listThreadHistory, listOpenHistory, noteHistoryCursor, saveChatRead } from "../sync/chat-store.ts";
+import { liveCursorChanged, readLiveCursor } from "../sync/live.ts";
 import { clearSignRulesCache, startSignRulesWarmer, warmSignRules, RULES_WARM_MARGIN_MS } from "../sync/of-sign.ts";
 import { columnExists } from "../sync/schema-columns.ts";
 import { createShortMemo } from "../sync/short-memo.ts";
@@ -95,6 +96,120 @@ test("el resumen no devuelve un mensaje oculto", async () => {
   const hiddenKey = (await pg.query<{ message_key: string }>("select message_key from of_chat_message where creator_id = 'c1' and thread_key = 'f1' and hidden")).rows[0]?.message_key;
   assert.ok(hiddenKey);
   assert.equal(result.messages.some((message) => message.messageKey === hiddenKey), false);
+  await pg.close();
+});
+
+test("el resumen mantiene los mensajes huérfanos (hilo sin fila en of_chat_thread) como antes", async () => {
+  const { pg, sql } = await freshDb();
+  await seed(pg);
+  // Tres mensajes de un hilo sin fila: uno del fan, uno propio, una propina; y otro huérfano en el hilo abierto.
+  await pg.query(
+    `insert into of_chat_message (creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, synced_at, event_kind, event_cents)
+     values ('c1', 'o1', 'huerfano', 'huerfano', true, 'hola', now() - interval '3 hours', now(), null, null),
+            ('c1', 'o2', 'huerfano', 'huerfano', false, 'qué tal', now() - interval '2 hours', now(), null, null),
+            ('c1', 'o3', 'huerfano', 'huerfano', true, 'propina', now() - interval '1 hours', now(), 'propina', 300),
+            ('c1', 'o4', 'abierto', 'abierto', true, 'uno', now() - interval '4 hours', now(), null, null),
+            ('c1', 'o5', 'abierto', 'abierto', true, 'dos', now() - interval '5 hours', now(), null, null)`,
+  );
+  for (const open of [null, { creatorId: "c1", threadKey: "abierto" }]) {
+    const expected = (await pg.query<{ creator_id: string; message_key: string }>(OLD_DIGEST_KEYS, ["c1", "c2", open?.creatorId ?? "", open?.threadKey ?? ""])).rows
+      .map((row) => `${row.creator_id}:${row.message_key}`).sort();
+    const got = (await listChats(sql, ["c1", "c2"], { messages: "digest", open })).messages.map((m) => `${m.creatorId}:${m.messageKey}`).sort();
+    assert.deepEqual(got, expected, `igual que el SQL anterior (hilo abierto: ${open?.threadKey ?? "ninguno"})`);
+    // o3 es el último y la propina, o2 el último propio; o1 no es ninguno de los tres y no sale (igual que en un hilo con fila).
+    for (const key of ["o2", "o3"]) assert.ok(got.includes(`c1:${key}`), `el huérfano ${key} sale`);
+    assert.equal(got.includes("c1:o1"), false);
+  }
+  // El huérfano del hilo abierto sale completo (los dos mensajes).
+  const opened = (await listChats(sql, ["c1"], { messages: "digest", open: { creatorId: "c1", threadKey: "abierto" } })).messages;
+  assert.deepEqual(opened.filter((m) => m.threadKey === "abierto").map((m) => m.messageKey), ["o5", "o4"]);
+  // Un huérfano de otra creadora no se cuela, y un mensaje oculto tampoco.
+  await pg.query("insert into of_chat_message (creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, synced_at) values ('c2', 'o9', 'huerfano', 'huerfano', true, 'otra', now(), now())");
+  await pg.query("update of_chat_message set hidden = true where creator_id = 'c1' and message_key = 'o3'");
+  const c1 = (await listChats(sql, ["c1"], { messages: "digest", open: null })).messages.map((m) => m.messageKey);
+  assert.equal(c1.includes("o9"), false);
+  assert.equal(c1.includes("o3"), false);
+  await pg.close();
+});
+
+test("con el mismo sent_at el orden es siempre el mismo (desempate por message_key)", async () => {
+  const { pg, sql } = await freshDb();
+  await pg.query("insert into of_chat_thread (creator_id, thread_key, fan_key, last_message_at, synced_at) values ('c1', 't', 't', '2026-01-01T10:00:00Z', now())");
+  // Cinco mensajes con exactamente el mismo instante, insertados en desorden.
+  for (const key of ["m3", "m1", "m5", "m2", "m4"]) {
+    await pg.query(
+      "insert into of_chat_message (creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, synced_at) values ('c1', $1, 't', 't', true, $1, '2026-01-01T10:00:00Z', now())",
+      [key],
+    );
+  }
+  const open = { creatorId: "c1", threadKey: "t" };
+  const digest = (await listChats(sql, ["c1"], { messages: "digest", open })).messages.map((m) => m.messageKey);
+  assert.deepEqual(digest, ["m1", "m2", "m3", "m4", "m5"], "mismo orden siempre");
+  const noOpen = (await listChats(sql, ["c1"], { messages: "digest", open: null })).messages.map((m) => m.messageKey);
+  assert.deepEqual(noOpen, ["m5"], "el «último» con empate es el de mayor message_key, no uno al azar");
+  const full = (await listChats(sql, ["c1"], { messages: "full" })).messages.map((m) => m.messageKey);
+  assert.deepEqual(full, ["m1", "m2", "m3", "m4", "m5"]);
+  const history = (await listThreadHistory(sql, "c1", "t")).messages.map((m) => m.messageKey);
+  assert.deepEqual(history, ["m1", "m2", "m3", "m4", "m5"]);
+  await noteHistoryCursor(sql, "c1");
+  const cursor = (await pg.query<{ history_cursor: string }>("select history_cursor from of_chat_thread where creator_id = 'c1' and thread_key = 't'")).rows[0]?.history_cursor;
+  assert.equal(cursor, "m1", "el primer mensaje con empate es el de menor message_key");
+  await pg.close();
+});
+
+test("anular, ocultar y fijar un mensaje mueven el cursor del tiempo real", async () => {
+  const { pg, sql } = await freshDb();
+  await seed(pg);
+  // Todo lo guardado queda viejo: así solo mueve el cursor lo que escriba la acción.
+  const old = "2026-01-01T00:00:00Z";
+  await pg.query("update of_chat_message set synced_at = $1", [old]);
+  await pg.query("update of_chat_thread set synced_at = $1", [old]);
+  let cursor = await readLiveCursor(sql, "c1");
+  const step = async (name: string, act: () => Promise<boolean>) => {
+    assert.equal(await act(), true, name);
+    const next = await readLiveCursor(sql, "c1");
+    assert.ok(next != null && cursor != null && Date.parse(next) > Date.parse(cursor), `${name}: el cursor avanza`);
+    assert.ok(liveCursorChanged(cursor, next), `${name}: el SSE emite «chats»`);
+    cursor = next;
+  };
+  await step("fijar", () => patchChatMessageFlags(sql, { creatorId: "c1", messageId: "m1_1", pinned: true }));
+  await step("ocultar", () => patchChatMessageFlags(sql, { creatorId: "c1", messageId: "m1_2", hidden: true }));
+  await step("anular", () => markChatMessageUnsent(sql, { creatorId: "c1", messageId: "m1_3", byId: "u1", byName: "Ana", at: new Date().toISOString() }));
+  assert.equal(Date.parse((await readLiveCursor(sql, "c2")) ?? ""), Date.parse(old), "c2 sigue en su cursor viejo");
+  await pg.close();
+});
+
+test("con el memo de la bandeja activo: se reutiliza, y una escritura local la invalida y se ve al momento", async () => {
+  const { pg, sql: raw } = await freshDb();
+  await seed(pg);
+  let now = 5_000;
+  const memo = createShortMemo<Awaited<ReturnType<typeof listChats>>>({ ttlMs: chatViewMemoMs({}, false), now: () => now });
+  assert.equal(chatViewMemoMs({}, false), 1_500, "el memo de producción está activo en este test");
+  let selects = 0;
+  // Igual que setQueryObserver en el runtime: una escritura de chat de este proceso invalida el memo.
+  const sql: ReadSql = {
+    query: async <T,>(text: string, params: unknown[] = []) => {
+      if (/^\s*select/i.test(text)) selects += 1;
+      const rows = await raw.query<T>(text, params);
+      if (isChatWrite(text)) memo.invalidate();
+      return rows;
+    },
+  };
+  const load = () => memo.get("c1", () => listChats(sql, ["c1"], { messages: "digest", open: null }));
+  const first = await load();
+  const afterFirst = selects;
+  assert.ok(afterFirst > 0);
+  now += 1_000;
+  assert.equal(await load(), first, "dentro de 1,5 s es la misma respuesta");
+  assert.equal(selects, afterFirst, "sin consultas nuevas");
+  assert.equal(first.messages.some((m) => m.messageKey === "m1_1" && m.pinned === true), false);
+  await patchChatMessageFlags(sql, { creatorId: "c1", messageId: "m1_25", pinned: true });
+  const second = await load();
+  assert.notEqual(second, first, "la escritura invalida el memo");
+  assert.equal(second.messages.find((m) => m.messageKey === "m1_25")?.pinned, true, "lo fijado se ve sin esperar al plazo");
+  now += 1_600;
+  const third = await load();
+  assert.notEqual(third, second, "pasado el plazo se vuelve a leer");
   await pg.close();
 });
 
@@ -257,17 +372,16 @@ test("las reglas de firma se renuevan en segundo plano antes de caducar", async 
   clearSignRulesCache();
 });
 
-test("el gasto visible pide cada fan por separado en el carril: un envío entra entre dos", async () => {
+test("el gasto visible va por el carril chat (diseño de #47) y cede el turno entre fans si entra un envío", async () => {
   const rules = parseSignRules(rulesJson);
   assert.ok(rules);
   clearFanSpendCache();
   clearAccountChatPace();
   const events: string[] = [];
-  let laneCalls = 0;
-  let sendWaiting = false;
   let now = 1_700_000_000_000;
+  let sendDone: Promise<void> | undefined;
   const sql: ReadSql = { query: async () => [] };
-  await runVisibleFanSpend({
+  const result = await withAccountApiChat("acc-lane", () => runVisibleFanSpend({
     accountId: "acc-lane",
     creatorId: "3zk7kbr",
     fanIds: ["7", "8", "9"],
@@ -275,25 +389,21 @@ test("el gasto visible pide cada fan por separado en el carril: un envío entra 
     rules,
     fetch: async (url) => {
       events.push(`GET ${new URL(String(url)).pathname}`);
+      // Mientras se pide el primer fan llega un envío: queda esperando el carril.
+      if (!sendDone) sendDone = withAccountApiSend("acc-lane", async () => { events.push("ENVÍO"); });
       return new Response(JSON.stringify({ id: 1, subscribedOnData: { totalSumm: 1 } }), { status: 200 });
     },
     now: () => now,
     sleep: async (ms) => { now += ms; },
     sql,
     log: () => undefined,
-    lane: async (run) => {
-      laneCalls += 1;
-      // Entre una petición y la siguiente llega un envío: el carril lo deja pasar.
-      if (laneCalls === 2 && !sendWaiting) {
-        sendWaiting = true;
-        events.push("ENVÍO");
-      }
-      return run();
-    },
-  });
-  assert.equal(laneCalls, 3, "una entrada al carril por fan, no una para los tres");
-  const send = events.indexOf("ENVÍO");
-  assert.ok(send > 0 && send < events.length - 1, "el envío queda entre dos lecturas");
+  }));
+  assert.ok(sendDone, "el envío llegó a entrar en cola");
+  assert.equal(events.filter((e) => e.startsWith("GET")).length, 1, "tras el primer fan, con un envío esperando, no se piden más");
+  assert.deepEqual(Object.keys(result.byFan), ["7"], "los fans no pedidos no se marcan como «sin gasto»");
+  await sendDone;
+  assert.deepEqual(events.slice(-1), ["ENVÍO"], "el envío sale en cuanto el barrido suelta el turno");
+  clearAccountChatPace();
 });
 
 const OLD_OPEN_HISTORY = `

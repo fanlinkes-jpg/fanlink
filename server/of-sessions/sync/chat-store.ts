@@ -520,7 +520,7 @@ export function digestMessagesSql(input: {
   const open = `t.creator_id = $${input.openCreatorParam} and t.thread_key = $${input.openThreadParam}`;
   const pick = (extra: string, limit: number | string) => `(select m.creator_id, m.message_key from of_chat_message m
             where m.creator_id = t.creator_id and m.thread_key = t.thread_key${hiddenFilter}${extra}
-            order by m.sent_at desc limit ${limit})`;
+            order by m.sent_at desc, m.message_key desc limit ${limit})`;
   return `select creator_id, message_key, thread_key, fan_key, from_fan, body, sent_at, price_cents, purchased, synced_at,
               author_id, author_name, seen, automatic, media_count, media_seconds, media_preview,
               media_json, liked, reply_body, event_kind, event_cents, pinned, bookmarked,
@@ -537,6 +537,18 @@ export function digestMessagesSql(input: {
            select t.creator_id, t.thread_key, (${open}) as is_open
            from of_chat_thread t
            where t.creator_id in (${filter})
+           union all
+           -- Mensajes huérfanos (su hilo no tiene fila en of_chat_thread): antes salían en el resumen y se mantienen.
+           -- Se agrupan por el mismo índice y se descartan los que tienen hilo después de agrupar.
+           select g.creator_id, g.thread_key, (${open.replaceAll("t.", "g.")}) as is_open
+           from (
+             select m.creator_id, m.thread_key from of_chat_message m
+             where m.creator_id in (${filter})
+             group by m.creator_id, m.thread_key
+           ) g
+           where not exists (
+             select 1 from of_chat_thread t where t.creator_id = g.creator_id and t.thread_key = g.thread_key
+           )
          ) t
          cross join lateral (
            select k.creator_id, k.message_key from (
@@ -548,13 +560,13 @@ export function digestMessagesSql(input: {
              union
              (select m.creator_id, m.message_key from of_chat_message m
                where t.is_open and m.creator_id = t.creator_id and m.thread_key = t.thread_key${hiddenFilter}
-               order by m.sent_at desc limit ${OPEN_THREAD_MESSAGES})
+               order by m.sent_at desc, m.message_key desc limit ${OPEN_THREAD_MESSAGES})
            ) k
          ) keys
          join of_chat_message m on m.creator_id = keys.creator_id and m.message_key = keys.message_key
          left join staff_profile p on p.user_id = m.author_id
        ) recent
-       order by sent_at`;
+       order by sent_at, message_key`;
 }
 
 export async function listChats(
@@ -595,13 +607,13 @@ export async function listChats(
        select m.creator_id, m.message_key, m.thread_key, m.fan_key, m.from_fan, m.body, m.sent_at, m.price_cents, m.purchased, m.synced_at,
               m.author_id, coalesce(p.display_name, m.author_name) as author_name, m.seen, m.automatic, m.media_count, m.media_seconds, m.media_preview,
               m.media_json, m.liked, m.reply_body, m.event_kind, m.event_cents${flagSelect},
-              row_number() over (partition by m.creator_id, m.thread_key order by m.sent_at desc) as recent_rank
+              row_number() over (partition by m.creator_id, m.thread_key order by m.sent_at desc, m.message_key desc) as recent_rank
        from of_chat_message m
        left join staff_profile p on p.user_id = m.author_id
        where m.creator_id in (${filter})${hiddenFilter}
      ) recent
      where recent_rank <= ${RECENT_MESSAGES}
-     order by sent_at`,
+     order by sent_at, message_key`,
     creatorIds,
   );
   const meta = await sql.query<MetaRow>(
@@ -993,7 +1005,7 @@ async function attachOutboundAuthors(sql: ReadSql, creatorId: string, messages: 
       if (!claimedOk) continue;
       await sql.query(
         `update of_chat_message
-         set author_id = nullif($1, ''),
+         set author_id = nullif($1, ''), synced_at = now(),
              author_name = coalesce(author_name, (select author_name from of_chat_outbound where id = $4))
          where creator_id = $2 and message_key = $3 and author_id is null`,
         [draft.authorId, creatorId, decision.messageKey, draft.id],
@@ -1299,7 +1311,7 @@ export async function noteHistoryCursor(sql: ReadSql, creatorId: string): Promis
        cross join lateral (
          select m.message_key from of_chat_message m
          where m.creator_id = t.creator_id and m.thread_key = t.thread_key
-         order by m.sent_at asc limit 1
+         order by m.sent_at asc, m.message_key asc limit 1
        ) first
        where t.creator_id = $1 and t.history_cursor is null
      )
@@ -1366,7 +1378,7 @@ export async function listThreadHistory(sql: ReadSql, creatorId: string, threadK
      from of_chat_message m
      left join staff_profile p on p.user_id = m.author_id
      where m.creator_id = $1 and m.thread_key = $2${hiddenFilter}
-     order by m.sent_at asc
+     order by m.sent_at asc, m.message_key asc
      limit 2000`,
     [creatorId, threadKey],
   );
@@ -1419,7 +1431,7 @@ export async function ensureHistoryThread(sql: ReadSql, creatorId: string, threa
             null, $3, $4, false
      from (
        select m.thread_key, m.fan_key, m.sent_at, m.body,
-              row_number() over (order by m.sent_at desc) as rn
+              row_number() over (order by m.sent_at desc, m.message_key desc) as rn
        from of_chat_message m
        where m.creator_id = $1 and m.thread_key = $2
      ) src
@@ -1556,7 +1568,7 @@ export async function attributeLiveSend(sql: ReadSql, input: {
   );
   const threshold = new Date(Date.parse(input.controlSince) - LIVE_ATTRIBUTION_SKEW_MS).toISOString();
   await sql.query(
-    `update of_chat_message set author_id = $1
+    `update of_chat_message set author_id = $1, synced_at = now()
      where creator_id = $2 and message_key = $3 and author_id is null and sent_at >= $4`,
     [input.authorId, input.creatorId, input.messageId, threshold],
   );
