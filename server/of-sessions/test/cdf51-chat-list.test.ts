@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
+import { awaitAccountGap, clearAccountChatPace, REQUEST_GAP_MS } from "../sync/api-list-pace.ts";
 import { chatListPagePath, fetchSignedChatListPage, fetchSignedChatSearch } from "../sync/of-chat-api.ts";
 import { withDirectoryNames } from "../sync/history-scroll.ts";
 import type { SignRules } from "../sync/of-sign.ts";
@@ -79,4 +80,26 @@ test("CDF-51: withDirectoryNames no pisa nombres que ya vienen", async () => {
   const filled = await withDirectoryNames(threads, [JSON.stringify({ "1": { id: 1, name: "Uno", username: "uno" }, "2": { id: 2, name: "Otro", username: "otro" } })], 0);
   assert.equal(filled.find((t) => t.fanKey === "1")?.fanName, "Uno");
   assert.equal(filled.find((t) => t.fanKey === "2")?.fanName, "Ya");
+});
+
+test("CDF-49: el primer GET de fetchSignedChatSearch espera el hueco de 1,5 s", async () => {
+  clearAccountChatPace();
+  let now = 1_000_000;
+  const waits: number[] = [];
+  const urls: string[] = [];
+  await awaitAccountGap("acc-search", () => now, async () => undefined);
+  const read = await fetchSignedChatSearch(state(), {
+    rules,
+    now: () => now,
+    accountId: "acc-search",
+    sleep: async (ms) => { waits.push(ms); now += ms; },
+    fetch: (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return json({ list: [bare("1")], hasMore: false });
+    }) as typeof fetch,
+  }, { query: "reyes" });
+  assert.deepEqual(waits, [REQUEST_GAP_MS]);
+  assert.ok(urls.some((url) => url.includes("/chats")), urls.join(" "));
+  assert.equal(read.threads[0]?.fanKey, "1");
+  clearAccountChatPace();
 });

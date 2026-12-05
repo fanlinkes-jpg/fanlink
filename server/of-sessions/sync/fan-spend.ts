@@ -20,9 +20,11 @@ export type SpendPage = {
   body: unknown;
   retryAfterMs: number;
   sessionRejected: boolean;
+  /** CDF-49: el gasto suelta el turno porque hay un envío esperando. */
+  yielded?: boolean;
 };
 
-export type SpendStop = { status: number; retryAfterMs: number; sessionRejected: boolean };
+export type SpendStop = { status: number; retryAfterMs: number; sessionRejected: boolean; yielded?: boolean };
 
 type SubEntry = { at: number; byId: Map<string, number> };
 
@@ -150,7 +152,7 @@ export async function collectFanSpend(input: {
       const page = await input.request(path);
       if (halt) return;
       if (!page.ok) {
-        halt = { status: page.status, retryAfterMs: page.retryAfterMs, sessionRejected: page.sessionRejected };
+        halt = { status: page.status, retryAfterMs: page.retryAfterMs, sessionRejected: page.sessionRejected, yielded: page.yielded };
         return;
       }
       if (!userShapeLogged.has(input.accountId) && listsDebugEnabled()) {

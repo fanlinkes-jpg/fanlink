@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import { accountBackgroundHeld, clearAccountChatPace, holdAccountBackground, withAccountApi, withAccountApiUi, withAccountApiVault } from "../sync/api-list-pace.ts";
 import { clearVaultPace, folderReadPromoted, shareFolderRead } from "../sync/vault-pace.ts";
 
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let keep: ReturnType<typeof setInterval> | undefined;
+before(() => { keep = setInterval(() => undefined, 1000); });
+after(() => { if (keep) clearInterval(keep); });
 
 test("CDF-49: con la bóveda abierta no arranca el fondo, pero sí lo que espera una persona", async () => {
   clearAccountChatPace();

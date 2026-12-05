@@ -223,3 +223,55 @@ test("10 GET /users/{id} salen separados por REQUEST_GAP_MS y un 429 corta antes
     clearAccountPauses();
   }
 });
+
+test("CDF-49: el gasto cede entre fan y fan si hay un envío esperando y no pausa la cuenta", async () => {
+  if (!rules) throw new Error("reglas");
+  clearFanSpendCache();
+  clearAccountChatPace();
+  const { withAccountApiChat, withAccountApiSend } = await import("../sync/api-list-pace.ts");
+  const order: string[] = [];
+  let now = NOW;
+  let releaseFirst!: () => void;
+  const firstHold = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let firstStarted!: () => void;
+  const started = new Promise<void>((resolve) => { firstStarted = resolve; });
+  const sql: ReadSql = { async query() { return []; } };
+  const auth = { cookie: "auth_id=42; sess=ok", userId: "42", xBc: "huella" };
+  let blocked: string | null = null;
+  try {
+    const spend = withAccountApiChat("acc-yield", () => runVisibleFanSpend({
+      accountId: "acc-yield",
+      creatorId: "3zk7kbr",
+      fanIds: ["1", "2", "3"],
+      auth,
+      rules,
+      fetch: async (url) => {
+        const id = new URL(String(url)).pathname.split("/").pop() ?? "?";
+        order.push(`fan${id}`);
+        if (id === "1") {
+          firstStarted();
+          await firstHold;
+        }
+        return json(200, { id: Number(id), subscribedOnData: { totalSumm: 1 } });
+      },
+      now: () => now,
+      sleep: async (ms) => { now += ms; },
+      sql,
+      onBlock: (reason) => { blocked = reason; },
+    }));
+    await started;
+    const send = withAccountApiSend("acc-yield", async () => { order.push("send"); });
+    releaseFirst();
+    const [spent] = await Promise.all([spend, send]);
+    assert.deepEqual(order, ["fan1", "send"]);
+    assert.equal(spent.byFan["1"], 100);
+    assert.equal(spent.byFan["2"], undefined);
+    assert.equal(spent.byFan["3"], undefined);
+    assert.equal(blocked, null);
+    assert.equal(spent.blocked, false);
+  } finally {
+    releaseFirst();
+    clearFanSpendCache();
+    clearAccountChatPace();
+  }
+});

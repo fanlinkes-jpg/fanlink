@@ -6,7 +6,7 @@ import { type SendAccount } from "../send/gate.ts";
 import { canSeeOnlineFans, onlineBroadcastGate, visibleOnlineCreatorIds } from "../send/online-broadcast.ts";
 import type { SessionManager } from "../sessions/session-manager.ts";
 import { accountPause, noteAccountBlock } from "./backoff.ts";
-import { awaitAccountGap, REQUEST_GAP_MS, withAccountApiUi } from "./api-list-pace.ts";
+import { awaitAccountGap, REQUEST_GAP_MS, withAccountApiChat } from "./api-list-pace.ts";
 import { markOpenedChat, markOpenRejected, markReadGate } from "./mark-read.ts";
 import { backgroundChatListCap, CHAT_LIST_PAGE, fetchSignedChatListPage, fetchSignedChatSearch, sessionForApi } from "./of-chat-api.ts";
 import { netFetchOf } from "../net/account-net.ts";
@@ -166,7 +166,7 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
     [creatorId, fanIds],
   ).catch(() => [] as Array<{ fan_key: string; spent_cents: number | null }>);
   const knownSpend = new Map(known.map((row) => [row.fan_key, row.spent_cents]));
-  return withAccountApiUi(account.id, async () => runVisibleFanSpend({
+  return withAccountApiChat(account.id, async () => runVisibleFanSpend({
     accountId: account.id,
     creatorId,
     fanIds,
@@ -273,10 +273,13 @@ export async function searchChatsView(userId: string, input: { creatorId: string
   } catch {
     return { ok: false, hits: [], reason: "No se pudo leer.", untested: true };
   }
-  const read = await withAccountApiUi(account.id, () => fetchSignedChatSearch(state, {
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const read = await withAccountApiChat(account.id, () => fetchSignedChatSearch(state, {
     fetch: netFetchOf(sessions, account.id, "api2-lectura"),
     now: () => Date.now(),
-    usersGap: () => awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)), REQUEST_GAP_MS),
+    accountId: account.id,
+    sleep,
+    usersGap: () => awaitAccountGap(account.id, () => Date.now(), sleep, REQUEST_GAP_MS),
   }, { query: input.query, offset: 0 }));
   if (read.sessionRejected) {
     const epoch = sessions.sessionGeneration(account.id);
@@ -380,7 +383,7 @@ async function loadMoreChats(userId: string, input: { creatorId: string }): Prom
 
   /** Lee una página y guarda sus hilos. `stop` trae la respuesta final si la lectura no sirve. */
   const readPage = async (at: number): Promise<{ stop: ChatScrollResult } | { read: Awaited<ReturnType<typeof fetchSignedChatListPage>>; fresh: number }> => {
-    const read = await withAccountApiUi(account.id, async () => {
+    const read = await withAccountApiChat(account.id, async () => {
       await awaitAccountGap(account.id, () => Date.now(), sleep, REQUEST_GAP_MS);
       return fetchSignedChatListPage(state, { fetch: net, now: () => Date.now() }, { offset: at });
     });

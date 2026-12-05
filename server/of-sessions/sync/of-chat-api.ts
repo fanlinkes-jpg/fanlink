@@ -924,6 +924,9 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
    * (la lupa usa skip_users=all, como la web de OnlyFans) se completan con /users/list.
    */
   usersGap?: () => Promise<void>;
+  /** CDF-49: el primer GET también respeta el hueco de 1,5 s (la búsqueda va como chat). */
+  accountId?: string;
+  sleep?: (ms: number) => Promise<void>;
 }, input: { query: string; offset?: number }): Promise<{
   threads: ChatThread[];
   reason: string | null;
@@ -941,6 +944,8 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
     return { threads: [], reason: auth.reason, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
   }
   const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
+  // CDF-49: el primer GET de la lupa iba sin hueco y, al ir como chat, podía pegarse a menos de 1,5 s.
+  if (deps.accountId && deps.sleep) await awaitAccountGap(deps.accountId, deps.now, deps.sleep, REQUEST_GAP_MS);
   const page = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now());
   if (!page.ok) {
     return {
