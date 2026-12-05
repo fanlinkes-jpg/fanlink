@@ -18,7 +18,7 @@ import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
 import { ensureNoticeTab, listCreatorNotifications, markCreatorNotificationsRead, type NotificationListItem } from "@/lib/of-notifications";
-import { NOTIFICATION_TABS, TAB_LABEL, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, notificationOpensChat, panelNoticeRows, tabOf, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
+import { NOTIFICATION_TABS, TAB_LABEL, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, notificationOpensChat, panelNoticeRows, tabOf, keysToMarkOnPanelOpen, unseenCountsAfterSeeing, chatNoticeButtonCount, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
 import { NotificationFanCard } from "@/features/notification-card";
 import { PurchaseMessageDialog } from "@/features/purchase-message-dialog";
 import { purchaseComposeDraft } from "@/lib/purchase-detail";
@@ -27,7 +27,7 @@ import { canManageOfSessions } from "@/lib/access-policy";
 import { chatSyncLabel, headerSyncLabel, type ChatSyncInput } from "@/lib/chat-sync-label";
 import { sessionErrorText } from "@/lib/use-creator-sessions";
 import { inboxCreators, inboxThreadList, readInboxCreator, resolveInboxCreator, rowsForCreator, writeInboxCreator } from "@/lib/inbox-scope";
-import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
+import { setCreatorNoticeBadge, useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
 import { useAutoTranslate, useComposerLanguage, useTranslateMode } from "@/lib/ui-prefs";
 import { ComposerTranslationPanel, MessageTranslateButton, TranslateNotice, TranslateSpinner } from "@/features/translate-ui";
 import { useFanLanguage, useTranslated, useTranslatorSupport } from "@/lib/use-translator";
@@ -568,7 +568,6 @@ export function RealChatsPage() {
     remembered: rememberedInbox,
   });
   const noticeBadges = useCreatorNoticeBadges(creators.map((creator) => creator.id));
-  const noticeCount = inboxCreator ? noticeBadges[inboxCreator] ?? 0 : 0;
   useEffect(() => {
     if (!inboxCreator || inboxCreator === creatorId) return;
     writeInboxCreator(window.localStorage, inboxCreator);
@@ -644,11 +643,12 @@ export function RealChatsPage() {
   const [noteFilter, setNoteFilter] = useState<NotificationTab>("all");
   const [notes, setNotes] = useState<NoteRow[] | null>(null);
   const [noteCounts, setNoteCounts] = useState<NotificationCounts | null>(null);
+  const noticeCount = inboxCreator ? chatNoticeButtonCount(noteCounts?.all, noticeBadges[inboxCreator]) : 0;
   // Vistas con el panel abierto: se quedan a la vista hasta cerrarlo.
   const [noteNotice, setNoteNotice] = useState<string | null>(null);
   const [purchaseNote, setPurchaseNote] = useState<NoteRow | null>(null);
   const notesButton = useRef<HTMLButtonElement>(null);
-  const notesLive = useRef<{ seq: number; creatorId: string | null; tab: NotificationTab }>({ seq: 0, creatorId: null, tab: "all" });
+  const notesLive = useRef<{ seq: number; creatorId: string | null; tab: NotificationTab; marked: Set<string> }>({ seq: 0, creatorId: null, tab: "all", marked: new Set() });
   const notesOpenRef = useRef(false);
   notesOpenRef.current = notesOpen;
   // Una sola marca de Etiquetas por apertura de la pestaña y cuenta.
@@ -780,12 +780,18 @@ export function RealChatsPage() {
       currentTab: notesLive.current.tab,
     })) return;
     // Pastillas: no vistas según el visto del CRM, no el contador de OnlyFans.
-    setNoteCounts(pages.length === 1 ? pages[0]?.page?.unseenCounts ?? null : null);
-    const notices = pages.flatMap((entry) => entry.page?.sessionNotice ? [entry.page.sessionNotice] : []);
-    setNoteNotice(notices.length > 0 ? notices.join(" · ") : null);
     const incoming = pages.flatMap((entry) => entry.page?.items.map((item) => ({ ...item, creatorId: entry.id })) ?? [])
       .sort((left, right) => (right.occurredAt ?? "").localeCompare(left.occurredAt ?? ""));
-    setNotes(incoming);
+    const marked = notesLive.current.marked;
+    const merged = incoming.map((item) => (marked.has(noteKey(item)) ? { ...item, seen: true } : item));
+    setNotes(merged);
+    const fetchedCounts = pages.length === 1 ? pages[0]?.page?.unseenCounts ?? null : null;
+    const staleUnseen = incoming.filter((item) => marked.has(noteKey(item)) && !item.seen);
+    const nextCounts = staleUnseen.length > 0 ? unseenCountsAfterSeeing(fetchedCounts, staleUnseen) : fetchedCounts;
+    setNoteCounts(nextCounts);
+    if (creator && nextCounts?.all != null) setCreatorNoticeBadge(creator, nextCounts.all);
+    const notices = pages.flatMap((entry) => entry.page?.sessionNotice ? [entry.page.sessionNotice] : []);
+    setNoteNotice(notices.length > 0 ? notices.join(" · ") : null);
     if (tab === "tags" && notesOpenRef.current && tagsMarkedFor.current !== creator) {
       const unreadOf = pages[0]?.page?.counts?.tags ?? 0;
       if (unreadOf > 0) {
@@ -828,8 +834,16 @@ export function RealChatsPage() {
   function markNotes(rows: NoteRow[]) {
     const unread = rows.filter((item) => !item.seen);
     if (unread.length === 0) return;
+    // Recuerda las marcadas: un listado que salió antes no puede volver a subir el número.
     const chosen = new Set(unread.map((item) => noteKey(item)));
+    for (const key of chosen) notesLive.current.marked.add(key);
     setNotes((current) => current?.map((item) => (chosen.has(noteKey(item)) ? { ...item, seen: true } : item)) ?? current);
+    const currentUnread = unread.filter((item) => !inboxCreator || item.creatorId === inboxCreator);
+    setNoteCounts((current) => {
+      const next = unseenCountsAfterSeeing(current, currentUnread);
+      if (inboxCreator) setCreatorNoticeBadge(inboxCreator, next?.all ?? 0);
+      return next;
+    });
     const groups = new Map<string, string[]>();
     for (const item of unread) {
       const list = groups.get(item.creatorId) ?? [];
@@ -839,12 +853,22 @@ export function RealChatsPage() {
     for (const [id, keys] of groups) {
       void markCreatorNotificationsRead({ data: { creatorId: id, keys } }).then((result) => {
         // Bajan a la vez Todo y la categoría: el recuento sale del visto guardado en el servidor.
-        if (result.unseenCounts && id === notesLive.current.creatorId) setNoteCounts(result.unseenCounts);
+        if (result.unseenCounts && id === notesLive.current.creatorId) {
+          setNoteCounts(result.unseenCounts);
+          setCreatorNoticeBadge(id, result.unseenCounts.all ?? 0);
+        }
       }).catch(() => undefined);
     }
   }
 
-  // Ya no se marca sola a los 2 s: solo el clic (o abrir su chat). La marcada sigue en las últimas 10, como vista.
+  // Al abrir el panel, las visibles de esa pestaña quedan vistas en el CRM.
+  // Siguen en las últimas 10, marcadas como tales. El botón y las pestañas solo cuentan las no vistas.
+  useEffect(() => {
+    if (!notesOpen || notes == null) return;
+    const visible = panelNotes(notes, inboxCreator, noteFilter);
+    if (keysToMarkOnPanelOpen(visible).length === 0) return;
+    markNotes(visible);
+  }, [notesOpen, notes, inboxCreator, noteFilter]);
 
   function placeNotes() {
     const rect = notesButton.current?.getBoundingClientRect();

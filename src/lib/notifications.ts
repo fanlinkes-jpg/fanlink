@@ -762,6 +762,66 @@ export function notesResponseApplies(input: {
   return input.tab === input.currentTab;
 }
 
+/** Claves aún no vistas de las filas que el panel del chat está mostrando. */
+export function keysToMarkOnPanelOpen<T extends { key: string; seen: boolean }>(visibleRows: readonly T[]): string[] {
+  return [...new Set(visibleRows.filter((row) => !row.seen).map((row) => row.key).filter(Boolean))];
+}
+
+/**
+ * Baja las no vistas del CRM al marcar filas visibles. No inventa totales:
+ * solo resta en Todo y en la categoría de cada fila que aún no estaba vista.
+ */
+export function unseenCountsAfterSeeing(
+  counts: NotificationCounts | null,
+  rows: readonly { kind: NotificationKind; ofType?: string | null; seen: boolean }[],
+): NotificationCounts | null {
+  if (!counts) return counts;
+  const next = { ...counts };
+  for (const row of rows) {
+    if (row.seen) continue;
+    if (typeof next.all === "number" && next.all > 0) next.all -= 1;
+    const tab = noticeTab(row);
+    if (tab && tab !== "all" && typeof next[tab] === "number" && next[tab]! > 0) next[tab] -= 1;
+  }
+  return next;
+}
+
+/**
+ * Cifra del botón «Notificaciones N» del chat. Prefiere las no vistas del panel
+ * (`unseenCounts.all`) frente a un badge que aún no se ha enterado. 0 oculta el número.
+ */
+export function chatNoticeButtonCount(unseenAll: number | null | undefined, badge: number | null | undefined): number {
+  if (unseenAll != null) return unseenAll > 0 ? unseenAll : 0;
+  return badge != null && badge > 0 ? badge : 0;
+}
+
+type ChatPanelNotice = {
+  key: string;
+  kind: NotificationKind;
+  seen: boolean;
+  ofType?: string | null;
+  creatorId: string;
+};
+
+/**
+ * Al abrir el panel del chat, las visibles de esa pestaña quedan vistas.
+ * La lista las sigue mostrando; el botón y las pestañas solo cuentan las que
+ * siguen sin ver (las que no cabían en las 10, o las que lleguen después).
+ */
+export function chatNotificationPanelAfterOpen<T extends ChatPanelNotice>(
+  items: readonly T[],
+  counts: NotificationCounts | null,
+  creatorId: string | null,
+  tab: NotificationTab,
+): { items: T[]; keysToMark: string[]; unseenCounts: NotificationCounts | null; buttonCount: number } {
+  const visible = panelNoticeRows(items, creatorId, tab);
+  const keysToMark = keysToMarkOnPanelOpen(visible);
+  const markSet = new Set(keysToMark);
+  const nextItems = items.map((item) => (markSet.has(item.key) ? { ...item, seen: true } : item));
+  const unseenCounts = unseenCountsAfterSeeing(counts, visible);
+  return { items: nextItems, keysToMark, unseenCounts, buttonCount: chatNoticeButtonCount(unseenCounts?.all, 0) };
+}
+
 export function visibleNotifications(
   rows: NotificationRecord[],
   access: { role: "owner" | "member"; creatorIds: string[] } | null,
