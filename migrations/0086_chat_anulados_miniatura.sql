@@ -9,3 +9,7 @@ create table if not exists of_chat_media_kept (
   saved_at timestamptz not null default now(),
   primary key (creator_id, message_key, idx)
 );
+
+-- Para recortar por creadora las miniaturas más viejas.
+create index if not exists of_chat_media_kept_creator_saved_idx
+  on of_chat_media_kept (creator_id, saved_at);

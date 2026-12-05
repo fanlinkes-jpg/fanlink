@@ -201,6 +201,8 @@ Cron, por ejemplo a las 03:15 hora de Europe/Madrid, conservando 7 días (el pro
 
 Cada pasada deja `/var/backups/fanlink/AAAAMMDD-HHMM/fanlink.dump` (formato custom de `pg_dump`) y `fanlink-data.tgz` (profiles, sessions, proxies). El tar no incluye `data/backups`: las copias de un borrado de creadora no se mezclan con la copia diaria del host.
 
+El dump incluye la tabla `of_chat_media_kept` (migración `0086_chat_anulados_miniatura.sql`): miniaturas de mensajes anulados, como mucho 2 MiB por imagen y 10 por mensaje, con un tope de 200 por creadora. Los mensajes anulados antes de aplicar esa migración no tienen miniatura guardada.
+
 ### 2d-bis. Copias al borrar una creadora
 
 Al borrar una creadora desde Administrar → Creadoras (dueña o admin), primero se escribe una copia en el volumen de datos, en `data/backups/cuenta-<id>-<AAAAMMDD-HHMMSS>` (hora de Europe/Madrid), con permisos `700`/`600`. Ahí quedan `db.json` (filas de esa cuenta), `manifest.json`, un `pglite/` o `fanlink.dump` (`pg_dump -Fc`; la contraseña va en `PGPASSWORD`, no en la línea de comandos) y, si había ficheros, `archivos.tar.gz` (perfil, sesión, proxy y live-ready). Si esa copia falla, el borrado se aborta.
