@@ -61,7 +61,7 @@ import { hasLiveCookies } from "./site.ts";
 import { collectCreatorRead, type CollectedRead } from "../sync/collect.ts";
 import type { TxCursor } from "../sync/parse.ts";
 import { accountPause, noteAccountBlock, pauseWaitReason } from "../sync/backoff.ts";
-import { type AccountApiPriority, chatPaceOf, planChatPull, rememberChatPace, withAccountApi, withAccountApiChat, withAccountApiUi } from "../sync/api-list-pace.ts";
+import { accountApiYieldWaiting, type AccountApiPriority, chatPaceOf, planChatPull, rememberChatPace, withAccountApi, withAccountApiChat, withAccountApiUi } from "../sync/api-list-pace.ts";
 import { fetchSignedChats, fetchSignedUsersMe, type SignedChatOptions } from "../sync/of-chat-api.ts";
 import { applySignedRead, identityPatchFromRead, sessionRejectionConfirmed, signedReadsBlocked, successfulLoginPatch, SESSION_EXPIRED_LABEL, type SessionConfirmProbe } from "../sync/session-link.ts";
 import { collectChats, type CollectedChats } from "../sync/collect-chats.ts";
@@ -727,6 +727,7 @@ export class SessionManager {
         minGapMs: 300,
         accountId,
         creatorId,
+        shouldYield: () => accountApiYieldWaiting(accountId),
       }, { openThreadKeys, ...pull });
       if (read.sessionRejected) {
         await this.recordSignedRead(accountId, 401, read.reason, epoch).catch(() => undefined);
@@ -750,6 +751,7 @@ export class SessionManager {
         signatureRejected: read.signatureRejected,
         retryAfterMs: read.retryAfterMs,
         rotatedCookies: read.rotatedCookies,
+        ...(read.yielded ? { yielded: true } : {}),
         list: pull?.list ?? "full",
       };
     } catch (error) {
@@ -917,6 +919,7 @@ export class SessionManager {
       if (plan.list === "none" && keys.length === 0) {
         return { ...empty, reason: "la lista firmada espera el ritmo" };
       }
+      const paceBefore = chatPaceOf(accountId) ?? { openAt: 0, headAt: 0, fullAt: 0 };
       rememberChatPace(accountId, plan.next);
       const startedAt = new Date(now).toISOString();
       try {
@@ -925,6 +928,8 @@ export class SessionManager {
           messages: keys.length > 0 ? "open" : "none",
           messagePageCap: 1,
         }, account.creatorId);
+        // Soltó el turno a un envío: lo que no leyó no cuenta como hecho, el ritmo vuelve al anterior para repetirlo en el siguiente ciclo.
+        if (direct.yielded) rememberChatPace(accountId, paceBefore);
         const answered = direct.reason == null || direct.threads.length > 0 || direct.messages.length > 0;
         if (!openBrowser || direct.sessionRejected || answered || keepsBrowserClosed(direct.reason)) return { ...direct, startedAt };
         const fallback = await this.withSession(accountId, (context) =>

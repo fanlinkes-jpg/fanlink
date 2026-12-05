@@ -124,6 +124,14 @@ export function accountApiSendWaiting(accountId: string): boolean {
 }
 
 /**
+ * ¿Debe soltar el turno una lectura larga (lista de hilos, gasto) entre una petición y la siguiente?
+ * Hoy: si hay un envío esperando. Una lectura que cede termina antes y se repite en el siguiente ciclo.
+ */
+export function accountApiYieldWaiting(accountId: string): boolean {
+  return accountApiSendWaiting(accountId);
+}
+
+/**
  * Prioridad en la cola por cuenta. CDF-49: «send» (mensaje y PPV del chat) va por delante de todo;
  * luego «chat» (hilo, historial, marcar leído, buscador, gasto del fan), luego «ui» (bóveda, difusión)
  * y el fondo. No cambia el ritmo total: misma cola, una petición a la vez y el mismo hueco.

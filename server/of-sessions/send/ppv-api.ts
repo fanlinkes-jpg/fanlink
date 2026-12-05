@@ -38,6 +38,9 @@ export function buildPpvPost(input: {
   };
 }
 
+/** Tope del POST de envío. Menor que los 45 s tras los que la burbuja del chat pasa a «Pendiente de confirmar». */
+export const SEND_POST_TIMEOUT_MS = 30_000;
+
 export const DRY_RUN_REASON = "Envío en seco";
 
 export function ppvDryRun(env: NodeJS.ProcessEnv): boolean {

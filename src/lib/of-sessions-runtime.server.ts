@@ -79,13 +79,13 @@ import { type VaultFile } from "../../server/of-sessions/sync/vault-listen.ts";
 import { readChatVaultView as readVaultPage, vaultReadAccessError, type VaultPageResult, type VaultReadDeps, type VaultReadPurpose } from "../../server/of-sessions/sync/vault-read.ts";
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
-import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
+import { deliverPpvPost, ppvDryRun, SEND_POST_TIMEOUT_MS } from "../../server/of-sessions/send/ppv-api.ts";
 import { readSessionMediaBytes as readUnsentMediaBytes } from "../../server/of-sessions/sync/media-bytes.ts";
 import { keepUnsentThumbs } from "../../server/of-sessions/sync/unsend-media.ts";
 import { chatMessageExists, markChatMessageUnsent, normalizeMessageActionRequest, patchChatMessageFlags, readReportReasons, writeMessageAction, type MessageActionRequest, type MessageActionResult } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
-import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiSend, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
+import { accountApiBusy, accountApiUrgentWaiting, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiChat, withAccountApiSend, withAccountApiUi } from "../../server/of-sessions/sync/api-list-pace.ts";
 import { timedServerFn } from "../../server/of-sessions/sync/server-fn-log.ts";
 import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts";
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
@@ -2097,6 +2097,8 @@ export async function resolveChatSendHooks(
             method: "POST",
             headers: { ...signedHeaders(rules, path, auth, Date.now()), "content-type": "application/json" },
             body: JSON.stringify(payload),
+            // Si OnlyFans no contesta, el turno de envío no se queda ocupado: «Pendiente de confirmar», sin reintento.
+            signal: AbortSignal.timeout(SEND_POST_TIMEOUT_MS),
           });
           if (response.status === 429) {
             const retry = Number(response.headers.get("retry-after"));
@@ -2129,6 +2131,8 @@ export async function resolveChatSendHooks(
             method: "POST",
             headers: { ...signedHeaders(rules, path, auth, Date.now()), "content-type": "application/json" },
             body: JSON.stringify(payload),
+            // Si OnlyFans no contesta, el turno de envío no se queda ocupado: «Pendiente de confirmar», sin reintento.
+            signal: AbortSignal.timeout(SEND_POST_TIMEOUT_MS),
           });
           if (response.status === 429) {
             const retry = Number(response.headers.get("retry-after"));
@@ -2249,7 +2253,7 @@ export async function broadcastOnlineFansView(
   } catch {
     return emptyOnlineBroadcast("No se pudo leer.");
   }
-  const fresh = await withAccountApiUi(account.id, () => fetchSignedOnlineFans(state, { fetch: sessions.netFetch(account.id, "api2-lectura"), now: () => Date.now(), rules }));
+  const fresh = await withAccountApiChat(account.id, () => fetchSignedOnlineFans(state, { fetch: sessions.netFetch(account.id, "api2-lectura"), now: () => Date.now(), rules }));
   if (fresh.fans.length === 0 && fresh.reason && fresh.reason !== "Nadie en línea") {
     return emptyOnlineBroadcast(fresh.reason);
   }
@@ -2322,8 +2326,8 @@ export async function runFanChatMenuView(userId: string, input: { creatorId: str
     minGapMs: 1_500,
     accountId: account.id,
   };
-  if (request.action === "lists") return withAccountApiUi(account.id, () => fetchOfLists(state, deps));
-  const wrote = await withAccountApiUi(account.id, () => writeFanList({
+  if (request.action === "lists") return withAccountApiChat(account.id, () => fetchOfLists(state, deps));
+  const wrote = await withAccountApiChat(account.id, () => writeFanList({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),
@@ -2402,7 +2406,7 @@ export async function runChatMessageActionView(
   if (request.action === "report" && !stored.fromFan) {
     return { ok: false, reason: "Solo se puede reportar un mensaje del fan.", wrote: false, action: request.action };
   }
-  const wrote = await withAccountApiUi(account.id, () => writeMessageAction({
+  const wrote = await withAccountApiChat(account.id, () => writeMessageAction({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),
@@ -2478,7 +2482,7 @@ export async function massUnsendWriter(creatorId: string): Promise<
   }
   const deps = messageActionDeps(sessions, account.id);
   const sql = await getSql();
-  const guarded = gatedUnsendWriter(account.id, process.env, (request) => withAccountApiUi(account.id, () => writeMessageAction({
+  const guarded = gatedUnsendWriter(account.id, process.env, (request) => withAccountApiChat(account.id, () => writeMessageAction({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),
@@ -2524,7 +2528,7 @@ export async function listMessageReportReasonsView(
   } catch {
     return { ok: false, reason: "La sesión de OnlyFans no está lista.", reasons: [] };
   }
-  const listed = await withAccountApiUi(account.id, () => readReportReasons({
+  const listed = await withAccountApiChat(account.id, () => readReportReasons({
     flag: process.env.FANLINK_ENABLE_SEND,
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),

@@ -41,6 +41,8 @@ export type CollectedChats = {
   sessionRejected?: boolean;
   /** 400 de la firma. La fila muestra el motivo y no se reintenta en cada ciclo. */
   signatureRejected?: boolean;
+  /** La lectura soltó el turno a un envío entre dos peticiones: va a medias y se repite en el siguiente ciclo. */
+  yielded?: boolean;
   /** Espera de un 429. */
   retryAfterMs?: number;
   /** Set-Cookie parseadas. Persistirlas es el encargo 1-1; aquí no se escriben. */
