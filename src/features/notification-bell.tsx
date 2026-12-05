@@ -47,11 +47,9 @@ export function NotificationBell({
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationListItem[] | null>(null);
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [role, setRole] = useState<"owner" | "member" | null>(null);
   const [counts, setCounts] = useState<NotificationCounts | null>(null);
   const [motivo, setMotivo] = useState<string | null>(null);
-  const [markOnOnlyfans, setMarkOnOnlyfans] = useState(false);
   const [fanlinkUnread, setFanlinkUnread] = useState<number | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
@@ -63,11 +61,9 @@ export function NotificationBell({
         if (stop) return;
         setItems(data.items);
         setSyncedAt(data.syncedAt);
-        setNextCursor(data.nextCursor);
         setRole(data.role);
-        setCounts(data.counts);
+        setCounts(data.unseenCounts);
         setMotivo(data.motivo);
-        setMarkOnOnlyfans(data.markOnOnlyfans);
         setFanlinkUnread(data.fanlinkUnread);
         setSessionNotice(data.sessionNotice);
       } catch {
@@ -86,11 +82,10 @@ export function NotificationBell({
     };
   }, [creatorId]);
 
-  async function acknowledge(keys: string[] | null) {
+  async function acknowledge(keys: string[]) {
     const data = await markCreatorNotificationsRead({ data: { creatorId, keys } });
-    if (data.counts) setCounts(data.counts);
+    if (data.unseenCounts) setCounts(data.unseenCounts);
     if (data.motivo) setMotivo(data.motivo);
-    setMarkOnOnlyfans(data.markOnOnlyfans);
     setFanlinkUnread(data.fanlinkUnread);
     const chosen = new Set(data.keys);
     setItems((current) => (current ?? []).map((item) => (
@@ -98,37 +93,24 @@ export function NotificationBell({
     )));
   }
 
-  async function loadMore() {
-    if (!nextCursor) return;
-    const data = await listCreatorNotifications({ data: { creatorId, cursor: nextCursor } });
-    setItems((current) => [...(current ?? []), ...data.items]);
-    setNextCursor(data.nextCursor);
-  }
-
   const visibleNotice = visibleSessionNotice(sessionNotice, sessionAdmin);
-  const bell = notificationBellCount({
-    markOnOnlyfans,
-    counts: items == null ? null : counts,
-    fanlinkTotal: items == null ? null : fanlinkUnread,
-    role,
-  });
+  const bellCount = notificationBellCount(items == null ? null : fanlinkUnread);
 
   return (
     <>
       <button
         type="button"
-        aria-label={visibleNotice ?? bellLabel(bell, motivo, sessionAdmin)}
+        aria-label={visibleNotice ?? bellLabel(bellCount, motivo, sessionAdmin)}
         onClick={() => {
           setOpen(true);
-          if (!visibleNotice) void acknowledge(null);
         }}
         className="relative grid h-8 w-8 place-items-center rounded-lg border border-line bg-surface text-fg"
       >
         <Bell className="h-4 w-4" />
-        {visibleNotice || bell.count == null || bell.count === 0 ? null : (
-          <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-danger px-1 text-[10px] font-semibold text-white">{bell.count}</span>
+        {visibleNotice || bellCount == null || bellCount === 0 ? null : (
+          <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-danger px-1 text-[10px] font-semibold text-white">{bellCount}</span>
         )}
-        {!visibleNotice && bell.count == null ? (
+        {!visibleNotice && bellCount == null ? (
           <span className="absolute -top-2 -right-2 rounded bg-raised px-1 text-[9px] text-muted">{SIN_DATOS}</span>
         ) : null}
       </button>
@@ -146,8 +128,6 @@ export function NotificationBell({
           onClose={() => setOpen(false)}
           onChanged={setItems}
           onOpenThread={onOpenThread}
-          nextCursor={nextCursor}
-          onMore={() => void loadMore()}
           onMark={(keys) => void acknowledge(keys)}
         />
       ) : null}
@@ -168,8 +148,6 @@ function NotificationPanel({
   onClose,
   onChanged,
   onOpenThread,
-  nextCursor,
-  onMore,
   onMark,
 }: {
   creatorId: string;
@@ -184,9 +162,7 @@ function NotificationPanel({
   onClose: () => void;
   onChanged: (items: NotificationListItem[]) => void;
   onOpenThread?: (target: NotificationTarget) => void;
-  nextCursor: string | null;
-  onMore: () => void;
-  onMark: (keys: string[] | null) => void;
+  onMark: (keys: string[]) => void;
 }) {
   const [purchase, setPurchase] = useState<NotificationListItem | null>(null);
   const [tab, setTab] = useState<NotificationTab>("all");
@@ -290,9 +266,6 @@ function NotificationPanel({
               </ul>
             </div>
           ) : null}
-          {nextCursor ? (
-            <Button type="button" variant="soft" className="mt-3" onClick={onMore}>Más</Button>
-          ) : null}
           {purchase?.messageRef ? (
             <PurchaseMessageDialog
               creatorId={creatorId}
@@ -340,10 +313,9 @@ function pillCount(counts: NotificationCounts | null, id: NotificationTab): stri
   return String(counts[id]);
 }
 
-function bellLabel(bell: { count: number | null; source: "onlyfans" | "fanlink" }, motivo: string | null, sessionAdmin = false): string {
-  const where = bell.source === "onlyfans" ? "OnlyFans" : "Fanlink";
-  if (bell.count == null) return `Notificaciones de ${where}, ${motivo && motivo !== "ok" ? motivoVisible(motivo, sessionAdmin) : SIN_DATOS}`;
-  return `Notificaciones de ${where}, ${bell.count} sin leer`;
+function bellLabel(count: number | null, motivo: string | null, sessionAdmin = false): string {
+  if (count == null) return `Notificaciones de Fanlink, ${motivo && motivo !== "ok" ? motivoVisible(motivo, sessionAdmin) : SIN_DATOS}`;
+  return `Notificaciones de Fanlink, ${count} sin leer`;
 }
 
 function statusLine(motivo: string | null, syncedAt: string | null, sessionAdmin = false): string {

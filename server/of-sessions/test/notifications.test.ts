@@ -65,10 +65,11 @@ test("la lista pagina y olvida lo que pasa de 90 días", async () => {
     });
     const first = await listNotificationRows(sql, "c-alba", "dueña", { limit: 2 });
     assert.deepEqual(first.rows.map((row) => row.key), ["c", "b"]);
-    assert.ok(first.nextCursor);
-    const second = await listNotificationRows(sql, "c-alba", "dueña", { limit: 2, cursor: first.nextCursor });
-    assert.deepEqual(second.rows.map((row) => row.key), ["a"]);
-    assert.equal(second.rows.some((row) => row.key === "vieja"), false);
+    assert.equal(first.nextCursor, null);
+    const withCursor = await listNotificationRows(sql, "c-alba", "dueña", { limit: 10, cursor: "no-debe-paginar" });
+    assert.deepEqual(withCursor.rows.map((row) => row.key), ["c", "b", "a"]);
+    assert.equal(withCursor.nextCursor, null);
+    assert.equal(withCursor.rows.some((row) => row.key === "vieja"), false);
   } finally {
     await pg.close();
   }
@@ -595,8 +596,9 @@ test("las propinas de Allison salen aunque haya más de 50 avisos más nuevos", 
     assert.equal(page.rows.length, 10);
     assert.equal(page.rows.every((row) => row.kind === "tip"), true);
     const everything = await listNotificationRows(sql, "allison", "ana", { tab: "all", role: "owner", limit: 50 });
+    assert.equal(everything.rows.length, 10);
     assert.equal(everything.rows.some((row) => row.kind === "tip"), false);
-    assert.equal(everything.nextCursor != null, true);
+    assert.equal(everything.nextCursor, null);
   } finally {
     await pg.close();
   }
@@ -949,9 +951,40 @@ test("el panel pide como mucho 10 por pestaña, no deja cargar más y no las mar
     assert.equal(page.nextCursor, null);
     assert.equal(page.items.every((row) => row.seen === false), true);
     const stored = await listNotificationRows(sql, "c-alba", "chatter", { role: "member", tab: "tips", limit: 50 });
-    assert.equal(stored.rows.length, 15);
+    assert.equal(stored.rows.length, 10);
+    assert.equal(stored.nextCursor, null);
     assert.equal(stored.rows.every((row) => row.seenAt == null), true);
     assert.equal(page.unseenCounts?.tips, 15);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("la ruta del panel, con limit 20 o 50, devuelve como máximo 10 y sin cursor", async () => {
+  const { pg, sql } = await database();
+  try {
+    await saveNotificationRead(sql, "c-alba", {
+      captured: true,
+      reason: null,
+      items: Array.from({ length: 15 }, (_, i) => item(`tip${String(i).padStart(2, "0")}`, "tip", `2026-11-05T12:${String(i).padStart(2, "0")}:00.000Z`)),
+    });
+    const access = { userId: "dueña", role: "owner" as const, creatorIds: ["c-alba"] };
+    const rows20 = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner", tab: "tips", limit: 20, cursor: "no-debe-paginar" });
+    const rows50 = await listNotificationRows(sql, "c-alba", "dueña", { role: "owner", tab: "tips", limit: 50 });
+    assert.equal(rows20.rows.length, 10);
+    assert.equal(rows20.nextCursor, null);
+    assert.equal(rows50.rows.length, 10);
+    assert.equal(rows50.nextCursor, null);
+    const page20 = await notificationPageFor(sql, access, "c-alba", "no-debe-paginar", "tips", false, 20);
+    const page50 = await notificationPageFor(sql, access, "c-alba", null, "tips", false, 50);
+    assert.equal(page20.items.length, 10);
+    assert.equal(page20.nextCursor, null);
+    assert.equal(page50.items.length, 10);
+    assert.equal(page50.nextCursor, null);
+    // Ignora el cursor: sigue siendo la primera página (las más nuevas), no una página posterior.
+    assert.deepEqual(page20.items.map((row) => row.key), page50.items.map((row) => row.key));
+    assert.deepEqual(rows20.rows.map((row) => row.key), page20.items.map((row) => row.key));
+    assert.equal(page20.items[0]?.key, "tip14");
   } finally {
     await pg.close();
   }

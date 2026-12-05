@@ -29,7 +29,6 @@ import {
   noticesForOfTab,
   panelNoticeRows,
   ofListType,
-  ofNoticeTotal,
   noticeIdsMissingAvatar,
   noticeAvatarTrace,
   noticeFanId,
@@ -299,13 +298,11 @@ test("filtra por pestaña, texto y fechas, y cuenta no leídas", () => {
   assert.equal(parseNotificationCounts({ all: { count: 9, total: 3 } }), null);
   assert.equal(counts?.onlyfans, 2);
   assert.equal(parseNotificationCounts({ all: 1 })?.purchases, null);
-  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: null, role: "owner" }).count, 4);
-  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts, fanlinkTotal: null, role: "member" }).count, 4);
-  assert.equal(notificationBellCount({ markOnOnlyfans: true, counts: null, fanlinkTotal: 3, role: "owner" }).count, null);
-  assert.equal(notificationBellCount({ markOnOnlyfans: false, counts, fanlinkTotal: null, role: "member" }).count, null);
-  assert.equal(notificationBellCount({ markOnOnlyfans: false, counts, fanlinkTotal: null, role: "owner" }).count, null);
-  assert.equal(notificationBellCount({ markOnOnlyfans: false, counts: null, fanlinkTotal: 0, role: "owner" }).count, 0);
-  assert.equal(notificationBellCount({ markOnOnlyfans: false, counts, fanlinkTotal: 8, role: "member" }).count, 8);
+  assert.equal(notificationBellCount(null), null);
+  assert.equal(notificationBellCount(3), 3);
+  assert.equal(notificationBellCount(2), 2);
+  assert.equal(notificationBellCount(0), 0);
+  assert.equal(notificationBellCount(8), 8);
   assert.equal(ofReadType("agency"), null);
   assert.equal(ofReadType("other"), null);
   assert.equal(ofReadType("tip"), "tip");
@@ -557,15 +554,11 @@ test("la foto sale del fromUser si el user no la trae, y un lote rellena las que
   assert.equal(noticeTabFresh(1_000, 1_000 + 46_000), false);
 });
 
-test("el badge verde usa el total de OnlyFans, no las no vistas en Fanlink", () => {
-  assert.equal(ofNoticeTotal({ all: 3, subscriptions: 0, purchases: null, tips: null, tags: null, comments: null, mentions: null, likes: null, promotions: null, onlyfans: 3 }), 3);
-  assert.equal(ofNoticeTotal({ all: null, subscriptions: null, purchases: null, tips: null, tags: null, comments: null, mentions: null, likes: null, promotions: null, onlyfans: 3 }), 3);
-  assert.equal(notificationBellCount({
-    markOnOnlyfans: false,
-    counts: { all: 3, subscriptions: null, purchases: null, tips: null, tags: null, comments: null, mentions: null, likes: null, promotions: null, onlyfans: 3 },
-    fanlinkTotal: 0,
-    role: "owner",
-  }).count, 0);
+test("con el marcado en OnlyFans, la campana también cuenta las no vistas del CRM", () => {
+  // La burbuja solo recibe el total del CRM; los unread_counts de OnlyFans ya no entran.
+  assert.equal(notificationBellCount(2), 2);
+  assert.equal(notificationBellCount(0), 0);
+  assert.equal(notificationBellCount(null), null);
 });
 
 test("Renew On sale del usuario de la suscripción o de la ficha", () => {

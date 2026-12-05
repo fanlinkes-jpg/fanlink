@@ -2,8 +2,6 @@ import { WorkspaceAccessError } from "../../../src/lib/access-policy.ts";
 import {
   canReadCreatorNotifications,
   chatterVisibleKinds,
-  decodeNotificationCursor,
-  encodeNotificationCursor,
   isFanSpendKind,
   isOwnerOnlyKind,
   kindsForTab,
@@ -12,7 +10,6 @@ import {
   noticeTab,
   ofListType,
   tabOf,
-  NOTIFICATION_PAGE_SIZE,
   PANEL_NOTICE_PAGE_SIZE,
   NOTIFICATION_TABS,
   NOTIFICATION_RETENTION_DAYS,
@@ -188,8 +185,9 @@ export async function listNotificationRows(
   _userId: string, // El visto es compartido: no filtra por usuario.
   options: { limit?: number; cursor?: string | null; role?: "owner" | "member"; tab?: NotificationTab | null; unseenOnly?: boolean } = {},
 ): Promise<NotificationPage> {
-  const limit = Math.min(100, Math.max(1, options.limit ?? NOTIFICATION_PAGE_SIZE));
-  const cursor = decodeNotificationCursor(options.cursor);
+  // Tope del panel: como máximo 10, sin página siguiente. Se ignora el cursor y un limit mayor.
+  void options.cursor;
+  const limit = Math.min(PANEL_NOTICE_PAGE_SIZE, Math.max(1, options.limit ?? PANEL_NOTICE_PAGE_SIZE));
   // Mismos kinds que el panel (también para la dueña): agency/other no ocupan el cupo de las últimas 10.
   const kinds = chatterVisibleKinds();
   const cutoff = notificationCutoff();
@@ -206,20 +204,6 @@ export async function listNotificationRows(
     } else {
       tabSql = `and n.of_type is null and n.kind = any($${kindsParam}::text[])`;
     }
-  }
-  let cursorSql = "";
-  if (cursor?.at) {
-    params.push(cursor.at, cursor.key);
-    const at = params.length - 1;
-    const key = params.length;
-    cursorSql = `and (
-      n.occurred_at < $${at}::timestamptz
-      or (n.occurred_at = $${at}::timestamptz and n.notification_key < $${key})
-      or n.occurred_at is null
-    )`;
-  } else if (cursor) {
-    params.push(cursor.key);
-    cursorSql = `and n.occurred_at is null and n.notification_key < $${params.length}`;
   }
   params.push(limit + 1);
   const rows = await sql.query<{
@@ -262,7 +246,6 @@ export async function listNotificationRows(
        ${retainedSql(3)}
      ${options.unseenOnly ? UNSEEN_SQL : ""}
      ${tabSql}
-     ${cursorSql}
      order by n.occurred_at desc nulls last, n.notification_key desc
      limit $${params.length}`,
     params,
@@ -298,10 +281,7 @@ export async function listNotificationRows(
     ];
   });
   const page = mapped.slice(0, limit);
-  const last = page.at(-1);
-  const nextCursor = options.limit === PANEL_NOTICE_PAGE_SIZE || mapped.length <= limit || !last
-    ? null
-    : encodeNotificationCursor({ at: last.occurredAt, key: last.key });
+  const nextCursor = null;
   return { rows: page, nextCursor };
 }
 
@@ -384,8 +364,11 @@ export async function notificationPageFor(
       unseenCounts: null as NotificationCounts | null,
     };
   }
+  // La ruta del panel ignora limit y cursor del cliente: siempre las últimas 10, sin página siguiente.
+  void cursor;
+  void limit;
   const [page, sync] = await Promise.all([
-    listNotificationRows(sql, creatorId, access.userId, { cursor, role: access.role, tab, unseenOnly, limit }),
+    listNotificationRows(sql, creatorId, access.userId, { cursor: null, role: access.role, tab, unseenOnly, limit: PANEL_NOTICE_PAGE_SIZE }),
     notificationSyncState(sql, creatorId),
   ]);
   const unseenCounts = await countUnseenByTab(sql, creatorId, access.userId, access.role, sync);
