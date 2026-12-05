@@ -71,7 +71,7 @@ import { chatIntervalMinFromEnv } from "../../server/of-sessions/sync/chats.ts";
 import { chatIntervalMinutes, inboxIsOpen, activeThreadWatches } from "../../server/of-sessions/sync/live.ts";
 import { openWatchContext, runInboxWatch } from "../../server/of-sessions/sync/inbox-watch.ts";
 import { pickAccountWatch } from "../../server/of-sessions/sync/watch-plan.ts";
-import { ensureHistoryThread, listChatMeta, listChats, listOpenHistory, listPendingOutbounds, listRecentMatches, listThreadHistory, markChatList, markHistory, markOutboundAwaiting, noteHistoryCursor, readOpenGap, recordOutbound, saveChatRead, saveFanCards, storedMessageSignatures, threadHasStoredMessages, writeOpenGap } from "../../server/of-sessions/sync/chat-store.ts";
+import { ensureHistoryThread, listChatMeta, listChats, listOpenHistory, listPendingOutbounds, listRecentMatches, listThreadHistory, markChatList, markHistory, markOutboundAwaiting, noteHistoryCursor, readOpenGap, recordOutbound, storedTopBelow, saveChatRead, saveFanCards, storedMessageSignatures, threadHasStoredMessages, writeOpenGap } from "../../server/of-sessions/sync/chat-store.ts";
 import { historyAdvance, historyCandidates, historyLoopEnabled, historyPerMinute, listPageDone, nextHistoryThread } from "../../server/of-sessions/sync/history.ts";
 import { captureChatListPage } from "../../server/of-sessions/sync/history-scroll.ts";
 import { openWorkPage } from "../../server/of-sessions/sessions/work-page.ts";
@@ -79,7 +79,7 @@ import { type VaultFile } from "../../server/of-sessions/sync/vault-listen.ts";
 import { readChatVaultView as readVaultPage, vaultReadAccessError, type VaultPageResult, type VaultReadDeps, type VaultReadPurpose } from "../../server/of-sessions/sync/vault-read.ts";
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
-import { openThreadPriority, openThreadRefreshEnabled, refreshOpenThread, validOpenThreadKey } from "../../server/of-sessions/sync/open-thread-refresh.ts";
+import { OPEN_THREAD_ALERT_MAX_AGE_MS, openThreadPriority, openThreadRefreshEnabled, refreshOpenThread, validOpenThreadKey } from "../../server/of-sessions/sync/open-thread-refresh.ts";
 import { deliverPpvPost, ppvDryRun, SEND_POST_TIMEOUT_MS } from "../../server/of-sessions/send/ppv-api.ts";
 import { readSessionMediaBytes as readUnsentMediaBytes } from "../../server/of-sessions/sync/media-bytes.ts";
 import { keepUnsentThumbs } from "../../server/of-sessions/sync/unsend-media.ts";
@@ -2668,6 +2668,7 @@ export async function readThreadHistoryView(userId: string, input: { creatorId: 
 
 const openThreadRefreshAt = new Map<string, number>();
 const openThreadChangedAt = new Map<string, number>();
+const openThreadInflight = new Map<string, ReturnType<typeof refreshOpenThread>>();
 
 /**
  * Al abrir un hilo: GET firmado de la página MÁS RECIENTE de esa conversación
@@ -2680,7 +2681,7 @@ const openThreadChangedAt = new Map<string, number>();
 export async function refreshOpenThreadView(userId: string, input: { creatorId: string; threadKey: string; first?: boolean }): Promise<{ ok: boolean; saved: number; retryAfterMs: number; changedAt: number | null; gap: boolean }> {
   const access = await accessFor(userId);
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
-    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+    throw new WorkspaceAccessError("No tienes permiso para leer los chats.");
   }
   assertCreatorAccess(access, input.creatorId);
   const threadKey = input.threadKey.trim().slice(0, 40);
@@ -2717,17 +2718,28 @@ export async function refreshOpenThreadView(userId: string, input: { creatorId: 
       }), priority);
       return page;
     },
+    inflight: openThreadInflight,
     gap: {
       get: () => readOpenGap(sql, input.creatorId, threadKey),
-      set: (cursor) => writeOpenGap(sql, input.creatorId, threadKey, cursor),
+      set: (gap) => writeOpenGap(sql, input.creatorId, threadKey, gap),
     },
     stored: (keys) => storedMessageSignatures(sql, input.creatorId, threadKey, keys),
     hasStored: () => threadHasStoredMessages(sql, input.creatorId, threadKey),
-    save: async (messages) => {
+    storedTopBelow: (below) => storedTopBelow(sql, input.creatorId, threadKey, below),
+    save: async (messages, source) => {
       // Sin tocar el estado de la lista: un refresco correcto no borra un error previo de sincronización.
-      const events = await saveChatRead(sql, input.creatorId, { threads: [], messages, reason: null, jsonPaths: [], syncState: "keep" });
+      // Las páginas del hueco (historial hacia atrás) no avisan; la reciente, solo si el sent_at es reciente.
+      const alertsAfter = new Date(Date.now() - OPEN_THREAD_ALERT_MAX_AGE_MS).toISOString();
+      const events = await saveChatRead(sql, input.creatorId, {
+        threads: [],
+        messages,
+        reason: null,
+        jsonPaths: [],
+        syncState: "keep",
+        alerts: source === "recent",
+        alertsAfter: source === "recent" ? alertsAfter : undefined,
+      });
       if (events.length === 0) return;
-      // Un mensaje nuevo del fan avisa igual que en la sync normal.
       const names = await sql.query<{ fan_name: string | null }>(
         "select fan_name from of_chat_thread where creator_id = $1 and thread_key = $2",
         [input.creatorId, threadKey],
