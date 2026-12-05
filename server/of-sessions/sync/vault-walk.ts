@@ -416,7 +416,9 @@ async function readFolderWalk(
         seen.add(item.id);
         items.push(item);
       }
-      if (ignoredEmpty && items.length < folderTotal(counts)) {
+      if (ignoredEmpty && items.length < folderTotal(counts) && !singlePage) {
+        // En una apertura de la persona (singlePage) no se recorre Toda la bóveda:
+        // eso podía dejar «Cargando…» más de 10 s. El respaldo completo queda para el barrido de fondo.
         const extra = await fillFolderFromAll(input, listId, listName, folderTotal(counts), items, seen);
         if (thumbItems.length === 0 && extra.length > 0) thumbItems = extra;
       }
