@@ -48,6 +48,8 @@ export async function runVisibleFanSpend(input: {
   log?: (line: string) => void;
   onSessionRejected?: () => Promise<void> | void;
   onBlock?: (reason: "400" | "429") => void;
+  /** 0..1, para el reintento tras ceder el turno. Solo cambia en los tests. */
+  random?: () => number;
 }): Promise<VisibleSpendResult> {
   const fanIds = [...new Set(input.fanIds.filter((id) => /^\d{1,20}$/.test(id)))].slice(0, 10);
   const cardIds = new Set((input.cardIds ?? []).filter((id) => /^\d{1,20}$/.test(id)));
@@ -108,9 +110,15 @@ export async function runVisibleFanSpend(input: {
   }
   return {
     byFan,
-    retryAfterMs: result.stopped?.retryAfterMs ?? 0,
+    retryAfterMs: result.stopped?.yielded ? yieldRetryMs((input.random ?? Math.random)()) : result.stopped?.retryAfterMs ?? 0,
     blocked: false,
   };
+}
+
+/** Tras ceder el turno a un envío, el panel reintenta entre 1,5 y 3 s después, no al instante. */
+export function yieldRetryMs(unit: number): number {
+  const span = Number.isFinite(unit) ? Math.min(1, Math.max(0, unit)) : 0;
+  return REQUEST_GAP_MS + Math.round(span * REQUEST_GAP_MS);
 }
 
 function retryHeaderMs(header: string | null): number {

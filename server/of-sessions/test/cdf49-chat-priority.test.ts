@@ -106,6 +106,6 @@ test("CDF-49: la bóveda y el fondo avanzan con chat continuo", async () => {
   await Promise.all([vault, bg]);
   assert.ok(order.includes("vault"), `sin bóveda: ${order.join(",")}`);
   assert.ok(order.includes("bg"), `sin fondo: ${order.join(",")}`);
-  assert.ok(order.indexOf("vault") < order.lastIndexOf("chat") || order.includes("bg"), order.join(","));
+  assert.ok(order.indexOf("vault") < order.lastIndexOf("chat"), order.join(","));
   clearAccountChatPace();
 });
