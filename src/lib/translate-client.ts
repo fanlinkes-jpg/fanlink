@@ -80,6 +80,7 @@ async function post(body: Record<string, unknown>): Promise<Record<string, unkno
     for (const listener of statusListeners) listener();
     throw new TranslateError("unsupported");
   }
+  if (response.status === 429) throw new TranslateError("rate-limit");
   if (!response.ok) throw new TranslateError("failed");
   return ((await response.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
 }

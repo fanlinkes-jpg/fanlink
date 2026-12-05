@@ -182,7 +182,7 @@ test("traductor: sin la API del navegador el aviso es claro y no dice Sin datos"
     assert.equal(await menu.getByRole("alert").count(), 0, "el menú no lleva avisos");
     await page.keyboard.press("Escape");
     await fanMessage.getByRole("button", { name: "Traducir mensaje" }).click();
-    await fanMessage.getByText(/La traducción no está disponible en este navegador/).waitFor();
+    await fanMessage.getByText(/La traducción no está disponible ahora mismo. Avisa a tu responsable./).waitFor();
     await page.getByRole("button", { name: "Translation", exact: true }).click();
     const panel = page.getByRole("region", { name: "Panel Translation" });
     await panel.getByText(/La traducción no está disponible/).waitFor();

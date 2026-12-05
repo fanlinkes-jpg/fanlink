@@ -38,7 +38,7 @@ async function actor() {
   const userId = await requireUserId();
   const sql = await getSql();
   const access = await ensureStaff(sql, userId, !authConfigured && userId === DEV_USER_ID);
-  return { role: access.role, perms: access.perms };
+  return { userId: access.userId, role: access.role, perms: access.perms };
 }
 
 async function run(request: Request): Promise<Response> {
