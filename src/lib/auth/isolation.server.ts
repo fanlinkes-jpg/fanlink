@@ -1,4 +1,5 @@
 import { getRequest } from "@tanstack/react-start/server";
+import { CROSS_SITE_BLOCKED_REASON } from "../cross-site-reason.ts";
 
 /**
  * Fetch-Metadata sibling isolation — **server-only** (`.server.ts` suffix).
@@ -25,7 +26,7 @@ import { getRequest } from "@tanstack/react-start/server";
 export class CrossSiteRequestError extends Error {
   readonly status = 403;
   constructor() {
-    super("Forbidden: cross-site request blocked");
+    super(CROSS_SITE_BLOCKED_REASON);
     this.name = "CrossSiteRequestError";
   }
 }

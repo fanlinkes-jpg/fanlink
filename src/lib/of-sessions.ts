@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { authMiddleware } from "@/lib/auth/middleware";
+import { authMiddleware, httpStatusMessageMiddleware } from "@/lib/auth/middleware";
 import { assertChatFanCardThreadLimit, type ChatFanCard } from "@/lib/chat-fan-cards";
 import type { SessionStatus } from "../../server/of-sessions/types.ts";
 
@@ -588,7 +588,7 @@ export const openLiveView = createServerFn({ method: "POST" })
   });
 
 export const sendChatMessage = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
+  .middleware([httpStatusMessageMiddleware, authMiddleware])
   .validator((input: {
     creatorId: string;
     fanKey: string | null;
@@ -602,8 +602,16 @@ export const sendChatMessage = createServerFn({ method: "POST" })
     replyToMessageId?: string | null;
   }) => input)
   .handler(async ({ context, data }) => {
-    const { sendChatMessageView, timedServerFn } = await import("./of-sessions-runtime.server");
-    return timedServerFn("sendChatMessage", data.creatorId, () => sendChatMessageView(context.userId, data));
+    const { sendChatMessageView, rejectedChatSend, timedServerFn } = await import("./of-sessions-runtime.server");
+    return timedServerFn("sendChatMessage", data.creatorId, async () => {
+      try {
+        return await sendChatMessageView(context.userId, data);
+      } catch (error) {
+        const rejected = rejectedChatSend(error);
+        if (rejected) return rejected;
+        throw error;
+      }
+    });
   });
 
 export const discardChatOutbound = createServerFn({ method: "POST" })

@@ -163,6 +163,178 @@ test("el botón Enviar se ve entero sin scroll de página", async () => {
   }
 });
 
+test("el menú ••• de un envío fallido muestra Reintentar, Descartar y Recuperar", { timeout: 120_000 }, async () => {
+  const port = await freePort();
+  const server = await startDev(port);
+  const browser = await chromium.launch();
+  try {
+    await waitForServer(`http://127.0.0.1:${port}/mensajes`);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await stubInbox(page, {
+      id: "out-menu-1",
+      creatorId: "3zk7kbr",
+      threadKey: "t1",
+      body: "hola, esto no salió",
+      scheduledAt: null,
+      authorName: "Ana",
+      authorId: "dev-user",
+      priceCents: null,
+      vault: [],
+      status: "error",
+      stale: false,
+      errorReason: "No se envió",
+      dedupeKey: null,
+      matchedMessageKey: null,
+    });
+    await page.goto(`http://127.0.0.1:${port}/mensajes`, { waitUntil: "domcontentloaded" });
+    await page.getByText("Fan de prueba").first().waitFor();
+    await page.locator("main ul button").first().click();
+    await page.getByText("hola, esto no salió").waitFor({ timeout: 30_000 });
+    await page.getByText("No se envió").waitFor();
+    await page.getByRole("button", { name: "Opciones del envío" }).click();
+    const menu = page.getByRole("menu");
+    await menu.waitFor();
+    await menu.getByRole("menuitem", { name: "Reintentar" }).waitFor();
+    await menu.getByRole("menuitem", { name: "Descartar" }).waitFor();
+    await menu.getByRole("menuitem", { name: "Recuperar" }).waitFor();
+    assert.equal(await menu.getByRole("menuitem", { name: "Marcar como revisado" }).count(), 0);
+    await menu.getByRole("menuitem", { name: "Recuperar" }).click();
+    await menu.waitFor({ state: "hidden" });
+    const box = page.getByRole("textbox", { name: "Mensaje" });
+    await box.waitFor();
+    assert.equal((await box.innerText()).trim(), "hola, esto no salió");
+  } finally {
+    await browser.close().catch(() => undefined);
+    server.kill("SIGTERM");
+  }
+});
+
+test("la server fn de envío devuelve un 4xx tipado, no Pendiente, tras la serialización real", { timeout: 120_000 }, async () => {
+  const port = await freePort();
+  const server = await startDev(port);
+  const browser = await chromium.launch();
+  try {
+    await waitForServer(`http://127.0.0.1:${port}/mensajes`);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await stubInbox(page);
+    await page.goto(`http://127.0.0.1:${port}/mensajes`, { waitUntil: "domcontentloaded" });
+    await page.getByText("Fan de prueba").first().waitFor();
+    const outcome = await page.evaluate(async ({ sessionsUrl, transportUrl }) => {
+      const { sendChatMessage } = await import(/* @vite-ignore */ sessionsUrl);
+      const { chatSendFromClientResult } = await import(/* @vite-ignore */ transportUrl);
+      try {
+        const result = await sendChatMessage({
+          data: {
+            creatorId: "3zk7kbr",
+            fanKey: "fan",
+            threadKey: "t1",
+            body: "",
+            priceCents: null,
+          },
+        });
+        const mapped = chatSendFromClientResult(result);
+        return { threw: false, result, mapped };
+      } catch (error) {
+        return {
+          threw: true,
+          name: error instanceof Error ? error.name : "",
+          message: error instanceof Error ? error.message : String(error),
+          status: error && typeof error === "object" && "status" in error ? (error as { status?: unknown }).status : undefined,
+        };
+      }
+    }, { sessionsUrl: "/src/lib/of-sessions.ts", transportUrl: "/src/lib/chat-send-transport.ts" });
+    assert.equal(outcome.threw, false, `la server fn no debe lanzar: ${JSON.stringify(outcome)}`);
+    const result = outcome.result as { rejected?: boolean; httpStatus?: number; reason?: string; sent?: boolean };
+    assert.equal(result.sent, false);
+    assert.equal(result.rejected, true);
+    assert.equal(result.httpStatus, 400);
+    assert.equal(result.reason, "Escribe un mensaje.");
+    assert.equal(outcome.mapped?.sent, false);
+    assert.equal(outcome.mapped?.reason, "Escribe un mensaje.");
+    assert.notEqual(outcome.mapped?.reason, "Pendiente de confirmar");
+
+    const conflict = await page.evaluate(async ({ sessionsUrl, transportUrl }) => {
+      const { sendChatMessage, recordChatOutbound } = await import(/* @vite-ignore */ sessionsUrl);
+      const { chatSendFromClientResult } = await import(/* @vite-ignore */ transportUrl);
+      const recorded = await recordChatOutbound({
+        data: {
+          creatorId: "3zk7kbr",
+          fanKey: "fan",
+          threadKey: "t1",
+          body: "hola previo",
+          priceCents: null,
+          ofMessageKey: null,
+        },
+      }) as { ok?: boolean; id?: string };
+      const result = await sendChatMessage({
+        data: {
+          creatorId: "3zk7kbr",
+          fanKey: "fan",
+          threadKey: "otro",
+          body: "hola",
+          priceCents: null,
+          clientId: recorded.id,
+        },
+      });
+      return { recorded, result, mapped: chatSendFromClientResult(result) };
+    }, { sessionsUrl: "/src/lib/of-sessions.ts", transportUrl: "/src/lib/chat-send-transport.ts" });
+    const conflictResult = conflict.result as { rejected?: boolean; httpStatus?: number; reason?: string; sent?: boolean };
+    assert.equal(conflict.recorded?.ok, true, `recordChatOutbound: ${JSON.stringify(conflict.recorded)}`);
+    assert.equal(conflictResult.sent, false);
+    assert.equal(conflictResult.rejected, true);
+    assert.equal(conflictResult.httpStatus, 409);
+    assert.equal(conflictResult.reason, "Este envío no corresponde a este hilo.");
+    assert.notEqual(conflictResult.reason, "Pendiente de confirmar");
+    assert.equal(conflict.mapped?.sent, false);
+    assert.equal(conflict.mapped?.reason, "Este envío no corresponde a este hilo.");
+    assert.equal(conflict.mapped?.retry, false);
+  } finally {
+    await browser.close().catch(() => undefined);
+    server.kill("SIGTERM");
+  }
+
+  const authPort = await freePort();
+  const authServer = await startDev(authPort, { auth: true });
+  const authBrowser = await chromium.launch();
+  try {
+    await waitForServer(`http://127.0.0.1:${authPort}/`);
+    const page = await authBrowser.newPage({ viewport: { width: 1280, height: 720 } });
+    await page.goto(`http://127.0.0.1:${authPort}/`, { waitUntil: "domcontentloaded" });
+    const unauthorized = await page.evaluate(async ({ sessionsUrl, transportUrl }) => {
+      const { sendChatMessage } = await import(/* @vite-ignore */ sessionsUrl);
+      const { chatSendFromThrown } = await import(/* @vite-ignore */ transportUrl);
+      try {
+        const result = await sendChatMessage({
+          data: {
+            creatorId: "3zk7kbr",
+            fanKey: "fan",
+            threadKey: "t1",
+            body: "hola",
+            priceCents: null,
+          },
+        });
+        return { threw: false, result };
+      } catch (error) {
+        const mapped = chatSendFromThrown(error);
+        return {
+          threw: true,
+          name: error instanceof Error ? error.name : "",
+          message: error instanceof Error ? error.message : String(error),
+          mapped,
+        };
+      }
+    }, { sessionsUrl: "/src/lib/of-sessions.ts", transportUrl: "/src/lib/chat-send-transport.ts" });
+    assert.equal(unauthorized.threw, true, `el 401 debe llegar como Error: ${JSON.stringify(unauthorized)}`);
+    assert.equal((unauthorized.message ?? "").includes("[401]"), true, `mensaje serializado: ${unauthorized.message}`);
+    assert.equal(unauthorized.mapped?.sent, false);
+    assert.equal(unauthorized.mapped?.reason, "Tu sesión ha caducado. Vuelve a entrar.");
+    assert.equal(/\[401\]|Unauthorized/i.test(unauthorized.mapped?.reason ?? ""), false);
+  } finally {
+    await authBrowser.close().catch(() => undefined);
+    authServer.kill("SIGTERM");
+  }
+});
+
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -175,12 +347,12 @@ function freePort(): Promise<number> {
   });
 }
 
-async function startDev(port: number): Promise<ChildProcess> {
+async function startDev(port: number, options?: { auth?: boolean }): Promise<ChildProcess> {
   await assertDevPortFree();
   const dataDir = await privatePgliteDir();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    VITE_AUTH_ENABLED: "false",
+    VITE_AUTH_ENABLED: options?.auth ? "true" : "false",
     FANLINK_PGLITE_DIR: dataDir,
     FANLINK_HISTORY_ENABLED: "false",
     FANLINK_SYNC_ENABLED: "false",
@@ -212,14 +384,16 @@ async function waitForServer(url: string): Promise<void> {
 }
 
 
-async function stubInbox(page: Page): Promise<void> {
+async function stubInbox(page: Page, pending?: PendingStub): Promise<void> {
   await page.route("**/*", async (route) => {
     const request = route.request();
     if (request.headers()["x-tsr-serverfn"] === "true" && serverExport(request.url()).includes("listCreatorChats")) {
+      const payload = layoutChat();
+      if (pending) payload.pending = [pending];
       await route.fulfill({
         status: 200,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ result: layoutChat() }),
+        body: JSON.stringify({ result: payload }),
       });
       return;
     }
@@ -238,7 +412,24 @@ function serverExport(url: string): string {
   }
 }
 
-function layoutChat() {
+type PendingStub = {
+  id: string;
+  creatorId: string;
+  threadKey: string;
+  body: string;
+  scheduledAt: string | null;
+  authorName: string | null;
+  authorId: string | null;
+  priceCents: number | null;
+  vault: Array<{ id: string; name: string }>;
+  status: "pending" | "error" | "sending";
+  stale: boolean;
+  errorReason: string | null;
+  dedupeKey: string | null;
+  matchedMessageKey: string | null;
+};
+
+function layoutChat(): { pending: PendingStub[] } & Record<string, unknown> {
   return {
     runningCreatorIds: [],
     threads: [{

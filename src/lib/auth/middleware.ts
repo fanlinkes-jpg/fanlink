@@ -45,3 +45,33 @@ export const authMiddleware = createMiddleware({ type: "function" })
     const userId = await requireUserId(context.bearerToken);
     return next({ context: { userId } });
   });
+
+/**
+ * Delante de `authMiddleware` en el envío de chat: un 401 o un CrossSite
+ * se relanzan como `[status] mensaje` para que, tras ShallowErrorPlugin
+ * (solo conserva `message`), el cliente los lea con `/^\\[(\\d{3})\\]/`.
+ */
+export function tagHttpStatusError(error: unknown): never {
+  const status = statusOfThrown(error);
+  if (status === 401 || status === 403) {
+    const text = error instanceof Error ? error.message : "No se envió";
+    throw new Error(/^\[\d{3}\]/.test(text) ? text : `[${status}] ${text}`);
+  }
+  throw error;
+}
+
+function statusOfThrown(error: unknown): number | null {
+  if (!error || typeof error !== "object" || !("status" in error)) return null;
+  const value = (error as { status?: unknown }).status;
+  const status = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  return Number.isFinite(status) ? status : null;
+}
+
+export const httpStatusMessageMiddleware = createMiddleware({ type: "function" })
+  .server(async ({ next }) => {
+    try {
+      return await next();
+    } catch (error) {
+      tagHttpStatusError(error);
+    }
+  });

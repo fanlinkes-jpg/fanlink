@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { chatterReason, createChatSendSession, REAL_SEND_OFF_REASON, SEND_INFLIGHT_MS, SEND_WAIT_MS, type ComposerSend } from "./chat-send-session.ts";
+import { after, test } from "node:test";
+import { chatterReason, createChatSendSession, REAL_SEND_OFF_REASON, SEND_INFLIGHT_MS, SEND_WAIT_MS, sendDeadline, type ComposerSend } from "./chat-send-session.ts";
+
+/** sendDeadline y el tope de vuelo hacen unref: sin un handle referenciado, node:test cancela el archivo. */
+const keepEventLoop = setTimeout(() => undefined, 120_000);
+after(() => clearTimeout(keepEventLoop));
+
 
 const draft: ComposerSend = {
   body: "hola",
@@ -388,4 +393,39 @@ test("si el transporte no contesta en el plazo, queda pendiente de confirmar y n
   assert.equal(calls, 1);
   assert.equal(session.getJobs()[0]?.state, "awaiting");
   assert.equal(session.getJobs()[0]?.reason, "Pendiente de confirmar");
+});
+
+test("el temporizador del tope de vuelo hace unref (falla si falta unref)", { timeout: 5_000 }, async () => {
+  const timers: NodeJS.Timeout[] = [];
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    waitMs: 20,
+    schedule: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timers.push(timer);
+      return timer;
+    },
+    cancel: (id) => clearTimeout(id as NodeJS.Timeout),
+  });
+  session.setTransport(() => new Promise(() => undefined));
+  session.submit({ ...draft, realSend: true, now: 0 });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(session.getJobs()[0]?.state, "sending");
+  assert.ok(timers.length > 0, "debe armar el tope de vuelo");
+  for (const timer of timers) {
+    assert.equal(timer.hasRef(), false, "sin unref este timer retendría el proceso");
+  }
+  for (const timer of timers) clearTimeout(timer);
+});
+
+test("sendDeadline hace unref y done limpia el temporizador", { timeout: 5_000 }, () => {
+  const open = sendDeadline(45_000);
+  const openTimer = open.timer as NodeJS.Timeout;
+  assert.equal(typeof openTimer.hasRef, "function");
+  assert.equal(openTimer.hasRef(), false, "sin unref este timer retendría el proceso 45 s");
+  const cleared = sendDeadline(45_000);
+  assert.equal((cleared.timer as NodeJS.Timeout).hasRef(), false);
+  cleared.done();
+  open.done();
 });

@@ -515,7 +515,7 @@ function OutboundBubbleView({
       {caption ? <p className="mt-1 text-[10px] text-[#8a5a12]">{caption}</p> : null}
       {(() => {
         const dry = job.reason === "Envío en seco";
-        const retry = job.state === "error" && !dry;
+        const retry = job.state === "error" && !dry && job.retryable !== false;
         const discard = job.state === "error";
         const restore = retry;
         const review = job.state === "awaiting" && Boolean(onReview);

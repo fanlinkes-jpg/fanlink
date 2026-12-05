@@ -48,12 +48,12 @@ test("el clientId del cliente es el id de la fila y no se duplica", async () => 
     assert.equal(rows.rows[0]?.author_id, "chatter-a");
     assert.equal(rows.rows[0]?.status, "sent");
     assert.equal(rows.rows[0]?.body, "hola");
-    await assert.rejects(
-      () => sendChatMessageView("chatter-a", {
+    const rejected1 = await sendChatMessageView("chatter-a", {
         creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, vaultItemIds: ["ok"], clientId,
-      }, hooks(sql, open)),
-      (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
-    );
+      }, hooks(sql, open));
+    assert.equal(rejected1.sent, false);
+    assert.equal(rejected1.rejected, true);
+    assert.equal(rejected1.httpStatus, 409);
     assert.equal(opened, 1);
     assert.equal(await count(db, "of_chat_outbound"), 1);
     assert.equal(await count(db, "of_vault_fan_send"), 0);
@@ -95,12 +95,13 @@ test("un clientId inválido se rechaza", async () => {
       return { messageId: "1", reason: null };
     };
     for (const clientId of ["no-es-uuid", "ffffffff-ffff-ffff-ffff-ffffffffffff", "123"]) {
-      await assert.rejects(
-        () => sendChatMessageView("chatter-a", {
+      const rejected2 = await sendChatMessageView("chatter-a", {
           creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: null, clientId,
-        }, hooks(sql, open)),
-        (error: unknown) => error instanceof WorkspaceAccessError && error.message === "clientId no válido",
-      );
+        }, hooks(sql, open));
+    assert.equal(rejected2.sent, false);
+    assert.equal(rejected2.rejected, true);
+    assert.equal(rejected2.httpStatus, 400);
+    assert.equal(rejected2.reason, "clientId no válido");
     }
     assert.equal(opened, false);
     assert.equal(await count(db, "of_chat_outbound"), 0);
@@ -129,29 +130,30 @@ test("un chatter no reutiliza el clientId de otro, ni de otra creadora u otro hi
     assert.equal(failed.reason, "no está el botón Send");
     const intruder = hooks(sql, open);
     intruder.access = { ...access, userId: "chatter-b" };
-    await assert.rejects(
-      () => sendChatMessageView("chatter-b", {
+    const rejected3 = await sendChatMessageView("chatter-b", {
         creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "secreto del otro", priceCents: null, clientId,
-      }, intruder),
-      (error: unknown) => {
-        assert.ok(error instanceof OutboundClaimError);
-        assert.equal(error.status, 403);
-        assert.equal(error.message.includes("secreto"), false);
-        return true;
-      },
-    );
-    await assert.rejects(
-      () => sendChatMessageView("chatter-a", {
+      }, intruder);
+    assert.equal(rejected3.sent, false);
+    assert.equal(rejected3.rejected, true);
+    assert.equal(rejected3.httpStatus, 403);
+    assert.equal((rejected3.reason ?? "").includes("secreto"), false);
+    const rejected4 = await sendChatMessageView("chatter-a", {
         creatorId: "9ikis52", fanKey: "7", threadKey: "otro", body: "secreto del otro", priceCents: null, clientId,
-      }, hooks(sql, open)),
-      (error: unknown) => error instanceof OutboundClaimError && error.status === 409 && !error.message.includes("secreto"),
-    );
-    await assert.rejects(
-      () => sendChatMessageView("chatter-a", {
+      }, hooks(sql, open));
+    assert.equal(rejected4.sent, false);
+    assert.equal(rejected4.rejected, true);
+    assert.equal(rejected4.httpStatus, 409);
+    assert.equal(rejected4.reason, "Este envío no corresponde a este hilo.");
+    assert.equal((rejected4.reason ?? "").includes("secreto"), false);
+    assert.notEqual(rejected4.reason, "Pendiente de confirmar");
+    const rejected5 = await sendChatMessageView("chatter-a", {
         creatorId: "otra", fanKey: "7", threadKey: "7", body: "secreto del otro", priceCents: null, clientId,
-      }, hooks(sql, open)),
-      (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
-    );
+      }, hooks(sql, open));
+    assert.equal(rejected5.sent, false);
+    assert.equal(rejected5.rejected, true);
+    assert.equal(rejected5.httpStatus, 409);
+    assert.equal(rejected5.reason, "Este envío no corresponde a este hilo.");
+    assert.notEqual(rejected5.reason, "Pendiente de confirmar");
     assert.equal(opened, 1);
     const row = await db.query<{ author_id: string; body: string; status: string; creator_id: string; thread_key: string }>(
       "select author_id, body, status, creator_id, thread_key from of_chat_outbound where id = $1",
@@ -192,24 +194,24 @@ test("una fila awaiting o enviada no se reintenta aunque hayan pasado 30 s", asy
     }));
     assert.equal(sent.sent, true);
     await db.exec("update of_chat_send_claim set created_at = now() - interval '31 seconds'");
-    await assert.rejects(
-      () => sendChatMessageView("chatter-a", {
+    const rejected6 = await sendChatMessageView("chatter-a", {
         creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "a medias", priceCents: null, clientId: waitingId,
       }, hooks(sql, async () => {
         opened += 1;
         return { messageId: "no", reason: null };
-      })),
-      (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
-    );
-    await assert.rejects(
-      () => sendChatMessageView("chatter-a", {
+      }));
+    assert.equal(rejected6.sent, false);
+    assert.equal(rejected6.rejected, true);
+    assert.equal(rejected6.httpStatus, 409);
+    const rejected7 = await sendChatMessageView("chatter-a", {
         creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "ya salió", priceCents: null, clientId: sentId,
       }, hooks(sql, async () => {
         opened += 1;
         return { messageId: "tampoco", reason: null };
-      })),
-      (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
-    );
+      }));
+    assert.equal(rejected7.sent, false);
+    assert.equal(rejected7.rejected, true);
+    assert.equal(rejected7.httpStatus, 409);
     await assert.rejects(
       () => discardOutboundView({ clientId: waitingId }, { sql, access }),
       (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
@@ -400,15 +402,15 @@ test("si el navegador ya se abrió y falla, queda pendiente de confirmar y no se
     assert.equal(result.sent, false);
     assert.equal(result.reason, "Pendiente de confirmar");
     await db.exec("update of_chat_send_claim set created_at = now() - interval '31 seconds'");
-    await assert.rejects(
-      () => sendChatMessageView("chatter-a", {
+    const rejected8 = await sendChatMessageView("chatter-a", {
         creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "a medias", priceCents: null, clientId,
       }, hooks(sql, async () => {
         opened += 1;
         return { messageId: "otra", reason: null };
-      })),
-      (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
-    );
+      }));
+    assert.equal(rejected8.sent, false);
+    assert.equal(rejected8.rejected, true);
+    assert.equal(rejected8.httpStatus, 409);
     assert.equal(opened, 1);
     const row = await db.query<{ status: string; error_reason: string | null }>(
       "select status, error_reason from of_chat_outbound where id = $1",
@@ -511,15 +513,16 @@ test("un pending sin lease pasa a Pendiente de confirmar y no se reintenta", asy
       (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
     );
     let opened = 0;
-    await assert.rejects(
-      () => sendChatMessageView("chatter-a", {
+    const rejected9 = await sendChatMessageView("chatter-a", {
         creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "colgado", priceCents: 500, clientId: stuckId,
       }, hooks(sql, async () => {
         opened += 1;
         return { messageId: "otra-vez", reason: null };
-      })),
-      (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
-    );
+      }));
+    assert.equal(rejected9.sent, false);
+    assert.equal(rejected9.rejected, true);
+    assert.equal(rejected9.httpStatus, 409);
+    assert.equal(rejected9.reason, "Pendiente de confirmar");
     assert.equal(opened, 0);
     const still = await db.query<{ status: string; error_reason: string | null }>(
       "select status, error_reason from of_chat_outbound where id = $1",
@@ -585,7 +588,9 @@ test("un envío lento de más de 3 minutos no se manda otra vez", async () => {
       return { messageId: "m-doble", reason: null };
     }));
     assert.equal(again.sent, false);
-    assert.equal(again.reason, "Ya se está enviando");
+    assert.equal(again.reason, "Pendiente de confirmar");
+    assert.equal(again.rejected, true);
+    assert.equal(again.httpStatus, 409);
     assert.equal(retried, 0);
     let other = 0;
     const duplicated = await sendChatMessageView("chatter-a", {
@@ -594,7 +599,9 @@ test("un envío lento de más de 3 minutos no se manda otra vez", async () => {
       other += 1;
       return { messageId: "m-otro", reason: null };
     }));
-    assert.equal(duplicated.reason, "Ya se está enviando");
+    assert.equal(duplicated.reason, "Pendiente de confirmar");
+    assert.equal(duplicated.rejected, true);
+    assert.equal(duplicated.httpStatus, 409);
     assert.equal(other, 0);
     release();
     const done = await first;
@@ -626,15 +633,15 @@ test("si el navegador ya se abrió y vuelve no enviado, queda pendiente de confi
     assert.equal(first.sent, false);
     assert.equal(first.reason, "Pendiente de confirmar");
     await db.exec("update of_chat_send_claim set created_at = now() - interval '31 seconds'");
-    await assert.rejects(
-      () => sendChatMessageView("chatter-a", {
+    const rejected10 = await sendChatMessageView("chatter-a", {
         creatorId: "9ikis52", fanKey: "7", threadKey: "7", body: "hola", priceCents: 500, vaultItemIds: ["ok"], clientId,
       }, hooks(sql, async () => {
         opened += 1;
         return { messageId: "m-2", reason: null };
-      })),
-      (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
-    );
+      }));
+    assert.equal(rejected10.sent, false);
+    assert.equal(rejected10.rejected, true);
+    assert.equal(rejected10.httpStatus, 409);
     assert.equal(opened, 1);
     const row = await db.query<{ status: string; error_reason: string | null }>(
       "select status, error_reason from of_chat_outbound where id = $1",
@@ -704,6 +711,54 @@ test("el texto normal sin cita sale firmado y no abre el navegador; sin id numé
     assert.equal(tagged.messageId, "b-1");
     assert.equal(opened, 2);
     assert.equal(calls.length, 3);
+  } finally {
+    await db.close();
+  }
+});
+
+test("si markOutboundSent falla después de un POST aceptado, queda Pendiente y no hay segundo POST", async () => {
+  const db = new PGlite();
+  try {
+    await apply(db);
+    await db.exec("insert into staff_profile (user_id, display_name, role) values ('chatter-a', 'Ana', 'member')");
+    const base = asSql(db);
+    const sql: ReadSql = {
+      async query<T>(text: string, params?: unknown[]): Promise<T[]> {
+        if (/set status = 'sent'/i.test(text)) throw new Error("fallo al marcar enviado");
+        return base.query<T>(text, params);
+      },
+    };
+    let posts = 0;
+    const withSigned: SendChatHooks = {
+      ...hooks(sql, async () => {
+        throw new Error("no debía abrir el navegador");
+      }),
+      postSigned: async () => {
+        posts += 1;
+        return { messageId: "of-99", reason: null, dryRun: false };
+      },
+    };
+    const clientId = crypto.randomUUID();
+    const first = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "602036073", threadKey: "602036073", body: "hola firmado", priceCents: null, clientId,
+    }, withSigned);
+    assert.equal(first.sent, false);
+    assert.equal(first.reason, "Pendiente de confirmar");
+    assert.equal(first.messageId, "of-99");
+    assert.equal(posts, 1);
+    const row = await db.query<{ status: string; error_reason: string | null }>(
+      "select status, error_reason from of_chat_outbound where id = $1",
+      [clientId],
+    );
+    assert.equal(row.rows[0]?.status, "pending");
+    assert.equal(row.rows[0]?.error_reason, "Pendiente de confirmar");
+    const rejected11 = await sendChatMessageView("chatter-a", {
+        creatorId: "9ikis52", fanKey: "602036073", threadKey: "602036073", body: "hola firmado", priceCents: null, clientId,
+      }, withSigned);
+    assert.equal(rejected11.sent, false);
+    assert.equal(rejected11.rejected, true);
+    assert.equal(rejected11.httpStatus, 409);
+    assert.equal(posts, 1, "el reintento no vuelve a hacer POST");
   } finally {
     await db.close();
   }

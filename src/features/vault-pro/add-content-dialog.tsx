@@ -4,6 +4,7 @@ import { CreatorMark } from "@/components/creator-mark";
 import { SfwMedia } from "@/components/sfw-media";
 import { vaultMediaSrc } from "@/lib/chat-media";
 import { sendChatMessage } from "@/lib/of-sessions";
+import { chatSendFromClientResult, chatSendFromThrown } from "@/lib/chat-send-transport";
 import { discardVaultProUploads, searchVaultProFans, sendVaultProMessage, type VaultProFan, type VaultProGate } from "@/lib/vault-pro-api";
 import {
   checkMessage,
@@ -280,15 +281,17 @@ export function AddContentDialog({
               clientId: newId(),
             },
           });
-        if (result.sent) {
+        const mapped = chatSendFromClientResult(result);
+        if (mapped.sent) {
           setChanged(true);
           setSending((current) => ({ ...current, [message.id]: { state: "enviado", reason: null } }));
         } else {
-          setSending((current) => ({ ...current, [message.id]: { state: "error", reason: result.reason ?? "No se envió" } }));
+          setSending((current) => ({ ...current, [message.id]: { state: "error", reason: mapped.reason ?? "No se envió" } }));
           break;
         }
       } catch (error) {
-        setSending((current) => ({ ...current, [message.id]: { state: "error", reason: error instanceof Error ? error.message : "No se envió" } }));
+        const mapped = chatSendFromThrown(error);
+        setSending((current) => ({ ...current, [message.id]: { state: "error", reason: mapped.reason ?? "No se envió" } }));
         break;
       }
     }
