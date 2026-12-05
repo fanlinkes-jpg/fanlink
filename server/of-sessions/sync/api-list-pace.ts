@@ -74,7 +74,22 @@ export async function awaitAccountGap(accountId: string, now: () => number, slee
   if (wait > 0) await sleep(wait);
 }
 
+/**
+ * Búsqueda de la lupa en curso por cuenta y por chatter. Cada búsqueda nueva del mismo chatter en la misma cuenta toma
+ * un número; la anterior lo ve cambiar y deja de pedir páginas antes de su siguiente petición (así una consulta que el
+ * chatter ya cambió no sigue gastando peticiones de la cuenta). La de otro chatter no se toca. Se pierde al reiniciar.
+ */
+const chatSearchTickets = new Map<string, number>();
+
+export function startAccountChatSearch(accountId: string, userId: string): { superseded: () => boolean } {
+  const key = `${accountId}\u0000${userId}`;
+  const ticket = (chatSearchTickets.get(key) ?? 0) + 1;
+  chatSearchTickets.set(key, ticket);
+  return { superseded: () => chatSearchTickets.get(key) !== ticket };
+}
+
 export function clearAccountChatPace(): void {
+  chatSearchTickets.clear();
   tails.clear();
   inflight.clear();
   pendingApi.clear();

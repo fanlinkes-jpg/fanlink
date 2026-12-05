@@ -616,6 +616,8 @@ export function RealChatsPage() {
   const ofTriedQuery = useRef("");
   // Creadora y consulta de ahora mismo: la respuesta de una búsqueda vieja se compara con esto, no con lo que vio al salir.
   const ofSearchLive = useRef<{ creator: string | null; query: string }>({ creator: null, query: "" });
+  // Seguimiento #37: la búsqueda en OnlyFans que va en vuelo. Solo bloquea otra igual; si cambió la consulta, la nueva sale y el servidor corta la vieja.
+  const ofInflight = useRef<{ creator: string; query: string } | null>(null);
   const [findIndex, setFindIndex] = useState(0);
   const [flashKey, setFlashKey] = useState<string | null>(null);
   const [tagHandle, setTagHandle] = useState<string | null>(null);
@@ -1686,8 +1688,10 @@ export function RealChatsPage() {
 
   function searchOnOf() {
     const creator = inboxCreator;
-    if (!creator || ofBusy || !canSearchChatsOnOnlyFans(listQuery)) return;
+    if (!creator || !canSearchChatsOnOnlyFans(listQuery)) return;
     const sent = { creator, query: listQuery };
+    if (ofInflight.current && searchResponseCurrent(ofInflight.current, sent)) return;
+    ofInflight.current = sent;
     const current = () => searchResponseCurrent(sent, ofSearchLive.current);
     ofTriedQuery.current = listQuery.trim();
     setOfBusy(true);
@@ -1701,7 +1705,11 @@ export function RealChatsPage() {
       if (!current()) return;
       setOfNote(sessionErrorText(err));
     }).finally(() => {
-      setOfBusy(false);
+      // Si ya salió otra búsqueda más nueva, ella es la que apaga «Buscando…».
+      if (ofInflight.current === sent) {
+        ofInflight.current = null;
+        setOfBusy(false);
+      }
     });
   }
 
