@@ -217,6 +217,8 @@ export type ProList = {
   videos: number | null;
   gifs: number | null;
   audios: number | null;
+  /** Hasta 4 portadas que ya da la API por lista (miniatura de la carpeta en móvil). */
+  covers?: Array<{ id: string; kind: string | null }>;
 };
 
 export type ProListRow = ProList & { label: string; system: boolean; stat: VaultStat | null; total: number | null };
