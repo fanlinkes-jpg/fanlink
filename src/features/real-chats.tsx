@@ -30,8 +30,8 @@ import { chatSyncLabel, headerSyncLabel, type ChatSyncInput } from "@/lib/chat-s
 import { sessionErrorText } from "@/lib/use-creator-sessions";
 import { inboxCreators, inboxThreadList, readInboxCreator, resolveInboxCreator, rowsForCreator, writeInboxCreator } from "@/lib/inbox-scope";
 import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
-import { useAutoTranslate, useComposerLanguage, useTranslateMode } from "@/lib/ui-prefs";
-import { ComposerTranslationPanel, MessageTranslateButton, TranslateNotice, TranslateSpinner } from "@/features/translate-ui";
+import { setAutoTranslate, useAutoTranslate, useComposerLanguage, useTranslateMode } from "@/lib/ui-prefs";
+import { ComposerTranslation, MessageTranslateButton, TranslateNotice, TranslateSpinner } from "@/features/translate-ui";
 import { useFanLanguage, useTranslated, useTranslatorSupport } from "@/lib/use-translator";
 import { translateNotice } from "@/lib/translator";
 import { SfwMedia } from "@/components/sfw-media";
@@ -664,6 +664,7 @@ export function RealChatsPage() {
   const [pendingOut, setPendingOut] = useState<Array<{ id: string; creatorId: string; threadKey: string; body: string; scheduledAt: string | null; authorName: string | null; authorId: string | null; priceCents: number | null; vault: Array<{ id: string; name: string }>; status: "pending" | "error" | "sending"; stale: boolean; errorReason: string | null; dedupeKey: string | null; matchedMessageKey: string | null; createdAt?: string | null; claimedAt?: string | null }>>([]);
   const [scheduleAt, setScheduleAt] = useState("");
   const [panel, setPanel] = useState<ComposerPanel>(null);
+  const translateOn = useAutoTranslate();
   const [dialog, setDialog] = useState<"precio" | "programar" | null>(null);
   const [textSize, setTextSize] = useState<"sm" | "base" | "lg">("base");
   const [attachments, setAttachments] = useState<PendingFile[]>([]);
@@ -1339,13 +1340,13 @@ export function RealChatsPage() {
     }
   }
 
-  function commitSend(key: string, shiftKey: boolean, composing: boolean) {
+  function commitSend(key: string, shiftKey: boolean, composing: boolean, bodyOverride?: string) {
     if (key === "Enter" && !shiftKey && !composing && !selected) {
       setComposerError("Elige un hilo");
       return;
     }
     if (!selected && key === "Enter" && !shiftKey && !composing) return;
-    if (key === "Enter" && !shiftKey && !composing && hasFanTokens(draft)) {
+    if (key === "Enter" && !shiftKey && !composing && hasFanTokens(bodyOverride ?? draft)) {
       setComposerError("Falta el nombre del fan: cambia la etiqueta entre llaves a mano antes de enviar.");
       return;
     }
@@ -1370,7 +1371,7 @@ export function RealChatsPage() {
       shiftKey,
       composing,
       realSend,
-      body: (draftBox.current ? draftPlain(draftBox.current) : draft).trim(),
+      body: (bodyOverride ?? (draftBox.current ? draftPlain(draftBox.current) : draft)).trim(),
       creatorId: selected?.creatorId ?? "",
       threadKey: selected?.threadKey ?? "",
       fanKey: selected?.fanKey ?? null,
@@ -2724,6 +2725,19 @@ export function RealChatsPage() {
                   className={`min-h-12 max-h-[30dvh] w-full overflow-y-auto rounded-xl border border-[#e6e8ee] px-3 py-2 outline-none max-md:text-base ${textSize === "sm" ? "text-xs" : textSize === "lg" ? "text-base" : "text-sm"}`}
                 />
               </div>
+              {translateOn && selected && draft.trim() !== "" ? (
+                <ComposerTranslation
+                  draft={draft}
+                  fanTexts={fanTexts}
+                  fanChoice={fanChoice}
+                  onFanChoice={setFanChoice}
+                  onUse={translateDraftInto}
+                  onSend={(translated) => commitSend("Enter", false, false, translated)}
+                  sendBlocked={sendBlockedReason}
+                  canUndo={draftBeforeTranslation != null}
+                  onUndo={undoDraftTranslation}
+                />
+              ) : null}
               <input
                 ref={fileBox}
                 type="file"
@@ -2745,7 +2759,7 @@ export function RealChatsPage() {
                 <ToolButton label="Price" title="Price · Precio" active={dialog === "precio"} onClick={() => { setPanel(null); setDialog((current) => current === "precio" ? null : "precio"); }}><DollarSign className="h-6 w-6" /></ToolButton>
                 <ToolButton label="Tag other creator" title="Tag other creator · Etiquetar otra creadora" active={panel === "etiqueta"} onClick={() => toggle("etiqueta")}><AtSign className="h-6 w-6" /></ToolButton>
                 <ToolButton label="Format text" title="Format text · Formato de texto" active={panel === "formato"} onClick={() => toggle("formato")}><Type className="h-6 w-6" /></ToolButton>
-                <ToolButton label="Translation" title="Translation · Traducción" active={panel === "traduccion"} onClick={() => toggle("traduccion")}><Languages className="h-6 w-6" /></ToolButton>
+                <ToolButton label="Translation" title="Translation · Traducción (activar o desactivar)" active={translateOn} onClick={() => setAutoTranslate(!translateOn)}><Languages className="h-6 w-6" /></ToolButton>
                 </div>
                 <button
                   type="button"
@@ -2943,7 +2957,7 @@ function InsightPane({
   );
 }
 
-type ComposerPanel = "guiones" | "vault" | "gif" | "etiqueta" | "formato" | "traduccion" | "emojis" | null;
+type ComposerPanel = "guiones" | "vault" | "gif" | "etiqueta" | "formato" | "emojis" | null;
 
 type PendingFile = { id: string; url: string | null; name: string; kind: "image" | "video" | "vault"; free?: boolean; seconds?: number | null; offerLabel?: string | null; dateLabel?: string | null };
 
@@ -2969,8 +2983,6 @@ function panelLabel(panel: Exclude<ComposerPanel, null>): string {
       return "Panel Tag other creator";
     case "formato":
       return "Panel Format text";
-    case "traduccion":
-      return "Panel Translation";
     case "emojis":
       return "Panel Emojis";
     default: {
@@ -3135,18 +3147,6 @@ function ComposerPanelBody({
             ))}
           </div>
         </div>
-      );
-    case "traduccion":
-      return (
-        <ComposerTranslationPanel
-          draft={draft}
-          fanTexts={fanTexts}
-          fanChoice={fanChoice}
-          onFanChoice={onFanChoice}
-          onTranslated={onDraftTranslated}
-          canUndo={canUndoTranslation}
-          onUndo={onUndoTranslation}
-        />
       );
     case "emojis":
       return (
