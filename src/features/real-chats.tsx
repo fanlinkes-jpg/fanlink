@@ -33,7 +33,7 @@ import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
 import { setAutoTranslate, setFanChoice, useAutoTranslate, useComposerLanguage, useFanChoice, useTranslateMode } from "@/lib/ui-prefs";
 import { ComposerTranslation, MessageTranslateButton, TranslateNotice, TranslateSpinner } from "@/features/translate-ui";
 import { useFanLanguage, useTranslated, useTranslatorSupport } from "@/lib/use-translator";
-import { recentFanKeys, useTranslateGate } from "@/lib/translate-visible";
+import { recentFanKeys, shouldTranslate, useTranslateGate } from "@/lib/translate-visible";
 import { translateNotice } from "@/lib/translator";
 import { SfwMedia } from "@/components/sfw-media";
 import { fanListedOnline, fanShowsOnline, lastSeenLabel, showOnlineDot } from "@/lib/online-dot";
@@ -339,7 +339,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, translate
   const parts = [...(text.title ? [text.title] : []), ...text.paragraphs];
   const translatable = message.fromFan && parts.length > 0;
   const gate = useTranslateGate(translateRecent, translateMoved);
-  const active = translatable && (override ? override === "on" : auto && gate.allowed);
+  const active = translatable && shouldTranslate({ auto, override, allowed: gate.allowed });
   const translated = useTranslated({ texts: parts, enabled: active && supported, target, fallbackSource: fanLanguage });
   const done = active && translated.state === "done" && !translated.same ? translated : null;
   const replaced = done && mode === "replace" && !showOriginal;
@@ -1111,7 +1111,8 @@ export function RealChatsPage() {
   const historyDone = storedHistory?.done === true;
   const fanTexts = messages.filter((message) => message.fromFan && message.body.trim() !== "").map((message) => message.body);
   const translatorReady = useTranslatorSupport();
-  const fanLanguage = useFanLanguage(fanTexts, translatorReady);
+  // Con la traducción apagada arriba no se detecta ni se pide nada a Google.
+  const fanLanguage = useFanLanguage(fanTexts, translatorReady && translateOn);
   const findKeys = findOpen ? findMessages(messages, findQuery) : [];
   const activeFindKey = findOpen ? findKeys[findIndex] ?? null : null;
   const openedThread = selected ? `${selected.creatorId}:${selected.threadKey}` : null;

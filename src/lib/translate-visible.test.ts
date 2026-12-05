@@ -9,17 +9,17 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { Window } from "happy-dom";
 import { rolldown } from "rolldown";
-import { mayTranslate, recentFanKeys, TRANSLATE_OPEN_COUNT } from "./translate-visible.ts";
+import { mayTranslate, recentFanKeys, shouldTranslate, TRANSLATE_OPEN_COUNT } from "./translate-visible.ts";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const src = path.join(root, "src");
 
-test("abrir traduce los últimos 5 del fan, de abajo hacia arriba, y la constante es 5", () => {
-  assert.equal(TRANSLATE_OPEN_COUNT, 5);
+test("abrir traduce los últimos 4 del fan, de abajo hacia arriba, y la constante es 4", () => {
+  assert.equal(TRANSLATE_OPEN_COUNT, 4);
   const messages = Array.from({ length: 80 }, (_, index) => ({ messageKey: `m${index}`, fromFan: index % 4 !== 3, body: index % 10 === 0 ? "  " : `texto ${index}` }));
   const keys = recentFanKeys(messages);
-  assert.equal(keys.size, 5);
-  const expected = messages.filter((m) => m.fromFan && m.body.trim() !== "").slice(-5).map((m) => m.messageKey);
+  assert.equal(keys.size, 4);
+  const expected = messages.filter((m) => m.fromFan && m.body.trim() !== "").slice(-4).map((m) => m.messageKey);
   assert.deepEqual([...keys], expected);
   assert.equal(keys.has(expected.at(-1)!), true, "el más nuevo entra");
   assert.equal(keys.has("m0"), false);
@@ -32,14 +32,24 @@ test("un mensaje lejano solo se traduce si se vio y la lista se movió", () => {
   assert.equal(mayTranslate({ recent: false, seen: true, moved: true }), true);
 });
 
+test("apagado arriba no se traduce nada; el icono de un mensaje es una orden explícita", () => {
+  assert.equal(shouldTranslate({ auto: false, override: null, allowed: true }), false);
+  assert.equal(shouldTranslate({ auto: true, override: null, allowed: false }), false);
+  assert.equal(shouldTranslate({ auto: true, override: null, allowed: true }), true);
+  assert.equal(shouldTranslate({ auto: true, override: "off", allowed: true }), false);
+  assert.equal(shouldTranslate({ auto: false, override: "on", allowed: false }), true);
+});
+
 const HARNESS = `
   import { useState, useEffect, useRef } from "react";
   import { createRoot } from "react-dom/client";
-  import { recentFanKeys, useTranslateGate } from "@/lib/translate-visible";
+  import { recentFanKeys, shouldTranslate, useTranslateGate } from "@/lib/translate-visible";
+  import { setAutoTranslate, useAutoTranslate } from "@/lib/ui-prefs";
   import { useTranslated } from "@/lib/use-translator";
   function Msg({ message, recent, moved }) {
     const gate = useTranslateGate(recent, moved);
-    const translated = useTranslated({ texts: [message.body], enabled: gate.allowed, target: "es" });
+    const auto = useAutoTranslate();
+    const translated = useTranslated({ texts: [message.body], enabled: shouldTranslate({ auto, override: null, allowed: gate.allowed }), target: "es" });
     return <li ref={gate.ref} data-i={message.messageKey} data-state={translated.state}>{translated.state === "done" ? translated.texts[0] : message.body}</li>;
   }
   function List({ messages }) {
@@ -54,6 +64,7 @@ const HARNESS = `
     }, []);
     return <ol ref={box} data-list>{messages.map((message) => <Msg key={message.messageKey} message={message} recent={recent.has(message.messageKey)} moved={moved} />)}</ol>;
   }
+  export { setAutoTranslate };
   export function mount(container, messages) { const root = createRoot(container); root.render(<List messages={messages} />); return root; }
 `;
 
@@ -107,7 +118,7 @@ async function bundleHarness(): Promise<{ file: string; dir: string }> {
 
 const settle = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("[simulada] con 80 mensajes, abrir pide exactamente 5; al subir se piden solo los que se ven, hasta traducirlos todos", async () => {
+test("[simulada] con 80 mensajes, apagado no pide nada; encendido, abrir pide exactamente 4; al subir se piden solo los que se ven, hasta traducirlos todos", async () => {
   const { restore, document, window } = installDom();
   // IntersectionObserver falso: el test decide qué mensajes entran en pantalla.
   const observed = new Map<Element, (entries: Array<{ isIntersecting: boolean; target: Element }>) => void>();
@@ -136,11 +147,18 @@ test("[simulada] con 80 mensajes, abrir pide exactamente 5; al subir se piden so
   const built = await bundleHarness();
   let mounted: { unmount(): void } | null = null;
   try {
-    const mod = await import(pathToFileURL(built.file).href) as { mount: (container: Element, messages: unknown[]) => { unmount(): void } };
+    const mod = await import(pathToFileURL(built.file).href) as { setAutoTranslate: (value: boolean) => void; mount: (container: Element, messages: unknown[]) => { unmount(): void } };
     const messages = Array.from({ length: 80 }, (_, index) => ({ messageKey: `m${index}`, fromFan: true, body: `Hello number ${index}` }));
     const container = document.createElement("div");
     document.body.appendChild(container);
     mounted = mod.mount(container, messages);
+    await settle(400);
+
+    // 0. Apagado arriba (por defecto): con 80 mensajes abiertos no se pide NADA, ni traducción ni detección.
+    assert.equal(posts, 0, "apagado: 0 peticiones");
+    assert.deepEqual(asked, []);
+    assert.equal(document.querySelector("[data-i='m79']")!.getAttribute("data-state"), "idle");
+    mod.setAutoTranslate(true);
     await settle(400);
 
     const see = async (indexes: number[]) => {
@@ -152,20 +170,20 @@ test("[simulada] con 80 mensajes, abrir pide exactamente 5; al subir se piden so
     };
     const texts = (indexes: number[]) => indexes.map((index) => `Hello number ${index}`);
 
-    // 1. Al abrir: solo los 5 últimos, en una petición.
-    assert.deepEqual([...asked].sort(), texts([75, 76, 77, 78, 79]).sort());
+    // 1. Encendido: solo los 4 últimos, en una petición.
+    assert.deepEqual([...asked].sort(), texts([76, 77, 78, 79]).sort());
     assert.equal(posts, 1);
     assert.equal(document.querySelector("[data-i='m79']")!.textContent, "ES:Hello number 79");
     assert.equal(document.querySelector("[data-i='m10']")!.getAttribute("data-state"), "idle");
 
     // 2. Se ven mensajes de más arriba, pero la lista no se ha movido: sigue sin pedirse nada más.
-    await see([70, 71, 72, 73, 74]);
-    assert.equal(asked.length, 5, "sin mover la lista no se piden los visibles lejanos");
+    await see([70, 71, 72, 73, 74, 75]);
+    assert.equal(asked.length, 4, "sin mover la lista no se piden los visibles lejanos");
 
     // 3. La persona sube (rueda): lo que ya se veía y lo que va entrando se pide, solo eso.
     document.querySelector("[data-list]")!.dispatchEvent(new window.Event("wheel", { bubbles: true }) as unknown as Event);
     await settle(300);
-    assert.deepEqual([...asked.slice(5)].sort(), texts([70, 71, 72, 73, 74]).sort());
+    assert.deepEqual([...asked.slice(4)].sort(), texts([70, 71, 72, 73, 74, 75]).sort());
     const before = asked.length;
     await see([60, 61, 62]);
     assert.deepEqual([...asked.slice(before)].sort(), texts([60, 61, 62]).sort());
