@@ -1,4 +1,6 @@
 export const DOUBLE_ENTER_MS = 1_000;
+/** Tope de un pending sin motivo: como el de 3 min del POST en vuelo. Luego es «Pendiente de confirmar». */
+export const PENDING_EXPIRE_MS = 180_000;
 
 export type SendJobState = "queued" | "sending" | "error" | "awaiting" | "sent";
 
@@ -15,6 +17,7 @@ export type VaultAttachment = { id: string; name: string; free?: boolean };
 
 /** Lo que el compositor suelta al pulsar Enter. La cola solo mira el cuerpo y el hilo. */
 export type OutboundSend = SendJob & {
+  sendingAt?: number;
   fanKey: string | null;
   priceCents: number | null;
   priceLabel: string | null;
@@ -68,10 +71,9 @@ export function laneKey(job: { creatorId: string; threadKey: string }): string {
 }
 
 /**
- * Un envío por hilo, en orden. Un hilo en error frena a los siguientes de ese hilo.
- * Otro hilo no espera. Awaiting y enviado no se vuelven a lanzar.
- * `holds` son errores que ya están en el servidor: el hilo no sigue hasta reintentar
- * o descartar ese id. Si el reintento ya está en cola, sale el primero.
+ * Un envío por hilo, en orden. Un error o un descartado no frena los textos nuevos.
+ * Una fila «sending» o un pending no caducado (hold) sí los frena, para no adelantar
+ * un POST que sigue vivo. Awaiting y enviado no se vuelven a lanzar.
  */
 export function runnableJobIds(jobs: readonly SendJob[], holds: readonly LaneHold[] = []): string[] {
   const lanes = new Map<string, SendJob[]>();
@@ -88,12 +90,11 @@ export function runnableJobIds(jobs: readonly SendJob[], holds: readonly LaneHol
     const blocked = holds.some((hold) => (
       hold.creatorId === head.creatorId
       && hold.threadKey === head.threadKey
-      && !list.some((job) => job.clientId === hold.clientId && (job.state === "queued" || job.state === "sending"))
     ));
     if (blocked) continue;
     for (const job of list) {
-      if (job.state === "sent" || job.state === "awaiting") continue;
-      if (job.state === "error" || job.state === "sending") break;
+      if (job.state === "sent" || job.state === "awaiting" || job.state === "error") continue;
+      if (job.state === "sending") break;
       ids.push(job.clientId);
       break;
     }
@@ -105,8 +106,66 @@ export function bubbleCaption(state: SendJobState, reason: string | null): strin
   if (state === "queued" || state === "sending") return "Enviando…";
   if (state === "awaiting") return "Pendiente de confirmar";
   if (state === "error" && reason?.trim() === "Envío en seco") return "Envío en seco";
-  if (state === "error") return `No se envió: ${reason?.trim() || "No se envió"}`;
+  if (state === "error") {
+    const text = reason?.trim();
+    if (!text || text === "no enviado") return "No se envió";
+    return `No se envió: ${text}`;
+  }
   return null;
+}
+
+/** Pieza del servidor (pendingOut). «Marcar como revisado» solo si sigue pendiente de confirmar. */
+export function pendingCaption(item: {
+  scheduledAt: string | null;
+  authorName: string | null;
+  status: "pending" | "error" | "sending";
+  stale?: boolean;
+  errorReason: string | null;
+}): string {
+  if (item.status === "sending" && item.stale) return "Hay que resolver";
+  if (item.status === "sending") return "Enviando…";
+  if (item.status === "error") return bubbleCaption("error", item.errorReason) ?? "No se envió";
+  if (item.scheduledAt) return `Pendiente · programado ${item.scheduledAt.slice(0, 16).replace("T", " ")} · ${item.authorName ?? "Sin datos"} · no enviado`;
+  if (item.errorReason === "Pendiente de confirmar") return "Pendiente de confirmar";
+  return "Pendiente · no enviado";
+}
+
+/** Acciones de la burbuja del servidor. Un error «no enviado» no ofrece revisar, sí descartar. */
+export function pendingBubbleActions(
+  item: { status: string; errorReason: string | null; dedupeKey?: string | null; authorId: string | null; stale?: boolean; scheduledAt?: string | null; createdAt?: string | null; claimedAt?: string | null },
+  userId: string | null,
+  role: string | null,
+  now = Date.now(),
+): { retry: boolean; discard: boolean; review: boolean; restore: boolean; resolveStale: boolean; menu: boolean } {
+  const settled = settlePendingOut([item], now)[0] ?? item;
+  const mine = settled.authorId != null && settled.authorId === userId;
+  const failed = settled.status === "error";
+  const awaiting = settled.status === "pending" && settled.errorReason === "Pendiente de confirmar";
+  const dry = item.errorReason === "Envío en seco";
+  const retry = failed && mine && !item.dedupeKey && !dry && item.errorReason !== "Pendiente de confirmar";
+  const discard = failed && mine;
+  const review = awaiting && role === "owner";
+  const restore = retry;
+  const resolveStale = item.status === "sending" && item.stale === true;
+  return { retry, discard, review, restore, resolveStale, menu: discard || retry || restore || review || resolveStale };
+}
+
+/** Un «sending» que no vuelve pasa a error. No reenvía. */
+export function expireStuckSending<T extends SendJob>(
+  jobs: readonly T[],
+  now: number,
+  waitMs: number,
+): { jobs: T[]; expiredIds: string[] } {
+  const expiredIds: string[] = [];
+  const next = jobs.map((job) => {
+    const started = "sendingAt" in job && typeof (job as T & { sendingAt?: number }).sendingAt === "number"
+      ? (job as T & { sendingAt?: number }).sendingAt ?? job.at
+      : job.at;
+    if (job.state !== "sending" || now - started < waitMs) return job;
+    expiredIds.push(job.clientId);
+    return { ...job, state: "awaiting" as const };
+  });
+  return { jobs: expiredIds.length > 0 ? next : [...jobs], expiredIds };
 }
 
 /**
@@ -161,17 +220,65 @@ export function priceLabelFromCents(cents: number | null): string | null {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-/** Solo el error del usuario que mira frena su cola. El de otro chatter no. */
+/** Una fila propia en sending, o un pending no caducado, frena el hilo. Error, descartado y «Pendiente de confirmar» no. */
+export type PendingHoldItem = {
+  id: string;
+  creatorId: string;
+  threadKey: string | null;
+  status: string;
+  authorId: string | null;
+  stale?: boolean;
+  scheduledAt?: string | null;
+  errorReason?: string | null;
+  createdAt?: string | null;
+  claimedAt?: string | null;
+};
+
+/** Un pending sin motivo y no programado caduca al tope y pasa a «Pendiente de confirmar». */
+export function settlePendingOut<T extends {
+  status: string;
+  scheduledAt?: string | null;
+  errorReason?: string | null;
+  createdAt?: string | null;
+  claimedAt?: string | null;
+}>(items: readonly T[], now: number, capMs = PENDING_EXPIRE_MS): T[] {
+  return items.map((item) => {
+    if (item.status !== "pending" || item.scheduledAt) return item;
+    if (item.errorReason === "Pendiente de confirmar" || item.errorReason === "Envío en seco") return item;
+    const stamp = Date.parse(item.claimedAt ?? item.createdAt ?? "");
+    if (!Number.isFinite(stamp) || now - stamp < capMs) return item;
+    return { ...item, errorReason: "Pendiente de confirmar" };
+  });
+}
+
 export function holdsForUser(
-  items: readonly { id: string; creatorId: string; threadKey: string | null; status: string; authorId: string | null }[],
+  items: readonly PendingHoldItem[],
   userId: string | null,
+  now = Date.now(),
 ): LaneHold[] {
   if (!userId) return [];
-  return items.flatMap((item) => (
-    item.status === "error" && item.authorId === userId && item.threadKey
-      ? [{ clientId: item.id, creatorId: item.creatorId, threadKey: item.threadKey }]
+  return settlePendingOut(items, now).flatMap((item) => (
+    holdsAfterReload(item, userId)
+      ? [{ clientId: item.id, creatorId: item.creatorId, threadKey: item.threadKey! }]
       : []
   ));
+}
+
+function holdsAfterReload(
+  item: {
+    threadKey: string | null;
+    status: string;
+    authorId: string | null;
+    stale?: boolean;
+    scheduledAt?: string | null;
+    errorReason?: string | null;
+  },
+  userId: string,
+): boolean {
+  if (item.authorId !== userId || !item.threadKey || item.stale === true) return false;
+  if (item.status === "sending") return true;
+  if (item.status !== "pending" || item.scheduledAt) return false;
+  return item.errorReason !== "Pendiente de confirmar" && item.errorReason !== "Envío en seco";
 }
 
 /** Descartar solo saca el envío si el servidor dijo que sí. Un 403 deja la cola igual. */

@@ -187,8 +187,6 @@ export async function sendChatMessageView(
   }
   prepared.vaultPieces?.splice(0, prepared.vaultPieces.length, ...planned.pieces);
   let browserOpened = false;
-  /** El texto salió (o pudo salir) por la API firmada: no es un navegador abierto. */
-  let signedText = false;
   let confirmedId: string | null = null;
   let stopLease: () => void = () => undefined;
   try {
@@ -259,7 +257,6 @@ export async function sendChatMessageView(
         const signedFanId = /^[0-9]{1,20}$/.test(fanTarget ?? "") ? fanTarget : null;
         const plainText = planned.pieces.length === 0 && !(priceCents != null && priceCents > 0) && !input.tagHandle;
         if (prepared.postSigned && (replyToMessageId || (plainText && signedFanId))) {
-          signedText = true;
           const posted = await prepared.postSigned({
             fanId: fanTarget,
             text: body,
@@ -273,7 +270,6 @@ export async function sendChatMessageView(
         return prepared.open();
       },
     });
-    if (result.opened && !signedText) browserOpened = true;
     if (result.reason === "Envío en seco") {
       await markOutboundDryRun(sql, id);
       await releaseSendClaim(sql, claimKey, id);
@@ -299,7 +295,9 @@ export async function sendChatMessageView(
       }
       return { sent: true, reason: null, messageId: result.messageId };
     }
-    if (result.awaitingId || (result.opened && !signedText && !beforeSendClick(result.reason))) {
+    // Pendiente solo si pudo salir: la API sin id, o el navegador que llegó a pulsar Send.
+    // Un rechazo de la API (400, 429, sin vista previa) o un fallo antes de enviar es un error claro.
+    if (result.awaitingId || (browserOpened && !beforeSendClick(result.reason))) {
       await markOutboundAwaiting(sql, id);
       return { sent: false, reason: "Pendiente de confirmar", messageId: null };
     }
@@ -310,6 +308,8 @@ export async function sendChatMessageView(
   } catch (error) {
     if (error instanceof OutboundClaimError) throw error;
     if (confirmedId) return { sent: true, reason: null, messageId: confirmedId };
+    // Un throw de postPpv/postSigned es de antes del POST (p. ej. las reglas de firma):
+    // el corte del propio POST ya lo devuelven ellos como «Pendiente de confirmar».
     if (browserOpened) {
       await markOutboundAwaiting(sql, id).catch(() => undefined);
       return { sent: false, reason: "Pendiente de confirmar", messageId: null };

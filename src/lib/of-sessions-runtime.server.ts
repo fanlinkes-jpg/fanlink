@@ -1411,6 +1411,8 @@ async function pendingWithMatches(sql: Awaited<ReturnType<typeof getSql>>, creat
       errorReason: null,
       dedupeKey: null,
       matchedMessageKey: item.matchedMessageKey,
+      createdAt: null,
+      claimedAt: null,
     })),
   ];
 }
@@ -2101,7 +2103,9 @@ export async function resolveChatSendHooks(
             return { status: 429, json: null, retryAfterMs: Number.isFinite(retry) && retry > 0 ? retry * 1000 : 1_500 };
           }
           const json = response.ok ? await response.json().catch(() => null) : null;
-          return { status: response.status, json, retryAfterMs: 0 };
+          // El cuerpo del rechazo va al log ya limpio (reject-body.ts); las cabeceras no se leen.
+          const errorText = response.status >= 400 ? (await response.text().catch(() => "")).slice(0, 8_000) : undefined;
+          return { status: response.status, json, retryAfterMs: 0, errorText };
         }),
       });
     },
@@ -2131,7 +2135,9 @@ export async function resolveChatSendHooks(
             return { status: 429, json: null, retryAfterMs: Number.isFinite(retry) && retry > 0 ? retry * 1000 : 1_500 };
           }
           const json = response.ok ? await response.json().catch(() => null) : null;
-          return { status: response.status, json, retryAfterMs: 0 };
+          // El cuerpo del rechazo va al log ya limpio (reject-body.ts); las cabeceras no se leen.
+          const errorText = response.status >= 400 ? (await response.text().catch(() => "")).slice(0, 8_000) : undefined;
+          return { status: response.status, json, retryAfterMs: 0, errorText };
         }),
       });
     },

@@ -228,6 +228,8 @@ export type CreatorChatList = {
     errorReason: string | null;
     dedupeKey: string | null;
     matchedMessageKey?: string | null;
+    createdAt?: string | null;
+    claimedAt?: string | null;
   }>;
   notes: Array<{
     creatorId: string;
