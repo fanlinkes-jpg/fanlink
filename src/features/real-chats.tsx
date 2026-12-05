@@ -5,7 +5,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternal
 import { createPortal } from "react-dom";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { isMobileChat, visualViewportBox } from "@/lib/mobile-thread";
-import { AtSign, Gift, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
+import { AtSign, Gift, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Info, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
 import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { openThreadGapBanner } from "../../server/of-sessions/sync/open-thread-banner.ts";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
@@ -2319,7 +2319,7 @@ export function RealChatsPage() {
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setInsightsTab("Insights"); setInsightsOpen(true); }}>Ficha del fan</button> : null}
+                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433] max-md:inline-flex max-md:items-center max-md:gap-1 max-md:border max-md:border-[#d8deea] max-md:text-[#1d2433]" onClick={() => { setInsightsTab("Insights"); setInsightsOpen(true); }}><Info className="h-3.5 w-3.5 md:hidden" aria-hidden />Ficha del fan</button> : null}
                 <button type="button" aria-label="Recargar" title="Recargar" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setRefreshSpin(true); void Promise.resolve(refresh()).finally(() => setTimeout(() => setRefreshSpin(false), 400)); }}><RefreshCw className={`h-4 w-4 ${refreshSpin ? "animate-spin" : ""}`} aria-hidden /></button>
                 <button type="button" aria-label="Menú" title="Menú" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setFanMenu((open) => !open); setRenaming(false); setFanAction(null); setListConfirm(null); setFanActionError(null); }} aria-expanded={fanMenu}><EllipsisVertical className="h-4 w-4" aria-hidden /></button>
               </div>
@@ -2734,7 +2734,8 @@ export function RealChatsPage() {
           <button type="button" className="absolute inset-0 bg-black/30" aria-label="Cerrar ficha" onClick={() => setInsightsOpen(false)} />
           <div role="dialog" aria-label="Ficha del fan" className="absolute inset-y-0 right-0 flex w-[min(100%,380px)] min-h-0 flex-col bg-white shadow-xl max-md:h-dvh max-md:w-full max-md:pb-[env(safe-area-inset-bottom)]">
             <div className="flex shrink-0 items-center justify-end border-b border-[#e6e8ee] bg-white px-2 py-1">
-              <button type="button" aria-label="Cerrar" className="rounded px-2 py-1 text-sm max-md:flex max-md:h-10 max-md:w-10 max-md:items-center max-md:justify-center max-md:rounded-full max-md:text-base" onClick={() => setInsightsOpen(false)}>X</button>
+              <button type="button" aria-label="Volver al chat" className="flex h-10 items-center gap-1 rounded-full pl-1 pr-3 text-sm font-medium text-[#1d2433] hover:bg-[#f1f4fa] md:hidden" onClick={() => setInsightsOpen(false)}><ChevronLeft className="h-5 w-5" aria-hidden />Volver al chat</button>
+              <button type="button" aria-label="Cerrar" className="ml-auto rounded px-2 py-1 text-sm max-md:flex max-md:h-10 max-md:w-10 max-md:items-center max-md:justify-center max-md:rounded-full max-md:text-base" onClick={() => setInsightsOpen(false)}>X</button>
             </div>
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {selected ? (
