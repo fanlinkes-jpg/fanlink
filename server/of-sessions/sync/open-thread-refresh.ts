@@ -34,8 +34,9 @@ export const OPEN_THREAD_MAP_LIMIT = 500;
 export const OPEN_THREAD_MAP_TTL_MS = 60 * 60_000;
 /** Solo se avisa de un mensaje del fan en la página reciente si su sent_at no es más viejo que esto. */
 export const OPEN_THREAD_ALERT_MAX_AGE_MS = 15 * 60_000;
-/** Texto para el chatter mientras el hilo sigue trayendo lo que falta. */
-export const OPEN_THREAD_GAP_NOTICE = "Trayendo mensajes que faltan de esta conversación…";
+// El texto y el aviso viven en un módulo sin imports porque los usa el navegador (real-chats.tsx):
+// importar este fichero desde allí arrastraría chat-store, live/debug y, con ellos, playwright al bundle del cliente.
+export { OPEN_THREAD_GAP_NOTICE, openThreadGapBanner } from "./open-thread-banner.ts";
 
 /** Interruptor: FANLINK_OPEN_THREAD_REFRESH=0 (o off/false/no) apaga el refresco. Encendido por defecto. */
 export function openThreadRefreshEnabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -51,13 +52,6 @@ export function openThreadPriority(first: boolean | undefined): "ui" | "backgrou
 /** El hilo de OnlyFans es el id numérico del fan. Cualquier otra cosa cambiaría la ruta de la API. */
 export function validOpenThreadKey(threadKey: string): boolean {
   return /^[0-9]{1,20}$/.test(threadKey);
-}
-
-/** Aviso en el hilo: nada técnico, y no tapa el de «Cargando mensajes anteriores…». */
-export function openThreadGapBanner(openGap: string | null, openThread: string | null, olderBusy: boolean): string | null {
-  if (olderBusy) return "Cargando mensajes anteriores…";
-  if (openGap != null && openGap === openThread) return OPEN_THREAD_GAP_NOTICE;
-  return null;
 }
 
 export type OpenThreadPage = {
