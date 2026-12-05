@@ -3,6 +3,8 @@ import { copyText, fanChatUrl, fanProfileUrl } from "@/lib/fan-links";
 import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import { isMobileChat, visualViewportBox } from "@/lib/mobile-thread";
 import { AtSign, Gift, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
 import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { openThreadGapBanner } from "../../server/of-sessions/sync/open-thread-banner.ts";
@@ -668,6 +670,12 @@ export function RealChatsPage() {
   const [fanChoice, setFanChoice] = useState("auto");
   const [draftBeforeTranslation, setDraftBeforeTranslation] = useState<string | null>(null);
   const draftBox = useRef<HTMLDivElement>(null);
+  // Móvil (<768 px): el hilo se abre a pantalla completa con `?hilo=1`; «atrás» vuelve a la lista.
+  const navigate = useNavigate();
+  const router = useRouter();
+  const mobileThread = (useSearch({ strict: false }) as { hilo?: unknown }).hilo === 1;
+  const pushedThread = useRef(false);
+  const threadPane = useRef<HTMLElement>(null);
   const fileBox = useRef<HTMLInputElement>(null);
   const savedRange = useRef<Range | null>(null);
   const olderLock = useRef(false);
@@ -1654,7 +1662,54 @@ export function RealChatsPage() {
   function chooseThread(thread: { creatorId: string; threadKey: string }) {
     setReplyTarget(null);
     inbox.choose({ id: `${thread.creatorId}:${thread.threadKey}` });
+    openMobileThread();
   }
+
+  /** Solo en móvil: abre el hilo encima de la lista y deja una entrada en el historial. En escritorio no hace nada. */
+  function openMobileThread() {
+    if (typeof window === "undefined" || mobileThread || !isMobileChat(window.matchMedia?.bind(window))) return;
+    pushedThread.current = true;
+    void navigate({ to: "/mensajes", search: { hilo: 1 } });
+  }
+
+  function closeMobileThread() {
+    if (pushedThread.current) {
+      pushedThread.current = false;
+      router.history.back();
+      return;
+    }
+    void navigate({ to: "/mensajes", search: {}, replace: true });
+  }
+
+  useEffect(() => {
+    if (!mobileThread) pushedThread.current = false;
+  }, [mobileThread]);
+
+  // Con el teclado abierto (iOS no encoge 100dvh) el hilo móvil sigue al viewport visual.
+  useEffect(() => {
+    const el = threadPane.current;
+    const vv = typeof window === "undefined" ? undefined : window.visualViewport;
+    if (!mobileThread || !el || !vv) return;
+    const sync = () => {
+      const box = isMobileChat(window.matchMedia?.bind(window)) ? visualViewportBox(vv) : null;
+      if (box) {
+        el.style.height = box.height;
+        el.style.top = box.top;
+      } else {
+        el.style.removeProperty("height");
+        el.style.removeProperty("top");
+      }
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+    return () => {
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+      el.style.removeProperty("height");
+      el.style.removeProperty("top");
+    };
+  }, [mobileThread]);
 
   function fanNickname(creatorId: string, fanKey: string | null): string | null {
     if (!fanKey) return null;
@@ -1945,6 +2000,31 @@ export function RealChatsPage() {
     });
   }
 
+  // Herramientas del fan: en escritorio bajo el nombre; en móvil en una fila propia desplazable bajo la cabecera.
+  const fanTools = selected ? (
+    <>
+                    {headerOnline ? (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[#1d2433]"><span className="h-2 w-2 rounded-full bg-[#22c55e]" aria-hidden />Disponible ahora</span>
+                    ) : headerSeen ? <span className="truncate">{headerSeen}</span> : null}
+                    {selected.fanKey ? (
+                      <>
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <button type="button" aria-label="Favorito" aria-pressed={flagFor(selected)?.favorite === true} title="Favorito (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.favorite ? "!text-[#f5a300]" : ""}`} onClick={() => setFlag({ favorite: !(flagFor(selected)?.favorite === true) })}><Star className="h-4 w-4" fill={flagFor(selected)?.favorite ? "currentColor" : "none"} /></button>
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <button type="button" aria-label={isMuted(selected) ? "Activar avisos" : "Silenciar avisos"} aria-pressed={isMuted(selected)} title={isMuted(selected) ? "Avisos silenciados (CRM)" : "Silenciar avisos (CRM)"} className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${isMuted(selected) ? "!text-[#b42318]" : ""}`} onClick={toggleMuted}>{isMuted(selected) ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <button type="button" aria-label="Nota" title="Nota de la creadora" className="rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => { setInsightsTab("Notas"); setInsightsOpen(true); }}><StickyNote className="h-4 w-4" /></button>
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <button type="button" aria-label={flagFor(selected)?.pinnedAt ? "Desfijar chat" : "Fijar chat"} aria-pressed={Boolean(flagFor(selected)?.pinnedAt)} title="Fijar arriba de la lista (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.pinnedAt ? "!text-[#2456c7]" : ""}`} onClick={() => setFlag({ pinned: !flagFor(selected)?.pinnedAt })}><Pin className="h-4 w-4" fill={flagFor(selected)?.pinnedAt ? "currentColor" : "none"} /></button>
+                      </>
+                    ) : null}
+                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => setGalleryOpen(true)}><Images className="h-4 w-4" aria-hidden /><span className="text-xs">Galería</span></button>
+                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" aria-pressed={findOpen} onClick={() => setFindOpen((open) => !open)}><Search className="h-4 w-4" aria-hidden /><span className="text-xs">Encontrar</span></button>
+    </>
+  ) : null;
+
   return (
     <div className="absolute inset-0 flex min-h-0 overflow-hidden bg-white text-[#1c2333]">
       <section className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden border-r border-[#e6e8ee] md:w-[340px] md:shrink-0">
@@ -2152,10 +2232,15 @@ export function RealChatsPage() {
         ) : null}
         </div>
       </section>
-      <section className="hidden h-full min-h-0 min-w-0 flex-1 md:flex">
+      <section
+        ref={threadPane}
+        data-mobile-thread={mobileThread ? "1" : undefined}
+        className={`${mobileThread ? "fixed inset-x-0 top-0 z-50 flex h-dvh bg-white" : "hidden"} min-h-0 min-w-0 flex-1 md:static md:z-auto md:flex md:h-full`}
+      >
         <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="relative flex shrink-0 items-center justify-between gap-3 border-b border-[#e6e8ee] px-4 py-3">
-              <div className="flex min-w-0 items-center gap-3">
+        <header className="relative flex shrink-0 items-center justify-between gap-2 border-b border-[#e6e8ee] px-2 py-2 md:gap-3 md:px-4 md:py-3">
+              <div className="flex min-w-0 items-center gap-2 md:gap-3">
+                <button type="button" aria-label="Volver a los chats" title="Volver a los chats" className="-ml-1 grid h-10 w-10 shrink-0 place-items-center rounded-full text-[#1d2433] hover:bg-[#f1f4fa] md:hidden" onClick={closeMobileThread}><ChevronLeft className="h-6 w-6" /></button>
                 {selected ? <FanFace name={fanTitle(selected)} url={selected.avatarUrl} online={headerOnline} /> : null}
                 <div className="min-w-0">
                 <div className="flex min-w-0 items-center gap-1">
@@ -2164,29 +2249,7 @@ export function RealChatsPage() {
                 </button>
                 {selected?.fanKey ? <button type="button" aria-label="Renombrar fan" title="Renombrar (solo en el CRM)" className="shrink-0 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={startRename}><Pencil className="h-3.5 w-3.5" /></button> : null}
                 </div>
-                {selected ? (
-                  <div className="mt-0.5 flex min-w-0 flex-wrap items-center text-xs text-[#6d7585]">
-                    {headerOnline ? (
-                      <span className="inline-flex items-center gap-1.5 font-medium text-[#1d2433]"><span className="h-2 w-2 rounded-full bg-[#22c55e]" aria-hidden />Disponible ahora</span>
-                    ) : headerSeen ? <span className="truncate">{headerSeen}</span> : null}
-                    {selected.fanKey ? (
-                      <>
-                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                        <button type="button" aria-label="Favorito" aria-pressed={flagFor(selected)?.favorite === true} title="Favorito (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.favorite ? "!text-[#f5a300]" : ""}`} onClick={() => setFlag({ favorite: !(flagFor(selected)?.favorite === true) })}><Star className="h-4 w-4" fill={flagFor(selected)?.favorite ? "currentColor" : "none"} /></button>
-                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                        <button type="button" aria-label={isMuted(selected) ? "Activar avisos" : "Silenciar avisos"} aria-pressed={isMuted(selected)} title={isMuted(selected) ? "Avisos silenciados (CRM)" : "Silenciar avisos (CRM)"} className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${isMuted(selected) ? "!text-[#b42318]" : ""}`} onClick={toggleMuted}>{isMuted(selected) ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
-                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                        <button type="button" aria-label="Nota" title="Nota de la creadora" className="rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => { setInsightsTab("Notas"); setInsightsOpen(true); }}><StickyNote className="h-4 w-4" /></button>
-                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                        <button type="button" aria-label={flagFor(selected)?.pinnedAt ? "Desfijar chat" : "Fijar chat"} aria-pressed={Boolean(flagFor(selected)?.pinnedAt)} title="Fijar arriba de la lista (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.pinnedAt ? "!text-[#2456c7]" : ""}`} onClick={() => setFlag({ pinned: !flagFor(selected)?.pinnedAt })}><Pin className="h-4 w-4" fill={flagFor(selected)?.pinnedAt ? "currentColor" : "none"} /></button>
-                      </>
-                    ) : null}
-                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => setGalleryOpen(true)}><Images className="h-4 w-4" aria-hidden /><span className="text-xs">Galería</span></button>
-                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" aria-pressed={findOpen} onClick={() => setFindOpen((open) => !open)}><Search className="h-4 w-4" aria-hidden /><span className="text-xs">Encontrar</span></button>
-                  </div>
-                ) : null}
+                {selected ? <div className="mt-0.5 hidden min-w-0 flex-wrap items-center text-xs text-[#6d7585] md:flex">{fanTools}</div> : null}
                 </div>
                 {fanMenu && selected ? (
                   <>
@@ -2261,6 +2324,7 @@ export function RealChatsPage() {
                 <button type="button" aria-label="Menú" title="Menú" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setFanMenu((open) => !open); setRenaming(false); setFanAction(null); setListConfirm(null); setFanActionError(null); }} aria-expanded={fanMenu}><EllipsisVertical className="h-4 w-4" aria-hidden /></button>
               </div>
             </header>
+            {selected ? <div data-fan-tools-mobile className="flex shrink-0 items-center overflow-x-auto whitespace-nowrap border-b border-[#e6e8ee] px-2 text-xs text-[#6d7585] md:hidden [&_button]:min-h-10 [&_button]:min-w-10 [&_button]:justify-center">{fanTools}</div> : null}
             {findOpen && selected ? (
               <ChatFindBar
                 query={findQuery}
@@ -2378,7 +2442,7 @@ export function RealChatsPage() {
               ))}
             </ol>
             </div>
-            <form className="relative shrink-0 border-t border-[#e6e8ee] px-[max(0.5rem,calc((100%-760px)/2))] py-3" onSubmit={(event) => event.preventDefault()}>
+            <form className="relative shrink-0 border-t border-[#e6e8ee] px-[max(0.5rem,calc((100%-760px)/2))] py-3 max-md:pt-2 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]" onSubmit={(event) => event.preventDefault()}>
               {panel && panel !== "guiones" && panel !== "vault" && panel !== "etiqueta" ? (
                 <div role="region" aria-label={panelLabel(panel)} className="absolute inset-x-2 bottom-full z-20 mb-1 max-h-52 overflow-y-auto rounded-xl border border-[#e6e8ee] bg-white p-3 text-sm shadow-lg">
                   <ComposerPanelBody
@@ -2497,11 +2561,13 @@ export function RealChatsPage() {
                 </div>
               ) : null}
               <div className="flex items-start gap-2">
-                <div className="grid shrink-0 gap-0" style={{ gridTemplateColumns: "repeat(14, 32px)" }}>
+                <div data-quick-emojis className="-mx-1 min-w-0 flex-1 overflow-x-auto px-1 md:mx-0 md:flex-none md:overflow-visible md:px-0">
+                <div className="grid shrink-0 auto-cols-[32px] grid-flow-col gap-0 md:auto-cols-auto md:grid-flow-row md:[grid-template-columns:repeat(14,32px)]">
                   {QUICK_EMOJIS.map((emoji) => (
                     <button key={emoji} type="button" className="grid h-8 w-8 place-items-center text-[20px] leading-none" onClick={() => insertAtCursor(emoji)}>{emoji}</button>
                   ))}
                   <button type="button" aria-label="Más emojis" title="Más emojis" className="grid h-8 w-8 place-items-center text-xs text-[#2456c7]" onClick={() => toggle("emojis")}>+</button>
+                </div>
                 </div>
                 <div className="ml-auto flex shrink-0 gap-1">
                   <button type="button" aria-label="Guiones" title="Guiones" className="flex h-9 items-center gap-1 rounded-lg border border-[#e6e8ee] px-2 text-xs" onClick={() => toggle("guiones")}><ScrollText className="h-4 w-4" />Guiones</button>
@@ -2603,7 +2669,7 @@ export function RealChatsPage() {
                 }}
               />
               <div className="relative">
-                {draft === "" ? <span className="pointer-events-none absolute left-3 top-2 text-sm text-[#9aa1b1]">Pulsa / + palabra para buscar guiones</span> : null}
+                {draft === "" ? <span className="pointer-events-none absolute left-3 top-2 text-sm text-[#9aa1b1] max-md:top-[0.6rem]">Pulsa / + palabra para buscar guiones</span> : null}
                 <div
                   ref={draftBox}
                   role="textbox"
@@ -2621,7 +2687,7 @@ export function RealChatsPage() {
                   onBlur={rememberSelection}
                   onKeyUp={rememberSelection}
                   onMouseUp={rememberSelection}
-                  className={`min-h-12 w-full rounded-xl border border-[#e6e8ee] px-3 py-2 outline-none ${textSize === "sm" ? "text-xs" : textSize === "lg" ? "text-base" : "text-sm"}`}
+                  className={`min-h-12 max-h-[30dvh] w-full overflow-y-auto rounded-xl border border-[#e6e8ee] px-3 py-2 outline-none max-md:text-base ${textSize === "sm" ? "text-xs" : textSize === "lg" ? "text-base" : "text-sm"}`}
                 />
               </div>
               <input
@@ -2637,6 +2703,7 @@ export function RealChatsPage() {
                 }}
               />
               <div role="toolbar" aria-label="Herramientas del mensaje" className="relative z-50 mt-2 flex items-center gap-1">
+                <div data-composer-tools className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto md:overflow-visible">
                 <ToolButton label="Add media" title="Add media · Añadir archivo" onClick={() => fileBox.current?.click()}><ImagePlus className="h-6 w-6" /></ToolButton>
                 <ToolButton label="GIF" title="GIF" active={panel === "gif"} onClick={() => toggle("gif")}><span className="text-[13px] font-bold leading-none">GIF</span></ToolButton>
                 <ToolButton label="Add from media vault" title="Add from media vault · Añadir del vault" active={panel === "vault"} onClick={() => { if (panel === "vault") setPanel(null); else void loadOfVault(); }}><FolderOpen className="h-6 w-6" /></ToolButton>
@@ -2645,6 +2712,7 @@ export function RealChatsPage() {
                 <ToolButton label="Tag other creator" title="Tag other creator · Etiquetar otra creadora" active={panel === "etiqueta"} onClick={() => toggle("etiqueta")}><AtSign className="h-6 w-6" /></ToolButton>
                 <ToolButton label="Format text" title="Format text · Formato de texto" active={panel === "formato"} onClick={() => toggle("formato")}><Type className="h-6 w-6" /></ToolButton>
                 <ToolButton label="Translation" title="Translation · Traducción" active={panel === "traduccion"} onClick={() => toggle("traduccion")}><Languages className="h-6 w-6" /></ToolButton>
+                </div>
                 <button
                   type="button"
                   disabled={sendBlockedReason != null}
@@ -2664,9 +2732,9 @@ export function RealChatsPage() {
       {insightsOpen ? (
         <div className="fixed inset-0 z-50">
           <button type="button" className="absolute inset-0 bg-black/30" aria-label="Cerrar ficha" onClick={() => setInsightsOpen(false)} />
-          <div role="dialog" aria-label="Ficha del fan" className="absolute inset-y-0 right-0 flex w-[min(100%,380px)] min-h-0 flex-col bg-white shadow-xl">
+          <div role="dialog" aria-label="Ficha del fan" className="absolute inset-y-0 right-0 flex w-[min(100%,380px)] min-h-0 flex-col bg-white shadow-xl max-md:h-dvh max-md:w-full max-md:pb-[env(safe-area-inset-bottom)]">
             <div className="flex shrink-0 items-center justify-end border-b border-[#e6e8ee] bg-white px-2 py-1">
-              <button type="button" aria-label="Cerrar" className="rounded px-2 py-1 text-sm" onClick={() => setInsightsOpen(false)}>X</button>
+              <button type="button" aria-label="Cerrar" className="rounded px-2 py-1 text-sm max-md:flex max-md:h-10 max-md:w-10 max-md:items-center max-md:justify-center max-md:rounded-full max-md:text-base" onClick={() => setInsightsOpen(false)}>X</button>
             </div>
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {selected ? (
