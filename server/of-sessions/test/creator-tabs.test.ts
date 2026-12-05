@@ -25,7 +25,7 @@ test("las pestañas de creadora caben en 1280 y los badges no se pisan", async (
     const column = page.getByRole("complementary", { name: "Creadoras" });
     await column.getByRole("button", { name: "Allison Miller" }).waitFor();
     await column.getByRole("button", { name: /Jose/ }).getByText("128", { exact: true }).waitFor();
-    await column.getByRole("button", { name: /Jose/ }).getByText("3", { exact: true }).waitFor();
+    await column.getByRole("button", { name: /Jose/ }).getByText("2", { exact: true }).waitFor();
     await column.getByRole("button", { name: "Allison Miller" }).getByText("256", { exact: true }).waitFor();
     assert.equal(await column.getByRole("button", { name: "9ikis52" }).count(), 0);
     assert.equal(await page.getByRole("link", { name: "Mensajes", exact: true }).count(), 0);
@@ -48,7 +48,10 @@ test("las pestañas de creadora caben en 1280 y los badges no se pisan", async (
       const scroller = node.parentElement;
       if (scroller) scroller.scrollLeft = scroller.scrollWidth;
     });
-    assert.match(await onlyfans.innerText(), /OnlyFans\s+3/);
+    // Pastilla OnlyFans: cifra del CRM o «Sin datos», nunca el 3 de unread_counts de OnlyFans.
+    const onlyfansText = (await onlyfans.innerText()).replace(/\s+/g, " ").trim();
+    assert.match(onlyfansText, /OnlyFans(?: \d+| · Sin datos)?$/);
+    assert.doesNotMatch(onlyfansText, /OnlyFans 3/);
     assert.match(await page.locator("img[src^='data:image/svg+xml']").nth(1).getAttribute("src") ?? "", /^data:image\/svg\+xml/);
     await page.screenshot({ path: shotFile("notificaciones-of.png") });
     await page.getByRole("button", { name: "Cerrar notificaciones" }).evaluate((node) => (node as HTMLButtonElement).click());

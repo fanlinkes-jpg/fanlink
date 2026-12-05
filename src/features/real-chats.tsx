@@ -18,7 +18,7 @@ import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
 import { ensureNoticeTab, listCreatorNotifications, markCreatorNotificationsRead, type NotificationListItem } from "@/lib/of-notifications";
-import { NOTIFICATION_TABS, TAB_LABEL, isOwnerOnlyKind, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, noticesForOfTab, notificationOpensChat, ofTabListNote, tabOf, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
+import { NOTIFICATION_TABS, TAB_LABEL, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, notificationOpensChat, panelNoticeRows, PANEL_NOTICE_PAGE_SIZE, tabOf, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
 import { NotificationFanCard } from "@/features/notification-card";
 import { PurchaseMessageDialog } from "@/features/purchase-message-dialog";
 import { purchaseComposeDraft } from "@/lib/purchase-detail";
@@ -124,12 +124,18 @@ function threadFromSearchHit(hit: {
 }
 
 function panelNotes(rows: NoteRow[] | null, creatorId: string | null, tab: NotificationTab): NoteRow[] {
-  return noticesForOfTab(notesForCreator(rows ?? [], creatorId).filter((item) => !isOwnerOnlyKind(item.kind)), tab);
+  return panelNoticeRows(rows ?? [], creatorId, tab);
+}
+
+function noteKey(item: { creatorId: string; key: string }): string {
+  return `${item.creatorId}:${item.key}`;
 }
 
 function noteBadge(counts: NotificationCounts | null, tab: NotificationTab): string {
-  const value = counts?.[tab];
-  return value == null || value <= 0 ? "" : ` ${value}`;
+  if (counts == null) return "";
+  const value = counts[tab];
+  if (value == null) return " · Sin datos";
+  return value <= 0 ? "" : ` ${value}`;
 }
 
 function NoteTabRow({
@@ -564,9 +570,9 @@ export function RealChatsPage() {
   }, [inboxCreator]);
   const [notesOpen, setNotesOpen] = useState(false);
   const [noteFilter, setNoteFilter] = useState<NotificationTab>("all");
-  const [noteCursor, setNoteCursor] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteRow[] | null>(null);
   const [noteCounts, setNoteCounts] = useState<NotificationCounts | null>(null);
+  // Vistas con el panel abierto: se quedan a la vista hasta cerrarlo.
   const [noteNotice, setNoteNotice] = useState<string | null>(null);
   const [purchaseNote, setPurchaseNote] = useState<NoteRow | null>(null);
   const notesButton = useRef<HTMLButtonElement>(null);
@@ -679,13 +685,12 @@ export function RealChatsPage() {
       })) return;
       setNotes([]);
       setNoteCounts(null);
-      setNoteCursor(null);
-      setNoteNotice(null);
+        setNoteNotice(null);
       return;
     }
     const pages = await Promise.all(ids.map(async (id) => {
       try {
-        const page = await listCreatorNotifications({ data: { creatorId: id, tab, cursor } });
+        const page = await listCreatorNotifications({ data: { creatorId: id, tab, cursor, limit: PANEL_NOTICE_PAGE_SIZE } });
         return { id, page };
       } catch {
         return { id, page: null };
@@ -699,30 +704,30 @@ export function RealChatsPage() {
       currentCreatorId: notesLive.current.creatorId,
       currentTab: notesLive.current.tab,
     })) return;
-    setNoteCounts(pages.length === 1 ? pages[0]?.page?.counts ?? null : null);
-    setNoteCursor(pages.length === 1 ? pages[0]?.page?.nextCursor ?? null : null);
+    // Pastillas: no vistas según el visto del CRM, no el contador de OnlyFans.
+    setNoteCounts(pages.length === 1 ? pages[0]?.page?.unseenCounts ?? null : null);
     const notices = pages.flatMap((entry) => entry.page?.sessionNotice ? [entry.page.sessionNotice] : []);
     setNoteNotice(notices.length > 0 ? notices.join(" · ") : null);
     const incoming = pages.flatMap((entry) => entry.page?.items.map((item) => ({ ...item, creatorId: entry.id })) ?? [])
       .sort((left, right) => (right.occurredAt ?? "").localeCompare(left.occurredAt ?? ""));
-    setNotes((current) => cursor ? [...(current ?? []), ...incoming] : incoming);
+    setNotes((current) => (cursor ? [...(current ?? []), ...incoming] : incoming));
     if (tab === "tags" && !cursor && notesOpenRef.current && tagsMarkedFor.current !== creator) {
       const unreadOf = pages[0]?.page?.counts?.tags ?? 0;
-      if (unreadOf > 0 || incoming.some((item) => !item.seen)) {
+      if (unreadOf > 0) {
         tagsMarkedFor.current = creator;
         markTagsTab(creator, incoming);
       }
     }
   }
 
-  /** Abrir Etiquetas es verlas: el cliente web de OnlyFans marca el type `tags` al cargar la pestaña. */
-  function markTagsTab(creator: string, rows: NoteRow[]) {
-    const keys = rows.filter((item) => item.kind === "tag" && item.creatorId === creator).map((item) => item.key);
-    setNotes((current) => current?.map((item) => (item.creatorId === creator && item.kind === "tag" ? { ...item, seen: true } : item)) ?? current);
-    void markCreatorNotificationsRead({ data: { creatorId: creator, keys, tab: "tags" } }).then((result) => {
+  /**
+   * El cliente web de OnlyFans marca el type `tags` al cargar la pestaña (solo con FANLINK_NOTIF_MARK_READ).
+   * No pone el visto del CRM: las filas siguen hasta que el chatter hace clic.
+   */
+  function markTagsTab(creator: string, _rows: NoteRow[]) {
+    void markCreatorNotificationsRead({ data: { creatorId: creator, keys: [], tab: "tags" } }).then((result) => {
       if (creator !== notesLive.current.creatorId) return;
-      if (result.counts) setNoteCounts(result.counts);
-      else if (!result.markOnOnlyfans) setNoteCounts((current) => (current ? { ...current, tags: 0 } : current));
+      if (result.unseenCounts) setNoteCounts(result.unseenCounts);
     }).catch(() => undefined);
   }
 
@@ -736,7 +741,6 @@ export function RealChatsPage() {
     notesLive.current.tab = "all";
     setNoteFilter("all");
     setNotes(null);
-    setNoteCursor(null);
     setNoteCounts(null);
     setNoteNotice(null);
     void loadNotes("all", null);
@@ -749,8 +753,8 @@ export function RealChatsPage() {
   function markNotes(rows: NoteRow[]) {
     const unread = rows.filter((item) => !item.seen);
     if (unread.length === 0) return;
-    const chosen = new Set(unread.map((item) => `${item.creatorId}:${item.key}`));
-    setNotes((current) => current?.map((item) => (chosen.has(`${item.creatorId}:${item.key}`) ? { ...item, seen: true } : item)) ?? current);
+    const chosen = new Set(unread.map((item) => noteKey(item)));
+    setNotes((current) => current?.map((item) => (chosen.has(noteKey(item)) ? { ...item, seen: true } : item)) ?? current);
     const groups = new Map<string, string[]>();
     for (const item of unread) {
       const list = groups.get(item.creatorId) ?? [];
@@ -759,19 +763,13 @@ export function RealChatsPage() {
     }
     for (const [id, keys] of groups) {
       void markCreatorNotificationsRead({ data: { creatorId: id, keys } }).then((result) => {
-        if (result.counts && id === inboxCreator) setNoteCounts(result.counts);
+        // Bajan a la vez Todo y la categoría: el recuento sale del visto guardado en el servidor.
+        if (result.unseenCounts && id === notesLive.current.creatorId) setNoteCounts(result.unseenCounts);
       }).catch(() => undefined);
     }
   }
 
-  // Verla es leerla: con el panel abierto, lo que sigue a la vista 2 s se marca leído.
-  useEffect(() => {
-    if (!notesOpen || !notes) return;
-    const unread = panelNotes(notes, inboxCreator, noteFilter).filter((item) => !item.seen);
-    if (unread.length === 0) return;
-    const timer = window.setTimeout(() => markNotes(unread), 2_000);
-    return () => window.clearTimeout(timer);
-  }, [notesOpen, notes, noteFilter, inboxCreator]);
+  // Ya no se marca sola a los 2 s: solo el clic (o abrir su chat). La marcada sigue en las últimas 10, como vista.
 
   function placeNotes() {
     const rect = notesButton.current?.getBoundingClientRect();
@@ -903,11 +901,16 @@ export function RealChatsPage() {
   });
   const selected = inbox.selected;
 
-  // «Abrir chat» desde otra pantalla: se elige cuando el hilo ya está en la lista filtrada por creadora.
+  // «Abrir chat» desde otra pantalla: primero cambia a la creadora del aviso y luego elige el hilo.
   // Si se elegía antes, la selección volvía al primer hilo y abría otro fan.
   useEffect(() => {
     const pending = peekOpenThread();
     if (!pending) return;
+    if (pending.creatorId !== inboxCreator) {
+      writeInboxCreator(window.localStorage, pending.creatorId);
+      setCreator(pending.creatorId);
+      return;
+    }
     const thread = threads.find((row) => row.creatorId === pending.creatorId && (
       (pending.threadKey != null && row.threadKey === pending.threadKey)
       || (pending.fanKey != null && (row.fanKey === pending.fanKey || row.threadKey === pending.fanKey))
@@ -915,7 +918,7 @@ export function RealChatsPage() {
     if (!thread) return;
     clearOpenThread();
     chooseThread(thread);
-  }, [threads]);
+  }, [threads, inboxCreator, setCreator]);
   const threadVaultId = selected ? `${selected.creatorId}:${selected.threadKey}` : null;
   if (threadVaultId !== vaultThread.current) {
     const nextCreator = chatVaultCreator(selected, inboxCreator);
@@ -1891,9 +1894,6 @@ export function RealChatsPage() {
                     <button type="button" aria-label="Actualizar notificaciones" className="grid h-8 w-8 place-items-center rounded-full text-[#6d7585] hover:bg-[#f4f7ff]" onClick={() => void loadNotes()}><RefreshCw className="h-4 w-4" /></button>
                   </div>
                   <NoteTabRow filter={noteFilter} counts={noteCounts} onSelect={(id) => { setNoteFilter(id); if (inboxCreator) void ensureNoticeTab({ data: { creatorId: inboxCreator, tab: id } }).catch(() => undefined); void loadNotes(id, null); }} />
-                  {ofTabListNote({ tab: noteFilter, unread: noteCounts?.[noteFilter] ?? null, listed: panelNotes(notes, inboxCreator, noteFilter).length }) ? (
-                    <p className="px-4 pb-2 text-[11px] text-[#6d7585]">{ofTabListNote({ tab: noteFilter, unread: noteCounts?.[noteFilter] ?? null, listed: panelNotes(notes, inboxCreator, noteFilter).length })}</p>
-                  ) : null}
                   <ul className="min-h-0 flex-1 divide-y divide-[#eceff3] overflow-y-auto px-4">
                     {noteNotice ? <li className="py-6 text-sm text-[#8a5a12]">{noteNotice}</li> : null}
                     {notes == null && !noteNotice ? <li className="py-6 text-sm text-[#6d7585]">Sin datos</li> : null}
@@ -1934,9 +1934,6 @@ export function RealChatsPage() {
                       );
                     })}
                   </ul>
-                  {noteCursor ? (
-                    <button type="button" className="border-t border-[#eceff3] px-4 py-3 text-left text-sm text-[#2456c7]" onClick={() => void loadNotes(noteFilter, noteCursor)}>Cargar más</button>
-                  ) : null}
                 </div>
               </>,
               document.body,

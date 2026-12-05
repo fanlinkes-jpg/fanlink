@@ -5,6 +5,7 @@ import { loadSaleContext } from "../sync/vault-store.ts";
 import type { ReadSql } from "../sync/store.ts";
 import { creatorAllowed, queryVaultForActor, type VaultActor } from "../sync/vault-query.ts";
 import type { MassEnv } from "../../../src/lib/mass/gates.ts";
+import { sessionAccountId } from "../campaigns/mass-wizard-store.ts";
 import { liveViewDebug } from "../live/debug.ts";
 import { vaultFolderMark } from "../sync/vault-model.ts";
 import { getVaultThumb, type MediaBytes } from "../sync/media-bytes.ts";
@@ -193,8 +194,11 @@ export async function handleVaultSend(request: Request, deps: {
     sales = loaded.sales;
   }
   if (mode === "mass") {
+    // El id lo resuelve el servidor desde la sesión de la creadora (igual que preflight).
+    // El accountId del cuerpo no cuenta: no se puede abrir la compuerta con el UUID de otra cuenta.
+    const massAccountId = creatorId ? await sessionAccountId(deps.sql, creatorId) : null;
     const result = await deliverMassVault({
-      accountId,
+      accountId: massAccountId,
       env: deps.env,
       sales,
       open: deps.openMass,

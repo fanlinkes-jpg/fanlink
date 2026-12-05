@@ -341,6 +341,7 @@ test("NO VENDER bloquea el envío individual y el masivo en la API", async () =>
       ('9ikis52', 'padre', 'NO-VENDER', null),
       ('9ikis52', 'hijo', 'playa', 'padre')`);
     await db.exec(`insert into of_vault_item (creator_id, item_key, title, folder, list_key, list_name) values ('9ikis52', 'v1', 'clip', 'playa', 'hijo', 'playa')`);
+    await db.exec(`insert into of_session_account (id, creator_id, label, status) values ('11111111-2222-4333-8444-555555555555', '9ikis52', 'Prueba', 'active')`);
     const env = { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_MASS_SEND: "true", FANLINK_SEND_ALLOW_ACCOUNTS: "9ikis52,@bigpoppa1111", FANLINK_MASS_TEST_ACCOUNTS: "11111111-2222-4333-8444-555555555555" };
     let chatOpened = false;
     const chat = await handleVaultSend(jsonRequest({
@@ -776,6 +777,12 @@ async function applyNew(db: PGlite): Promise<void> {
   for (const file of NEW_FILES) {
     await db.exec(await readFile(path.join(root, "migrations", file), "utf8"));
   }
+  await db.exec(`create table if not exists of_session_account (
+    id text primary key,
+    creator_id text not null unique,
+    label text not null default '',
+    status text not null default 'active'
+  )`);
 }
 
 async function count(db: PGlite, table: string): Promise<number> {

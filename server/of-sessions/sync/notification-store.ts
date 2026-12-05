@@ -9,14 +9,16 @@ import {
   kindsForTab,
   notificationLabels,
   notificationOfRead,
+  noticeTab,
   ofListType,
-  ofNoticeTotal,
   tabOf,
-  NOTIFICATION_KINDS,
   NOTIFICATION_PAGE_SIZE,
+  PANEL_NOTICE_PAGE_SIZE,
+  NOTIFICATION_TABS,
   NOTIFICATION_RETENTION_DAYS,
   type ParsedNotification,
   type NotificationCounts,
+  type NotificationKind,
   type NotificationRecord,
   type NotificationTab,
 } from "../../../src/lib/notifications.ts";
@@ -183,13 +185,15 @@ export type NotificationPage = {
 export async function listNotificationRows(
   sql: NotificationSql,
   creatorId: string,
-  userId: string,
-  options: { limit?: number; cursor?: string | null; role?: "owner" | "member"; tab?: NotificationTab | null } = {},
+  _userId: string, // El visto es compartido: no filtra por usuario.
+  options: { limit?: number; cursor?: string | null; role?: "owner" | "member"; tab?: NotificationTab | null; unseenOnly?: boolean } = {},
 ): Promise<NotificationPage> {
   const limit = Math.min(100, Math.max(1, options.limit ?? NOTIFICATION_PAGE_SIZE));
   const cursor = decodeNotificationCursor(options.cursor);
-  const kinds = options.role === "member" ? chatterVisibleKinds() : [...NOTIFICATION_KINDS];
-  const params: unknown[] = [creatorId, userId, kinds];
+  // Mismos kinds que el panel (también para la dueña): agency/other no ocupan el cupo de las últimas 10.
+  const kinds = chatterVisibleKinds();
+  const cutoff = notificationCutoff();
+  const params: unknown[] = [creatorId, kinds, cutoff];
   let tabSql = "";
   const tab = options.tab && options.tab !== "all" ? options.tab : null;
   if (tab) {
@@ -246,12 +250,17 @@ export async function listNotificationRows(
             n.fan_handle, n.avatar_url, n.fan_lists, n.renew_auto, n.fan_seen_at, n.post_ref,
             n.post_link, n.post_text, n.of_type${await hasNotificationColumn(sql, "message_ref") ? ", n.message_ref" : ""}
      from of_notification n
-     left join of_notification_seen s
-       on s.creator_id = n.creator_id
-      and s.notification_key = n.notification_key
-      and s.user_id = $2
+     left join lateral (
+       select x.seen_at, x.user_id as seen_by
+       from of_notification_seen x
+       where x.creator_id = n.creator_id and x.notification_key = n.notification_key
+       order by x.seen_at asc
+       limit 1
+     ) s on true
      where n.creator_id = $1
-       and n.kind = any($3::text[])
+       and n.kind = any($2::text[])
+       ${retainedSql(3)}
+     ${options.unseenOnly ? UNSEEN_SQL : ""}
      ${tabSql}
      ${cursorSql}
      order by n.occurred_at desc nulls last, n.notification_key desc
@@ -290,7 +299,9 @@ export async function listNotificationRows(
   });
   const page = mapped.slice(0, limit);
   const last = page.at(-1);
-  const nextCursor = mapped.length > limit && last ? encodeNotificationCursor({ at: last.occurredAt, key: last.key }) : null;
+  const nextCursor = options.limit === PANEL_NOTICE_PAGE_SIZE || mapped.length <= limit || !last
+    ? null
+    : encodeNotificationCursor({ at: last.occurredAt, key: last.key });
   return { rows: page, nextCursor };
 }
 
@@ -357,6 +368,8 @@ export async function notificationPageFor(
   creatorId: string,
   cursor?: string | null,
   tab?: NotificationTab | null,
+  unseenOnly = false,
+  limit?: number,
 ) {
   if (!canReadCreatorNotifications(access, creatorId)) {
     return {
@@ -368,20 +381,22 @@ export async function notificationPageFor(
       motivo: null as string | null,
       status: null as number | null,
       fanlinkUnread: null as number | null,
+      unseenCounts: null as NotificationCounts | null,
     };
   }
-  const [page, sync, fanlinkUnread] = await Promise.all([
-    listNotificationRows(sql, creatorId, access.userId, { cursor, role: access.role, tab }),
+  const [page, sync] = await Promise.all([
+    listNotificationRows(sql, creatorId, access.userId, { cursor, role: access.role, tab, unseenOnly, limit }),
     notificationSyncState(sql, creatorId),
-    countFanlinkUnread(sql, creatorId, access.userId, access.role),
   ]);
+  const unseenCounts = await countUnseenByTab(sql, creatorId, access.userId, access.role, sync);
   return {
     role: access.role,
+    unseenCounts,
     syncedAt: sync.ok ? sync.syncedAt : null,
     counts: sync.counts,
     motivo: sync.motivo,
     status: sync.status,
-    fanlinkUnread: await fanlinkBubble(sql, creatorId, sync, fanlinkUnread),
+    fanlinkUnread: unreadFromUnseen(unseenCounts, sync),
     nextCursor: page.nextCursor,
     items: page.rows.flatMap((row) => {
       const labels = notificationLabels(row, access.role);
@@ -443,46 +458,143 @@ export type NotificationListRow = {
   labels: NonNullable<ReturnType<typeof notificationLabels>>;
 };
 
-/** Un 429 no borra el total si ya hay avisos guardados. Otra caída, sin lista, sigue en null. */
-async function fanlinkBubble(
-  sql: NotificationSql,
-  creatorId: string,
-  sync: NotificationSyncState,
-  unread: number,
-): Promise<number | null> {
-  const fromOf = ofNoticeTotal(sync.counts);
-  if (sync.ok) return fromOf ?? unread;
-  if (fromOf != null) return fromOf;
-  if (sync.status !== 429) return null;
-  const stored = await sql.query<{ n: number }>(
-    "select 1 as n from of_notification where creator_id = $1 limit 1",
-    [creatorId],
-  );
-  return stored.length > 0 ? unread : null;
+/**
+ * Si la cuenta sincronizó bien, las pestañas sin avisos son 0.
+ * «Sin datos» (null) solo si nunca se sincronizó o la lectura falló (un 429 conserva la cifra del CRM).
+ */
+export function applySyncToUnseenCounts(counts: NotificationCounts, sync: NotificationSyncState): NotificationCounts {
+  if (sync.ok && sync.syncedAt) {
+    const out = { ...counts };
+    for (const tab of NOTIFICATION_TABS) if (out[tab] == null) out[tab] = 0;
+    return out;
+  }
+  if (sync.status === 429) return counts;
+  return Object.fromEntries(NOTIFICATION_TABS.map((tab) => [tab, null])) as NotificationCounts;
 }
 
-/** No leídas de Fanlink en toda la cuenta, no solo la página cargada. */
+/** Misma cifra que la pastilla Todo y que el badge de la columna: no vistas del CRM. */
+export function unreadFromUnseen(counts: NotificationCounts, sync: NotificationSyncState): number | null {
+  if (sync.ok && sync.syncedAt) return counts.all ?? 0;
+  if (sync.status === 429) return counts.all;
+  return null;
+}
+
+/** Sin visto del CRM y sin isRead de OnlyFans. */
+const UNSEEN_SQL = "and s.seen_at is null and n.of_unread is distinct from false";
+
+/** Misma ventana de 90 días que el borrado al guardar: no cuenta lo que ya debería haberse ido. */
+function retainedSql(param: number): string {
+  return `and (
+    (n.occurred_at is not null and n.occurred_at >= $${param}::timestamptz)
+    or (n.occurred_at is null and n.first_seen_at >= $${param}::timestamptz)
+  )`;
+}
+
+function notificationCutoff(now = new Date()): string {
+  return new Date(now.getTime() - NOTIFICATION_RETENTION_DAYS * 86_400_000).toISOString();
+}
+
+const SEEN_JOIN = `left join lateral (
+       select x.seen_at, x.user_id as seen_by
+       from of_notification_seen x
+       where x.creator_id = n.creator_id and x.notification_key = n.notification_key
+       order by x.seen_at asc
+       limit 1
+     ) s on true`;
+
+/**
+ * No vistas por pestaña según el visto compartido del CRM. Mismos kinds que el panel
+ * (chatterVisibleKinds, también para la dueña): agency/other no cuentan, porque panelNoticeRows
+ * las oculta. Si la cuenta sincronizó, una pestaña sin avisos es 0; «Sin datos» (null) solo si
+ * nunca se sincronizó o la lectura falló. Un 429 conserva la cifra del CRM. Todo es la suma
+ * de esas no vistas. Pasa `sync` si ya lo tienes: no se vuelve a consultar.
+ */
+export async function countUnseenByTab(
+  sql: NotificationSql,
+  creatorId: string,
+  _userId: string,
+  _role: "owner" | "member",
+  sync?: NotificationSyncState,
+): Promise<NotificationCounts> {
+  const kinds = chatterVisibleKinds();
+  const cutoff = notificationCutoff();
+  const rows = await sql.query<{ kind: string; of_type: string | null; total: string | number; unseen: string | number }>(
+    `select n.kind, n.of_type, count(*)::int as total,
+            count(*) filter (where s.seen_at is null and n.of_unread is distinct from false)::int as unseen
+     from of_notification n
+     ${SEEN_JOIN}
+     where n.creator_id = $1
+       and n.kind = any($2::text[])
+       ${retainedSql(3)}
+     group by n.kind, n.of_type`,
+    [creatorId, kinds, cutoff],
+  );
+  const counts = Object.fromEntries(NOTIFICATION_TABS.map((tab) => [tab, null])) as NotificationCounts;
+  for (const row of rows) {
+    const total = Number(row.total) || 0;
+    if (total <= 0) continue;
+    const unseen = Number(row.unseen) || 0;
+    counts.all = (counts.all ?? 0) + unseen;
+    const tab = noticeTab({ ofType: row.of_type, kind: row.kind as NotificationKind });
+    if (tab && tab !== "all") counts[tab] = (counts[tab] ?? 0) + unseen;
+  }
+  return applySyncToUnseenCounts(counts, sync ?? await notificationSyncState(sql, creatorId));
+}
+
+/** Badges de la columna: una pasada de sync y otra de no vistas, sin listar filas. */
+export async function listUnseenNoticeBadges(
+  sql: NotificationSql,
+  creatorIds: readonly string[],
+): Promise<Array<{ creatorId: string; unread: number | null }>> {
+  const ids = [...new Set(creatorIds.filter(Boolean))];
+  if (ids.length === 0) return [];
+  const kinds = chatterVisibleKinds();
+  const cutoff = notificationCutoff();
+  const [syncRows, countRows] = await Promise.all([
+    sql.query<{ creator_id: string; last_attempt_at: Date | string | null; last_status: string; last_http_status: number | string | null }>(
+      "select creator_id, last_attempt_at, last_status, last_http_status from of_notification_sync where creator_id = any($1::text[])",
+      [ids],
+    ),
+    sql.query<{ creator_id: string; unseen: string | number }>(
+      `select n.creator_id, count(*) filter (where s.seen_at is null and n.of_unread is distinct from false)::int as unseen
+       from of_notification n
+       ${SEEN_JOIN}
+       where n.creator_id = any($1::text[])
+         and n.kind = any($2::text[])
+         ${retainedSql(3)}
+       group by n.creator_id`,
+      [ids, kinds, cutoff],
+    ),
+  ]);
+  const syncBy = new Map(syncRows.map((row) => [row.creator_id, row]));
+  const unseenBy = new Map(countRows.map((row) => [row.creator_id, Number(row.unseen) || 0]));
+  return ids.map((creatorId) => {
+    const row = syncBy.get(creatorId);
+    const sync: NotificationSyncState = row
+      ? {
+          syncedAt: row.last_attempt_at ? (row.last_attempt_at instanceof Date ? row.last_attempt_at.toISOString() : String(row.last_attempt_at)) : null,
+          motivo: null,
+          status: row.last_http_status == null ? null : Number(row.last_http_status),
+          counts: null,
+          chatUnread: null,
+          ok: row.last_status === "ok",
+        }
+      : { syncedAt: null, motivo: null, status: null, counts: null, chatUnread: null, ok: false };
+    const raw = Object.fromEntries(NOTIFICATION_TABS.map((tab) => [tab, tab === "all" ? (unseenBy.get(creatorId) ?? null) : null])) as NotificationCounts;
+    if (unseenBy.has(creatorId)) raw.all = unseenBy.get(creatorId) ?? 0;
+    return { creatorId, unread: unreadFromUnseen(applySyncToUnseenCounts(raw, sync), sync) };
+  });
+}
+
+/** Misma cifra que la pastilla Todo: no vistas del CRM en 90 días, visibles en el panel. */
 export async function countFanlinkUnread(
   sql: NotificationSql,
   creatorId: string,
   userId: string,
   role: "owner" | "member",
-): Promise<number> {
-  const kinds = role === "member" ? chatterVisibleKinds() : [...NOTIFICATION_KINDS];
-  const rows = await sql.query<{ n: string | number }>(
-    `select count(*)::int as n
-     from of_notification n
-     left join of_notification_seen s
-       on s.creator_id = n.creator_id
-      and s.notification_key = n.notification_key
-      and s.user_id = $2
-     where n.creator_id = $1
-       and n.kind = any($3::text[])
-       and s.seen_at is null
-       and n.of_unread is distinct from false`,
-    [creatorId, userId, kinds],
-  );
-  return Number(rows[0]?.n ?? 0);
+): Promise<number | null> {
+  const sync = await notificationSyncState(sql, creatorId);
+  return unreadFromUnseen(await countUnseenByTab(sql, creatorId, userId, role, sync), sync);
 }
 
 function boolOrNull(value: boolean | string | null): boolean | null {

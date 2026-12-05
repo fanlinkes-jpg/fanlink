@@ -873,7 +873,7 @@ async function pullOlder(sessions: SessionManager, accountId: string, creatorId:
   if (page.status != null && page.status !== 200) return { status: "empty", hasMore: true, retryAfterMs: 0 };
   const step = historyAdvance({ previousCursor: cursor, incoming: page.messages, hasMore: page.hasMore });
   if (page.messages.length > 0) {
-    await saveChatRead(sql, creatorId, { threads: [], messages: page.messages, reason: null, jsonPaths: [] });
+    await saveChatRead(sql, creatorId, { threads: [], messages: page.messages, reason: null, jsonPaths: [], alerts: false });
   }
   await markHistory(sql, creatorId, threadKey, step.cursor, step.done);
   return { status: step.done ? "done" : "saved", hasMore: !step.done, retryAfterMs: 0 };
@@ -2462,6 +2462,7 @@ export async function massUnsendWriter(creatorId: string): Promise<
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
   if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para esta creadora." };
+  // La lista de prueba es account.id (UUID de la sesión), no account.creatorId.
   const massGate = massUnsendGate(account.id, process.env);
   if (!massGate.open) return { ok: false, reason: massGate.reason };
   let state;
