@@ -9,9 +9,9 @@ export const TRANSLATE_PER_MINUTE_MAX = 300;
 export const TRANSLATE_BUSY_MESSAGE = "El traductor está ocupado. Prueba de nuevo en un momento.";
 
 export function resolveTranslateLimit(raw?: string): number {
-  const n = Number.parseInt(String(raw ?? ""), 10);
-  if (!Number.isFinite(n)) return TRANSLATE_PER_MINUTE_DEFAULT;
-  return Math.min(TRANSLATE_PER_MINUTE_MAX, Math.max(1, n));
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) return TRANSLATE_PER_MINUTE_DEFAULT;
+  return Math.min(TRANSLATE_PER_MINUTE_MAX, n);
 }
 
 let processLimiter: RateLimiter | null = null;
@@ -45,15 +45,18 @@ function mappedError(error: "sin-clave" | "fallo" | "saturado"): Response {
   return Response.json({ error: "fallo" }, { status: 502 });
 }
 
+function takeOrBusy(ctx: TranslateHttpCtx, userId: string): Response | null {
+  const limiter = ctx.limiter ?? processTranslateLimiter();
+  const taken = limiter.take(userId);
+  return taken.ok ? null : busyResponse(taken.retryAfterMs);
+}
+
 export async function handleTranslate(request: Request, ctx: TranslateHttpCtx): Promise<Response> {
   const actor = await ctx.session();
   if (!actor) return new Response("Unauthorized", { status: 401 });
   if (actor.role !== "owner" && !actor.perms.includes("mensajes")) return Response.json({ error: "prohibido" }, { status: 403 });
   const deps = await ctx.deps();
   if (request.method === "GET") return Response.json({ configured: Boolean(deps.apiKey) });
-  const limiter = ctx.limiter ?? processTranslateLimiter();
-  const taken = limiter.take(actor.userId);
-  if (!taken.ok) return busyResponse(taken.retryAfterMs);
   let body: Record<string, unknown> = {};
   try {
     const parsed: unknown = await request.json();
@@ -64,6 +67,8 @@ export async function handleTranslate(request: Request, ctx: TranslateHttpCtx): 
   const texts = validTexts(body.texts);
   if (!texts) return Response.json({ error: "peticion" }, { status: 400 });
   if (body.mode === "detect") {
+    const busy = takeOrBusy(ctx, actor.userId);
+    if (busy) return busy;
     const result = await detectWithGoogle(deps, texts);
     if (!result.ok) return mappedError(result.error);
     return Response.json({ languages: result.languages });
@@ -71,6 +76,8 @@ export async function handleTranslate(request: Request, ctx: TranslateHttpCtx): 
   const target = validLanguage(body.target);
   const source = body.source == null || body.source === "" ? null : validLanguage(body.source);
   if (!target || (body.source != null && body.source !== "" && !source)) return Response.json({ error: "peticion" }, { status: 400 });
+  const busy = takeOrBusy(ctx, actor.userId);
+  if (busy) return busy;
   const result = await translateWithGoogle(deps, { texts, target, source });
   if (!result.ok) return mappedError(result.error);
   return Response.json({ texts: result.texts, sources: result.sources, source: result.source, same: result.same });

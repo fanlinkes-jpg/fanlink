@@ -164,5 +164,35 @@ test("FANLINK_TRANSLATE_PER_MINUTE: por defecto 60, tope 300", () => {
   assert.equal(resolveTranslateLimit("no"), TRANSLATE_PER_MINUTE_DEFAULT);
   assert.equal(resolveTranslateLimit("10"), 10);
   assert.equal(resolveTranslateLimit("9999"), TRANSLATE_PER_MINUTE_MAX);
-  assert.equal(resolveTranslateLimit("0"), 1);
+  assert.equal(resolveTranslateLimit("0"), TRANSLATE_PER_MINUTE_DEFAULT);
+  assert.equal(resolveTranslateLimit("-5"), TRANSLATE_PER_MINUTE_DEFAULT);
+  assert.equal(resolveTranslateLimit("1e3"), TRANSLATE_PER_MINUTE_MAX);
+  assert.equal(resolveTranslateLimit("301"), TRANSLATE_PER_MINUTE_MAX);
+});
+
+test("[simulada] un 400 no consume cuota", async () => {
+  const { deps } = setup();
+  const limiter = createRateLimiter({ limit: 1, windowMs: 60_000 });
+  const ctx = { session: member("ana"), deps: async () => deps, limiter };
+  assert.equal((await handleTranslate(post({ texts: [], target: "es" }), ctx)).status, 400);
+  assert.equal((await handleTranslate(post({ texts: ["hi"], target: "es" }), ctx)).status, 200);
+});
+
+test("[simulada] el dueño traduce aunque no tenga el permiso mensajes", async () => {
+  const { deps } = setup();
+  const limiter = createRateLimiter({ limit: 5, windowMs: 60_000 });
+  const owner = async () => ({ role: "owner" as const, perms: [], userId: "dueña" });
+  assert.equal((await handleTranslate(post({ texts: ["hi"], target: "es" }), { session: owner, deps: async () => deps, limiter })).status, 200);
+});
+
+test("[simulada] si el fetch lanza un error con la clave, 502 y la clave no sale", async () => {
+  const { deps, logs } = setup();
+  deps.fetch = async () => { throw new Error(`falló la petición con ${KEY}`); };
+  const limiter = createRateLimiter({ limit: 5, windowMs: 60_000 });
+  const response = await handleTranslate(post({ texts: ["hi"], target: "es" }), { session: member(), deps: async () => deps, limiter });
+  assert.equal(response.status, 502);
+  const body = await response.json() as Record<string, unknown>;
+  assertNoSecret(JSON.stringify(body), "respuesta");
+  for (const line of logs) assertNoSecret(line, "log");
+  assert.deepEqual(logs, ["[fanlink:translate] google error=Error"]);
 });
