@@ -27,3 +27,11 @@ test("[simulada] sin clave ni Chrome: unsupported (aviso para el chatter)", asyn
   await assert.rejects(translateManyAuto(["hi"], { source: null, target: "es" }), (e: unknown) => e instanceof TranslateError && e.code === "unsupported");
   assert.equal(anyTranslator(), false);
 });
+
+test("[simulada] 429 del servidor: rate-limit, aviso sin nada técnico", async () => {
+  setTranslateFetcher(async (_url, init) => {
+    if (init?.method === "GET") return json(200, { configured: true });
+    return json(429, { error: "ritmo", message: "El traductor está ocupado. Prueba de nuevo en un momento." });
+  });
+  await assert.rejects(translateManyAuto(["hi"], { source: null, target: "es" }), (e: unknown) => e instanceof TranslateError && e.code === "rate-limit");
+});

@@ -89,6 +89,9 @@ test("sin Translator el navegador no es compatible y el aviso lo dice claro", as
   assert.match(translateNotice("unsupported"), /no está disponible/);
   assert.doesNotMatch(translateNotice("unsupported"), /Chrome|gratis/i);
   assert.doesNotMatch(translateNotice("unsupported"), /Sin datos/);
+  assert.match(translateNotice("rate-limit"), /ocupado/);
+  assert.doesNotMatch(translateNotice("rate-limit"), /Google|API|Chrome|429/i);
+
 });
 
 test("un paquete por descargar no se baja sin gesto del usuario: la descarga espera al siguiente clic", async () => {

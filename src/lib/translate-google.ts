@@ -22,10 +22,10 @@ export type TranslateDeps = { apiKey: string | undefined; fetch: GoogleFetch; ca
 
 export type TranslateResult =
   | { ok: true; texts: string[]; sources: string[]; source: string; same: boolean; cached: number }
-  | { ok: false; error: "sin-clave" | "fallo" };
+  | { ok: false; error: "sin-clave" | "fallo" | "saturado" };
 export type DetectResult =
   | { ok: true; languages: Array<{ language: string; confidence: number }>; cached: number }
-  | { ok: false; error: "sin-clave" | "fallo" };
+  | { ok: false; error: "sin-clave" | "fallo" | "saturado" };
 
 export function hashText(text: string): string {
   return createHash("sha256").update(text.trim()).digest("hex");
@@ -64,22 +64,29 @@ export function validLanguage(value: unknown): string | null {
   return typeof value === "string" && /^[A-Za-z]{2,3}(-[A-Za-z]{2,4})?$/.test(value.trim()) ? value.trim() : null;
 }
 
-async function callGoogle(deps: TranslateDeps, url: string, body: Record<string, unknown>): Promise<unknown | null> {
+type GoogleCall = { ok: true; json: unknown } | { ok: false; status: number };
+
+function failFromGoogle(status: number): { ok: false; error: "saturado" | "fallo" } {
+  return { ok: false, error: status === 429 ? "saturado" : "fallo" };
+}
+
+/** La clave va en cabecera, no en la URL, para que un log de la petición no la deje ver. */
+async function callGoogle(deps: TranslateDeps, url: string, body: Record<string, unknown>): Promise<GoogleCall> {
   try {
-    const response = await deps.fetch(`${url}?key=${encodeURIComponent(deps.apiKey ?? "")}`, {
+    const response = await deps.fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-goog-api-key": deps.apiKey ?? "" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
       deps.log?.(`[fanlink:translate] google status=${response.status}`);
-      return null;
+      return { ok: false, status: response.status };
     }
-    return await response.json();
+    return { ok: true, json: await response.json() };
   } catch (error) {
     deps.log?.(`[fanlink:translate] google error=${error instanceof Error ? error.name : "desconocido"}`);
-    return null;
+    return { ok: false, status: 0 };
   }
 }
 
@@ -114,10 +121,11 @@ export async function translateWithGoogle(deps: TranslateDeps, input: { texts: s
   if (missing.length > 0) {
     const body: Record<string, unknown> = { q: missing.map((index) => input.texts[index]!), target: toGoogle(target), format: "text", model: "nmt" };
     if (source) body.source = toGoogle(source);
-    const json = await callGoogle(deps, GOOGLE_TRANSLATE_URL, body);
-    const list = (json as { data?: { translations?: Array<{ translatedText?: unknown; detectedSourceLanguage?: unknown }> } } | null)?.data?.translations;
+    const called = await callGoogle(deps, GOOGLE_TRANSLATE_URL, body);
+    if (!called.ok) return failFromGoogle(called.status);
+    const list = (called.json as { data?: { translations?: Array<{ translatedText?: unknown; detectedSourceLanguage?: unknown }> } } | null)?.data?.translations;
     if (!Array.isArray(list) || list.length !== missing.length) {
-      if (json) deps.log?.("[fanlink:translate] respuesta inesperada");
+      deps.log?.("[fanlink:translate] respuesta inesperada");
       return { ok: false, error: "fallo" };
     }
     const fresh: CacheRow[] = [];
@@ -158,8 +166,9 @@ export async function detectWithGoogle(deps: TranslateDeps, texts: string[]): Pr
   }
   const missing = texts.map((_, index) => index).filter((index) => result[index] === null);
   if (missing.length > 0) {
-    const json = await callGoogle(deps, GOOGLE_DETECT_URL, { q: missing.map((index) => texts[index]!) });
-    const list = (json as { data?: { detections?: Array<Array<{ language?: unknown; confidence?: unknown }>> } } | null)?.data?.detections;
+    const called = await callGoogle(deps, GOOGLE_DETECT_URL, { q: missing.map((index) => texts[index]!) });
+    if (!called.ok) return failFromGoogle(called.status);
+    const list = (called.json as { data?: { detections?: Array<Array<{ language?: unknown; confidence?: unknown }>> } } | null)?.data?.detections;
     if (!Array.isArray(list) || list.length !== missing.length) return { ok: false, error: "fallo" };
     const fresh: CacheRow[] = [];
     missing.forEach((index, position) => {
