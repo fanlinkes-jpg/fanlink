@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
-import { canReadCreatorNotifications, ofNoticeTotal, type NotificationCounts, type NotificationKind, type NotificationLabels, type NotificationTab } from "@/lib/notifications";
+import { canReadCreatorNotifications, type NotificationCounts, type NotificationKind, type NotificationLabels, type NotificationTab } from "@/lib/notifications";
 import { SESSION_EXPIRED_LABEL, signedReadsBlocked } from "../../server/of-sessions/sync/session-link.ts";
 
 // Los módulos de base y de disco solo se cargan dentro del handler: si fueran
@@ -98,7 +98,7 @@ export const markCreatorNotificationsRead = createServerFn({ method: "POST" })
     const { getSql } = await import("@/lib/db");
     const { ensureStaff } = await import("@/lib/workspace-store");
     const { DEV_USER_ID, authConfigured } = await import("@/lib/auth/verify.server");
-    const { markableNotifications, markNotificationsSeen, saveNotificationRead, countFanlinkUnread, countUnseenByTab, notificationSyncState } = await import("../../server/of-sessions/sync/notification-store.ts");
+    const { markableNotifications, markNotificationsSeen, saveNotificationRead, countUnseenByTab, notificationSyncState, unreadFromUnseen } = await import("../../server/of-sessions/sync/notification-store.ts");
     const { visibleMarkScope } = await import("@/lib/notifications");
     const { notificationLogLine } = await import("../../server/of-sessions/sync/of-notifications-api.ts");
     const { getOfSessionManager } = await import("@/lib/of-sessions-runtime.server");
@@ -111,8 +111,8 @@ export const markCreatorNotificationsRead = createServerFn({ method: "POST" })
     // Abrir Etiquetas marca el type `tags` en OnlyFans aunque las filas ya estén vistas en el CRM.
     if (data.tab === "tags" && !scope.all && !scope.types.includes("tags")) scope.types.push("tags");
     const sync = await notificationSyncState(sql, data.creatorId);
-    const fanlinkUnread = sync.ok ? await countFanlinkUnread(sql, data.creatorId, access.userId, access.role) : null;
-    const unseenCounts = await countUnseenByTab(sql, data.creatorId, access.userId, access.role);
+    const unseenCounts = await countUnseenByTab(sql, data.creatorId, access.userId, access.role, sync);
+    const fanlinkUnread = unreadFromUnseen(unseenCounts, sync);
     const sessions = await getOfSessionManager();
     const account = (await sessions.listAccounts()).find((item) => item.creatorId === data.creatorId);
     if (!account) {
@@ -136,7 +136,7 @@ export const markCreatorNotificationsRead = createServerFn({ method: "POST" })
       markOnOnlyfans: marked.motivo !== "marcado apagado",
       fanlinkUnread,
       // Tras un posible «todo leído» de OnlyFans (of_unread=false), se recuenta.
-      unseenCounts: cleared ? await countUnseenByTab(sql, data.creatorId, access.userId, access.role) : unseenCounts,
+      unseenCounts: cleared ? await countUnseenByTab(sql, data.creatorId, access.userId, access.role, sync) : unseenCounts,
     };
   });
 
@@ -150,17 +150,12 @@ export const listCreatorNoticeBadges = createServerFn({ method: "GET" })
     const { getSql } = await import("@/lib/db");
     const { ensureStaff } = await import("@/lib/workspace-store");
     const { DEV_USER_ID, authConfigured } = await import("@/lib/auth/verify.server");
-    const { notificationPageFor } = await import("../../server/of-sessions/sync/notification-store.ts");
+    const { listUnseenNoticeBadges } = await import("../../server/of-sessions/sync/notification-store.ts");
     const sql = await getSql();
     const devMode = !authConfigured && context.userId === DEV_USER_ID;
     const access = await ensureStaff(sql, context.userId, devMode);
-    const badges: Array<{ creatorId: string; unread: number | null }> = [];
-    for (const creatorId of data.creatorIds) {
-      if (!canReadCreatorNotifications(access, creatorId)) continue;
-      const page = await notificationPageFor(sql, access, creatorId);
-      badges.push({ creatorId, unread: ofNoticeTotal(page.counts) });
-    }
-    return { badges };
+    const ids = data.creatorIds.filter((creatorId) => canReadCreatorNotifications(access, creatorId));
+    return { badges: await listUnseenNoticeBadges(sql, ids) };
   });
 
 export type PurchaseMessageCard = {

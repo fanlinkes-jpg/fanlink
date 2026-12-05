@@ -567,7 +567,6 @@ export function RealChatsPage() {
   }, [inboxCreator]);
   const [notesOpen, setNotesOpen] = useState(false);
   const [noteFilter, setNoteFilter] = useState<NotificationTab>("all");
-  const [noteCursor, setNoteCursor] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteRow[] | null>(null);
   const [noteCounts, setNoteCounts] = useState<NotificationCounts | null>(null);
   // Vistas con el panel abierto: se quedan a la vista hasta cerrarlo.
@@ -681,8 +680,7 @@ export function RealChatsPage() {
       })) return;
       setNotes([]);
       setNoteCounts(null);
-      setNoteCursor(null);
-      setNoteNotice(null);
+        setNoteNotice(null);
       return;
     }
     const pages = await Promise.all(ids.map(async (id) => {
@@ -703,7 +701,6 @@ export function RealChatsPage() {
     })) return;
     // Pastillas: no vistas según el visto del CRM, no el contador de OnlyFans.
     setNoteCounts(pages.length === 1 ? pages[0]?.page?.unseenCounts ?? null : null);
-    setNoteCursor(pages.length === 1 ? pages[0]?.page?.nextCursor ?? null : null);
     const notices = pages.flatMap((entry) => entry.page?.sessionNotice ? [entry.page.sessionNotice] : []);
     setNoteNotice(notices.length > 0 ? notices.join(" · ") : null);
     const incoming = pages.flatMap((entry) => entry.page?.items.map((item) => ({ ...item, creatorId: entry.id })) ?? [])
@@ -739,7 +736,6 @@ export function RealChatsPage() {
     notesLive.current.tab = "all";
     setNoteFilter("all");
     setNotes(null);
-    setNoteCursor(null);
     setNoteCounts(null);
     setNoteNotice(null);
     void loadNotes("all", null);
@@ -1901,9 +1897,6 @@ export function RealChatsPage() {
                       );
                     })}
                   </ul>
-                  {noteCursor ? (
-                    <button type="button" className="border-t border-[#eceff3] px-4 py-3 text-left text-sm text-[#2456c7]" onClick={() => void loadNotes(noteFilter, noteCursor)}>Cargar más</button>
-                  ) : null}
                 </div>
               </>,
               document.body,
