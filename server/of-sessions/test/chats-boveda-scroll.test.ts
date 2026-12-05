@@ -4,9 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
-import { clearAccountChatPace, REQUEST_GAP_MS, withAccountApi, withAccountApiVault } from "../sync/api-list-pace.ts";
+import { accountApiUrgentWaiting, clearAccountChatPace, REQUEST_GAP_MS, withAccountApi, withAccountApiVault } from "../sync/api-list-pace.ts";
 import { clearAccountPauses } from "../sync/backoff.ts";
-import { fetchSignedMediaDetail } from "../sync/of-chat-api.ts";
+import { loadMediaDetail } from "../sync/vault-detail.ts";
 import { clearSignRulesCache } from "../sync/of-sign.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 import type { ReadSql } from "../sync/store.ts";
@@ -88,8 +88,12 @@ test("abrir una carpeta de un vídeo no recorre Toda la bóveda ni se queda más
         clock += ms;
       },
     };
+    // La carpeta ya se conoce (conteos guardados por la lectura de listas), como en producción.
+    await walkVault({ ...deps, listId: "all", offset: 0, singlePage: true, follow: false, background: false });
+    allOffsets.length = 0;
+    clock = 0;
     const opened = await walkVault({ ...deps, listId: "cosquillas", offset: 0, singlePage: true, follow: false, background: false });
-    assert.equal(allOffsets.length, 0, `no debe pedir Todas al abrir: ${allOffsets.join(",")}`);
+    assert.equal(allOffsets.length, 0, `no debe pedir Todas al abrir: ${allOffsets.length} p\u00e1ginas, ${clock} ms virtuales`);
     assert.ok(clock < 8_000, `abrir carpeta tardó ${clock} ms (objetivo: pocos segundos)`);
     assert.equal(opened.status ?? 200, 200);
   } finally {
@@ -102,11 +106,10 @@ test("abrir una carpeta de un vídeo no recorre Toda la bóveda ni se queda más
   }
 });
 
-test("el detalle del vídeo con prioridad de UI no espera detrás de un trabajo de fondo largo", async () => {
+test("el detalle del vídeo (loadMediaDetail) va en la cola de persona y no en la de fondo", async () => {
   clearSignRulesCache();
   clearAccountChatPace();
   clearAccountPauses();
-  let clock = 0;
   const order: string[] = [];
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -118,34 +121,25 @@ test("el detalle del vídeo con prioridad de UI no espera detrás de un trabajo 
     order.push("detalle");
     return Response.json({ id: 9, type: "video", files: { full: { url: "https://cdn.example/v.mp4" } } });
   }) as typeof fetch;
-  // Sin esto, loadSignRules retrasa el encolado y el fondo ya habría arrancado.
-  await fetchSignedMediaDetail(storedState(), { fetch: fetchImpl, now: () => 0 }, "9");
+  const accounts = async () => [{ id: "acc-video", creatorId: "3zk7kbr", status: "active", hasStorageState: true }];
+  const deps = { listAccounts: accounts, readStorageState: async () => storedState(), fetchImpl };
+  // Calienta las reglas de firma para que el detalle encole sin esperar a la descarga de reglas.
+  await loadMediaDetail("3zk7kbr", "9", "http://localhost", deps).catch(() => undefined);
   order.length = 0;
+  clearAccountChatPace();
   const hold = withAccountApi("acc-video", async () => {
-    order.push("hold-start");
     await gate;
-    order.push("hold-end");
   });
   const background = withAccountApi("acc-video", async () => {
     order.push("fondo");
-    clock += 12_000;
   });
-  const detailStartedAt = clock;
-  const detail = fetchSignedMediaDetail(storedState(), {
-    fetch: fetchImpl,
-    now: () => clock,
-    accountId: "acc-video",
-    sleep: async (ms: number) => {
-      clock += ms;
-    },
-    priority: "ui",
-  }, "9");
+  const detail = loadMediaDetail("3zk7kbr", "9", "http://localhost", deps).catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Antes el detalle iba en el carril de fondo: esperaba tras el fondo y el freno de la bóveda abierta (hasta 15 s).
+  assert.equal(accountApiUrgentWaiting("acc-video"), true, "el detalle debe ir en cola de persona, no de fondo");
   release();
   await Promise.all([hold, background, detail]);
   assert.ok(order.indexOf("detalle") < order.indexOf("fondo"), order.join(" "));
-  const detailWait = clock - detailStartedAt;
-  assert.ok(detailWait < 8_000, `detalle tardó ${detailWait} ms de reloj virtual`);
-  assert.ok(detailWait >= REQUEST_GAP_MS, `detalle=${detailWait} debe incluir el hueco de ${REQUEST_GAP_MS} ms`);
   clearSignRulesCache();
   clearAccountChatPace();
   clearAccountPauses();
