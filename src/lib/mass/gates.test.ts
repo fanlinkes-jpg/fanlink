@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { massSendGate, massTestAccounts } from "./gates.ts";
+import { gatedUnsendWriter, massUnsendGate } from "../../../server/of-sessions/campaigns/mass-unsend.ts";
 import { deliverMassVault, MASS_NO_TRANSPORT } from "../../../server/of-sessions/send/mass-vault.ts";
 
 const JOSE = "c312c7d3-b3ad-4bef-a0ce-1e0cc3696ccf";
@@ -12,6 +13,19 @@ test("la compuerta de masivos está cerrada por defecto", () => {
   assert.equal(massSendGate(JOSE, { ...OPEN, FANLINK_ENABLE_MASS_SEND: "TRUE" }).open, false);
   assert.equal(massSendGate(JOSE, { ...OPEN, FANLINK_ENABLE_SEND: "false" }).open, false);
   assert.equal(massSendGate(JOSE, { ...OPEN, FANLINK_MASS_TEST_ACCOUNTS: "" }).open, false);
+});
+
+
+test("con null o undefined la compuerta queda cerrada y no lanza", () => {
+  assert.equal(massSendGate(null, OPEN).open, false);
+  assert.equal(massSendGate(undefined, OPEN).open, false);
+  assert.equal(massUnsendGate(null, { ...OPEN, FANLINK_MASS_DRY_RUN: "false" }).open, false);
+  assert.equal(massUnsendGate(undefined, { ...OPEN, FANLINK_MASS_DRY_RUN: "false" }).open, false);
+  const writer = gatedUnsendWriter(null, { ...OPEN, FANLINK_MASS_DRY_RUN: "false" }, async () => {
+    assert.fail("no se llama al writer con id null");
+    return { ok: false, reason: "x", wrote: false, action: "unsend" };
+  });
+  assert.equal(writer.unsend, null);
 });
 
 test("solo abre para una cuenta de prueba con el id entero", () => {

@@ -66,7 +66,7 @@ export const UNSEND_DRY_RUN_REASON = "FANLINK_MASS_DRY_RUN no es «false»: «An
  * Compuerta de «Anular envío»: la misma que el envío real de masivos (FANLINK_ENABLE_SEND, FANLINK_ENABLE_MASS_SEND=true,
  * cuenta en FANLINK_MASS_TEST_ACCOUNTS) y además FANLINK_MASS_DRY_RUN exactamente "false". FANLINK_ENABLE_SEND solo no basta.
  */
-export function massUnsendGate(accountId: string, env: MassUnsendEnv): MassGate {
+export function massUnsendGate(accountId: string | null | undefined, env: MassUnsendEnv): MassGate {
   const gate = massSendGate(accountId, env);
   if (!gate.open) return gate;
   if (env.FANLINK_MASS_DRY_RUN !== "false") return { open: false, reason: UNSEND_DRY_RUN_REASON };
@@ -77,7 +77,7 @@ export function massUnsendGate(accountId: string, env: MassUnsendEnv): MassGate 
  * Envuelve el writer con massUnsendGate. Cerrada: unsend null y el motivo (no se llama a nada).
  * Abierta: se vuelve a mirar la compuerta en cada fan, justo antes del DELETE.
  */
-export function gatedUnsendWriter(accountId: string, env: MassUnsendEnv, writer: UnsendWriter): { unsend: UnsendWriter | null; closedReason: string | null } {
+export function gatedUnsendWriter(accountId: string | null | undefined, env: MassUnsendEnv, writer: UnsendWriter): { unsend: UnsendWriter | null; closedReason: string | null } {
   const gate = massUnsendGate(accountId, env);
   if (!gate.open) return { unsend: null, closedReason: gate.reason };
   return {

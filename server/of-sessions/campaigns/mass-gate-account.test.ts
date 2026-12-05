@@ -15,8 +15,9 @@ import type { ReadSql } from "../sync/store.ts";
 import { emptyWizard, type MassWizard } from "../../../src/lib/mass/wizard.ts";
 import { runMassBatch, type RunnerRecipient } from "../../../src/lib/mass/runner.ts";
 import { massSendGate } from "../../../src/lib/mass/gates.ts";
-import { massPreflight, runMassLaunch, type LaunchEnv } from "./mass-launch.ts";
-import { massUnsendGate } from "./mass-unsend.ts";
+import { bindWizardMassDeliver, massPreflight, runMassLaunch, type LaunchEnv } from "./mass-launch.ts";
+import { gatedUnsendWriter, massUnsendGate } from "./mass-unsend.ts";
+import { handleVaultSend } from "../http/vault-http.ts";
 import { saveWizardDraft } from "./mass-wizard-store.ts";
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../migrations");
@@ -35,6 +36,9 @@ const MIGRATIONS = [
 const JOSE_ACCOUNT = "c312c7d3-b3ad-4bef-a0ce-1e0cc3696ccf";
 /** creator_id del CRM de Jose. No es un UUID: la compuerta lo rechaza. */
 const JOSE_CREATOR = "ftzpx7r";
+/** Segunda sesión: otro UUID, otra creadora. No está en la lista de prueba. */
+const OTHER_ACCOUNT = "11111111-2222-4333-8444-555555555555";
+const OTHER_CREATOR = "otra";
 
 const OPEN: LaunchEnv = {
   FANLINK_ENABLE_SEND: "true",
@@ -48,7 +52,9 @@ async function db(): Promise<{ pg: PGlite; sql: ReadSql }> {
   const lite = new PGlite();
   for (const file of MIGRATIONS) await lite.exec(await readFile(path.join(dir, file), "utf8"));
   await lite.exec(
-    `insert into of_session_account (id, creator_id, label, status) values ('${JOSE_ACCOUNT}', '${JOSE_CREATOR}', 'Jose', 'active')`,
+    `insert into of_session_account (id, creator_id, label, status) values
+      ('${JOSE_ACCOUNT}', '${JOSE_CREATOR}', 'Jose', 'active'),
+      ('${OTHER_ACCOUNT}', '${OTHER_CREATOR}', 'Otra', 'active')`,
   );
   const sql: ReadSql = { query: async <T>(text: string, params?: unknown[]) => (await lite.query<T>(text, params)).rows };
   return { pg: lite, sql };
@@ -70,6 +76,22 @@ async function seed(sql: ReadSql, id = "d-jose"): Promise<void> {
   });
 }
 
+
+async function seedOther(sql: ReadSql, id = "d-otra"): Promise<void> {
+  await saveWizardDraft(sql, {
+    id,
+    creatorId: OTHER_CREATOR,
+    wizard: textWizard(),
+    recipients: [{ fanKey: "f1", priceCents: null }],
+    createdBy: { id: "dueña", name: "Dueña" },
+    scheduledAt: null,
+  });
+}
+
+function jsonRequest(body: unknown): Request {
+  return new Request("http://local/api/vault-send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+}
+
 function batchOf(accountId: string, env: LaunchEnv, delivered: string[]) {
   const recipients: RunnerRecipient[] = [{ fanKey: "f1", state: "pendiente", priceCents: null }];
   return runMassBatch({
@@ -87,7 +109,7 @@ function batchOf(accountId: string, env: LaunchEnv, delivered: string[]) {
   });
 }
 
-function unsendOpen(accountId: string, env: LaunchEnv): boolean {
+function unsendOpen(accountId: string | null | undefined, env: LaunchEnv): boolean {
   return massUnsendGate(accountId, env).open;
 }
 
@@ -173,6 +195,145 @@ test("sin fila en of_session_account la compuerta queda cerrada", async () => {
     assert.equal(ran.status, "bloqueado");
     assert.deepEqual(delivered, []);
     assert.equal(unsendOpen("", OPEN), false);
+    assert.equal(massSendGate(null, OPEN).open, false);
+    assert.equal(massSendGate(undefined, OPEN).open, false);
+    assert.equal(unsendOpen(null, OPEN), false);
+    const writer = gatedUnsendWriter(null, { ...OPEN, FANLINK_MASS_DRY_RUN: "false" }, async () => {
+      assert.fail("no se llama al writer con id null");
+      return { ok: false, reason: "x", wrote: false, action: "unsend" };
+    });
+    assert.equal(writer.unsend, null);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("con dos sesiones solo se abre la que está en FANLINK_MASS_TEST_ACCOUNTS", async () => {
+  const { pg, sql } = await db();
+  try {
+    await seed(sql);
+    await seedOther(sql);
+    const preJose = await massPreflight(sql, "d-jose", OPEN);
+    assert.ok(preJose);
+    assert.equal(preJose.accountId, JOSE_ACCOUNT);
+    assert.equal(preJose.gateReason, null);
+
+    const preOther = await massPreflight(sql, "d-otra", OPEN);
+    assert.ok(preOther);
+    assert.equal(preOther.accountId, OTHER_ACCOUNT);
+    assert.ok(preOther.gateReason, "la sesión que no está en la lista queda cerrada");
+
+    assert.equal(unsendOpen(JOSE_ACCOUNT, OPEN), true);
+    assert.equal(unsendOpen(OTHER_ACCOUNT, OPEN), false);
+
+    let joseBinds = 0;
+    const launched = await runMassLaunch(sql, {
+      draftId: "d-jose",
+      actorId: "dueña",
+      env: OPEN,
+      mode: "real",
+      names: async () => new Map(),
+      bind: async ({ accountId }) => {
+        joseBinds += 1;
+        assert.equal(accountId, JOSE_ACCOUNT);
+        return { ok: true as const, deliver: async () => ({ ok: true as const, messageId: "m1" }) };
+      },
+    });
+    assert.equal(launched.status, "terminado");
+    assert.equal(joseBinds, 1);
+
+    let otherBinds = 0;
+    const blocked = await runMassLaunch(sql, {
+      draftId: "d-otra",
+      actorId: "dueña",
+      env: OPEN,
+      mode: "real",
+      names: async () => new Map(),
+      bind: async () => {
+        otherBinds += 1;
+        assert.fail("no debe cargar el transporte de la sesión que no está en la lista");
+      },
+    });
+    assert.equal(blocked.status, "bloqueado");
+    assert.equal(otherBinds, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("el bind del wizard no carga el transporte con la compuerta cerrada", async () => {
+  const wizard = textWizard();
+  const names = new Map();
+  let loaded = 0;
+  const load = async () => {
+    loaded += 1;
+    assert.fail("no debe cargar el transporte firmado");
+    return {
+      bindLiveMassDeliver: async () => ({ ok: false as const, reason: "x" }),
+      getOfSessionManager: async () => {
+        throw new Error("no");
+      },
+    };
+  };
+  const closedOther = await bindWizardMassDeliver({ creatorId: OTHER_CREATOR, accountId: OTHER_ACCOUNT, wizard, names }, OPEN, load);
+  assert.equal(closedOther.ok, false);
+  const closedNull = await bindWizardMassDeliver({ creatorId: JOSE_CREATOR, accountId: null, wizard, names }, OPEN, load);
+  assert.equal(closedNull.ok, false);
+  assert.equal(loaded, 0);
+
+  const opened = await bindWizardMassDeliver({ creatorId: JOSE_CREATOR, accountId: JOSE_ACCOUNT, wizard, names }, OPEN, async () => {
+    loaded += 1;
+    return {
+      bindLiveMassDeliver: async () => ({ ok: true as const, deliver: async () => ({ ok: true as const, messageId: "m" }) }),
+      getOfSessionManager: async () => ({}),
+    };
+  });
+  assert.equal(opened.ok, true);
+  assert.equal(loaded, 1);
+});
+
+test("vault-send en masivo resuelve el UUID de la sesión y ignora el accountId del cuerpo", async () => {
+  const { pg, sql } = await db();
+  const actor = { userId: "dueña", role: "owner" as const, perms: [] as string[], creatorIds: [] as string[] };
+  try {
+    let opened = 0;
+    const spoof = await handleVaultSend(jsonRequest({
+      mode: "mass",
+      creatorId: OTHER_CREATOR,
+      accountId: JOSE_ACCOUNT,
+      itemIds: [],
+    }), {
+      session: async () => actor,
+      sql,
+      env: OPEN,
+      openMass: async () => {
+        opened += 1;
+        return { delivered: true, reason: null };
+      },
+    });
+    const spoofBody = await spoof.json() as { sent: boolean; opened: boolean };
+    assert.equal(spoofBody.sent, false);
+    assert.equal(spoofBody.opened, false);
+    assert.equal(opened, 0);
+
+    const honest = await handleVaultSend(jsonRequest({
+      mode: "mass",
+      creatorId: JOSE_CREATOR,
+      accountId: OTHER_ACCOUNT,
+      itemIds: [],
+    }), {
+      session: async () => actor,
+      sql,
+      env: OPEN,
+      openMass: async () => {
+        opened += 1;
+        return { delivered: true, reason: null };
+      },
+    });
+    const honestBody = await honest.json() as { sent: boolean; opened: boolean };
+    assert.equal(honestBody.sent, true);
+    assert.equal(honestBody.opened, true);
+    assert.equal(opened, 1);
   } finally {
     await pg.close();
   }

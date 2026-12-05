@@ -39,14 +39,14 @@ export function massTestAccounts(env: MassEnv): ReadonlySet<string> {
   return out;
 }
 
-export function massSendGate(accountId: string, env: MassEnv): MassGate {
+export function massSendGate(accountId: string | null | undefined, env: MassEnv): MassGate {
   if (!sendFlagEnabled(env.FANLINK_ENABLE_SEND)) {
     return { open: false, reason: "FANLINK_ENABLE_SEND está apagado. El envío real no se ejecuta." };
   }
   if (!massSendEnabled(env)) {
     return { open: false, reason: "FANLINK_ENABLE_MASS_SEND está apagado. El envío real no se ejecuta." };
   }
-  const id = accountId.trim().toLowerCase();
+  const id = typeof accountId === "string" ? accountId.trim().toLowerCase() : "";
   if (!ACCOUNT_ID.test(id) || !massTestAccounts(env).has(id)) {
     return { open: false, reason: "La cuenta no está en FANLINK_MASS_TEST_ACCOUNTS. Solo las cuentas de prueba pueden enviar masivos." };
   }

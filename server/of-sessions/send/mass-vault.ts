@@ -19,7 +19,7 @@ export const MASS_NO_TRANSPORT = "Sin transporte de masivo: sin probar contra On
  * No abre red. `sent` solo es true si el transporte confirma la entrega; sin transporte, `sent: false`.
  */
 export async function deliverMassVault(input: {
-  accountId: string;
+  accountId: string | null | undefined;
   env: MassEnv;
   sales: readonly MassVaultSale[];
   open?: () => Promise<MassOpenResult>;
