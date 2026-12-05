@@ -314,6 +314,47 @@ export function notificationOpensChat(kind: NotificationKind): boolean {
   return CHAT_KINDS.has(kind);
 }
 
+/** Usuario de OnlyFans sin @, en minúsculas. Vacío o solo @ es null. */
+export function noticeHandleOf(handle: string | null | undefined): string | null {
+  const user = handle?.replace(/^@/, "").trim() ?? "";
+  return user ? user.toLowerCase() : null;
+}
+
+type NoticeChatIdentity = {
+  creatorId: string;
+  threadKey?: string | null;
+  fanKey?: string | null;
+  fanHandle?: string | null;
+};
+
+/**
+ * Localiza el hilo de un aviso: primero por id de hilo o de fan,
+ * y si no vienen, por el @usuario (sin distinguir mayúsculas).
+ */
+export function noticeThreadByIdentity<T extends NoticeChatIdentity>(
+  rows: readonly T[],
+  item: NoticeChatIdentity,
+): T | undefined {
+  const handle = noticeHandleOf(item.fanHandle);
+  const fanKey = item.fanKey?.trim() || null;
+  const threadKey = item.threadKey?.trim() || null;
+  return rows.find((row) => {
+    if (row.creatorId !== item.creatorId) return false;
+    if (threadKey && row.threadKey === threadKey) return true;
+    if (fanKey && (row.fanKey === fanKey || row.threadKey === fanKey || noticeHandleOf(row.fanHandle) === noticeHandleOf(fanKey))) return true;
+    if (handle && (noticeHandleOf(row.fanHandle) === handle || (row.fanKey && row.fanKey.toLowerCase() === handle) || (row.threadKey && row.threadKey.toLowerCase() === handle))) return true;
+    return false;
+  });
+}
+
+/** La burbuja sale si el aviso abre chat y ya hay fan o hilo (resuelto o traído). */
+export function notificationCanOpenChat(
+  kind: NotificationKind,
+  target: { fanKey?: string | null; threadKey?: string | null } | null | undefined,
+): boolean {
+  return notificationOpensChat(kind) && Boolean(target?.fanKey || target?.threadKey);
+}
+
 const ACTION_TEXT: Partial<Record<NotificationKind, string>> = {
   like: "Le ha gustado una publicación",
   ppv: "Ha comprado un mensaje de pago",

@@ -19,8 +19,8 @@ import { canSearchChatsOnOnlyFans, filterChatFans, mergeChatSearchHits, searchRe
 import { unreadChatRow } from "../../server/of-sessions/sync/unread-chats.ts";
 import { inboxPillCounts, matchesInboxPill, tipThreads, type InboxPill } from "../../server/of-sessions/sync/chat-pills.ts";
 import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../../server/of-sessions/sync/session-link.ts";
-import { ensureNoticeTab, listCreatorNotifications, markCreatorNotificationsRead, type NotificationListItem } from "@/lib/of-notifications";
-import { NOTIFICATION_TABS, TAB_LABEL, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, notificationOpensChat, panelNoticeRows, tabOf, unseenCountsAfterSeeing, chatNoticeButtonCount, chatNotificationPanelAfterOpen, applyMarkedNoticeList, rollbackFailedNoticeMark, unseenCountsAfterUnseeing, noticeBadgeToWrite, noticeNoteKey, noticePanelCanShowMore, mergeExpandedNoticeList, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
+import { ensureNoticeTab, listCreatorNotifications, markCreatorNotificationsRead, resolveNoticeFan, type NotificationListItem } from "@/lib/of-notifications";
+import { NOTIFICATION_TABS, TAB_LABEL, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, notificationOpensChat, panelNoticeRows, tabOf, unseenCountsAfterSeeing, chatNoticeButtonCount, chatNotificationPanelAfterOpen, applyMarkedNoticeList, rollbackFailedNoticeMark, unseenCountsAfterUnseeing, noticeBadgeToWrite, noticeNoteKey, noticePanelCanShowMore, mergeExpandedNoticeList, noticeHandleOf, noticeThreadByIdentity, notificationCanOpenChat, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
 import { NotificationFanCard } from "@/features/notification-card";
 import { PurchaseMessageDialog } from "@/features/purchase-message-dialog";
 import { purchaseComposeDraft } from "@/lib/purchase-detail";
@@ -644,6 +644,7 @@ export function RealChatsPage() {
   const [notesOpen, setNotesOpen] = useState(false);
   const [noteFilter, setNoteFilter] = useState<NotificationTab>("all");
   const [notes, setNotes] = useState<NoteRow[] | null>(null);
+  const [noticeFans, setNoticeFans] = useState<Record<string, { fanKey: string; threadKey: string | null } | null>>({});
   const [noteCounts, setNoteCounts] = useState<NotificationCounts | null>(null);
   const noticeCount = inboxCreator ? chatNoticeButtonCount(noteCounts?.all, noticeBadges[inboxCreator]) : 0;
   useEffect(() => {
@@ -898,13 +899,15 @@ export function RealChatsPage() {
 
   function openNote(item: NoteRow) {
     markNotes([item]);
-    const pool = threads;
-    const thread = pool.find((row) => row.creatorId === item.creatorId && (
-      (item.threadKey != null && row.threadKey === item.threadKey)
-      || (item.fanKey != null && (row.fanKey === item.fanKey || row.threadKey === item.fanKey || row.fanHandle?.replace(/^@/, "") === item.fanKey))
-    ));
-    if (!thread) return;
-    chooseThread(thread);
+    const thread = noticeThreadByIdentity(threads, item);
+    if (thread) {
+      chooseThread(thread);
+      setNotesOpen(false);
+      return;
+    }
+    const threadKey = item.threadKey ?? item.fanKey;
+    if (!threadKey) return;
+    chooseThread({ creatorId: item.creatorId, threadKey });
     setNotesOpen(false);
   }
 
@@ -986,6 +989,26 @@ export function RealChatsPage() {
     creators: inboxScope,
     remembered: rememberedInbox,
   }).threads;
+
+  useEffect(() => {
+    if (!notesOpen || notes == null) return;
+    const pending = panelNotes(notes, inboxCreator, noteFilter).filter((item) => {
+      if (!notificationOpensChat(item.kind) || item.fanKey || item.threadKey) return false;
+      const handle = noticeHandleOf(item.fanHandle);
+      if (!handle || noticeThreadByIdentity(threads, item)) return false;
+      return !Object.prototype.hasOwnProperty.call(noticeFans, `${item.creatorId}:${handle}`);
+    });
+    for (const item of pending) {
+      const handle = noticeHandleOf(item.fanHandle);
+      if (!handle) continue;
+      const key = `${item.creatorId}:${handle}`;
+      void resolveNoticeFan({ data: { creatorId: item.creatorId, handle } }).then((hit) => {
+        setNoticeFans((current) => (Object.prototype.hasOwnProperty.call(current, key) ? current : { ...current, [key]: hit }));
+      }).catch(() => {
+        setNoticeFans((current) => (Object.prototype.hasOwnProperty.call(current, key) ? current : { ...current, [key]: null }));
+      });
+    }
+  }, [notesOpen, notes, inboxCreator, noteFilter, threads, noticeFans]);
   const flags = applyFlagOverrides(data?.flags ?? [], flagOverrides);
   const accountMessages = rowsForCreator(data?.messages ?? [], inboxCreator);
   const scopeIds = inboxCreator ? [inboxCreator] : [];
@@ -2145,12 +2168,16 @@ export function RealChatsPage() {
                     {notes == null && !noteNotice ? <li className="py-6 text-sm text-[#6d7585]">Sin datos</li> : null}
                     {notes != null && !noteNotice && panelNotes(notes, inboxCreator, noteFilter).length === 0 ? <li className="py-6 text-sm text-[#6d7585]">Sin notificaciones</li> : null}
                     {panelNotes(notes, inboxCreator, noteFilter).map((item) => {
-                      const thread = notesForCreator(data?.threads ?? [], inboxCreator).find((row) => row.creatorId === item.creatorId && (
-                        (item.threadKey != null && row.threadKey === item.threadKey)
-                        || (item.fanKey != null && (row.fanKey === item.fanKey || row.threadKey === item.fanKey || row.fanHandle?.replace(/^@/, "") === item.fanKey))
-                      ));
-                      const handle = item.fanHandle ?? thread?.fanHandle?.replace(/^@/, "") ?? null;
-                      const card = chatFanCardFor(fanCards.fans, item.creatorId, item.fanKey);
+                      const handle = item.fanHandle ?? noticeThreadByIdentity(notesForCreator(data?.threads ?? [], inboxCreator), item)?.fanHandle?.replace(/^@/, "") ?? null;
+                      const resolvedKey = noticeHandleOf(item.fanHandle);
+                      const resolved = resolvedKey ? noticeFans[`${item.creatorId}:${resolvedKey}`] : null;
+                      const target = {
+                        ...item,
+                        fanKey: item.fanKey ?? resolved?.fanKey ?? null,
+                        threadKey: item.threadKey ?? resolved?.threadKey ?? null,
+                      };
+                      const thread = noticeThreadByIdentity(notesForCreator(data?.threads ?? [], inboxCreator), target);
+                      const card = chatFanCardFor(fanCards.fans, item.creatorId, target.fanKey ?? thread?.fanKey ?? item.fanKey);
                       const face = noticeFace({
                         avatarUrl: item.avatarUrl,
                         renewAuto: item.renewAuto ?? null,
@@ -2160,19 +2187,19 @@ export function RealChatsPage() {
                       });
                       const reply = notificationReplyLine({
                         creatorId: item.creatorId,
-                        fanKey: item.fanKey,
+                        fanKey: target.fanKey ?? thread?.fanKey ?? item.fanKey,
                         occurredAt: item.occurredAt,
                         messages: accountMessages,
                       });
                       return (
                         <li key={`${item.creatorId}:${item.key}`}>
                           <NotificationFanCard
-                            item={item}
+                            item={{ ...target, fanKey: target.fanKey ?? thread?.fanKey ?? null, threadKey: target.threadKey ?? thread?.threadKey ?? null }}
                             handle={handle}
                             avatarUrl={face.avatarUrl}
                             renew={face.renewAuto}
                             reply={reply}
-                            onChat={thread && notificationOpensChat(item.kind) ? () => openNote(item) : undefined}
+                            onChat={notificationCanOpenChat(item.kind, thread ?? target) ? () => openNote({ ...target, threadKey: target.threadKey ?? thread?.threadKey ?? null, fanKey: target.fanKey ?? thread?.fanKey ?? null }) : undefined}
                             onSeen={item.seen ? undefined : () => markNotes([item])}
                             onMessage={item.kind === "ppv" && item.messageRef ? () => setPurchaseNote(item) : undefined}
                           />

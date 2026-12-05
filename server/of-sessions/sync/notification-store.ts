@@ -21,6 +21,8 @@ import {
   type NotificationTab,
 } from "../../../src/lib/notifications.ts";
 
+import { applyNoticeFanTargets, resolveNoticeFansFromLocal } from "./notice-fan-resolve.ts";
+
 export type NotificationSql = {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
 };
@@ -411,7 +413,10 @@ export async function notificationPageFor(
     notificationSyncState(sql, creatorId),
   ]);
   const unseenCounts = await countUnseenByTab(sql, creatorId, access.userId, access.role, sync);
-  const items = page.rows.flatMap((row) => {
+  const handles = page.rows.flatMap((row) => (!row.fanKey && !row.threadKey && row.fanHandle ? [row.fanHandle] : []));
+  const resolved = await resolveNoticeFansFromLocal(sql, creatorId, handles);
+  const rows = applyNoticeFanTargets(page.rows, resolved);
+  const items = rows.flatMap((row) => {
       const labels = notificationLabels(row, access.role);
       if (!labels) return [];
       return [

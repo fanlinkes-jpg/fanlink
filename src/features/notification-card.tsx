@@ -2,7 +2,7 @@ import { initialOf } from "@/lib/initial";
 import { AtSign, Bell, DollarSign, Heart, Megaphone, MessageCircle, MessageSquare, ShoppingBag, Tag, ThumbsUp } from "lucide-react";
 import { SfwMedia } from "@/components/sfw-media";
 import type { NotificationListItem } from "@/lib/of-notifications";
-import { isRecentFan, messageLinkSpans, notificationActionText, notificationOpensChat, notificationStamp, renewStatusLabel, spanishNotificationText, tabOf, type NotificationTab } from "@/lib/notifications";
+import { isRecentFan, messageLinkSpans, notificationActionText, notificationCanOpenChat, notificationStamp, renewStatusLabel, spanishNotificationText, tabOf, type NotificationTab } from "@/lib/notifications";
 
 export function NotificationFanCard({
   item,
@@ -33,7 +33,7 @@ export function NotificationFanCard({
   const stamp = notificationStamp(item.occurredAt);
   const recent = isRecentFan(item.fanSeenAt, Date.now());
   const renewText = renewStatusLabel(renew);
-  const canChat = Boolean(onChat) && Boolean(item.fanKey || item.threadKey) && notificationOpensChat(item.kind);
+  const canChat = Boolean(onChat) && notificationCanOpenChat(item.kind, item);
   const action = notificationActionText(item.kind);
   const amount = item.amountCents != null ? item.labels.amount : null;
   const postText = item.postText?.trim() || null;

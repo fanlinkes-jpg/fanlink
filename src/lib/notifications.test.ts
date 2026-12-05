@@ -50,6 +50,10 @@ import {
   chatNotificationPanelAfterOpen,
   noticePanelCanShowMore,
   mergeExpandedNoticeList,
+  noticeHandleOf,
+  noticeThreadByIdentity,
+  notificationCanOpenChat,
+  notificationOpensChat,
   applyMarkedNoticeList,
   rollbackFailedNoticeMark,
   unseenCountsAfterUnseeing,
@@ -881,3 +885,21 @@ test("noticeBadgeToWrite no escribe un 0 cuando el recuento es Sin datos", () =>
   assert.equal(noticeBadgeToWrite(emptyCounts({ all: 0, tips: 0 })), 0);
   assert.equal(noticeBadgeToWrite(emptyCounts({ all: 6, tips: 2 })), 6);
 });
+
+test("un aviso de suscripción solo con @usuario localiza el hilo y puede abrir el chat", () => {
+  assert.equal(noticeHandleOf("@U453632410"), "u453632410");
+  assert.equal(noticeHandleOf("  "), null);
+  const threads = [
+    { creatorId: "jose", threadKey: "fan-ana", fanKey: "1", fanHandle: "ana" },
+    { creatorId: "jose", threadKey: "453632410", fanKey: "453632410", fanHandle: "u453632410" },
+  ];
+  const notice = { creatorId: "jose", threadKey: null, fanKey: null, fanHandle: "@U453632410", kind: "subscription" as const };
+  const thread = noticeThreadByIdentity(threads, notice);
+  assert.equal(thread?.threadKey, "453632410");
+  assert.equal(notificationCanOpenChat(notice.kind, thread), true);
+  assert.equal(notificationCanOpenChat("comment", thread), false);
+  assert.equal(notificationOpensChat("subscription"), true);
+  assert.equal(notificationCanOpenChat("subscription", { fanKey: null, threadKey: null }), false);
+  assert.equal(noticeThreadByIdentity(threads, { creatorId: "jose", fanHandle: "@nadie" }), undefined);
+});
+
