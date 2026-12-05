@@ -112,17 +112,17 @@ export class TranslateError extends Error {
 export function translateNotice(code: TranslateErrorCode, source: string | null = null, target: string | null = null): string {
   switch (code) {
     case "unsupported":
-      return "La traducción no está disponible ahora mismo. Avisa a tu responsable.";
+      return "La traducción no está disponible ahora mismo. Puedes seguir escribiendo con normalidad.";
     case "needs-download":
       return "";
     case "download-failed":
-      return "No se pudo traducir.";
+      return "No se pudo traducir. Inténtalo de nuevo.";
     case "pair-unavailable":
-      return source && target ? `No hay traducción de ${source.toUpperCase()} a ${target.toUpperCase()}.` : "No hay traducción para ese par de idiomas.";
+      return source && target ? `No se puede traducir de ${languageLabel(source)} a ${languageLabel(target)}.` : "No se puede traducir entre estos idiomas.";
     case "detect-failed":
-      return "No se pudo detectar el idioma. Elígelo en el selector.";
+      return "No sabemos el idioma del fan. Elígelo en «Idioma del fan».";
     case "failed":
-      return "No se pudo traducir.";
+      return "No se pudo traducir. Inténtalo de nuevo.";
   }
 }
 

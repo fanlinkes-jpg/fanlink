@@ -6,7 +6,7 @@ import {
   warmUpInGesture,
   type TranslateErrorCode,
 } from "./translator.ts";
-import { anyTranslator, checkServer, fanLanguageAuto, onServerStatus, translateManyAuto } from "./translate-client.ts";
+import { anyTranslator, checkServer, serverConfigured, fanLanguageAuto, onServerStatus, translateManyAuto } from "./translate-client.ts";
 
 /**
  * Estado compartido: los mensajes y el compositor se enteran de que algo cambió (un clic que permite
@@ -37,6 +37,19 @@ if (typeof window !== "undefined") void checkServer();
 /** Hay traductor: el del servidor (Google) o, solo si el servidor no tiene clave, el de Chrome. */
 export function useTranslatorSupport(): boolean {
   return useSyncExternalStore(subscribe, () => anyTranslator(), () => false);
+}
+
+/**
+ * «checking» mientras el servidor aún no ha dicho si tiene clave y Chrome no tiene traductor propio:
+ * en ese rato no se enseña ningún aviso, para que el chatter no vea «no disponible» y luego sí.
+ */
+export type TranslatorStatus = "ready" | "checking" | "unavailable";
+function translatorStatus(): TranslatorStatus {
+  if (anyTranslator()) return "ready";
+  return serverConfigured() === null ? "checking" : "unavailable";
+}
+export function useTranslatorStatus(): TranslatorStatus {
+  return useSyncExternalStore(subscribe, translatorStatus, () => "checking");
 }
 
 let waitingForGesture = false;

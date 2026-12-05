@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Languages, Loader2 } from "lucide-react";
+import { ChevronDown, Info, Languages, Loader2 } from "lucide-react";
 import {
   setAutoTranslate,
   setComposerLanguage,
@@ -18,7 +18,7 @@ import {
   translateNotice,
   type TranslateErrorCode,
 } from "@/lib/translator";
-import { useFanLanguage, useTranslatorSupport } from "@/lib/use-translator";
+import { useFanLanguage, useTranslatorStatus, useTranslatorSupport } from "@/lib/use-translator";
 import { fanLanguageAuto, serverConfigured, translateTextAuto } from "@/lib/translate-client";
 
 /** Spinner pequeño de un mensaje mientras se traduce o se descarga el modelo la primera vez. */
@@ -36,8 +36,9 @@ export function TranslateNotice({ code, source, target }: { code: TranslateError
   const text = translateNotice(code, source, target);
   if (!text) return null;
   return (
-    <span role="status" className="inline-flex flex-wrap items-center gap-2 text-[11px] text-[#8a5a12]">
-      {text}
+    <span role="status" className="inline-flex max-w-full items-start gap-1.5 rounded-xl bg-[#f3f6ff] px-2.5 py-1 text-left text-[12px] leading-snug text-[#3b4a6b] ring-1 ring-inset ring-[#dbe4ff]">
+      <Info className="mt-px h-3.5 w-3.5 shrink-0 text-[#3b6cff]" aria-hidden />
+      <span className="min-w-0">{text}</span>
     </span>
   );
 }
@@ -167,6 +168,7 @@ export function ComposerTranslationPanel({
 }) {
   const own = useComposerLanguage();
   const supported = useTranslatorSupport();
+  const status = useTranslatorStatus();
   const detected = useFanLanguage(fanTexts, supported && fanChoice === "auto");
   // Idioma que encontró el clic en «Traducir mi mensaje» cuando la detección automática aún no tenía.
   const fanKey = JSON.stringify(fanTexts.slice(-6));
@@ -202,7 +204,7 @@ export function ComposerTranslationPanel({
         setDone(`El texto ya está en ${languageLabel(to)}.`);
       } else {
         onTranslated(result.text, draft);
-        setDone(`Traducido de ${result.source.toUpperCase()} a ${to.toUpperCase()}.`);
+        setDone(`Traducido de ${languageLabel(result.source)} a ${languageLabel(to)}.`);
       }
     } catch (error) {
       const code = error instanceof TranslateError ? error.code : "failed";
@@ -215,7 +217,15 @@ export function ComposerTranslationPanel({
 
   return (
     <div className="space-y-2 text-xs text-[#6d7585]">
-      {!supported ? <p role="alert" className="rounded bg-[#fff6e5] px-2 py-1.5 text-[#8a5a12]">{translateNotice("unsupported")}</p> : null}
+      {status === "unavailable" ? (
+        <div role="status" className="flex items-start gap-2.5 rounded-xl border border-[#dbe4ff] bg-[#f5f8ff] px-3 py-2.5 text-[13px] leading-snug text-[#3b4a6b]">
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white text-[#3b6cff] shadow-[0_1px_2px_rgba(29,36,51,0.08)]"><Languages className="h-3.5 w-3.5" aria-hidden /></span>
+          <div className="min-w-0">
+            <p className="font-display text-[13px] font-semibold text-[#1c2333]">Traducción no disponible</p>
+            <p>{translateNotice("unsupported")}</p>
+          </div>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-end gap-3">
         <label className="block">Idioma del fan
           <select aria-label="Lengua del fan" value={fanChoice} onChange={(event) => onFanChoice(event.target.value)} className="mt-1 block h-8 rounded border border-[#e6e8ee] px-2 text-sm text-[#1c2333]">

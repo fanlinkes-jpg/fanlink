@@ -29,8 +29,7 @@ import { inboxCreators, inboxThreadList, readInboxCreator, resolveInboxCreator, 
 import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
 import { useAutoTranslate, useComposerLanguage, useTranslateMode } from "@/lib/ui-prefs";
 import { ComposerTranslationPanel, MessageTranslateButton, TranslateNotice, TranslateSpinner } from "@/features/translate-ui";
-import { useFanLanguage, useTranslated, useTranslatorSupport } from "@/lib/use-translator";
-import { translateNotice } from "@/lib/translator";
+import { useFanLanguage, useTranslated, useTranslatorStatus, useTranslatorSupport } from "@/lib/use-translator";
 import { SfwMedia } from "@/components/sfw-media";
 import { fanListedOnline, fanShowsOnline, lastSeenLabel, showOnlineDot } from "@/lib/online-dot";
 import { acceptedVaultPieces, chatVaultCreator, chatVaultOnThreadChange, mergeVaultPage, vaultFolderOnAccountChange, vaultLoadAllowed, vaultReadApplies } from "@/lib/vault-load";
@@ -317,6 +316,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   const mode = useTranslateMode();
   const target = useComposerLanguage();
   const supported = useTranslatorSupport();
+  const translatorStatus = useTranslatorStatus();
   const [override, setOverride] = useState<"on" | "off" | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
   const parts = [...(text.title ? [text.title] : []), ...text.paragraphs];
@@ -359,7 +359,7 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
               <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-[#6d7585]" data-translation={translated.state}>
                 {active && translated.state === "loading" ? <TranslateSpinner progress={translated.progress} /> : null}
                 {active && translated.state === "done" && translated.same ? <span>Ya está en {languageLabelOf(target)}</span> : null}
-                {active && !supported ? <span role="status" className="text-[#8a5a12]">{translateNotice("unsupported")}</span> : null}
+                {override === "on" && translatorStatus === "unavailable" ? <TranslateNotice code="unsupported" source={null} target={null} /> : null}
                 {active && translated.state === "error" ? <TranslateNotice code={translated.code} source={translated.source} target={translated.target} /> : null}
                 {replaced ? <button type="button" className="text-[#2456c7] underline" onClick={() => setShowOriginal(true)}>Ver original</button> : null}
                 {done && mode === "replace" && showOriginal ? <button type="button" className="text-[#2456c7] underline" onClick={() => setShowOriginal(false)}>Ver traducción</button> : null}

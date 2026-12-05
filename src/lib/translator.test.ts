@@ -169,7 +169,7 @@ test("un par que Chrome no ofrece da un aviso propio, y un fallo de creación no
   resetTranslatorCaches();
   const { host } = fakeHost({ unavailable: ["de>pt"] });
   await assert.rejects(() => translateText(host, "Hallo", { source: "de", target: "pt" }), (error: unknown) => error instanceof TranslateError && error.code === "pair-unavailable");
-  assert.match(translateNotice("pair-unavailable", "de", "pt"), /DE a PT/);
+  assert.match(translateNotice("pair-unavailable", "de", "pt"), /Alemán a Portugués/);
   const failing = fakeHost({ packs: ["en>es"], failCreate: "SomeError" });
   await assert.rejects(() => prepareTranslator(failing.host, "en", "es"), (error: unknown) => error instanceof TranslateError && error.code === "failed");
   await assert.rejects(() => prepareTranslator(failing.host, "en", "es"), (error: unknown) => error instanceof TranslateError);
