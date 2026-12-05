@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "@tanstack/react-router";
+import { isMobileChat } from "@/lib/mobile-thread";
 import { MediaLightbox } from "@/features/media-lightbox";
 import { SfwMedia } from "@/components/sfw-media";
 import { queryVaultMirror } from "@/lib/of-sessions";
@@ -9,6 +11,8 @@ import { folderGridCap, folderGridItems, ignoreStaleVaultView, nextVaultLibrary,
 import { VAULT_GRID_CLASS } from "@/lib/vault-grid";
 import { vaultSentPill, vaultUsageText } from "@/lib/vault-usage";
 import { VAULT_FILTER_DEBOUNCE_MS } from "@/lib/vault-debounce";
+import { FolderChips, FolderGrid, type FolderTile } from "@/features/vault-folder-grid";
+import { fileCountLabel, firstCoverId } from "@/lib/vault-folder-tile";
 
 type VaultCard = {
   id: string;
@@ -122,6 +126,40 @@ export function VaultBrowser({
   const [lists, setLists] = useState<VaultList[]>([]);
   const [notice, setNotice] = useState<string | null>("Sin datos");
   const [picked, setPicked] = useState<string[]>([]);
+  /** Los medios elegidos se recuerdan al cambiar de carpeta (la rejilla solo trae la carpeta abierta). */
+  const pickedCards = useRef(new Map<string, VaultCard>());
+  /** Móvil: primero la cuadrícula de carpetas y, al tocar una, sus medios. En escritorio no cuenta. */
+  const [mobileView, setMobileView] = useState<"carpetas" | "medios">("carpetas");
+  // Móvil: entrar en una carpeta añade una entrada al historial; «atrás» vuelve a la cuadrícula. En escritorio no se toca el historial.
+  const router = useRouter({ warn: false });
+  const pushedFolder = useRef(false);
+  useEffect(() => {
+    const history = router?.history;
+    if (!history) return;
+    const stop = history.subscribe(({ action, location }) => {
+      if (action.type === "PUSH" || action.type === "REPLACE" || !pushedFolder.current) return;
+      if ((location.state as { vaultFolder?: unknown } | undefined)?.vaultFolder === 1) return;
+      pushedFolder.current = false;
+      setMobileView("carpetas");
+    });
+    return () => {
+      stop();
+      // Si se cierra la bóveda con una carpeta abierta, quita su entrada (solo si seguimos en ella).
+      if (pushedFolder.current && (history.location.state as { vaultFolder?: unknown } | undefined)?.vaultFolder === 1) history.back();
+      pushedFolder.current = false;
+    };
+  }, [router]);
+  function showFolderMedia() {
+    setMobileView("medios");
+    const history = router?.history;
+    if (!history || pushedFolder.current || typeof window === "undefined" || !isMobileChat(window.matchMedia?.bind(window))) return;
+    pushedFolder.current = true;
+    history.push(history.location.href, { vaultFolder: 1 });
+  }
+  function showFolderGrid() {
+    if (pushedFolder.current && router?.history) router.history.back();
+    else setMobileView("carpetas");
+  }
   const [ready, setReady] = useState(false);
   const [preview, setPreview] = useState<VaultCard | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
@@ -239,16 +277,58 @@ export function VaultBrowser({
     if (!el || layout !== "of" || !ready) return;
     if (vaultNeedsMore({ scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight, hasMore: canMore, reading })) moreRef.current?.();
   }, [grid.length, canMore, reading, ready, layout]);
+  function openAllMedia() {
+    wantedFolder.current = null;
+    onOpenFolder?.(null);
+    setQuery({ ...query, folderId: null, scope: "todas" });
+  }
+  function openVaultFolder(folder: { id: string | number }) {
+    const id = String(folder.id);
+    wantedFolder.current = id;
+    onOpenFolder?.(id);
+    setQuery({ ...query, folderId: id, scope: "carpeta" });
+  }
+  const folderLists = lists.filter((folder) => folder.id !== "all");
+  const allList = lists.find((folder) => folder.id === "all");
+  const allCover = firstCoverId((library.length > 0 ? library : items).map((item) => ({ id: item.id, kind: item.kind })));
+  const folderTiles: FolderTile[] = [
+    {
+      key: "todo",
+      name: "Todo",
+      count: allList ? fileCountLabel([allList.photos, allList.videos, allList.gifs, allList.audios]) : null,
+      coverSrc: allCover ? vaultMediaSrc(creatorId, allCover, "preview", { list: thumbPage.listId, offset: thumbPage.offset }) : null,
+    },
+    ...folderLists.map((folder) => {
+      const cover = firstCoverId(folder.covers);
+      return {
+        key: String(folder.id),
+        name: folder.name,
+        count: fileCountLabel([folder.photos, folder.videos, folder.gifs, folder.audios]),
+        coverSrc: cover ? vaultMediaSrc(creatorId, cover, "preview", { list: String(folder.id), offset: 0 }) : null,
+      };
+    }),
+  ];
+  const activeTile = query.scope === "carpeta" && query.folderId != null ? String(query.folderId) : "todo";
+  function openTile(key: string) {
+    const folder = key === "todo" ? null : folderLists.find((item) => String(item.id) === key);
+    if (folder) openVaultFolder(folder);
+    else openAllMedia();
+    gridBox.current?.scrollTo({ top: 0 });
+    showFolderMedia();
+  }
+  const mobileGrid = mobileView === "carpetas";
   if (layout === "of") {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white text-[#1c2333]">
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <aside data-vault-lists className="flex w-[300px] min-w-[280px] max-w-[320px] shrink-0 flex-col border-r border-[#eceff3] bg-white">
-            <div className="flex items-center gap-3 border-b border-[#eceff3] px-4 py-3">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+          <aside data-vault-lists className="flex w-full shrink-0 flex-col border-b border-[#eceff3] bg-white md:w-[300px] md:min-w-[280px] md:max-w-[320px] md:border-b-0 md:border-r">
+            <div className="flex items-center gap-3 border-b border-[#eceff3] py-3 pl-4 pr-12 md:pr-4">
               <p className="text-sm font-semibold tracking-wide">BÓVEDA</p>
-              <input aria-label="Buscar listas" value={listText} placeholder="Buscar" onChange={(event) => setListText(event.target.value)} className="ml-auto h-8 w-28 rounded-full border border-[#e6e8ee] px-3 text-xs" />
+              <input aria-label="Buscar listas" value={listText} placeholder="Buscar" onChange={(event) => setListText(event.target.value)} className="ml-auto h-8 w-28 rounded-full border border-[#e6e8ee] px-3 text-xs max-md:h-11 max-md:w-36" />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto py-2">
+            {/* Móvil: con una carpeta abierta, fila fija de chips; la cuadrícula de carpetas es la primera vista. */}
+            {mobileGrid ? null : <FolderChips tiles={folderTiles} activeKey={activeTile} onOpen={openTile} onBack={showFolderGrid} />}
+            <div className="hidden min-h-0 flex-1 overflow-y-auto py-2 md:block">
               <p className="px-4 pb-2 pt-2 text-[11px] font-semibold tracking-wide text-[#8a96a3]">DEFAULT</p>
               <VaultFolder
                 name="Todos los medios"
@@ -259,7 +339,7 @@ export function VaultBrowser({
                 counts={lists.find((folder) => folder.id === "all")}
                 covers={[]}
                 items={library.length > 0 ? library : items}
-                onClick={() => { wantedFolder.current = null; onOpenFolder?.(null); setQuery({ ...query, folderId: null, scope: "todas" }); }}
+                onClick={openAllMedia}
               />
               {lists.filter((folder) => folder.id !== "all").map((folder) => (
                 <VaultFolder
@@ -272,22 +352,18 @@ export function VaultBrowser({
                   covers={folder.covers ?? []}
                   active={sameVaultId(query.folderId, folder.id)}
                   items={[]}
-                  onClick={() => {
-                    const id = String(folder.id);
-                    wantedFolder.current = id;
-                    onOpenFolder?.(id);
-                    setQuery({ ...query, folderId: id, scope: "carpeta" });
-                  }}
+                  onClick={() => openVaultFolder(folder)}
                 />
               ))}
               {lists.length === 0 ? <p className="px-4 py-3 text-xs text-[#8a96a3]">Sin datos</p> : null}
             </div>
           </aside>
-          <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="border-b border-[#eceff3] px-4 py-3 pr-12">
+          {mobileGrid ? <FolderGrid tiles={folderTiles} onOpen={openTile} empty={ready ? "Sin datos" : "Cargando…"} /> : null}
+          <section className={`${mobileGrid ? "max-md:hidden " : ""}flex min-h-0 min-w-0 flex-1 flex-col`}>
+            <div className="hidden border-b border-[#eceff3] px-4 py-3 pr-12 md:block">
               <p className="text-sm font-semibold uppercase tracking-wide">{folderName}</p>
             </div>
-            <p className="px-4 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[#8a96a3]">RECIENTE</p>
+            <p className="px-4 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[#8a96a3] max-md:text-xs">RECIENTE</p>
             <div className="flex flex-wrap gap-2 px-4 py-3">
               {[
                 ["", "Todo"],
@@ -299,7 +375,7 @@ export function VaultBrowser({
                 <button
                   key={label}
                   type="button"
-                  className={`rounded-full px-4 py-1.5 text-sm ${kind === id ? "bg-[#d7ebff] font-medium text-[#0091ea]" : "bg-[#f2f3f5] text-[#1c2333]"}`}
+                  className={`rounded-full px-4 py-1.5 text-sm max-md:min-h-11 ${kind === id ? "bg-[#d7ebff] font-medium text-[#0091ea]" : "bg-[#f2f3f5] text-[#1c2333]"}`}
                   onClick={() => setQuery({ ...query, kinds: id ? [id] : [] })}
                 >
                   {label}
@@ -334,7 +410,10 @@ export function VaultBrowser({
                     aria-pressed={selected}
                     disabled={item.blocked || !onAttach}
                     className="block w-full disabled:opacity-50"
-                    onClick={() => setPicked((current) => current.includes(item.id) ? current.filter((id) => id !== item.id) : [...current, item.id])}
+                    onClick={() => {
+                      pickedCards.current.set(item.id, item);
+                      setPicked((current) => current.includes(item.id) ? current.filter((id) => id !== item.id) : [...current, item.id]);
+                    }}
                   >
                   <span data-vault-card style={VAULT_CARD_FRAME}>
                     <VaultThumb creatorId={creatorId} itemId={item.id} title={item.title} listId={thumbPage.listId} offset={thumbPage.offset} />
@@ -345,24 +424,24 @@ export function VaultBrowser({
                   </span>
                   </button>
                   <span className="line-clamp-2 flex flex-wrap items-center gap-1 px-1 py-1">
-                    {item.posted ? <span className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] text-white">Publicado</span> : null}
-                    {sentLabel ? <span className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] text-white">{sentLabel}</span> : null}
+                    {item.posted ? <span className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] max-md:text-xs text-white">Publicado</span> : null}
+                    {sentLabel ? <span className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] max-md:text-xs text-white">{sentLabel}</span> : null}
                     {!item.posted && !sentLabel && priceChip(item.priceLabel) ? (
-                      <span className={`rounded-full px-1.5 py-0.5 text-[10px] text-white ${priceChip(item.priceLabel) === "PPV" ? "bg-[#ff5a7a] font-semibold" : "bg-[#1c2333]"}`}>{priceChip(item.priceLabel)}</span>
+                      <span className={`rounded-full px-1.5 py-0.5 text-[10px] max-md:text-xs text-white ${priceChip(item.priceLabel) === "PPV" ? "bg-[#ff5a7a] font-semibold" : "bg-[#1c2333]"}`}>{priceChip(item.priceLabel)}</span>
                     ) : null}
                     {item.dateLabel && item.dateLabel !== "Sin datos" ? (
-                      <span className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] text-white">{item.dateLabel}</span>
+                      <span className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] max-md:text-xs text-white">{item.dateLabel}</span>
                     ) : null}
                     {mediaDuration(item) ? (
-                      <span className="rounded bg-[#1c2333] px-1 py-0.5 text-[10px] text-white">{mediaDuration(item)}</span>
+                      <span className="rounded bg-[#1c2333] px-1 py-0.5 text-[10px] max-md:text-xs text-white">{mediaDuration(item)}</span>
                     ) : null}
                     {item.priceLabel && item.priceLabel !== "Sin datos" && item.priceLabel !== "Free" ? (
-                      <span className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] text-white">{item.priceLabel}</span>
+                      <span className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] max-md:text-xs text-white">{item.priceLabel}</span>
                     ) : null}
                     <button
                       type="button"
                       aria-label={`Ver ${item.title}`}
-                      className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] text-white"
+                      className="rounded-full bg-[#1c2333] px-1.5 py-0.5 text-[10px] max-md:text-xs text-white max-md:min-h-11 max-md:min-w-11 max-md:px-3"
                       onClick={() => setPreview(item)}
                     >Ver</button>
                   </span>
@@ -372,15 +451,15 @@ export function VaultBrowser({
             </div>
           </section>
         </div>
-        <div className="flex items-center justify-end gap-3 border-t border-[#eceff3] px-4 py-3">
-          <button type="button" className="text-sm font-semibold uppercase tracking-wide text-[#8a96a3]" onClick={onClose}>Cerrar</button>
+        <div className="flex shrink-0 items-center justify-end gap-3 border-t border-[#eceff3] bg-white px-4 py-3 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <button type="button" className="text-sm font-semibold uppercase tracking-wide text-[#8a96a3] max-md:min-h-11 max-md:px-2" onClick={onClose}>Cerrar</button>
           <button
             type="button"
             disabled={picked.length === 0}
-            className="rounded-full bg-[#00aff0] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
+            className="rounded-full bg-[#00aff0] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 max-md:min-h-11 max-md:px-6"
             onClick={() => {
               for (const id of picked) {
-                const item = grid.find((row) => row.id === id);
+                const item = pickedCards.current.get(id) ?? grid.find((row) => row.id === id);
                 if (!item || item.blocked) continue;
                 onAttach?.({
                   id: item.id,
@@ -392,6 +471,7 @@ export function VaultBrowser({
                 });
               }
               setPicked([]);
+              pickedCards.current.clear();
               onClose?.();
             }}
           >

@@ -22,6 +22,7 @@ import { Toaster } from "sonner";
 import { LiveAlerts } from "@/features/live-alerts";
 import { FanlinkLogo } from "@/components/brand/FanlinkLogo";
 import { cn } from "@/lib/cn";
+import { useOverlayEscape } from "@/lib/overlay-escape";
 import { useCrm } from "@/lib/crm";
 import {
   canAccessPath,
@@ -239,6 +240,7 @@ function ShellFrame({
   blocks: NavLink[];
   currentOk: boolean;
 }) {
+  useOverlayEscape(mobile, () => setMobile(false));
   const creators = useCrm((s) => s.creators);
   const hasChat = blocks.some((block) => block.id === "chat");
   const chatUnread = useChatUnreadTotal(creators.map((creator) => creator.id), hasChat);
@@ -269,12 +271,12 @@ function ShellFrame({
       <SidebarTooltip tip={tip} />
 
       {mobile && (
-        <div className="fixed inset-0 z-40 md:hidden">
+        <div className="fixed inset-0 z-50 md:hidden">
           <button className="absolute inset-0 bg-black/30" aria-label="Cerrar menú" onClick={() => setMobile(false)} />
-          <div className="absolute inset-y-0 left-0 w-[22rem] overflow-auto bg-bg p-3 shadow-xl">
+          <div className="absolute inset-y-0 left-0 w-[min(22rem,calc(100vw-3rem))] overflow-auto bg-bg p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-xl">
             <div className="mb-2 flex items-center justify-between">
               <FanlinkLogo wordmark className="text-sm text-fg" markClassName="h-7 w-7" />
-              <button onClick={() => setMobile(false)} aria-label="Cerrar"><X className="h-4 w-4" /></button>
+              <button type="button" onClick={() => setMobile(false)} aria-label="Cerrar" className="-mr-1 grid h-10 w-10 place-items-center rounded-full text-fg hover:bg-raised"><X className="h-5 w-5" /></button>
             </div>
             {blocks.map((block) => {
               const Icon = BLOCK_ICONS[block.id] ?? LayoutGrid;
@@ -308,7 +310,7 @@ function ShellFrame({
           <span className="min-w-0 flex-1" />
           <HeaderTools devMode={teamAccess.devMode} displayName={teamAccess.displayName} />
         </header>
-        <main className={cn("flex min-h-0 flex-1", creatorRail ? "overflow-hidden" : bleed ? "flex-col overflow-hidden" : "flex-col overflow-auto pb-16 md:pb-0")}>
+        <main className={cn("flex min-h-0 flex-1", creatorRail ? "overflow-hidden" : bleed ? "flex-col overflow-hidden" : "flex-col overflow-auto pb-16 md:pb-0", bleed && "max-md:pb-[calc(49px+env(safe-area-inset-bottom))]")}>
           {creatorRail ? <CreatorRail expanded={railExpanded} onToggle={toggleRail} onShowTip={showTip} onHideTip={hideTip} /> : null}
           <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", creatorRail && !bleed ? "overflow-auto pb-16 md:pb-0" : undefined)}>
             {workspaceNotice && <p className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-800">{workspaceNotice}</p>}
@@ -321,7 +323,7 @@ function ShellFrame({
             </div>
           </div>
         </main>
-        <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-surface md:hidden">
+        <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
           <Link to="/" className="flex flex-1 flex-col items-center py-2 text-xs text-muted"><Home className="h-4 w-4" />Dashboard</Link>
           <Link to="/mensajes" className="flex flex-1 flex-col items-center py-2 text-xs text-muted"><MessagesSquare className="h-4 w-4" />Chat</Link>
           {blocks.some((block) => block.id === "funciones-inteligentes") ? (

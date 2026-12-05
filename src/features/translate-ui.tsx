@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Languages, Loader2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Languages, Loader2, X } from "lucide-react";
 import {
   setAutoTranslate,
   setComposerLanguage,
@@ -48,7 +48,7 @@ export function TranslateMenu() {
   const mode = useTranslateMode();
   const hideOriginal = mode === "replace";
   return (
-    <div role="dialog" aria-label="Traducir mensajes de fans" className="absolute right-0 z-30 mt-1 w-72 rounded-xl border border-[#e6e8ee] bg-white p-4 text-[#1c2333] shadow-lg">
+    <div role="dialog" aria-label="Traducir mensajes de fans" className="absolute right-0 z-30 mt-1 w-72 rounded-xl max-md:fixed max-md:inset-x-2 max-md:top-[76px] max-md:mt-0 max-md:max-h-[calc(100dvh-140px)] max-md:w-auto max-md:overflow-y-auto border border-[#e6e8ee] bg-white p-4 text-[#1c2333] shadow-lg">
       <p className="text-sm font-semibold">Traducir mensajes de fans a</p>
       <select
         aria-label="Idioma de destino"
@@ -147,13 +147,28 @@ export function MessageTranslateButton({ active, onClick }: { active: boolean; o
   );
 }
 
-/** Panel Translation del compositor: traduce lo que escribe el chatter al idioma del fan. Nunca envía. */
-export function ComposerTranslationPanel({
+/** Pausa antes de traducir lo que se escribe, para no pedir una traducción por cada tecla. */
+export const COMPOSER_TRANSLATE_DEBOUNCE_MS = 500;
+
+type LiveTranslation =
+  | { status: "loading"; text: string | null }
+  | { status: "done"; text: string; draft: string }
+  | { status: "same"; language: string }
+  | { status: "error"; code: TranslateErrorCode; source: string | null; target: string | null };
+
+/**
+ * Traducción en vivo del cuadro de escribir, como en Infloww: recuadro con la traducción y chips debajo.
+ * Nunca envía sola: «Enviar traducción» pasa el texto traducido por el mismo camino de envío y el botón
+ * Enviar normal sigue enviando el original. Si falla, solo avisa; el original se puede enviar igual.
+ */
+export function ComposerTranslation({
   draft,
   fanTexts,
   fanChoice,
   onFanChoice,
-  onTranslated,
+  onUse,
+  onSend,
+  sendBlocked,
   canUndo,
   onUndo,
 }: {
@@ -161,78 +176,133 @@ export function ComposerTranslationPanel({
   fanTexts: readonly string[];
   fanChoice: string;
   onFanChoice: (value: string) => void;
-  onTranslated: (text: string, original: string) => void;
+  onUse: (text: string, original: string) => void;
+  onSend: (text: string) => void;
+  sendBlocked: string | null;
   canUndo: boolean;
   onUndo: () => void;
 }) {
   const own = useComposerLanguage();
   const supported = useTranslatorSupport();
-  const detected = useFanLanguage(fanTexts, supported && fanChoice === "auto");
-  // Idioma que encontró el clic en «Traducir mi mensaje» cuando la detección automática aún no tenía.
+  const detected = useFanLanguage(fanTexts, supported);
+  const target = fanChoice === "auto" ? detected : fanChoice;
   const fanKey = JSON.stringify(fanTexts.slice(-6));
-  const [clicked, setClicked] = useState<{ key: string; language: string } | null>(null);
-  const target = fanChoice === "auto" ? detected ?? (clicked?.key === fanKey ? clicked.language : null) : fanChoice;
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<number | null>(null);
-  const [problem, setProblem] = useState<{ code: TranslateErrorCode; source: string | null; target: string | null } | null>(null);
-  const [done, setDone] = useState<string | null>(null);
-  const empty = draft.trim() === "";
+  const [hidden, setHidden] = useState(false);
+  const [live, setLive] = useState<LiveTranslation>({ status: "loading", text: null });
+  const sent = useRef(false);
+  const text = draft.trim();
 
-  async function translate() {
-    if (empty) return;
-    setBusy(true);
-    setProblem(null);
-    setDone(null);
-    setProgress(null);
-    try {
-      let to = target;
-      if (!to) {
-        // CDF-51: sin idioma del fan el botón estaba desactivado y no hacía nada. El clic es el gesto que
-        // Chrome pide para bajar el detector: se baja aquí y se vuelve a mirar en los mensajes del fan.
-        if (serverConfigured() !== true) await downloadDetector(browserHost(), setProgress).catch(() => false);
-        to = await fanLanguageAuto(fanTexts);
-        if (!to) {
-          setProblem({ code: "detect-failed", source: null, target: null });
-          return;
+  useEffect(() => {
+    sent.current = false;
+    if (hidden || !supported || text === "") return;
+    let stop = false;
+    setLive((current) => ({ status: "loading", text: current.status === "done" ? current.text : null }));
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const to = target ?? (await fanLanguageAuto(fanTexts));
+          if (stop) return;
+          if (!to) {
+            setLive({ status: "error", code: "detect-failed", source: null, target: null });
+            return;
+          }
+          const result = await translateTextAuto(text, { source: null, fallbackSource: own, target: to, gesture: false });
+          if (stop) return;
+          setLive(result.same ? { status: "same", language: to } : { status: "done", text: result.text, draft: text });
+        } catch (error) {
+          if (stop) return;
+          const code = error instanceof TranslateError ? error.code : "failed";
+          setLive({ status: "error", code, source: error instanceof TranslateError ? error.source : null, target: error instanceof TranslateError ? error.target : target ?? null });
         }
-        setClicked({ key: fanKey, language: to });
-      }
-      const result = await translateTextAuto(draft, { source: null, fallbackSource: own, target: to, gesture: true, onProgress: setProgress });
-      if (result.same) {
-        setDone(`El texto ya está en ${languageLabel(to)}.`);
-      } else {
-        onTranslated(result.text, draft);
-        setDone(`Traducido de ${result.source.toUpperCase()} a ${to.toUpperCase()}.`);
-      }
-    } catch (error) {
-      const code = error instanceof TranslateError ? error.code : "failed";
-      setProblem({ code, source: error instanceof TranslateError ? error.source : null, target: error instanceof TranslateError ? error.target : target ?? null });
-    } finally {
-      setBusy(false);
-      setProgress(null);
-    }
+      })();
+    }, COMPOSER_TRANSLATE_DEBOUNCE_MS);
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, target, fanKey, hidden, supported]);
+
+  if (hidden) {
+    return canUndo ? (
+      <div className="mt-2 flex">
+        <button type="button" className="h-10 rounded-full bg-[#eceff3] px-4 text-sm font-medium text-[#1c2333]" onMouseDown={(event) => event.preventDefault()} onClick={onUndo}>Volver al original</button>
+      </div>
+    ) : null;
   }
 
+  const ready = live.status === "done" && live.draft === text ? live : null;
+  const send = () => {
+    if (!ready || sent.current || sendBlocked) return;
+    sent.current = true;
+    onSend(ready.text);
+  };
   return (
-    <div className="space-y-2 text-xs text-[#6d7585]">
-      {!supported ? <p role="alert" className="rounded bg-[#fff6e5] px-2 py-1.5 text-[#8a5a12]">{translateNotice("unsupported")}</p> : null}
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="block">Idioma del fan
-          <select aria-label="Lengua del fan" value={fanChoice} onChange={(event) => onFanChoice(event.target.value)} className="mt-1 block h-8 rounded border border-[#e6e8ee] px-2 text-sm text-[#1c2333]">
-            <option value="auto">{detected ? `Detectado: ${languageLabel(detected)}` : "Detectar de sus mensajes"}</option>
-            {TRANSLATE_LANGUAGES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </select>
-        </label>
+    <div data-composer-translation className="mt-2 space-y-2">
+      <div role="status" aria-live="polite" className="rounded-xl bg-[#f3f5f9] px-3 py-2 text-sm leading-relaxed text-[#1c2333] max-md:text-base">
+        {!supported ? <span className="text-[#8a5a12]">{translateNotice("unsupported")}</span> : null}
+        {supported && live.status === "loading" && live.text == null ? <span className="inline-flex items-center gap-1.5 text-[#6d7585]"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />Traduciendo…</span> : null}
+        {supported && live.status === "loading" && live.text != null ? <span className="whitespace-pre-wrap break-words opacity-60" data-translation-text>{live.text}</span> : null}
+        {supported && live.status === "done" ? <span className="whitespace-pre-wrap break-words" data-translation-text>{live.text}</span> : null}
+        {supported && live.status === "same" ? <span className="text-[#6d7585]">El texto ya está en {languageLabel(live.language)}.</span> : null}
+        {supported && live.status === "error" ? <TranslateNotice code={live.code} source={live.source} target={live.target} /> : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" disabled={!supported || busy || empty} className="rounded border border-[#e6e8ee] px-2 py-1 font-medium text-[#1c2333] disabled:opacity-50" onMouseDown={(event) => event.preventDefault()} onClick={() => void translate()}>
-          {busy ? (progress != null ? `Descargando ${Math.round(progress * 100)} %` : "Traduciendo…") : target ? `Traducir mi mensaje a ${languageLabel(target)}` : "Traducir mi mensaje"}
-        </button>
-        {canUndo ? <button type="button" className="rounded border border-[#e6e8ee] px-2 py-1" onMouseDown={(event) => event.preventDefault()} onClick={onUndo}>Volver al original</button> : null}
+        <button type="button" disabled={!ready || sendBlocked != null} title={sendBlocked ?? undefined} className="h-10 rounded-full bg-[#3b6cff] px-4 text-sm font-semibold text-white disabled:opacity-50" onMouseDown={(event) => event.preventDefault()} onClick={send}>Enviar traducción</button>
+        <button type="button" disabled={!ready} className="h-10 rounded-full bg-[#e7f0ff] px-4 text-sm font-semibold text-[#2456c7] disabled:opacity-50" onMouseDown={(event) => event.preventDefault()} onClick={() => { if (ready) { onUse(ready.text, draft); setHidden(true); } }}>Usar traducción</button>
+        <LanguageChip target={target} detected={detected} choice={fanChoice} onChoice={onFanChoice} />
+        <button type="button" aria-label="Ocultar traducción" title="Ocultar traducción" className="ml-auto grid h-10 w-10 place-items-center rounded-full bg-[#eceff3] text-[#6d7585] hover:bg-[#e2e6ec]" onMouseDown={(event) => event.preventDefault()} onClick={() => setHidden(true)}><X className="h-4 w-4" aria-hidden /></button>
       </div>
-      {supported && !target && fanChoice === "auto" && !problem ? <p>Aún no sé el idioma del fan. Pulsa «Traducir mi mensaje» para detectarlo o elígelo en el selector.</p> : null}
-      {done ? <p role="status" className="text-[#1a7f45]">{done}</p> : null}
-      {problem ? <TranslateNotice code={problem.code} source={problem.source} target={problem.target} /> : null}
+    </div>
+  );
+}
+
+/** Chip gris con el idioma de destino y «›»: abre una lista pequeña anclada al chip, con el idioma detectado del fan por defecto. */
+function LanguageChip({ target, detected, choice, onChoice }: { target: string | null; detected: string | null; choice: string; onChoice: (value: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [alignRight, setAlignRight] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: PointerEvent) => {
+      if (box.current && !box.current.contains(event.target as Node)) setOpen(false);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("keydown", key, true);
+    };
+  }, [open]);
+  function toggle() {
+    if (!open && box.current) setAlignRight(box.current.getBoundingClientRect().left + 208 > window.innerWidth - 8);
+    setOpen((value) => !value);
+  }
+  const options = [
+    ...(detected ? [{ id: "auto", label: `Detectado: ${languageLabel(detected)}` }] : []),
+    ...TRANSLATE_LANGUAGES.map((item) => ({ id: item.id, label: item.label })),
+  ];
+  const selected = choice === "auto" && detected ? "auto" : choice === "auto" ? null : choice;
+  return (
+    <div className="relative" ref={box}>
+      <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label="Idioma de destino de la traducción" className="inline-flex h-10 items-center gap-1 rounded-full bg-[#eceff3] px-4 text-sm font-medium text-[#1c2333]" onMouseDown={(event) => event.preventDefault()} onClick={toggle}>
+        {target ? languageLabel(target) : "Idioma"}<ChevronRight className="h-4 w-4 text-[#6d7585]" aria-hidden />
+      </button>
+      {open ? (
+        <div role="menu" aria-label="Idioma de la traducción" className={`absolute bottom-full z-30 mb-2 max-h-60 w-52 overflow-y-auto rounded-xl border border-[#e6e8ee] bg-white p-1 text-sm shadow-lg ${alignRight ? "right-0" : "left-0"}`}>
+          {options.map((item) => (
+            <button key={item.id} type="button" role="menuitemradio" aria-checked={selected === item.id} className={`flex min-h-10 w-full items-center rounded-lg px-3 text-left hover:bg-[#f3f5f9] ${selected === item.id ? "bg-[#e7f0ff] font-semibold text-[#2456c7]" : "text-[#1c2333]"}`} onMouseDown={(event) => event.preventDefault()} onClick={() => { onChoice(item.id); setOpen(false); }}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
