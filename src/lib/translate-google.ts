@@ -18,7 +18,10 @@ export type TranslateCache = {
   put: (rows: CacheRow[]) => Promise<void>;
 };
 export type GoogleFetch = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
-export type TranslateDeps = { apiKey: string | undefined; fetch: GoogleFetch; cache: TranslateCache; log?: (line: string) => void };
+export type TranslateDeps = { apiKey: string | undefined; fetch: GoogleFetch; cache: TranslateCache; log?: (line: string) => void; sleep?: (ms: number) => Promise<void> };
+
+/** Esperas antes de repetir una petición a Google que dio 429, 5xx o un corte. */
+export const GOOGLE_RETRY_DELAYS_MS = [300, 1_000];
 
 export type TranslateResult =
   | { ok: true; texts: string[]; sources: string[]; source: string; same: boolean; cached: number }
@@ -71,7 +74,7 @@ function failFromGoogle(status: number): { ok: false; error: "saturado" | "fallo
 }
 
 /** La clave va en cabecera, no en la URL, para que un log de la petición no la deje ver. */
-async function callGoogle(deps: TranslateDeps, url: string, body: Record<string, unknown>): Promise<GoogleCall> {
+async function callGoogleOnce(deps: TranslateDeps, url: string, body: Record<string, unknown>): Promise<GoogleCall> {
   try {
     const response = await deps.fetch(url, {
       method: "POST",
@@ -88,6 +91,18 @@ async function callGoogle(deps: TranslateDeps, url: string, body: Record<string,
     deps.log?.(`[fanlink:translate] google error=${error instanceof Error ? error.name : "desconocido"}`);
     return { ok: false, status: 0 };
   }
+}
+
+/** Un 429, un 5xx o un corte puntual de Google se repiten con espera; un 4xx (petición mala, clave) no. */
+async function callGoogle(deps: TranslateDeps, url: string, body: Record<string, unknown>): Promise<GoogleCall> {
+  const wait = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let last = await callGoogleOnce(deps, url, body);
+  for (const delay of GOOGLE_RETRY_DELAYS_MS) {
+    if (last.ok || !(last.status === 429 || last.status >= 500 || last.status === 0)) break;
+    await wait(delay);
+    last = await callGoogleOnce(deps, url, body);
+  }
+  return last;
 }
 
 /**

@@ -3,9 +3,11 @@ import { ChevronDown, Languages, Loader2 } from "lucide-react";
 import {
   setAutoTranslate,
   setComposerLanguage,
+  setFanChoice,
   setTranslateMode,
   useAutoTranslate,
   useComposerLanguage,
+  useFanChoice,
   useTranslateMode,
 } from "@/lib/ui-prefs";
 import {
@@ -19,7 +21,8 @@ import {
   type TranslateErrorCode,
 } from "@/lib/translator";
 import { useFanLanguage, useTranslatorSupport } from "@/lib/use-translator";
-import { fanLanguageAuto, serverConfigured, translateTextAuto } from "@/lib/translate-client";
+import { anyTranslator } from "@/lib/translate-client";
+import { checkServer, fanLanguageAuto, serverConfigured, translateTextAuto } from "@/lib/translate-client";
 
 /** Spinner pequeño de un mensaje mientras se traduce o se descarga el modelo la primera vez. */
 export function TranslateSpinner({ progress }: { progress: number | null }) {
@@ -46,10 +49,19 @@ export function TranslateNotice({ code, source, target }: { code: TranslateError
 export function TranslateMenu() {
   const language = useComposerLanguage();
   const mode = useTranslateMode();
+  const auto = useAutoTranslate();
+  const fan = useFanChoice();
   const hideOriginal = mode === "replace";
   return (
     <div role="dialog" aria-label="Traducir mensajes de fans" className="absolute right-0 z-30 mt-1 w-72 rounded-xl border border-[#e6e8ee] bg-white p-4 text-[#1c2333] shadow-lg">
-      <p className="text-sm font-semibold">Traducir mensajes de fans a</p>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium">Traducir la conversación</p>
+          <p className="text-xs text-[#6d7585]">Traduce todos los mensajes del fan</p>
+        </div>
+        <Switch label="Traducir la conversación" on={auto} onToggle={() => setAutoTranslate(!auto)} />
+      </div>
+      <p className="mt-4 text-sm font-semibold">Traducir mensajes de fans a</p>
       <select
         aria-label="Idioma de destino"
         value={language}
@@ -58,23 +70,39 @@ export function TranslateMenu() {
       >
         {TRANSLATE_LANGUAGES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
       </select>
+      <p className="mt-4 text-sm font-semibold">Lo que escribo se traduce a</p>
+      <select
+        aria-label="Idioma al que escribo a los fans"
+        value={fan}
+        onChange={(event) => setFanChoice(event.target.value)}
+        className="mt-2 block h-9 w-full rounded-lg border border-[#e6e8ee] bg-white px-2 text-sm"
+      >
+        <option value="auto">El idioma del fan (detectado)</option>
+        {TRANSLATE_LANGUAGES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+      </select>
       <div className="mt-4 flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium">Ocultar texto original</p>
           <p className="text-xs text-[#6d7585]">Mostrar solo el texto traducido</p>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={hideOriginal}
-          aria-label="Ocultar texto original"
-          onClick={() => setTranslateMode(hideOriginal ? "below" : "replace")}
-          className={`relative h-6 w-10 shrink-0 rounded-full transition-colors ${hideOriginal ? "bg-[#00aff0]" : "bg-[#d5d9e0]"}`}
-        >
-          <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${hideOriginal ? "left-[18px]" : "left-0.5"}`} />
-        </button>
+        <Switch label="Ocultar texto original" on={hideOriginal} onToggle={() => setTranslateMode(hideOriginal ? "below" : "replace")} />
       </div>
     </div>
+  );
+}
+
+function Switch({ label, on, onToggle }: { label: string; on: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      onClick={onToggle}
+      className={`relative h-6 w-10 shrink-0 rounded-full transition-colors ${on ? "bg-[#00aff0]" : "bg-[#d5d9e0]"}`}
+    >
+      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${on ? "left-[18px]" : "left-0.5"}`} />
+    </button>
   );
 }
 
@@ -177,14 +205,31 @@ export function ComposerTranslationPanel({
   const [problem, setProblem] = useState<{ code: TranslateErrorCode; source: string | null; target: string | null } | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const empty = draft.trim() === "";
+  const [hint, setHint] = useState(false);
+  useEffect(() => {
+    if (!empty) setHint(false);
+  }, [empty]);
 
   async function translate() {
-    if (empty) return;
+    // El botón siempre se puede pulsar. Con el cuadro vacío no es un botón muerto: dice qué falta.
+    if (empty) {
+      setHint(true);
+      setDone(null);
+      setProblem(null);
+      return;
+    }
+    setHint(false);
     setBusy(true);
     setProblem(null);
     setDone(null);
     setProgress(null);
     try {
+      // Si la primera consulta al servidor falló, se vuelve a preguntar en este clic.
+      if (serverConfigured() !== true) await checkServer();
+      if (!anyTranslator()) {
+        setProblem({ code: "unsupported", source: null, target: null });
+        return;
+      }
       let to = target;
       if (!to) {
         // CDF-51: sin idioma del fan el botón estaba desactivado y no hacía nada. El clic es el gesto que
@@ -202,7 +247,7 @@ export function ComposerTranslationPanel({
         setDone(`El texto ya está en ${languageLabel(to)}.`);
       } else {
         onTranslated(result.text, draft);
-        setDone(`Traducido de ${result.source.toUpperCase()} a ${to.toUpperCase()}.`);
+        setDone(`Traducido a ${languageLabel(to)}. Revísalo y envíalo cuando quieras.`);
       }
     } catch (error) {
       const code = error instanceof TranslateError ? error.code : "failed";
@@ -215,7 +260,7 @@ export function ComposerTranslationPanel({
 
   return (
     <div className="space-y-2 text-xs text-[#6d7585]">
-      {!supported ? <p role="alert" className="rounded bg-[#fff6e5] px-2 py-1.5 text-[#8a5a12]">{translateNotice("unsupported")}</p> : null}
+      {!supported && serverConfigured() === false ? <p role="alert" className="rounded bg-[#fff6e5] px-2 py-1.5 text-[#8a5a12]">{translateNotice("unsupported")}</p> : null}
       <div className="flex flex-wrap items-end gap-3">
         <label className="block">Idioma del fan
           <select aria-label="Lengua del fan" value={fanChoice} onChange={(event) => onFanChoice(event.target.value)} className="mt-1 block h-8 rounded border border-[#e6e8ee] px-2 text-sm text-[#1c2333]">
@@ -225,12 +270,13 @@ export function ComposerTranslationPanel({
         </label>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" disabled={!supported || busy || empty} className="rounded border border-[#e6e8ee] px-2 py-1 font-medium text-[#1c2333] disabled:opacity-50" onMouseDown={(event) => event.preventDefault()} onClick={() => void translate()}>
+        <button type="button" disabled={busy} className="rounded border border-[#e6e8ee] px-2 py-1 font-medium text-[#1c2333] disabled:opacity-50" onMouseDown={(event) => event.preventDefault()} onClick={() => void translate()}>
           {busy ? (progress != null ? `Descargando ${Math.round(progress * 100)} %` : "Traduciendo…") : target ? `Traducir mi mensaje a ${languageLabel(target)}` : "Traducir mi mensaje"}
         </button>
         {canUndo ? <button type="button" className="rounded border border-[#e6e8ee] px-2 py-1" onMouseDown={(event) => event.preventDefault()} onClick={onUndo}>Volver al original</button> : null}
       </div>
       {supported && !target && fanChoice === "auto" && !problem ? <p>Aún no sé el idioma del fan. Pulsa «Traducir mi mensaje» para detectarlo o elígelo en el selector.</p> : null}
+      {hint ? <p role="status" className="text-[#6d7585]">Escribe tu mensaje en el cuadro y pulsa de nuevo: lo traduzco y lo dejo ahí para que lo revises antes de enviar.</p> : null}
       {done ? <p role="status" className="text-[#1a7f45]">{done}</p> : null}
       {problem ? <TranslateNotice code={problem.code} source={problem.source} target={problem.target} /> : null}
     </div>

@@ -28,7 +28,7 @@ import { chatSyncLabel, headerSyncLabel, type ChatSyncInput } from "@/lib/chat-s
 import { sessionErrorText } from "@/lib/use-creator-sessions";
 import { inboxCreators, inboxThreadList, readInboxCreator, resolveInboxCreator, rowsForCreator, writeInboxCreator } from "@/lib/inbox-scope";
 import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
-import { useAutoTranslate, useComposerLanguage, useTranslateMode } from "@/lib/ui-prefs";
+import { setFanChoice, useAutoTranslate, useComposerLanguage, useFanChoice, useTranslateMode } from "@/lib/ui-prefs";
 import { ComposerTranslationPanel, MessageTranslateButton, TranslateNotice, TranslateSpinner } from "@/features/translate-ui";
 import { useFanLanguage, useTranslated, useTranslatorSupport } from "@/lib/use-translator";
 import { translateNotice } from "@/lib/translator";
@@ -330,6 +330,8 @@ function ThreadMessage({ message, find, watermark, fanLanguage = null, menuBusy,
   const target = useComposerLanguage();
   const supported = useTranslatorSupport();
   const [override, setOverride] = useState<"on" | "off" | null>(null);
+  // Activar o desactivar la traducción arriba manda sobre lo que se pulsó en un mensaje suelto.
+  useEffect(() => setOverride(null), [auto]);
   const [showOriginal, setShowOriginal] = useState(false);
   const parts = [...(text.title ? [text.title] : []), ...text.paragraphs];
   const translatable = message.fromFan && parts.length > 0;
@@ -665,7 +667,8 @@ export function RealChatsPage() {
   const [dialog, setDialog] = useState<"precio" | "programar" | null>(null);
   const [textSize, setTextSize] = useState<"sm" | "base" | "lg">("base");
   const [attachments, setAttachments] = useState<PendingFile[]>([]);
-  const [fanChoice, setFanChoice] = useState("auto");
+  // El idioma al que se traduce lo que escribo se define arriba (menú del traductor) y vale para todos los chats.
+  const fanChoice = useFanChoice();
   const [draftBeforeTranslation, setDraftBeforeTranslation] = useState<string | null>(null);
   const draftBox = useRef<HTMLDivElement>(null);
   const fileBox = useRef<HTMLInputElement>(null);
@@ -1105,7 +1108,6 @@ export function RealChatsPage() {
     setFindIndex(0);
     setFlashKey(null);
     setDraftBeforeTranslation(null);
-    setFanChoice("auto");
   }, [openedThread]);
   const meta = data?.meta.find((item) => item.creatorId === selected?.creatorId);
   const running = selected ? data?.runningCreatorIds.includes(selected.creatorId) : false;

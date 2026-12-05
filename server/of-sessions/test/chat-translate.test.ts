@@ -125,11 +125,14 @@ test("traductor: automática, icono por mensaje, descarga con clic y compositor 
     // Compositor: traduce al idioma del fan (detectado: inglés) y lo deja en el cuadro, sin enviar.
     await page.getByRole("button", { name: "Translation", exact: true }).click();
     await page.getByRole("region", { name: "Panel Translation" }).waitFor();
-    assert.equal(await page.getByRole("button", { name: /Traducir mi mensaje/ }).isDisabled(), true, "sin texto no traduce");
+    assert.equal(await page.getByRole("button", { name: /Traducir mi mensaje/ }).isDisabled(), false, "el botón no está gris con el cuadro vacío");
+    await page.getByRole("button", { name: /Traducir mi mensaje/ }).click();
+    await page.getByText(/Escribe tu mensaje en el cuadro/).waitFor();
+    assert.equal(await page.getByRole("textbox", { name: "Mensaje" }).innerText(), "", "sin texto no se traduce nada");
     await page.getByRole("textbox", { name: "Mensaje" }).fill("Hola guapo, ¿qué tal estás hoy?");
     await page.getByRole("combobox", { name: "Lengua del fan" }).selectOption("auto");
     await page.getByRole("button", { name: "Traducir mi mensaje a Inglés" }).click();
-    await page.getByText(/Traducido de ES a EN/).waitFor();
+    await page.getByText(/Traducido a Inglés\. Revísalo y envíalo cuando quieras/).waitFor();
     assert.equal(await page.getByText(/no se envía solo|Chrome|gratis/i).count(), 0);
     assert.equal(await page.getByRole("textbox", { name: "Mensaje" }).innerText(), "[en] Hola guapo, ¿qué tal estás hoy?");
     assert.equal(await page.locator("[data-message-id]").count(), 4, "no se ha enviado nada: los mensajes son los mismos");

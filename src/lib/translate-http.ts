@@ -4,7 +4,7 @@ import { detectWithGoogle, translateWithGoogle, validLanguage, validTexts, type 
 
 export type TranslateActor = { role: string; perms: readonly string[]; userId: string };
 
-export const TRANSLATE_PER_MINUTE_DEFAULT = 60;
+export const TRANSLATE_PER_MINUTE_DEFAULT = 120;
 export const TRANSLATE_PER_MINUTE_MAX = 300;
 export const TRANSLATE_BUSY_MESSAGE = "El traductor está ocupado. Prueba de nuevo en un momento.";
 

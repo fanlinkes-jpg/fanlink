@@ -9,6 +9,9 @@ export type ComposerLanguage = TranslateLanguage;
 /** Cómo se enseña la traducción automática: bajo el original o en su lugar. */
 export type TranslateMode = "below" | "replace";
 
+/** Idioma al que se traduce lo que escribe el chatter: el que se detecta en los mensajes del fan o uno fijo. */
+export type FanLanguageChoice = "auto" | TranslateLanguage;
+
 type StorageLike = {
   getItem: (key: string) => string | null;
   setItem: (key: string, value: string) => void;
@@ -21,6 +24,7 @@ let language: ComposerLanguage = "es";
 let sfw = false;
 let autoTranslate = false;
 let translateMode: TranslateMode = "below";
+let fanChoice: FanLanguageChoice = "auto";
 let hydrated = false;
 
 function languageKey(id: string): string {
@@ -37,6 +41,19 @@ function translateAutoKey(id: string): string {
 
 function translateModeKey(id: string): string {
   return `fanlink.ui.${id}.translate.mode`;
+}
+
+function fanChoiceKey(id: string): string {
+  return `fanlink.ui.${id}.translate.fan`;
+}
+
+export function readFanChoice(storage: StorageLike | null, id: string): FanLanguageChoice {
+  const raw = storage?.getItem(fanChoiceKey(id)) ?? null;
+  return isTranslateLanguage(raw) ? raw : "auto";
+}
+
+export function writeFanChoice(storage: StorageLike | null, id: string, next: FanLanguageChoice): void {
+  storage?.setItem(fanChoiceKey(id), next);
 }
 
 export function readComposerLanguage(storage: StorageLike | null, id: string): ComposerLanguage {
@@ -94,6 +111,7 @@ function hydrate(): void {
   sfw = readSfw(storage, userId);
   autoTranslate = readTranslateAuto(storage, userId);
   translateMode = readTranslateMode(storage, userId);
+  fanChoice = readFanChoice(storage, userId);
   paintSfw();
 }
 
@@ -152,6 +170,20 @@ export function setTranslateMode(next: TranslateMode): void {
   emit();
 }
 
+export function currentFanChoice(): FanLanguageChoice {
+  hydrate();
+  return fanChoice;
+}
+
+/** «auto» o un idioma. Cualquier otro valor se ignora. */
+export function setFanChoice(next: string): void {
+  hydrate();
+  const clean: FanLanguageChoice = isTranslateLanguage(next) ? next : "auto";
+  fanChoice = clean;
+  writeFanChoice(browserStorage(), userId, clean);
+  emit();
+}
+
 export function sfwEnabled(): boolean {
   hydrate();
   return sfw;
@@ -176,6 +208,10 @@ export function useComposerLanguage(): ComposerLanguage {
 
 export function useAutoTranslate(): boolean {
   return useSyncExternalStore(subscribe, autoTranslateEnabled, () => false);
+}
+
+export function useFanChoice(): FanLanguageChoice {
+  return useSyncExternalStore(subscribe, currentFanChoice, () => "auto" as FanLanguageChoice);
 }
 
 export function useTranslateMode(): TranslateMode {
