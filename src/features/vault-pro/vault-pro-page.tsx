@@ -294,7 +294,7 @@ function VaultProScreen({
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <CategoryColumn
           creatorId={creatorId}
           lists={lists}
@@ -312,7 +312,7 @@ function VaultProScreen({
 
         <section className="flex min-w-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center gap-2 border-b border-[#e7eaf0] bg-white px-4 py-2.5">
-            <div className="flex h-9 min-w-[280px] flex-1 items-center rounded-full border border-[#e3e7ef] bg-[#f8f9fc] pl-1 focus-within:border-[#3b6cff] focus-within:bg-white">
+            <div className="flex h-9 min-w-0 flex-1 basis-full items-center rounded-full sm:min-w-[280px] sm:basis-auto border border-[#e3e7ef] bg-[#f8f9fc] pl-1 focus-within:border-[#3b6cff] focus-within:bg-white">
               <label className="relative">
                 <span className="sr-only">Buscar en</span>
                 <select
@@ -610,7 +610,14 @@ function CategoryColumn({
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Móvil: la columna de categorías se pliega en un selector; los medios quedan a lo ancho.
+  const [mobileOpen, setMobileOpen] = useState(false);
   const rows = categoryRows(lists, listStats, { search, sort });
+  const activeLabel = activeId == null ? "Todo el contenido" : [...rows.system, ...rows.custom].find((row) => row.id === activeId)?.label ?? "Categoría";
+  const choose = (id: string | null) => {
+    onOpen(id);
+    setMobileOpen(false);
+  };
   const sorts: Array<{ id: CategorySort; label: string }> = [
     { id: "nombre", label: "Nombre" },
     { id: "enviados", label: "Más enviados" },
@@ -636,9 +643,19 @@ function CategoryColumn({
   }
 
   return (
-    <aside className="flex w-[300px] shrink-0 flex-col border-r border-[#e7eaf0] bg-white" data-creator={creatorId}>
-      <div className="flex items-center gap-1 border-b border-[#eef0f5] px-4 py-3">
-        <p className="text-[13px] font-semibold uppercase tracking-wide text-[#3a4256]">Predeterminado</p>
+    <aside className="flex w-full shrink-0 flex-col border-b border-[#e7eaf0] bg-white md:w-[300px] md:border-b-0 md:border-r" data-creator={creatorId}>
+      <div className="flex items-center gap-1 border-b border-[#eef0f5] px-4 py-2 md:py-3">
+        <p className="hidden text-[13px] font-semibold uppercase tracking-wide text-[#3a4256] md:block">Predeterminado</p>
+        <button
+          type="button"
+          aria-expanded={mobileOpen}
+          aria-label="Elegir categoría"
+          onClick={() => setMobileOpen((open) => !open)}
+          className="flex h-10 min-w-0 flex-1 items-center gap-1.5 rounded-full bg-[#f1f3f8] px-3 text-left text-sm font-semibold text-[#141a2a] md:hidden"
+        >
+          <span className="truncate">{activeLabel}</span>
+          <ChevronDown className={`ml-auto h-4 w-4 shrink-0 transition ${mobileOpen ? "rotate-180" : ""}`} />
+        </button>
         <div className="ml-auto flex items-center">
           <button type="button" title={`Ordenar: ${sorts.find((item) => item.id === sort)?.label}`} aria-label="Ordenar categorías" onClick={nextSort} className="grid h-8 w-8 place-items-center rounded-full text-[#5a6377] hover:bg-[#f1f3f8]"><ArrowDownUp className="h-4 w-4" /></button>
           <button type="button" aria-label="Buscar categorías" aria-pressed={searching} onClick={() => setSearching((value) => !value)} className={`grid h-8 w-8 place-items-center rounded-full hover:bg-[#f1f3f8] ${searching ? "text-[#3b6cff]" : "text-[#5a6377]"}`}><Search className="h-4 w-4" /></button>
@@ -678,17 +695,17 @@ function CategoryColumn({
           </div>
         </div>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto py-1">
+      <div className={`${mobileOpen ? "block max-h-[50dvh]" : "hidden"} min-h-0 flex-1 overflow-y-auto py-1 md:block md:max-h-none`}>
         <CategoryRow
           label="Todo el contenido"
           counts={allCounts}
           stat={total}
           moneyHidden={moneyHidden}
           active={activeId == null}
-          onClick={() => onOpen(null)}
+          onClick={() => choose(null)}
         />
         {rows.system.map((row) => (
-          <CategoryRow key={row.id} label={row.label} counts={countsOf(row)} stat={row.stat} moneyHidden={moneyHidden} active={activeId === row.id} onClick={() => onOpen(row.id)} />
+          <CategoryRow key={row.id} label={row.label} counts={countsOf(row)} stat={row.stat} moneyHidden={moneyHidden} active={activeId === row.id} onClick={() => choose(row.id)} />
         ))}
         <div className="mt-2 flex items-center gap-2 px-4 pb-1 pt-3">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-[#8a93a6]">Mis categorías</p>
@@ -705,7 +722,7 @@ function CategoryColumn({
             stat={row.stat}
             moneyHidden={moneyHidden}
             active={activeId === row.id}
-            onClick={() => onOpen(row.id)}
+            onClick={() => choose(row.id)}
             menu={<CategoryMenu row={row} lists={lists} onWrite={onWrite} onDeleted={() => { if (activeId === row.id) onOpen(null); }} />}
           />
         ))}

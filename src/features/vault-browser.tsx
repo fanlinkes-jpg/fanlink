@@ -239,16 +239,47 @@ export function VaultBrowser({
     if (!el || layout !== "of" || !ready) return;
     if (vaultNeedsMore({ scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight, hasMore: canMore, reading })) moreRef.current?.();
   }, [grid.length, canMore, reading, ready, layout]);
+  function openAllMedia() {
+    wantedFolder.current = null;
+    onOpenFolder?.(null);
+    setQuery({ ...query, folderId: null, scope: "todas" });
+  }
+  function openVaultFolder(folder: { id: string | number }) {
+    const id = String(folder.id);
+    wantedFolder.current = id;
+    onOpenFolder?.(id);
+    setQuery({ ...query, folderId: id, scope: "carpeta" });
+  }
   if (layout === "of") {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white text-[#1c2333]">
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <aside data-vault-lists className="flex w-[300px] min-w-[280px] max-w-[320px] shrink-0 flex-col border-r border-[#eceff3] bg-white">
-            <div className="flex items-center gap-3 border-b border-[#eceff3] px-4 py-3">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+          <aside data-vault-lists className="flex w-full shrink-0 flex-col border-b border-[#eceff3] bg-white md:w-[300px] md:min-w-[280px] md:max-w-[320px] md:border-b-0 md:border-r">
+            <div className="flex items-center gap-3 border-b border-[#eceff3] py-3 pl-4 pr-12 md:pr-4">
               <p className="text-sm font-semibold tracking-wide">BÓVEDA</p>
               <input aria-label="Buscar listas" value={listText} placeholder="Buscar" onChange={(event) => setListText(event.target.value)} className="ml-auto h-8 w-28 rounded-full border border-[#e6e8ee] px-3 text-xs" />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto py-2">
+            {/* Móvil: las listas en un selector y los medios a lo ancho. */}
+            <label className="flex items-center gap-2 px-4 py-2 md:hidden">
+              <span className="sr-only">Lista de la bóveda</span>
+              <select
+                aria-label="Lista de la bóveda"
+                value={query.scope === "carpeta" && query.folderId != null ? String(query.folderId) : ""}
+                onChange={(event) => {
+                  const id = event.target.value;
+                  if (!id) { openAllMedia(); return; }
+                  const folder = lists.find((item) => String(item.id) === id);
+                  if (folder) openVaultFolder(folder);
+                }}
+                className="h-10 min-w-0 flex-1 rounded-full border border-[#e6e8ee] bg-white px-3 text-[#1c2333]"
+              >
+                <option value="">Todos los medios</option>
+                {lists.filter((folder) => folder.id !== "all").map((folder) => (
+                  <option key={folder.id} value={String(folder.id)}>{folder.name}</option>
+                ))}
+              </select>
+            </label>
+            <div className="hidden min-h-0 flex-1 overflow-y-auto py-2 md:block">
               <p className="px-4 pb-2 pt-2 text-[11px] font-semibold tracking-wide text-[#8a96a3]">DEFAULT</p>
               <VaultFolder
                 name="Todos los medios"
@@ -259,7 +290,7 @@ export function VaultBrowser({
                 counts={lists.find((folder) => folder.id === "all")}
                 covers={[]}
                 items={library.length > 0 ? library : items}
-                onClick={() => { wantedFolder.current = null; onOpenFolder?.(null); setQuery({ ...query, folderId: null, scope: "todas" }); }}
+                onClick={openAllMedia}
               />
               {lists.filter((folder) => folder.id !== "all").map((folder) => (
                 <VaultFolder
@@ -272,19 +303,14 @@ export function VaultBrowser({
                   covers={folder.covers ?? []}
                   active={sameVaultId(query.folderId, folder.id)}
                   items={[]}
-                  onClick={() => {
-                    const id = String(folder.id);
-                    wantedFolder.current = id;
-                    onOpenFolder?.(id);
-                    setQuery({ ...query, folderId: id, scope: "carpeta" });
-                  }}
+                  onClick={() => openVaultFolder(folder)}
                 />
               ))}
               {lists.length === 0 ? <p className="px-4 py-3 text-xs text-[#8a96a3]">Sin datos</p> : null}
             </div>
           </aside>
           <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="border-b border-[#eceff3] px-4 py-3 pr-12">
+            <div className="hidden border-b border-[#eceff3] px-4 py-3 pr-12 md:block">
               <p className="text-sm font-semibold uppercase tracking-wide">{folderName}</p>
             </div>
             <p className="px-4 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[#8a96a3]">RECIENTE</p>
