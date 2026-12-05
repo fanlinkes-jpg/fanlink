@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
-import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
+import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readVisibleFanSpend, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { OnlineFansPanel, type OnlineBroadcastPayload } from "@/features/online-fans-panel";
 import type { OnlineFanRow } from "@/lib/online-fan-row";
 import { applyFlagOverrides, flagKey, patchedFlag } from "../../server/of-sessions/sync/fan-flags.ts";
@@ -47,6 +47,10 @@ import { REAL_SEND_OFF_REASON } from "@/lib/chat-send-session";
 import { confirmedMatches, pendingForThread, unmatchedPending } from "@/lib/pending-thread";
 import { chatSendSession } from "@/lib/chat-send-session";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { cacheKeys } from "@/lib/cache-keys";
+import { chatOpenThread, chatsInboxOptions, fetchThreadHistory, isRestored, refetchLatest, type ThreadPage } from "@/lib/cache-queries";
+import { readChatMarks, writeChatMarks } from "@/lib/chat-marks";
 import {
   bubbleCaption,
   draftFromPending,
@@ -218,19 +222,6 @@ function FanLink({ item, href, copied, onCopy }: { item: string; href: string | 
       {copied ? "Copiado" : item}
     </button>
   );
-}
-
-const CHAT_MARKS_KEY = "fanlink.chat.marks";
-
-function readChatMarks(): { hidden: string[]; muted: string[] } {
-  if (typeof localStorage === "undefined") return { hidden: [], muted: [] };
-  try {
-    const parsed = JSON.parse(localStorage.getItem(CHAT_MARKS_KEY) ?? "") as { hidden?: unknown; muted?: unknown };
-    const list = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-    return { hidden: list(parsed.hidden), muted: list(parsed.muted) };
-  } catch {
-    return { hidden: [], muted: [] };
-  }
 }
 
 function keepThread<T extends { messageKey: string; sentAt: string }>(
@@ -480,6 +471,9 @@ export function RealChatsPage() {
   const saveNote = useCrm((s) => s.saveNote);
   const teamAccess = useCrm((s) => s.teamAccess);
   const user = useCurrentUser();
+  const queryClient = useQueryClient();
+  // Bandeja compartida con el contador del menú: se pinta lo guardado y se revalida siempre con el servidor.
+  const inboxQuery = useQuery({ ...chatsInboxOptions(), refetchInterval: 5_000 });
   const [data, setData] = useState<CreatorChatList | null>(null);
   const rememberedInbox = typeof window === "undefined" ? null : readInboxCreator(window.localStorage);
   const inboxScope = inboxCreators(creators, data?.accounts ?? []);
@@ -615,46 +609,58 @@ export function RealChatsPage() {
   const vaultThread = useRef<string | null>(null);
   const offerPriceId = useRef<string | null>(null);
   // Hilo abierto: la lista trae sus mensajes recientes completos. El resto va resumido.
-  const openThreadRef = useRef<{ creatorId: string; threadKey: string } | null>(null);
+  // Es el mismo objeto que lee la consulta de la bandeja.
+  const openThreadRef = chatOpenThread;
 
+  /** Pide la bandeja otra vez sin cortar la que esté en vuelo (SSE, envíos, botón Recargar). */
   async function refresh() {
-    try {
-      const list = await listCreatorChats({ data: { open: openThreadRef.current } });
-      setData(list);
-      const nextPending = list.pending.flatMap((item) => (
-        item.threadKey ? [{
-          id: item.id,
-          creatorId: item.creatorId,
-          threadKey: item.threadKey,
-          body: item.body,
-          scheduledAt: item.scheduledAt,
-          authorName: item.authorName,
-          authorId: item.authorId,
-          priceCents: item.priceCents,
-          vault: item.vault ?? [],
-          status: item.status,
-          stale: item.stale,
-          errorReason: item.errorReason,
-          dedupeKey: item.dedupeKey,
-          matchedMessageKey: item.matchedMessageKey ?? null,
-        }] : []
-      ));
-      pendingRef.current = nextPending;
-      setPendingOut(nextPending);
-      chatSendSession.noteMatches(confirmedMatches(nextPending));
-      setError(null);
-    } catch (err) {
-      setError(sessionErrorText(err));
-    }
+    await refetchLatest(queryClient, cacheKeys.chatsInbox());
+  }
+
+  function applyInbox(list: CreatorChatList) {
+    setData(list);
+    // Lo restaurado de disco no trae pendientes ni puertas de envío: esas solo salen del servidor.
+    if (isRestored(list)) return;
+    const nextPending = list.pending.flatMap((item) => (
+      item.threadKey ? [{
+        id: item.id,
+        creatorId: item.creatorId,
+        threadKey: item.threadKey,
+        body: item.body,
+        scheduledAt: item.scheduledAt,
+        authorName: item.authorName,
+        authorId: item.authorId,
+        priceCents: item.priceCents,
+        vault: item.vault ?? [],
+        status: item.status,
+        stale: item.stale,
+        errorReason: item.errorReason,
+        dedupeKey: item.dedupeKey,
+        matchedMessageKey: item.matchedMessageKey ?? null,
+      }] : []
+    ));
+    pendingRef.current = nextPending;
+    setPendingOut(nextPending);
+    chatSendSession.noteMatches(confirmedMatches(nextPending));
+    setError(null);
   }
 
   useEffect(() => {
-    void refresh();
+    if (inboxQuery.data) applyInbox(inboxQuery.data);
+  }, [inboxQuery.data]);
+  useEffect(() => {
+    if (inboxQuery.error) setError(sessionErrorText(inboxQuery.error));
+  }, [inboxQuery.error, inboxQuery.errorUpdatedAt]);
+
+  useEffect(() => {
     void chatSendAccess().then((access) => setSendCreators(access.creatorIds)).catch(() => setSendCreators([]));
-    setMarks(readChatMarks());
-    const timer = setInterval(() => { void refresh(); }, 5_000);
-    return () => clearInterval(timer);
+    return () => {
+      chatOpenThread.current = null;
+    };
   }, []);
+  useEffect(() => {
+    setMarks(readChatMarks(window.localStorage, user?.id));
+  }, [user?.id]);
 
   async function loadNotes(tab: NotificationTab = noteFilter, cursor: string | null = null) {
     const creator = inboxCreator;
@@ -736,6 +742,7 @@ export function RealChatsPage() {
     setNoteNotice(null);
     void loadNotes("all", null);
     const timer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       void loadNotes(notesLive.current.tab, null);
     }, 20_000);
     return () => clearInterval(timer);
@@ -987,9 +994,13 @@ export function RealChatsPage() {
   openThreadRef.current = selected ? { creatorId: selected.creatorId, threadKey: selected.threadKey } : null;
   const historyKey = selected ? `${selected.creatorId}:${selected.threadKey}` : "";
   const storedHistory = historyKey ? threadHistory[historyKey] : undefined;
+  // Hasta que llega el hilo del servidor se pinta el guardado. Nunca se mezcla con el historial vivo.
+  const cachedThread = selected && !storedHistory?.messages.length
+    ? queryClient.getQueryData<ThreadPage>(cacheKeys.chatThread(selected.creatorId, selected.threadKey))
+    : undefined;
   const messages = mergeHistoryMessages(
     (data?.messages ?? []).filter((message) => message.creatorId === selected?.creatorId && message.threadKey === selected?.threadKey),
-    storedHistory?.messages ?? [],
+    storedHistory?.messages.length ? storedHistory.messages : ((cachedThread?.messages ?? []) as NonNullable<CreatorChatList["messages"]>),
   ).filter((message) => !hiddenKeys[`${message.creatorId}:${message.messageKey}`]).map((message) => {
     const key = `${message.creatorId}:${message.messageKey}`;
     const liked = likedOverride[key];
@@ -1057,10 +1068,12 @@ export function RealChatsPage() {
     if (selected?.threadKey) params.set("threadKey", selected.threadKey);
     const source = new EventSource(`/api/chat-live?${params.toString()}`);
     source.addEventListener("chats", () => {
-      void refresh();
+      // Pestaña oculta: no se pide nada; al volver se revalida sola (refetchOnWindowFocus).
+      if (document.visibilityState === "hidden") return;
+      void refetchLatest(queryClient, cacheKeys.chatsInbox());
     });
     return () => source.close();
-  }, [selected?.creatorId, selected?.threadKey]);
+  }, [selected?.creatorId, selected?.threadKey, queryClient]);
   useEffect(() => {
     const onLeave = (event: BeforeUnloadEvent) => {
       if (!chatSendSession.shouldWarn()) return;
@@ -1076,23 +1089,23 @@ export function RealChatsPage() {
   useEffect(() => {
     return chatSendSession.subscribe(() => {
       const jobs = chatSendSession.getJobs();
-      if (jobs.some((job) => job.state === "sent" || job.state === "awaiting")) void refresh();
+      if (jobs.some((job) => job.state === "sent" || job.state === "awaiting")) void refetchLatest(queryClient, cacheKeys.chatsInbox());
     });
-  }, []);
+  }, [queryClient]);
   const openThread = selected ? `${selected.creatorId}:${selected.threadKey}` : null;
   const threadTail = `${messages.at(-1)?.messageKey ?? ""}:${jobList.map((job) => `${job.clientId}:${job.state}`).join(",")}:${pendingOut.length}`;
   useEffect(() => {
     if (!selected) return;
     const key = `${selected.creatorId}:${selected.threadKey}`;
     let stop = false;
-    void readThreadHistory({ data: { creatorId: selected.creatorId, threadKey: selected.threadKey } }).then((page) => {
+    void fetchThreadHistory(queryClient, selected.creatorId, selected.threadKey).then((page) => {
       if (stop) return;
       setThreadHistory((current) => keepThread(current, key, page.messages as NonNullable<CreatorChatList["messages"]>, page.done));
     }).catch(() => undefined);
     return () => {
       stop = true;
     };
-  }, [selected?.creatorId, selected?.threadKey]);
+  }, [selected?.creatorId, selected?.threadKey, queryClient]);
   useEffect(() => {
     if (!historyKey) return;
     const live = (data?.messages ?? []).filter((message) => message.creatorId === selected?.creatorId && message.threadKey === selected?.threadKey);
@@ -1105,14 +1118,14 @@ export function RealChatsPage() {
     const creatorId = selected.creatorId;
     const threadKey = selected.threadKey;
     let stop = false;
-    void readThreadHistory({ data: { creatorId, threadKey } }).then((page) => {
+    void fetchThreadHistory(queryClient, creatorId, threadKey).then((page) => {
       if (stop) return;
       setThreadHistory((current) => keepThread(current, key, page.messages as NonNullable<CreatorChatList["messages"]>, page.done));
     }).catch(() => undefined);
     return () => {
       stop = true;
     };
-  }, [confirmMark, selected?.creatorId, selected?.threadKey]);
+  }, [confirmMark, selected?.creatorId, selected?.threadKey, queryClient]);
   const stickBottom = useStickToBottom({
     box: threadBox,
     stick: stickToBottom,
@@ -1736,7 +1749,7 @@ export function RealChatsPage() {
 
   function saveMarks(next: { hidden: string[]; muted: string[] }) {
     setMarks(next);
-    localStorage.setItem(CHAT_MARKS_KEY, JSON.stringify(next));
+    writeChatMarks(window.localStorage, user?.id, next);
   }
 
   function toggleMark(kind: "hidden" | "muted") {
@@ -2183,7 +2196,7 @@ export function RealChatsPage() {
                 return page;
               };
               void pull().then(async (page) => {
-                const stored = await readThreadHistory({ data: { creatorId, threadKey } }).catch(() => null);
+                const stored = await fetchThreadHistory(queryClient, creatorId, threadKey).catch(() => null);
                 setThreadHistory((current) => keepThread(
                   current,
                   key,

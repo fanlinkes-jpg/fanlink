@@ -3,6 +3,8 @@ import { createAuthClient } from "better-auth/react";
 import { runPreSignInSignOut, runSignOut } from "../../../scripts/sign-out-plan.mjs";
 import { chatSendSession } from "@/lib/chat-send-session";
 import { GROK_PROVIDERS } from "./providers";
+import { clearClientCache } from "@/lib/cache-runtime";
+import { getQueryClient } from "@/lib/query-client";
 
 /**
  * Better Auth client for this React SPA (browser-side).
@@ -220,6 +222,8 @@ function waitForPopupToken(popup: Window): Promise<string | null> {
  * preview the local clear is sufficient, so it always resolves.
  */
 export async function signOut(redirectTo = "/"): Promise<void> {
+  // La caché local se borra antes de pedir el cierre: si el servidor falla, solo se pierde velocidad.
+  await clearClientCache(getQueryClient());
   await runSignOut({
     livePreview: inLivePreview(),
     hasBearer: Boolean(getBearerToken()),

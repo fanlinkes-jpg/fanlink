@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { CreatorColumn } from "@/components/creator-tabs";
 import { useCrm } from "@/lib/crm";
 import { creatorChipBadges, readInboxCreator, resolveInboxCreator, writeInboxCreator } from "@/lib/inbox-scope";
-import { listCreatorChats } from "@/lib/of-sessions";
+import { chatsInboxOptions } from "@/lib/cache-queries";
 import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
 import { useCreatorSessions } from "@/lib/use-creator-sessions";
 
@@ -16,28 +16,11 @@ export function CreatorRail() {
   const ids = creators.map((creator) => creator.id);
   const creatorKey = ids.filter((id) => id && id !== "all").join("\0");
   const noticeBadges = useCreatorNoticeBadges(ids);
-  const [threads, setThreads] = useState<Array<{ creatorId: string; unread: number | null }>>([]);
-  const [ofChats, setOfChats] = useState<Array<{ creatorId: string; count: number }>>([]);
-  useEffect(() => {
-    let stop = false;
-    const pull = () => {
-      void listCreatorChats().then((list) => {
-        if (stop) return;
-        setThreads(list.threads.map((thread) => ({ creatorId: thread.creatorId, unread: thread.unread })));
-        setOfChats(list.ofChatUnread ?? []);
-      }).catch(() => {
-        if (stop) return;
-        setThreads([]);
-        setOfChats([]);
-      });
-    };
-    pull();
-    const timer = window.setInterval(pull, 20_000);
-    return () => {
-      stop = true;
-      window.clearInterval(timer);
-    };
-  }, [creatorKey]);
+  // Misma consulta que la bandeja y el icono de Mensajes: una petición aunque estén los tres montados.
+  const inbox = useQuery({ ...chatsInboxOptions(), enabled: creatorKey.length > 0, refetchInterval: 20_000 });
+  const list = inbox.isError ? undefined : inbox.data;
+  const threads = list?.threads.map((thread) => ({ creatorId: thread.creatorId, unread: thread.unread })) ?? [];
+  const ofChats = list?.ofChatUnread ?? [];
   const remembered = typeof window === "undefined" ? null : readInboxCreator(window.localStorage);
   const selected = resolveInboxCreator({ requested: creatorId, creators, remembered }) ?? "";
   const badges = creatorChipBadges({

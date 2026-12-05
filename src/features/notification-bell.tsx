@@ -79,7 +79,10 @@ export function NotificationBell({
       }
     }
     void pull();
-    const timer = setInterval(() => void pull(), 15_000);
+    // Pestaña oculta: no se sondea; el siguiente tic al volver la pone al día.
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "hidden") void pull();
+    }, 15_000);
     return () => {
       stop = true;
       clearInterval(timer);

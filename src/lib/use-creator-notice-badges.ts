@@ -1,35 +1,27 @@
-import { useEffect, useState } from "react";
-import { listCreatorNoticeBadges } from "@/lib/of-notifications";
+import { useQuery } from "@tanstack/react-query";
+import { noticeBadgesOptions } from "@/lib/cache-queries";
 
-/** No leídas de notificaciones, solo de las creadoras que se piden. */
+type BadgeRows = { badges: Array<{ creatorId: string; unread: number | null }> };
+
+const NONE: Record<string, number> = {};
+
+function toBadges(result: BadgeRows): Record<string, number> {
+  const next: Record<string, number> = {};
+  for (const row of result.badges) {
+    if (row.unread != null && row.unread > 0) next[row.creatorId] = row.unread;
+  }
+  return next;
+}
+
+/** No leídas de notificaciones, solo de las creadoras que se piden. Compartido entre componentes; solo memoria. */
 export function useCreatorNoticeBadges(creatorIds: readonly string[]): Record<string, number> {
-  const key = creatorIds.filter((id) => id && id !== "all").join("\0");
-  const [badges, setBadges] = useState<Record<string, number>>({});
-  useEffect(() => {
-    const ids = key ? key.split("\0") : [];
-    if (ids.length === 0) {
-      setBadges({});
-      return;
-    }
-    let stop = false;
-    const pull = () => {
-      void listCreatorNoticeBadges({ data: { creatorIds: ids } }).then((result) => {
-        if (stop) return;
-        const next: Record<string, number> = {};
-        for (const row of result.badges) {
-          if (row.unread != null && row.unread > 0) next[row.creatorId] = row.unread;
-        }
-        setBadges(next);
-      }).catch(() => {
-        if (!stop) setBadges({});
-      });
-    };
-    pull();
-    const timer = window.setInterval(pull, 20_000);
-    return () => {
-      stop = true;
-      window.clearInterval(timer);
-    };
-  }, [key]);
-  return badges;
+  const ids = creatorIds.filter((id) => id && id !== "all");
+  const query = useQuery({
+    ...noticeBadgesOptions(ids),
+    enabled: ids.length > 0,
+    refetchInterval: 20_000,
+    select: toBadges,
+  });
+  if (ids.length === 0 || query.isError) return NONE;
+  return query.data ?? NONE;
 }

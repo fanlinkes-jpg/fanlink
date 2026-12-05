@@ -1,39 +1,26 @@
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
+import { chatsInboxOptions } from "@/lib/cache-queries";
 import { chatUnreadTotal } from "@/lib/inbox-scope";
-import { listCreatorChats } from "@/lib/of-sessions";
+import type { CreatorChatList } from "@/lib/of-sessions";
 
 /**
- * Chats sin leer de las creadoras que se piden, para el icono de Mensajes del menú. Lee lo ya sincronizado
- * en el CRM (el mismo `listCreatorChats` de la columna de creadoras): no llama a OnlyFans.
+ * Chats sin leer de las creadoras que se piden, para el icono de Mensajes del menú. Usa la misma consulta
+ * que la bandeja de Mensajes (una sola petición si las dos están montadas): no llama a OnlyFans.
  */
 export function useChatUnreadTotal(creatorIds: readonly string[], enabled = true): number {
   const key = creatorIds.filter((id) => id && id !== "all").join("\0");
-  const [total, setTotal] = useState(0);
-  useEffect(() => {
-    const ids = key ? key.split("\0") : [];
-    if (!enabled || ids.length === 0) {
-      setTotal(0);
-      return;
-    }
-    let stop = false;
-    const pull = () => {
-      void listCreatorChats().then((list) => {
-        if (stop) return;
-        setTotal(chatUnreadTotal({
-          threads: list.threads.map((thread) => ({ creatorId: thread.creatorId, unread: thread.unread })),
-          visibleIds: ids,
-          ofChats: list.ofChatUnread ?? [],
-        }));
-      }).catch(() => {
-        if (!stop) setTotal(0);
-      });
-    };
-    pull();
-    const timer = window.setInterval(pull, 20_000);
-    return () => {
-      stop = true;
-      window.clearInterval(timer);
-    };
-  }, [key, enabled]);
-  return total;
+  const select = useCallback((list: CreatorChatList) => chatUnreadTotal({
+    threads: list.threads.map((thread) => ({ creatorId: thread.creatorId, unread: thread.unread })),
+    visibleIds: key ? key.split("\0") : [],
+    ofChats: list.ofChatUnread ?? [],
+  }), [key]);
+  const query = useQuery({
+    ...chatsInboxOptions(),
+    enabled: enabled && key.length > 0,
+    refetchInterval: 20_000,
+    select,
+  });
+  if (!enabled || !key || query.isError) return 0;
+  return query.data ?? 0;
 }

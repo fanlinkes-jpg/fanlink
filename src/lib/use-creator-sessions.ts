@@ -1,56 +1,40 @@
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { canManageOfSessions } from "@/lib/access-policy";
+import { creatorSessionsOptions } from "@/lib/cache-queries";
 import { useCrm } from "@/lib/crm";
 import { reconcileCreatorHandle } from "@/lib/creator-handle";
 import {
   checkCreatorSession,
   connectCreatorSession,
-  listCreatorSessions,
   type ConnectCreatorInput,
   type CreatorSessionView,
 } from "@/lib/of-sessions";
 import { sessionsPollMs } from "@/lib/session-poll";
 import { friendlyError } from "@/lib/user-error";
 
+const NO_SESSIONS: CreatorSessionView[] = [];
+
 export function useCreatorSessions() {
-  const [sessions, setSessions] = useState<CreatorSessionView[]>([]);
-  const [ready, setReady] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [tick, setTick] = useState(0);
+  // Una sola consulta compartida por todas las pantallas: al cambiar de pestaña no se vuelve a pedir
+  // si es reciente, y con la pestaña oculta no se sondea (refetchIntervalInBackground: false).
+  const query = useQuery({
+    ...creatorSessionsOptions(),
+    refetchInterval: (current) =>
+      sessionsPollMs(current.state.data ?? NO_SESSIONS, typeof document === "undefined" || document.visibilityState === "visible") ?? false,
+  });
+  const sessions = query.data ?? NO_SESSIONS;
+  const ready = query.data !== undefined || query.isFetched;
+  // Un fallo de «Comprobar» se ve hasta que llega una lectura nueva del servidor, como antes.
+  const [checkError, setCheckError] = useState<{ text: string; at: number } | null>(null);
+  const error = checkError && checkError.at > query.dataUpdatedAt
+    ? checkError.text
+    : query.error ? sessionErrorText(query.error) : null;
+  const { refetch } = query;
 
   const refresh = useCallback(async () => {
-    try {
-      const rows = await listCreatorSessions();
-      setSessions(rows);
-      setError(null);
-    } catch (err) {
-      setError(sessionErrorText(err));
-    } finally {
-      setReady(true);
-      setTick((value) => value + 1);
-    }
-  }, []);
-
-  // Una petición al montar y cuando la pestaña vuelve a verse; el resto, al ritmo de sessionsPollMs.
-  useEffect(() => {
-    let cancelled = false;
-    void refresh();
-    const onVisible = () => {
-      if (!cancelled && document.visibilityState === "visible") void refresh();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      cancelled = true;
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [refresh]);
-
-  useEffect(() => {
-    const wait = sessionsPollMs(sessions, typeof document === "undefined" || document.visibilityState === "visible");
-    if (wait == null) return;
-    const timer = setTimeout(() => void refresh(), wait);
-    return () => clearTimeout(timer);
-  }, [sessions, refresh, tick]);
+    await refetch({ cancelRefetch: false });
+  }, [refetch]);
 
   const check = useCallback(
     async (creatorId: string) => {
@@ -59,7 +43,7 @@ export function useCreatorSessions() {
         await refresh();
         return view;
       } catch (err) {
-        setError(sessionErrorText(err));
+        setCheckError({ text: sessionErrorText(err), at: Date.now() });
         return null;
       }
     },
@@ -84,13 +68,15 @@ export function useCreatorSessions() {
   const creators = useCrm((state) => state.creators);
   const teamAccess = useCrm((state) => state.teamAccess);
   const updateCreator = useCrm((state) => state.updateCreator);
+  // Solo con datos recién traídos del servidor: lo restaurado de disco no reescribe fichas.
+  const fresh = query.isFetchedAfterMount && !query.isPlaceholderData;
   useEffect(() => {
-    if (!canManageOfSessions(teamAccess)) return;
+    if (!fresh || !canManageOfSessions(teamAccess)) return;
     for (const creator of creators) {
       const next = reconcileCreatorHandle(creator.handle, sessions.find((item) => item.creatorId === creator.id)?.identityHandle);
       if (next !== creator.handle) updateCreator(creator.id, { handle: next });
     }
-  }, [creators, sessions, teamAccess, updateCreator]);
+  }, [creators, sessions, teamAccess, updateCreator, fresh]);
   return { sessions, byCreator, ready, error, refresh, connect, check };
 }
 

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { cacheKeys } from "@/lib/cache-keys";
+import { getQueryClient } from "@/lib/query-client";
 import { MediaLightbox } from "@/features/media-lightbox";
 import { SfwMedia } from "@/components/sfw-media";
 import { queryVaultMirror } from "@/lib/of-sessions";
@@ -123,6 +125,8 @@ export function VaultBrowser({
   const [hoverId, setHoverId] = useState<string | null>(null);
   const wantedFolder = useRef<string | null>(null);
   const seenCreator = useRef(creatorId);
+  // El cliente único del navegador (no el hook): la bóveda también se monta fuera del proveedor, p. ej. en pruebas.
+  const queryClient = getQueryClient();
 
   useEffect(() => {
     let alive = true;
@@ -147,6 +151,11 @@ export function VaultBrowser({
       ));
     }
     const ticket = folderId;
+    // Vista inicial (sin filtros) de esta creadora/fan/carpeta: se pinta la guardada (solo metadatos, sin
+    // historial ni binarios) y se pide siempre la nueva. Los filtros que escribe la persona no se guardan.
+    const cacheKey = cacheKeys.vaultMirror(creatorId, fanKey, folderId, layout);
+    const cached = queryClient.getQueryData<VaultPayload>(cacheKey);
+    if (cached) applyView(cached);
     void queryVaultMirror({
       data: {
         creatorId,
@@ -158,6 +167,7 @@ export function VaultBrowser({
     }).then((payload) => {
       if (!alive || ignoreStaleVaultView(wantedFolder.current, ticket)) return;
       const view = payload as VaultPayload;
+      if (!view.error) queryClient.setQueryData(cacheKey, view, { updatedAt: Date.now() });
       if (layout !== "of") {
         const restored = { ...EMPTY_QUERY, ...(view.query ?? {}) };
         setQuery(creatorChanged ? { ...restored, folderId: null, scope: "todas" } : restored);
@@ -181,7 +191,7 @@ export function VaultBrowser({
       setLists(view.lists ?? []);
       setNotice(view.notice ?? (incoming.length > 0 ? null : "Sin datos"));
     }
-  }, [creatorId, fanKey, reloadToken, layout, thumbPage.listId]);
+  }, [creatorId, fanKey, reloadToken, layout, thumbPage.listId, queryClient]);
 
   useEffect(() => {
     if (!ready) return;
