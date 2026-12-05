@@ -57,15 +57,51 @@ type WalkInput = {
 const cache = new Map<string, CacheMark>();
 const inflight = new Map<string, Promise<VaultWalk>>();
 
+/**
+ * Páginas sueltas ya leídas (lista + offset). La precarga de fondo las deja aquí y, cuando la persona
+ * llega a ese offset, se sirven al instante sin otra petición. Cada página se guarda con el orden y los
+ * offsets de OnlyFans, que el espejo (ordenado por título) no conserva.
+ */
+type PageMemo = { at: number; items: VaultFile[]; hasMore: boolean; nextOffset: number };
+const pageMemo = new Map<string, PageMemo>();
+/** Listas cuya última página ya se vio (hasMore=false): solo entonces una copia en disco puede decir «no hay más». */
+const endSeen = new Map<string, number>();
+
 export function clearVaultWalkCache(): void {
   cache.clear();
   inflight.clear();
+  pageMemo.clear();
+  endSeen.clear();
   clearVaultPace();
+}
+
+/** OnlyFans ya dijo que no hay más páginas de esa lista (hace menos de VAULT_WALK_CACHE_MS). */
+export function vaultEndSeen(creatorId: string, listId: string, now = Date.now()): boolean {
+  const at = endSeen.get(`${creatorId}\n${listId}`);
+  return at != null && now - at <= VAULT_WALK_CACHE_MS;
+}
+
+function memoPage(input: WalkInput, listId: string, offset: number, main: PageWalk): void {
+  if (main.sessionRejected || main.signatureRejected || main.retryAfterMs > 0 || main.status === 429) return;
+  if (main.items.length === 0) return;
+  const now = input.now();
+  if (!main.hasMore) endSeen.set(`${input.creatorId}\n${listId}`, now);
+  if (offset > 0) pageMemo.set(`${input.creatorId}\n${listId}\n${offset}`, { at: now, items: main.items, hasMore: main.hasMore, nextOffset: main.nextOffset });
+}
+
+function memoHit(input: WalkInput, listId: string, offset: number): VaultWalk | null {
+  if (offset <= 0 || input.singlePage !== true) return null;
+  const hit = pageMemo.get(`${input.creatorId}\n${listId}\n${offset}`);
+  if (!hit || input.now() - hit.at > VAULT_WALK_CACHE_MS) return null;
+  console.info(`[fanlink:vault] pagina-guardada lista=${vaultFolderMark(listId)} offset=${offset} medios=${hit.items.length}`);
+  return { ...done(hit.items, [], hit.hasMore, hit.nextOffset, true, null), status: 200, membersSettled: Promise.resolve() };
 }
 
 export async function walkVault(input: WalkInput & { listId?: string; offset?: number; singlePage?: boolean }): Promise<VaultWalk> {
   const listId = input.listId?.trim().slice(0, 80) || "all";
   const offset = normalize(input.offset ?? 0);
+  const memo = memoHit(input, listId, offset);
+  if (memo) return memo;
   const flight = `${input.creatorId}\n${listId}\n${offset}`;
   const pending = inflight.get(flight);
   if (pending) return pending;
@@ -74,6 +110,7 @@ export async function walkVault(input: WalkInput & { listId?: string; offset?: n
       inflight.delete(flight);
       return main;
     }
+    if (input.singlePage === true) memoPage(input, listId, offset, main);
     const walk = publicWalk(main);
     if (main.needsFullMembers && input.follow !== false) {
       inflight.delete(flight);
@@ -542,7 +579,13 @@ async function walkListPages(input: WalkInput, payloads: readonly unknown[], bud
   return extra;
 }
 
-/** Una página cada 3 s, con jitter, y solo la creadora que acaba de abrir. */
+/**
+ * Precarga de fondo de toda la lista que la persona abrió: una página tras otra con prioridad baja
+ * («background»: cede ante el chat, el envío y las páginas que pide la persona, y espera mientras la bóveda
+ * esté abierta). No tiene espera propia: el hueco de 1,5 s por cuenta ya separa las peticiones. Solo guarda
+ * metadatos (sin miniaturas: se piden al verlas). Solo sigue una creadora; abrir otra lista o creadora la sustituye.
+ * Sin probar contra OnlyFans.
+ */
 export function continueVaultSlowly(input: WalkInput & { listId: string; offset: number }): void {
   const ticket = beginVaultTail(input.creatorId);
   void runVaultTail(ticket, input);
@@ -550,19 +593,18 @@ export function continueVaultSlowly(input: WalkInput & { listId: string; offset:
 
 async function runVaultTail(ticket: number, input: WalkInput & { listId: string; offset: number }): Promise<void> {
   let offset = input.offset;
+  const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   try {
-    for (let page = 0; page < VAULT_WALK_CAP && vaultTailLive(ticket); page += 1) {
-      const wait = vaultPageWaitMs(Math.random());
-      if (input.sleep) await input.sleep(wait);
-      else await new Promise((resolve) => setTimeout(resolve, wait));
+    for (let page = 0; page < VAULT_PREFETCH_PAGES && vaultTailLive(ticket); page += 1) {
       if (!vaultTailLive(ticket)) return;
       let walked: VaultWalk;
       try {
-        walked = await walkVault({ ...input, offset, singlePage: true, follow: false, background: false });
+        walked = await walkVault({ ...input, sleep, offset, singlePage: true, follow: false, background: true });
       } catch {
         return;
       }
-      if (walked.retryAfterMs > 0 || walked.status === 429 || !walked.hasMore) return;
+      if (walked.retryAfterMs > 0 || walked.status === 429 || walked.sessionRejected || walked.signatureRejected) return;
+      if (!walked.hasMore || walked.items.length === 0) return;
       if (walked.nextOffset <= offset) return;
       offset = walked.nextOffset;
     }
@@ -759,7 +801,13 @@ function hasMoreLabel(body: unknown): string {
   return explicitHasMore(body) ? "si" : "no";
 }
 
-export const VAULT_OFFSET_CAP = 2_000;
+/**
+ * Tope de offset. Antes 2 000: una bóveda más grande se cortaba en silencio en el medio 2 000 («lista no avanza»).
+ * 10 000 es un tope de seguridad, no un límite de OnlyFans: que OnlyFans acepte offsets altos Sin probar contra OnlyFans.
+ */
+export const VAULT_OFFSET_CAP = 10_000;
+/** Páginas de la precarga de fondo: VAULT_OFFSET_CAP / VAULT_MEDIA_LIMIT. */
+export const VAULT_PREFETCH_PAGES = 250;
 
 /** El tope no se traga una bóveda grande en silencio. */
 export function boundVaultOffset(next: number, from: number, log: (line: string) => void = console.info): number {

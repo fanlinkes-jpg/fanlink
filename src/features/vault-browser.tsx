@@ -5,7 +5,7 @@ import { queryVaultMirror } from "@/lib/of-sessions";
 import { VAULT_THUMB_MISSING, vaultMediaSrc } from "@/lib/chat-media";
 import { VAULT_CARD_FRAME, VAULT_CARD_IMAGE } from "@/lib/vault-card-frame";
 import { folderColumnView, VAULT_FOLDER_READ_ERROR, type FolderCover } from "@/lib/vault-folder-label";
-import { folderGridCap, folderGridItems, ignoreStaleVaultView, nextVaultLibrary, sameVaultId, vaultQueryFolderOnCreatorChange } from "@/lib/vault-load";
+import { folderGridCap, folderGridItems, ignoreStaleVaultView, nextVaultLibrary, sameVaultId, vaultNeedsMore, vaultQueryFolderOnCreatorChange } from "@/lib/vault-load";
 import { VAULT_GRID_CLASS } from "@/lib/vault-grid";
 import { vaultSentPill, vaultUsageText } from "@/lib/vault-usage";
 import { VAULT_FILTER_DEBOUNCE_MS } from "@/lib/vault-debounce";
@@ -56,6 +56,7 @@ type VaultPayload = {
   items?: VaultCard[];
   query?: typeof EMPTY_QUERY;
   error?: string;
+  loading?: boolean;
 };
 
 const EMPTY_QUERY = {
@@ -97,6 +98,7 @@ export function VaultBrowser({
   thumbPage = { listId: "all", offset: 0 },
   pageItems = [],
   reading = false,
+  canMore = false,
 }: {
   creatorId: string;
   fanKey: string | null;
@@ -110,6 +112,8 @@ export function VaultBrowser({
   /** Medios que acaba de devolver el recorrido de esa carpeta. */
   pageItems?: ReadonlyArray<{ id: string; title: string; kind: VaultCard["kind"] }>;
   reading?: boolean;
+  /** Quedan páginas por leer en OnlyFans (la rejilla las pide sola si no desborda). */
+  canMore?: boolean;
 }) {
   const [listText, setListText] = useState("");
   const [query, setQuery] = useState(EMPTY_QUERY);
@@ -123,6 +127,12 @@ export function VaultBrowser({
   const [hoverId, setHoverId] = useState<string | null>(null);
   const wantedFolder = useRef<string | null>(null);
   const seenCreator = useRef(creatorId);
+  const gridBox = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef(onMore);
+  moreRef.current = onMore;
+  /** La precarga de fondo sigue leyendo: se vuelve a pedir el espejo cada 3 s. */
+  const [loadingMirror, setLoadingMirror] = useState(false);
+  const [mirrorTick, setMirrorTick] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -180,8 +190,15 @@ export function VaultBrowser({
       setLibrary((current) => nextVaultLibrary(folderId, current, incoming));
       setLists(view.lists ?? []);
       setNotice(view.notice ?? (incoming.length > 0 ? null : "Sin datos"));
+      setLoadingMirror(view.loading === true);
     }
   }, [creatorId, fanKey, reloadToken, layout, thumbPage.listId]);
+
+  useEffect(() => {
+    if (!loadingMirror || !ready) return;
+    const timer = setTimeout(() => setMirrorTick((value) => value + 1), 3_000);
+    return () => clearTimeout(timer);
+  }, [loadingMirror, ready, mirrorTick]);
 
   useEffect(() => {
     if (!ready) return;
@@ -197,6 +214,7 @@ export function VaultBrowser({
         });
         setLists(view.lists ?? []);
         setNotice(view.notice ?? (view.items && view.items.length > 0 ? null : "Sin datos"));
+        setLoadingMirror(view.loading === true);
       }).catch(() => {
         if (!alive) return;
         setItems([]);
@@ -208,13 +226,19 @@ export function VaultBrowser({
       alive = false;
       clearTimeout(handle);
     };
-  }, [ready, creatorId, fanKey, query, listText, layout]);
+  }, [ready, creatorId, fanKey, query, listText, layout, mirrorTick]);
 
   const kind = query.kinds[0] ?? "";
   const openFolderId = query.scope === "carpeta" ? query.folderId : null;
   const openFolder = lists.find((folder) => sameVaultId(folder.id, openFolderId));
   const grid = folderGrid(items, pageItems, openFolderId, thumbPage.listId, folderGridCap(openFolder));
   const folderName = lists.find((folder) => sameVaultId(folder.id, query.folderId))?.name ?? "Todos los medios";
+  // Si la rejilla no desborda (pocos medios, filtro de tipo) no hay scroll y nunca se pediría la página siguiente.
+  useEffect(() => {
+    const el = gridBox.current;
+    if (!el || layout !== "of" || !ready) return;
+    if (vaultNeedsMore({ scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight, hasMore: canMore, reading })) moreRef.current?.();
+  }, [grid.length, canMore, reading, ready, layout]);
   if (layout === "of") {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white text-[#1c2333]">
@@ -286,6 +310,7 @@ export function VaultBrowser({
             {notice && notice !== "Sin datos" && !(reading && grid.length === 0 && notice === VAULT_FOLDER_READ_ERROR) ? <p className="px-4 py-2 text-xs text-[#8a5a12]">{notice}</p> : null}
             <div
               data-vault-grid
+              ref={gridBox}
               className={VAULT_GRID_CLASS}
               onScroll={(event) => {
                 const el = event.currentTarget;

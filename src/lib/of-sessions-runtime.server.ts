@@ -2184,6 +2184,8 @@ export async function readChatVaultView(
     sessions: vaultSessions,
     access,
     openBrowser: deps?.openBrowser,
+    // Precarga de fondo del resto de la bóveda tras la primera página. FANLINK_VAULT_PREFETCH=false la apaga.
+    prefetch: deps?.prefetch ?? process.env.FANLINK_VAULT_PREFETCH !== "false",
   });
 }
 
