@@ -705,3 +705,68 @@ test("saveChatRead no carga todas las message_key de la creadora y gap.set(null)
   await writeOpenGap(sql, "c1", FAN, null);
   assert.equal(await readOpenGap(sql, "c1", FAN), null);
 });
+
+/** Imports que no son solo de tipos (los de tipos se borran al compilar). */
+function valueImports(source: string): string[] {
+  const found: string[] = [];
+  for (const match of source.matchAll(/^\s*(?:import|export)\s+(?!type\b)[^;]*?from\s+"([^"]+)"/gm)) found.push(match[1]);
+  for (const match of source.matchAll(/^\s*import\s+"([^"]+)"/gm)) found.push(match[1]);
+  return found;
+}
+
+test("interfaz: real-chats.tsx no arrastra al navegador módulos de servidor (playwright, pg, node:*)", async () => {
+  const seen = new Set<string>();
+  const bad: string[] = [];
+  async function walk(file: string): Promise<void> {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = await readFile(file, "utf8");
+    for (const spec of valueImports(source)) {
+      if (/^(playwright|playwright-core|pg|@electric-sql\/pglite|undici|node:)/.test(spec)) bad.push(`${path.relative(root, file)} → ${spec}`);
+      if (!spec.startsWith(".")) continue;
+      const target = path.resolve(path.dirname(file), spec);
+      await readFile(target, "utf8").then(() => walk(target), () => undefined);
+    }
+  }
+  const page = path.join(root, "src/features/real-chats.tsx");
+  for (const spec of valueImports(await readFile(page, "utf8"))) {
+    if (!spec.startsWith(".") || !spec.includes("server/")) continue;
+    await walk(path.resolve(path.dirname(page), spec));
+  }
+  assert.deepEqual(bad, [], "lo que importa la página del chat desde server/ no puede tocar módulos solo de servidor");
+  assert.ok(seen.has(path.join(root, "server/of-sessions/sync/open-thread-banner.ts")), "el aviso del hilo sale del módulo sin imports");
+  assert.equal(seen.has(path.join(root, "server/of-sessions/sync/open-thread-refresh.ts")), false, "real-chats.tsx no importa open-thread-refresh (arrastra chat-store y live/debug)");
+});
+
+test("migraciones: la 0089 queda como se aplicó y las columnas nuevas llegan con la 0092, también a bases que ya tenían la 0089", async () => {
+  const dir = path.join(root, "migrations");
+  const files = (await readdir(dir)).filter((name) => name.endsWith(".sql")).sort();
+  const gap = files.find((name) => name.startsWith("0089_"))!;
+  const next = files.find((name) => name.startsWith("0092_"));
+  assert.ok(next, "la ampliación va en la 0092 (0088 traductor, 0090 índice del chat, 0091 reservada a la escucha)");
+  const original = await readFile(path.join(dir, gap), "utf8");
+  assert.equal(/linked_top|upper_cursor/.test(original), false, "la 0089 no se modifica: las bases que ya la aplicaron no la repiten");
+  const extra = await readFile(path.join(dir, next), "utf8");
+  const before = files.filter((name) => name < next);
+
+  // Base que ya tenía la 0089 original con una fila abierta: la 0092 añade las columnas y conserva la fila.
+  const db = new PGlite();
+  for (const file of before) await db.exec(await readFile(path.join(dir, file), "utf8"));
+  await db.exec("insert into of_chat_open_gap (creator_id, thread_key, cursor) values ('c1', '7', '50')");
+  await db.exec(extra);
+  await db.exec(extra);
+  const sql = sqlOf(db);
+  assert.deepEqual(await readOpenGap(sql, "c1", "7"), { cursor: "50", linkedTop: null, upperCursor: null });
+  await writeOpenGap(sql, "c1", "7", { cursor: "40", linkedTop: "60", upperCursor: "90" });
+  assert.deepEqual(await readOpenGap(sql, "c1", "7"), { cursor: "40", linkedTop: "60", upperCursor: "90" });
+
+  // Base que aplicó la 0089 ya modificada (head anterior de este PR): la 0092 no falla ni duplica.
+  const modified = new PGlite();
+  for (const file of before) {
+    const text = await readFile(path.join(dir, file), "utf8");
+    await modified.exec(file === gap ? text.replace("cursor text not null,", "cursor text not null,\n  linked_top text,\n  upper_cursor text,") : text);
+  }
+  await modified.exec(extra);
+  await writeOpenGap(sqlOf(modified), "c1", "8", { cursor: "1", linkedTop: "2", upperCursor: null });
+  assert.deepEqual(await readOpenGap(sqlOf(modified), "c1", "8"), { cursor: "1", linkedTop: "2", upperCursor: null });
+});

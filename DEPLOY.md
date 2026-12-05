@@ -383,7 +383,7 @@ Un HTTP 200 de la lista firmada pone `connection` en `live` y no borra `sessionR
 
 ## 5c. Refresco del hilo abierto
 
-Encendido si no se define. Solo lectura: no usa `FANLINK_ENABLE_SEND` y no cambia `FANLINK_SESSION_KEY`. Hace falta la migración `0089_hueco_hilo_abierto.sql` (tabla `of_chat_open_gap`); `scripts/migrate.mjs` la aplica sola.
+Encendido si no se define. Solo lectura: no usa `FANLINK_ENABLE_SEND` y no cambia `FANLINK_SESSION_KEY`. Hacen falta las migraciones `0089_hueco_hilo_abierto.sql` (tabla `of_chat_open_gap`) y `0092_hueco_hilo_abierto_enlace.sql` (columnas `linked_top` y `upper_cursor`, con `if not exists`); `scripts/migrate.mjs` las aplica solas, en ese orden. La 0089 no se toca una vez aplicada: lo nuevo va en la 0092.
 
 ```bash
 # apagar el refresco (0, off, false o no); sin la variable queda encendido
