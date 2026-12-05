@@ -709,6 +709,54 @@ test("el texto normal sin cita sale firmado y no abre el navegador; sin id numé
   }
 });
 
+test("si markOutboundSent falla después de un POST aceptado, queda Pendiente y no hay segundo POST", async () => {
+  const db = new PGlite();
+  try {
+    await apply(db);
+    await db.exec("insert into staff_profile (user_id, display_name, role) values ('chatter-a', 'Ana', 'member')");
+    const base = asSql(db);
+    const sql: ReadSql = {
+      async query<T>(text: string, params?: unknown[]): Promise<T[]> {
+        if (/set status = 'sent'/i.test(text)) throw new Error("fallo al marcar enviado");
+        return base.query<T>(text, params);
+      },
+    };
+    let posts = 0;
+    const withSigned: SendChatHooks = {
+      ...hooks(sql, async () => {
+        throw new Error("no debía abrir el navegador");
+      }),
+      postSigned: async () => {
+        posts += 1;
+        return { messageId: "of-99", reason: null, dryRun: false };
+      },
+    };
+    const clientId = crypto.randomUUID();
+    const first = await sendChatMessageView("chatter-a", {
+      creatorId: "9ikis52", fanKey: "602036073", threadKey: "602036073", body: "hola firmado", priceCents: null, clientId,
+    }, withSigned);
+    assert.equal(first.sent, false);
+    assert.equal(first.reason, "Pendiente de confirmar");
+    assert.equal(first.messageId, "of-99");
+    assert.equal(posts, 1);
+    const row = await db.query<{ status: string; error_reason: string | null }>(
+      "select status, error_reason from of_chat_outbound where id = $1",
+      [clientId],
+    );
+    assert.equal(row.rows[0]?.status, "pending");
+    assert.equal(row.rows[0]?.error_reason, "Pendiente de confirmar");
+    await assert.rejects(
+      () => sendChatMessageView("chatter-a", {
+        creatorId: "9ikis52", fanKey: "602036073", threadKey: "602036073", body: "hola firmado", priceCents: null, clientId,
+      }, withSigned),
+      (error: unknown) => error instanceof OutboundClaimError && error.status === 409,
+    );
+    assert.equal(posts, 1, "el reintento no vuelve a hacer POST");
+  } finally {
+    await db.close();
+  }
+});
+
 function hooks(sql: ReadSql, open: SendChatHooks["open"], flags: NodeJS.ProcessEnv = env): SendChatHooks {
   return { sql, access: { ...access, perms: [...access.perms], creatorIds: [...access.creatorIds] }, account, env: flags, open };
 }

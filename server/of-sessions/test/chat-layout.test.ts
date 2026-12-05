@@ -163,6 +163,49 @@ test("el botón Enviar se ve entero sin scroll de página", async () => {
   }
 });
 
+test("el menú ••• de un envío fallido muestra Reintentar, Descartar y Recuperar", { timeout: 120_000 }, async () => {
+  const port = await freePort();
+  const server = await startDev(port);
+  const browser = await chromium.launch();
+  try {
+    await waitForServer(`http://127.0.0.1:${port}/mensajes`);
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    await stubInbox(page, {
+      id: "out-menu-1",
+      creatorId: "3zk7kbr",
+      threadKey: "t1",
+      body: "hola, esto no salió",
+      scheduledAt: null,
+      authorName: "Ana",
+      authorId: "dev-user",
+      priceCents: null,
+      vault: [],
+      status: "error",
+      stale: false,
+      errorReason: "No se envió",
+      dedupeKey: null,
+      matchedMessageKey: null,
+    });
+    await page.goto(`http://127.0.0.1:${port}/mensajes`, { waitUntil: "domcontentloaded" });
+    await page.getByText("Fan de prueba").first().waitFor();
+    await page.locator("main ul button").first().click();
+    await page.getByText("hola, esto no salió").waitFor({ timeout: 30_000 });
+    await page.getByText("No se envió").waitFor();
+    await page.getByRole("button", { name: "Opciones del envío" }).click();
+    const menu = page.getByRole("menu");
+    await menu.waitFor();
+    await menu.getByRole("menuitem", { name: "Reintentar" }).waitFor();
+    await menu.getByRole("menuitem", { name: "Descartar" }).waitFor();
+    await menu.getByRole("menuitem", { name: "Recuperar" }).waitFor();
+    assert.equal(await menu.getByRole("menuitem", { name: "Marcar como revisado" }).count(), 0);
+    await page.getByRole("button", { name: "Cerrar menú del envío" }).click();
+    await menu.waitFor({ state: "hidden" });
+  } finally {
+    await browser.close().catch(() => undefined);
+    server.kill("SIGTERM");
+  }
+});
+
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -212,14 +255,16 @@ async function waitForServer(url: string): Promise<void> {
 }
 
 
-async function stubInbox(page: Page): Promise<void> {
+async function stubInbox(page: Page, pending?: PendingStub): Promise<void> {
   await page.route("**/*", async (route) => {
     const request = route.request();
     if (request.headers()["x-tsr-serverfn"] === "true" && serverExport(request.url()).includes("listCreatorChats")) {
+      const payload = layoutChat();
+      if (pending) payload.pending = [pending];
       await route.fulfill({
         status: 200,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ result: layoutChat() }),
+        body: JSON.stringify({ result: payload }),
       });
       return;
     }
@@ -238,7 +283,24 @@ function serverExport(url: string): string {
   }
 }
 
-function layoutChat() {
+type PendingStub = {
+  id: string;
+  creatorId: string;
+  threadKey: string;
+  body: string;
+  scheduledAt: string | null;
+  authorName: string | null;
+  authorId: string | null;
+  priceCents: number | null;
+  vault: Array<{ id: string; name: string }>;
+  status: "pending" | "error" | "sending";
+  stale: boolean;
+  errorReason: string | null;
+  dedupeKey: string | null;
+  matchedMessageKey: string | null;
+};
+
+function layoutChat(): { pending: PendingStub[] } & Record<string, unknown> {
   return {
     runningCreatorIds: [],
     threads: [{

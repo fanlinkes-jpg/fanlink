@@ -389,3 +389,15 @@ test("si el transporte no contesta en el plazo, queda pendiente de confirmar y n
   assert.equal(session.getJobs()[0]?.state, "awaiting");
   assert.equal(session.getJobs()[0]?.reason, "Pendiente de confirmar");
 });
+
+test("el temporizador del tope de vuelo no retrasa el fin del test", { timeout: 5_000 }, async () => {
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    waitMs: 20,
+  });
+  session.setTransport(() => new Promise(() => undefined));
+  session.submit({ ...draft, realSend: true, now: 0 });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(session.getJobs()[0]?.state, "sending");
+});

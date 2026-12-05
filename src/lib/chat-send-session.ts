@@ -102,6 +102,7 @@ export function createChatSendSession(options?: {
       flightTimer = null;
       pump();
     }, Math.max(0, delay));
+    unrefTimer(flightTimer);
   }
   let ownerId: string | null = null;
 
@@ -345,6 +346,12 @@ export function createChatSendSession(options?: {
       clearQueue();
     },
   };
+}
+
+function unrefTimer(timer: unknown): void {
+  if (timer && typeof timer === "object" && "unref" in timer && typeof (timer as { unref?: unknown }).unref === "function") {
+    (timer as { unref: () => void }).unref();
+  }
 }
 
 export function sendDeadline(ms: number): { signal: AbortSignal; done: () => void } {

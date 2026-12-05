@@ -73,3 +73,25 @@ test("un rechazo explícito de OnlyFans sigue yendo a error con el motivo", asyn
   assert.equal(session.getJobs()[0]?.state, "error");
   assert.equal(session.getJobs()[0]?.reason, "OnlyFans dice: Wrong price");
 });
+
+test("un 4xx del transporte real pasa a error con el motivo, no a Pendiente", async () => {
+  const error = Object.assign(new Error("No tienes permiso para escribir."), { name: "WorkspaceAccessError", status: 403 });
+  const session = createChatSendSession({
+    uuid: () => "id-1",
+    transport: createChatSendTransport(async () => {
+      throw error;
+    }),
+    waitMs: 20,
+  });
+  session.submit({ ...draft, realSend: true, now: 1_000 });
+  await session.whenIdle();
+  assert.equal(session.getJobs()[0]?.state, "error");
+  assert.equal(session.getJobs()[0]?.reason, "No tienes permiso para escribir.");
+  const actions = pendingBubbleActions(
+    { status: "error", errorReason: session.getJobs()[0]?.reason ?? null, authorId: "yo" },
+    "yo",
+    "owner",
+  );
+  assert.equal(actions.retry, true);
+  assert.equal(actions.review, false);
+});

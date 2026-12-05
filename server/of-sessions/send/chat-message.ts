@@ -188,6 +188,7 @@ export async function sendChatMessageView(
   prepared.vaultPieces?.splice(0, prepared.vaultPieces.length, ...planned.pieces);
   let browserOpened = false;
   let confirmedId: string | null = null;
+  let recordedSent = false;
   let stopLease: () => void = () => undefined;
   try {
     if (!replay) {
@@ -276,8 +277,16 @@ export async function sendChatMessageView(
       return { sent: false, reason: "Envío en seco", messageId: null };
     }
     if (result.sent && result.messageId) {
-      await markOutboundSent(sql, id, result.messageId);
+      // El POST ya fue aceptado: el id se apunta antes de escribir en BD.
+      // Si la escritura falla, queda Pendiente y no se reintenta (no hay segundo POST).
       confirmedId = result.messageId;
+      try {
+        await markOutboundSent(sql, id, result.messageId);
+        recordedSent = true;
+      } catch {
+        await markOutboundAwaiting(sql, id).catch(() => undefined);
+        return { sent: false, reason: "Pendiente de confirmar", messageId: confirmedId };
+      }
       const confirmed = new Set(result.attachedIds ?? []);
       if (fanKey) {
         for (const itemKey of vaultItemIds) {
@@ -307,7 +316,11 @@ export async function sendChatMessageView(
     return { sent: false, reason, messageId: null };
   } catch (error) {
     if (error instanceof OutboundClaimError) throw error;
-    if (confirmedId) return { sent: true, reason: null, messageId: confirmedId };
+    if (recordedSent && confirmedId) return { sent: true, reason: null, messageId: confirmedId };
+    if (confirmedId) {
+      await markOutboundAwaiting(sql, id).catch(() => undefined);
+      return { sent: false, reason: "Pendiente de confirmar", messageId: confirmedId };
+    }
     // Un throw de postPpv/postSigned es de antes del POST (p. ej. las reglas de firma):
     // el corte del propio POST ya lo devuelven ellos como «Pendiente de confirmar».
     if (browserOpened) {
