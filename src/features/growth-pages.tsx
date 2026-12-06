@@ -5,15 +5,28 @@ import { money, pct } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { useCrm, type Platform } from "@/lib/crm";
 import { Badge, Button, Field, Panel, Select } from "@/components/ui";
-import { SmartListsPanel } from "@/features/smart-lists-panel";
+import { CreatorChipPicker } from "@/components/creator-chip-picker";
+import { SmartListsPanel, useSmartCreator } from "@/features/smart-lists-panel";
+import { useCreatorSessions } from "@/lib/use-creator-sessions";
 import { VaultBrowser } from "@/features/vault-browser";
 
 export function ListsPage() {
+  const { creators, creatorId, setCreatorId } = useSmartCreator();
+  const { sessions } = useCreatorSessions();
+  const avatars = Object.fromEntries(sessions.map((session) => [session.creatorId, session.avatarUrl]));
   return (
     <div className="space-y-4 p-4 md:p-6">
-      <div>
-        <h1 className="font-display text-2xl font-semibold">Listas inteligentes</h1>
-        <p className="text-sm text-muted">Listas por creadora calculadas con los fans reales sincronizados de OnlyFans. Edita las cifras de las listas base o crea las tuyas con varios filtros.</p>
+      <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-semibold">Listas inteligentes</h1>
+          <p className="text-sm text-muted">Listas por creadora calculadas con los fans reales sincronizados de OnlyFans. Edita las cifras de las listas base o crea las tuyas con varios filtros.</p>
+        </div>
+        <CreatorChipPicker
+          creator={creators.find((creator) => creator.id === creatorId) ?? null}
+          creators={creators}
+          avatars={avatars}
+          onCreator={setCreatorId}
+        />
       </div>
       <SmartListsPanel />
     </div>
@@ -101,6 +114,11 @@ export function VaultPage() {
 export function ScriptsPage() {
   const scripts = useCrm((s) => s.scripts);
   const addScript = useCrm((s) => s.addScript);
+  const creators = useCrm((s) => s.creators).filter((creator) => creator.id && creator.id !== "all");
+  const creatorId = useCrm((s) => s.creatorId);
+  const setCreator = useCrm((s) => s.setCreator);
+  const { sessions } = useCreatorSessions();
+  const avatars = Object.fromEntries(sessions.map((session) => [session.creatorId, session.avatarUrl]));
   const [title, setTitle] = useState("");
   const [keyword, setKeyword] = useState("");
   const [storyline, setStoryline] = useState("Venta de set");
@@ -109,9 +127,17 @@ export function ScriptsPage() {
 
   return (
     <div className="space-y-4 p-4 md:p-6">
-      <div>
-        <h1 className="font-display text-2xl font-semibold">Guiones</h1>
-        <p className="text-sm text-muted">Plantillas por historia. En el chat, escribe / y la palabra clave.</p>
+      <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-semibold">Guiones</h1>
+          <p className="text-sm text-muted">Plantillas por historia. En el chat, escribe / y la palabra clave.</p>
+        </div>
+        <CreatorChipPicker
+          creator={creators.find((creator) => creator.id === creatorId) ?? null}
+          creators={creators}
+          avatars={avatars}
+          onCreator={setCreator}
+        />
       </div>
       <Panel title="Nuevo guion">
         <form
