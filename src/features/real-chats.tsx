@@ -42,7 +42,7 @@ import { FanInsights } from "@/features/fan-insights";
 import { mergePpvSources } from "@/lib/ppv-timeline";
 import { MessagePriceDialog } from "@/features/message-price-dialog";
 import { fillFanTokens, hasFanTokens } from "@/lib/fan-name";
-import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, mentionToken, ppvSendProblem, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "@/lib/composer-tools";
+import { FULL_EMOJIS, QUICK_EMOJIS, TEXT_COLORS, authorLabel, matchScripts, replyAuthorName, mentionToken, ppvSendProblem, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "@/lib/composer-tools";
 import { REAL_SEND_OFF_REASON } from "@/lib/chat-send-session";
 import { confirmedMatches, pendingForThread, unmatchedPending } from "@/lib/pending-thread";
 import { chatSendSession } from "@/lib/chat-send-session";
@@ -1586,8 +1586,7 @@ export function RealChatsPage() {
   }, [listQuery, inboxCreator, searchingFans, ofBusy]);
 
   function messageAuthorName(message: { fromFan: boolean; authorName: string | null }): string {
-    if (message.fromFan) return selected ? fanTitle(selected) : "Fan";
-    return message.authorName?.trim() || "Tú";
+    return replyAuthorName(message, selected ? fanTitle(selected) : "Fan");
   }
 
   async function runMessageMenu(message: {

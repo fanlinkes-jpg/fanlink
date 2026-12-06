@@ -7,7 +7,7 @@ export function useOfReads(scope: "dashboard" | "chat" = "dashboard") {
   const [role, setRole] = useState<"owner" | "member" | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [intervalMin, setIntervalMin] = useState(30);
-  const [chatIntervalMin, setChatIntervalMin] = useState(2);
+  const [chatIntervalMin, setChatIntervalMin] = useState(1);
   const [runningCreatorIds, setRunningCreatorIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { createSessionRuntime } from "../runtime.ts";
-import { applyAccountId, applyUserDirectory, chatFailureReason, chatIntervalMinFromEnv, chatPageUrl, classifyChatPath, collapseFans, mergeMessages, mergeThreads, newFanEvents, parseChatList, parseChatMessages, parsePreviewMessages, parseUsersDirectory, previewSender, threadsToOpen } from "../sync/chats.ts";
+import { applyAccountId, applyUserDirectory, chatFailureReason, chatIntervalMinFromEnv, clampChatIntervalMin, chatPageUrl, classifyChatPath, collapseFans, mergeMessages, mergeThreads, newFanEvents, parseChatList, parseChatMessages, parsePreviewMessages, parseUsersDirectory, previewSender, threadsToOpen } from "../sync/chats.ts";
 import { preferOutcome } from "../sync/parse.ts";
 import { shapeSummary } from "../sync/shape.ts";
 import { listChats, saveChatRead } from "../sync/chat-store.ts";
@@ -27,7 +27,10 @@ test("el mismo fan con dos claves sale una vez y conserva el no leído", () => {
 });
 
 test("los chats se leen de rutas de conversación y el aviso no se repite", () => {
-  assert.equal(chatIntervalMinFromEnv(undefined), 2);
+  assert.equal(chatIntervalMinFromEnv(undefined), 1);
+  assert.equal(chatIntervalMinFromEnv("  "), 1);
+  assert.equal(chatIntervalMinFromEnv("2"), 2);
+  assert.equal(clampChatIntervalMin(Number.NaN), 1);
   assert.equal(chatIntervalMinFromEnv("1"), 1);
   assert.equal(chatIntervalMinFromEnv("90"), 30);
   assert.equal(classifyChatPath("https://onlyfans.com/api2/v2/chats?skip=0&token=sekret"), "list");

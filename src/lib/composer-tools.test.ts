@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { QUICK_EMOJIS, authorLabel, emojiRows, matchScripts, mentionToken, messagePriceCents, moneyLabel, paymentLabel, priceChartLayout, purchasedPpvSeries, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "./composer-tools.ts";
+import { QUICK_EMOJIS, authorLabel, emojiRows, matchScripts, mentionToken, messagePriceCents, moneyLabel, paymentLabel, priceChartLayout, replyAuthorName, purchasedPpvSeries, slashQuery, vaultOfferFlagsAfterPrice, wrapSelection } from "./composer-tools.ts";
 
 test("la cuadrícula rápida cabe en tres filas y el selector la incluye", () => {
   const rows = emojiRows(QUICK_EMOJIS, 12);
@@ -127,4 +127,11 @@ test("el mensaje pagado y el aviso de la misma compra son una sola compra, con l
     [[{ sentAt: "2026-10-16T14:00:00.000Z", priceCents: 2499 }]],
   );
   assert.equal(far.points.length, 2);
+});
+
+test("al responder, el mensaje de fuera sin chatter se cita como «Cuenta», no «Tú»", () => {
+  assert.equal(replyAuthorName({ fromFan: false, authorName: null }, "Ana"), "Cuenta");
+  assert.equal(replyAuthorName({ fromFan: false, authorName: "   " }, "Ana"), "Cuenta");
+  assert.equal(replyAuthorName({ fromFan: false, authorName: "Elena" }, "Ana"), "Elena");
+  assert.equal(replyAuthorName({ fromFan: true, authorName: null }, "Ana"), "Ana");
 });

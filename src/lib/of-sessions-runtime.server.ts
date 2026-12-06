@@ -68,8 +68,8 @@ import { assertChatFanCardThreadLimit, chatFanCardsFrom, type ChatFanCard } from
 import { deliverFanAlerts } from "../../server/of-sessions/notify/deliver.ts";
 import { chatIntervalMinFromEnv } from "../../server/of-sessions/sync/chats.ts";
 import { chatIntervalMinutes, inboxIsOpen, activeThreadWatches } from "../../server/of-sessions/sync/live.ts";
-import { openWatchContext, runInboxWatch } from "../../server/of-sessions/sync/inbox-watch.ts";
-import { pickAccountWatch } from "../../server/of-sessions/sync/watch-plan.ts";
+import { openWatchContext, runInboxWatch, type WatchTarget } from "../../server/of-sessions/sync/inbox-watch.ts";
+import { listAccountWatches, unlistenedAccounts } from "../../server/of-sessions/sync/watch-plan.ts";
 import { ensureHistoryThread, listChatMeta, listChats, listOpenHistory, listPendingOutbounds, listRecentMatches, listThreadHistory, markChatList, markHistory, markOutboundAwaiting, noteHistoryCursor, recordOutbound, saveChatRead, saveFanCards } from "../../server/of-sessions/sync/chat-store.ts";
 import { historyAdvance, historyCandidates, historyLoopEnabled, historyPerMinute, listPageDone, nextHistoryThread } from "../../server/of-sessions/sync/history.ts";
 import { captureChatListPage } from "../../server/of-sessions/sync/history-scroll.ts";
@@ -552,28 +552,41 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
 const threadRef = { key: "chat" };
 const userRef = { id: null as string | null };
 let watchLoop: Promise<void> | null = null;
+let lastWatchKey = "";
+/** Cuándo la escucha leyó bien cada cuenta por última vez. El barrido programado se salta las que están al día. */
+const listenOkAt = new Map<string, number>();
 
 export function kickInboxWatch(): void {
   if (watchLoop || process.execArgv.includes("--test")) return;
   watchLoop = runInboxWatch({
     stopped: () => false,
-    target: () => {
-      const picked = pickAccountWatch(activeThreadWatches());
-      if (!picked) return null;
-      const accountId = accountForCreator(picked.creatorId);
-      if (!accountId) return null;
-      userRef.id = creatorUsers.get(picked.creatorId) ?? null;
-      return {
-        accountId,
-        creatorId: picked.creatorId,
-        threads: picked.threads,
-        watchers: picked.watchers,
-        chatsUrl: onlyFansSite.chatsUrl ?? "https://onlyfans.com/my/chats",
-        siteId: onlyFansSite.id,
-      };
+    targets: () => {
+      const out: WatchTarget[] = [];
+      for (const picked of listAccountWatches(activeThreadWatches())) {
+        const accountId = accountForCreator(picked.creatorId);
+        if (!accountId) continue;
+        out.push({
+          accountId,
+          creatorId: picked.creatorId,
+          threads: picked.threads,
+          watchers: picked.watchers,
+          chatsUrl: onlyFansSite.chatsUrl ?? "https://onlyfans.com/my/chats",
+          siteId: onlyFansSite.id,
+        });
+      }
+      const key = out.map((item) => item.creatorId).sort().join(",");
+      if (key !== lastWatchKey) {
+        lastWatchKey = key;
+        console.info(`[fanlink:chat] escucha creadoras=${out.length}`);
+      }
+      return out;
     },
+    log: (line) => console.info(line),
     open: async (accountId) => {
       const sessions = await getOfSessionManager();
+      // El respaldo con navegador rota entre creadoras: el usuario de la cuenta abierta sale de su creadora.
+      const openCreator = [...creatorAccounts.entries()].find(([, account]) => account === accountId)?.[0];
+      userRef.id = openCreator ? creatorUsers.get(openCreator) ?? null : null;
       return new Promise((resolve, reject) => {
         let finish: () => void = () => undefined;
         const closed = new Promise<void>((done) => {
@@ -621,8 +634,13 @@ export function kickInboxWatch(): void {
       const pause = accountPause(accountId);
       if (pause) return { ok: false, waitMs: Math.max(200, pause.until - Date.now()) };
       const read = await sessions.readPacedChats(accountId, "all", openThreadKeys, "ui");
-      if (read.reason?.includes("espera el ritmo")) return true;
-      return finishApiRead(account, read);
+      if (read.reason?.includes("espera el ritmo")) {
+        listenOkAt.set(accountId, Date.now());
+        return true;
+      }
+      const done = await finishApiRead(account, read);
+      if (done === true) listenOkAt.set(accountId, Date.now());
+      return done;
     },
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -930,7 +948,7 @@ function bootChatLoop(sessions: SessionManager): void {
       inboxIsOpen(),
     ),
     inProgressIds: () => new Set(sessions.readingIds()),
-    accounts: () => chatScheduleAccounts(sessions),
+    accounts: async () => unlistenedAccounts(await chatScheduleAccounts(sessions), listenOkAt, Date.now()),
     marginMinMs: 8_000,
     marginMaxMs: 25_000,
     sync: async (accountId) => {

@@ -179,13 +179,16 @@ export function isUsersDirectoryUrl(url: string): boolean {
   }
 }
 
+/** Barrido de hilos de las creadoras sin escucha: 1 min por defecto, configurable (1 a 30). */
+export const DEFAULT_CHAT_INTERVAL_MIN = 1;
+
 export function clampChatIntervalMin(value: number): number {
-  if (!Number.isFinite(value)) return 2;
+  if (!Number.isFinite(value)) return DEFAULT_CHAT_INTERVAL_MIN;
   return Math.min(30, Math.max(1, Math.round(value)));
 }
 
 export function chatIntervalMinFromEnv(raw: string | undefined): number {
-  if (!raw || !raw.trim()) return 2;
+  if (!raw || !raw.trim()) return DEFAULT_CHAT_INTERVAL_MIN;
   return clampChatIntervalMin(Number(raw));
 }
 

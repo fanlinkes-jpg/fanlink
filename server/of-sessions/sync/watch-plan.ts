@@ -16,7 +16,9 @@ export const MAX_FALLBACK_THREADS = 8;
  * Si el socket no trae mensajes, se rota entre los hilos vigilados,
  * primero el que más gente mira, como mínimo cada 15 s por hilo
  * y nunca más de un hilo cada 15 s, con un tope de 8.
- * El barrido programado no se acelera.
+ * Con la lectura firmada cada creadora con bandeja abierta se lee por su cuenta (cola y ritmo propios).
+ * Con el respaldo de navegador se rota entre creadoras (`pickRotatingWatch`).
+ * El barrido programado se salta las creadoras que ya se escuchan (`unlistenedAccounts`).
  */
 
 export type WatchedThread = { threadKey: string; watchers: number };
@@ -33,31 +35,59 @@ export function rankWatchedThreads(watches: Array<{ threadKey: string | null }>)
     .sort((left, right) => right.watchers - left.watchers || left.threadKey.localeCompare(right.threadKey));
 }
 
+export type AccountWatch = { creatorId: string; threads: WatchedThread[]; watchers: number };
+
 /**
- * La cuenta con más bandejas abiertas se queda la pestaña.
- * El perfil solo admite una cuenta a la vez; la otra espera.
+ * Todas las creadoras con alguna bandeja abierta, la que más gente mira primero.
+ * A igual número, el id ordena el desempate.
  */
-export function pickAccountWatch(
+export function listAccountWatches(
   watches: Array<{ creatorId: string; threadKey: string | null }>,
-): { creatorId: string; threads: WatchedThread[]; watchers: number } | null {
+): AccountWatch[] {
   const byCreator = new Map<string, Array<{ threadKey: string | null }>>();
   for (const watch of watches) {
     const list = byCreator.get(watch.creatorId) ?? [];
     list.push(watch);
     byCreator.set(watch.creatorId, list);
   }
-  let chosen: { creatorId: string; threads: WatchedThread[]; watchers: number } | null = null;
-  for (const [creatorId, list] of byCreator) {
-    const candidate = { creatorId, threads: rankWatchedThreads(list), watchers: list.length };
-    if (
-      !chosen
-      || candidate.watchers > chosen.watchers
-      || (candidate.watchers === chosen.watchers && candidate.creatorId.localeCompare(chosen.creatorId) < 0)
-    ) {
-      chosen = candidate;
-    }
-  }
-  return chosen;
+  return [...byCreator.entries()]
+    .map(([creatorId, list]) => ({ creatorId, threads: rankWatchedThreads(list), watchers: list.length }))
+    .sort((left, right) => right.watchers - left.watchers || left.creatorId.localeCompare(right.creatorId));
+}
+
+/** La creadora con más bandejas abiertas. */
+export function pickAccountWatch(
+  watches: Array<{ creatorId: string; threadKey: string | null }>,
+): AccountWatch | null {
+  return listAccountWatches(watches)[0] ?? null;
+}
+
+/** Con la pestaña de respaldo (un perfil, una cuenta a la vez) se cambia de creadora tras este tiempo. */
+export const ROTATE_DWELL_MS = 60_000;
+
+/**
+ * Respaldo con navegador: el perfil solo admite una cuenta a la vez. Se queda con la actual
+ * mientras sea la única o no haya pasado `dwellMs`; después pasa a la que lleva más tiempo sin
+ * turno (las nunca servidas primero), y a igual turno la que más gente mira.
+ * La lectura firmada no usa esto: cada cuenta tiene su propia cola y ritmo.
+ */
+export function pickRotatingWatch<T extends { creatorId: string; watchers: number }>(
+  list: readonly T[],
+  current: { creatorId: string | null; since: number },
+  served: ReadonlyMap<string, number>,
+  now: number,
+  dwellMs = ROTATE_DWELL_MS,
+): T | null {
+  if (list.length === 0) return null;
+  const stay = list.find((item) => item.creatorId === current.creatorId);
+  if (stay && (list.length === 1 || now - current.since < dwellMs)) return stay;
+  const others = list.filter((item) => item.creatorId !== current.creatorId);
+  const pool = others.length > 0 ? others : list;
+  return [...pool].sort((left, right) => {
+    const leftAt = served.get(left.creatorId) ?? 0;
+    const rightAt = served.get(right.creatorId) ?? 0;
+    return leftAt - rightAt || right.watchers - left.watchers || left.creatorId.localeCompare(right.creatorId);
+  })[0] ?? null;
 }
 
 /**
@@ -122,4 +152,24 @@ export function planWatch(input: {
   const sinceNav = input.lastNavAt == null || input.now - input.lastNavAt >= fallback;
   if (quiet && reloadDue && sinceNav) return "reload";
   return "hold";
+}
+
+/** Una cuenta cuenta como escuchada si su última lectura de la escucha salió bien hace menos de esto. */
+export const LISTEN_FRESH_MS = 30_000;
+
+/**
+ * El barrido programado deja fuera las cuentas que la escucha acaba de leer bien:
+ * su hilo abierto (2 s), la primera página (15 s) y la lista completa (2 min) ya van por ahí.
+ * Si la escucha falla (sin sesión firmada, pausa), la cuenta vuelve al barrido.
+ */
+export function unlistenedAccounts<T extends { accountId: string }>(
+  accounts: readonly T[],
+  lastListenOkAt: ReadonlyMap<string, number>,
+  now: number,
+  freshMs = LISTEN_FRESH_MS,
+): T[] {
+  return accounts.filter((account) => {
+    const at = lastListenOkAt.get(account.accountId);
+    return at == null || now - at >= freshMs;
+  });
 }

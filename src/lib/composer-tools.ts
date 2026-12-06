@@ -119,6 +119,16 @@ export function authorLabel(name: string | null, automatic: boolean | null): str
 }
 
 /**
+ * Nombre de quien escribió el mensaje, para citarlo al responder.
+ * El fan lleva su nombre; un chatter del CRM, el suyo; lo que viene de fuera (OnlyFans, Infloww,
+ * automático) no lleva nombre de chatter y sale como «Cuenta».
+ */
+export function replyAuthorName(message: { fromFan: boolean; authorName: string | null }, fanName: string): string {
+  if (message.fromFan) return fanName;
+  return authorLabel(message.authorName, false);
+}
+
+/**
  * Los tres colores de texto que documenta OnlyFans para el editor
  * (clases m-editor-fc__gray, m-editor-fc__blue-1 y m-editor-fc__blue-2).
  */

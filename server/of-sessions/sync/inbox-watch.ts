@@ -5,7 +5,7 @@ import { openWorkPage } from "../sessions/work-page.ts";
 import { closeIfIdle } from "../live/pages.ts";
 import { chatPageUrl, classifyChatPath, isUsersDirectoryUrl, parseChatList, parseChatMessages, parsePreviewMessages, parseUsersDirectory, type ChatMessage, type ChatThread, type ChatUser } from "./chats.ts";
 import { parseLivePayload } from "./live-frames.ts";
-import { FALLBACK_RELOAD_MS, nextFallbackThread, WATCH_IDLE_MS, type WatchedThread } from "./watch-plan.ts";
+import { FALLBACK_RELOAD_MS, nextFallbackThread, pickRotatingWatch, WATCH_IDLE_MS, type WatchedThread } from "./watch-plan.ts";
 
 /** La lista se vuelve a pedir. Si no, un chat nuevo no entra en la bandeja. */
 export const LIST_RELOAD_MS = 15_000;
@@ -38,13 +38,20 @@ export type WatchSession = {
 };
 
 /**
- * Una pestaña por cuenta. No envía frames ni llama a la API.
+ * Con `pullList` (lo normal con sesión firmada) cada creadora con bandeja abierta se lee por su cuenta:
+ * su hilo abierto cada 2 s si va bien y cada 15 s si no, con la cola y el ritmo de esa cuenta
+ * (no se lanza más de una lectura a la vez por cuenta aquí, y la cola de la cuenta pone el resto).
+ * Sin `pullList` queda el respaldo de una pestaña: el perfil solo admite una cuenta a la vez,
+ * así que rota entre creadoras. No envía frames ni llama a la API.
  * El WebSocket de esa página trae todos los chats. Sin socket, recarga
  * los hilos vigilados de uno en uno.
  */
 export async function runInboxWatch(input: {
   stopped: () => boolean;
-  target: () => WatchTarget | null;
+  /** Una sola creadora. Si se da `targets`, no se usa. */
+  target?: () => WatchTarget | null;
+  /** Todas las creadoras con bandeja abierta, la que más gente mira primero. */
+  targets?: () => WatchTarget[];
   open: (accountId: string) => Promise<WatchSession>;
   save: (creatorId: string, messages: ChatMessage[]) => Promise<void>;
   saveThreads?: (creatorId: string, threads: ChatThread[]) => Promise<void>;
@@ -59,8 +66,11 @@ export async function runInboxWatch(input: {
   onNavigate?: (threadKey: string | null) => void;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  /** Líneas de log sin datos del chatter: rotación de creadoras y socket sin mensajes. */
+  log?: (line: string) => void;
   fallbackMs?: number;
   idleMs?: number;
+  dwellMs?: number;
 }): Promise<void> {
   const fallbackMs = input.fallbackMs ?? FALLBACK_RELOAD_MS;
   const idleMs = input.idleMs ?? WATCH_IDLE_MS;
@@ -86,16 +96,24 @@ export async function runInboxWatch(input: {
     input.onNavigate?.(null);
   };
 
+  const listTargets = (): WatchTarget[] => {
+    if (input.targets) return input.targets().filter((item) => item.watchers > 0);
+    const one = input.target?.() ?? null;
+    return one && one.watchers > 0 ? [one] : [];
+  };
+  // Lectura firmada: una lectura a la vez por cuenta y un reloj propio por cuenta.
+  const pulls = new Map<string, { nextAt: number; running: boolean }>();
+  const inflight = new Set<Promise<void>>();
+  // Respaldo con navegador: turno de cada creadora.
+  const rotation = { creatorId: null as string | null, since: 0 };
+  const served = new Map<string, number>();
+  let socketQuiet = false;
+
   while (!input.stopped()) {
-    const target = input.target();
+    const all = listTargets();
     const now = input.now();
-    if (target && target.watchers > 0) lastWatcherAt = now;
-    if (blockedUntil != null && now < blockedUntil) {
-      if (session) await shut();
-      await input.sleep(200);
-      continue;
-    }
-    if (!target || target.watchers <= 0) {
+    if (all.length > 0) lastWatcherAt = now;
+    if (all.length === 0) {
       if (now - lastWatcherAt >= idleMs) {
         await shut();
         break;
@@ -103,18 +121,47 @@ export async function runInboxWatch(input: {
       await input.sleep(200);
       continue;
     }
-    if (!session || accountId !== target.accountId) {
-      if (input.pullList) {
-        const pulled = await pullSigned(input, target);
-        if (pulled.waitMs > 0) {
-          blockedUntil = input.now() + pulled.waitMs;
-          await input.sleep(200);
-          continue;
-        }
-        if (pulled.ok) lastUsefulAt = input.now();
-        await input.sleep(pulled.ok ? OPEN_CYCLE_MS : LIST_RELOAD_MS);
-        continue;
+    if (input.pullList) {
+      const seen = new Set<string>();
+      for (const item of all) {
+        if (seen.has(item.accountId)) continue;
+        seen.add(item.accountId);
+        const state = pulls.get(item.accountId) ?? { nextAt: 0, running: false };
+        pulls.set(item.accountId, state);
+        if (state.running || now < state.nextAt) continue;
+        state.running = true;
+        const job: Promise<void> = pullSigned(input, item).then((pulled) => {
+          const at = input.now();
+          state.running = false;
+          state.nextAt = at + (pulled.waitMs > 0 ? pulled.waitMs : pulled.ok ? OPEN_CYCLE_MS : LIST_RELOAD_MS);
+        }).finally(() => {
+          inflight.delete(job);
+        });
+        inflight.add(job);
       }
+      for (const [id, state] of pulls) {
+        if (!seen.has(id) && !state.running && now >= state.nextAt) pulls.delete(id);
+      }
+      // Si todas las cuentas están leyendo, no hay nada que repartir: se espera a la primera que acabe.
+      const idle = [...seen].some((id) => pulls.get(id)?.running !== true);
+      if (!idle && inflight.size > 0) await Promise.race([...inflight]);
+      else await input.sleep(200);
+      continue;
+    }
+    const picked = pickRotatingWatch(all, rotation, served, now, input.dwellMs);
+    const target = picked ?? all[0]!;
+    if (rotation.creatorId !== target.creatorId) {
+      if (rotation.creatorId != null) input.log?.(`[fanlink:chat] escucha rota a creator=${target.creatorId} creadoras=${all.length}`);
+      rotation.creatorId = target.creatorId;
+      rotation.since = now;
+    }
+    served.set(target.creatorId, now);
+    if (blockedUntil != null && now < blockedUntil) {
+      if (session) await shut();
+      await input.sleep(200);
+      continue;
+    }
+    if (!session || accountId !== target.accountId) {
       await shut();
       try {
         session = await input.open(target.accountId);
@@ -159,25 +206,18 @@ export async function runInboxWatch(input: {
       }
     }
     const quiet = lastUsefulAt == null || now - lastUsefulAt >= fallbackMs;
+    const silent = lastUsefulAt != null && now - lastUsefulAt >= fallbackMs;
+    if (silent !== socketQuiet) {
+      socketQuiet = silent;
+      input.log?.(silent
+        ? `[fanlink:chat] escucha sin mensajes del socket en ${Math.round(fallbackMs / 1000)} s: recarga la lista cada ${Math.round(LIST_RELOAD_MS / 1000)} s y los hilos vigilados`
+        : "[fanlink:chat] escucha: el socket vuelve a traer mensajes");
+    }
     const next = quiet
       ? nextFallbackThread(target.threads, reloadedAt, openedAt, lastGlobalReloadAt, now, fallbackMs)
       : null;
     const listAge = lastListReloadAt == null ? 0 : now - lastListReloadAt;
     const listDue = session != null && lastListReloadAt != null && listAge >= LIST_RELOAD_MS;
-    if (listDue && input.pullList) {
-      const pulled = await pullSigned(input, target);
-      if (pulled.waitMs > 0) {
-        blockedUntil = input.now() + pulled.waitMs;
-        await input.sleep(200);
-        continue;
-      }
-      if (pulled.ok) {
-        lastListReloadAt = input.now();
-        lastUsefulAt = input.now();
-        await input.sleep(200);
-        continue;
-      }
-    }
     if (listDue && session) {
       input.onNavigate?.(null);
       const status = await session.goto(target.chatsUrl);
@@ -204,6 +244,7 @@ export async function runInboxWatch(input: {
     }
     await input.sleep(200);
   }
+  await Promise.allSettled([...inflight]);
   await shut();
 }
 
