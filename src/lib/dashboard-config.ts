@@ -1,4 +1,5 @@
 import {
+  agencyEarningsReady,
   changeRatio,
   creatorReport,
   syncedKindGross,
@@ -398,7 +399,8 @@ export function buildSummary(input: {
   const owner = input.role === "owner";
   const transactions = owner ? input.reads.flatMap((read) => read.transactions ?? []) : [];
   const earnings = owner ? input.reads.flatMap((read) => read.earnings ?? []) : [];
-  const earningsSynced = owner && input.reads.some((read) => Boolean(read.earningsSyncedAt));
+  // Si alguna cuenta no tiene gráfico ni movimientos en el periodo, no se publica un 0 $ de la agencia.
+  const earningsSynced = owner && agencyEarningsReady(input.now, input.period, input.reads);
   const syncedFans = input.reads.filter((read) => read.fansSyncedAt);
   const fansSynced = syncedFans.length > 0;
   const report = creatorReport({

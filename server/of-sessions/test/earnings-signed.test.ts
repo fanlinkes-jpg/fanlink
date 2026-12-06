@@ -13,6 +13,7 @@ import {
   reasonWithoutEarnings,
   saveSignedEarnings,
   shouldReadSignedEarnings,
+  resolveSignedEarnings,
   signedEarningsLogLine,
   signedEarningsWarning,
   type SignedEarningsRead,
@@ -285,6 +286,31 @@ test("un cero real (gráfico vacío) pone a 0 solo la ventana y deja estado ok s
     assert.equal(state?.last_reason, null);
     assert.equal(state?.consecutive_failures, 0);
     assert.ok(state?.earnings_synced_at);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("B1: un gráfico vacío en una cuenta que factura no pisa la ventana con ceros (filas > 0 o movimientos en la ventana)", async () => {
+  const { pg, sql } = await database();
+  try {
+    const good = await readSignedEarnings({ get: getOf(okPage({ chartAmount: [{ date: "2026-12-01", count: 50 }] })), now: NOW });
+    assert.equal((await saveSignedEarnings(sql, "f", good, NOW)).written, true);
+    const emptyRaw = await readSignedEarnings({ get: getOf(okPage({ chartAmount: [] })), now: NOW });
+    assert.equal(emptyRaw.outcome, "empty");
+    const empty = await resolveSignedEarnings(sql, "f", emptyRaw);
+    assert.equal(empty.outcome, "changed");
+    assert.equal((await saveSignedEarnings(sql, "f", empty, NOW)).written, false);
+    // Defensa: aunque se llame a save con el empty sin resolver, tampoco escribe.
+    assert.equal((await saveSignedEarnings(sql, "f", emptyRaw, NOW)).written, false);
+    assert.deepEqual(await earnings(sql, "f"), [{ day: "2026-12-01", kind: "total", amount_cents: 5000 }]);
+
+    const txs = [{ txKey: "t-win", occurredAt: "2026-12-01T10:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" as const, fanKey: null, currency: "USD" }];
+    await saveCreatorRead(sql, "tx", read({ transactions: txs, earnings: [], earningsCaptured: true, reason: null }), NOW);
+    const emptyTx = await resolveSignedEarnings(sql, "tx", emptyRaw);
+    assert.equal(emptyTx.outcome, "changed");
+    assert.equal((await saveSignedEarnings(sql, "tx", emptyTx, NOW)).written, false);
+    assert.deepEqual(await earnings(sql, "tx"), []);
   } finally {
     await pg.close();
   }

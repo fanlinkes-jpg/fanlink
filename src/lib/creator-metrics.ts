@@ -81,6 +81,32 @@ export function creatorReport(input: {
   };
 }
 
+/**
+ * Una cuenta tiene datos de ingresos en el periodo si se vio un gráfico (aunque sea de ceros) o hay movimientos en ese
+ * periodo. En el total de la agencia, si alguna cuenta no los tiene, no se publica un 0 $ (es «Sin datos»).
+ */
+export function accountHasEarningsData(input: {
+  now: Date;
+  period: MetricPeriod;
+  transactions: MetricTx[];
+  earnings: MetricEarning[];
+}): boolean {
+  if (input.earnings.length > 0) return true;
+  const { start, end } = bounds(input.now, input.period);
+  return input.transactions.some((row) => inRange(row.occurredAt, start, end));
+}
+
+/** Todas las cuentas del agregado tienen datos de ingresos en el periodo. Sin lecturas, no. */
+export function agencyEarningsReady(
+  now: Date,
+  period: MetricPeriod,
+  reads: Array<{ transactions?: MetricTx[] | null; earnings?: MetricEarning[] | null }>,
+): boolean {
+  return reads.length > 0 && reads.every((row) =>
+    accountHasEarningsData({ now, period, transactions: row.transactions ?? [], earnings: row.earnings ?? [] }),
+  );
+}
+
 export function changeRatio(current: number | null, previous: number | null): number | null {
   if (current == null || previous == null || previous === 0) return null;
   return (current - previous) / previous;

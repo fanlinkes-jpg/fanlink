@@ -1,5 +1,5 @@
 import { canManageOfSessions, canSeeAgencyEarnings } from "../../../src/lib/access-policy.ts";
-import { changeRatio, creatorReport, type MetricEarning, type MetricFan, type MetricTx } from "../../../src/lib/creator-metrics.ts";
+import { agencyEarningsReady, changeRatio, creatorReport, type MetricEarning, type MetricFan, type MetricTx } from "../../../src/lib/creator-metrics.ts";
 import { dashboardCreatorIds } from "../../../src/lib/dashboard-config.ts";
 
 import { isLiveChromeFailedError, isProxyRequiredError, isSupervisorStoppedError, LIVE_CHROME_FAILED_LABEL, PROXY_REQUIRED_LABEL, SUPERVISOR_STOPPED_LABEL } from "../sessions/browser-supervisor.ts";
@@ -47,14 +47,14 @@ export function dashboardViewFor(input: {
   const owner = canSeeAgencyEarnings(input.access);
   const bundle = {
     now: input.now,
-    earningsSynced: reads.some((row) => row.earningsSyncedAt),
     fansSynced: reads.some((row) => row.fansSyncedAt),
     transactions: owner ? reads.flatMap((row) => row.transactions) : [],
     earnings: owner ? reads.flatMap((row) => row.earnings) : [],
     fans: reads.flatMap((row) => row.fans),
   };
-  const day = creatorReport({ ...bundle, period: "day" });
-  const month = creatorReport({ ...bundle, period: "month" });
+  // Si alguna cuenta no tiene gráfico ni movimientos en el periodo, el total no es un 0 $ (los ceros de otra no tapan «Sin datos»).
+  const day = creatorReport({ ...bundle, period: "day", earningsSynced: owner && agencyEarningsReady(input.now, "day", reads) });
+  const month = creatorReport({ ...bundle, period: "month", earningsSynced: owner && agencyEarningsReady(input.now, "month", reads) });
   const whales = reads.flatMap((row) =>
     row.fans
       .filter((fan) => fan.renewAuto === false && fan.spentCents != null && fan.spentCents >= 10_000)
