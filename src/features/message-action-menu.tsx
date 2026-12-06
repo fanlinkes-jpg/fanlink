@@ -1,6 +1,81 @@
 import { Bookmark, Copy, Flag, Heart, Pin, Reply, Undo2, EyeOff } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { messageMenuItems, type MessageMenuAction } from "@/lib/message-actions";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { messageMenuItems, type MessageMenuAction, type MessageMenuItem } from "@/lib/message-actions";
+
+/** Mismo corte que el hilo a pantalla completa (`md:` en real-chats). */
+const MOBILE_MENU_MQ = "(max-width: 767px)";
+const VIEWPORT_PAD = 8;
+const POPOVER_WIDTH = 224;
+
+function useMobileMessageMenu() {
+  const [mobile, setMobile] = useState(() => typeof window !== "undefined" && window.matchMedia(MOBILE_MENU_MQ).matches);
+  useEffect(() => {
+    const media = window.matchMedia(MOBILE_MENU_MQ);
+    const sync = () => setMobile(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+  return mobile;
+}
+
+function popoverPosition(anchor: DOMRect, menu: DOMRect, fromFan: boolean): { top: number; left: number } {
+  const viewW = window.innerWidth;
+  const viewH = window.innerHeight;
+  let left = fromFan ? anchor.left : anchor.right - menu.width;
+  left = Math.min(Math.max(VIEWPORT_PAD, left), Math.max(VIEWPORT_PAD, viewW - menu.width - VIEWPORT_PAD));
+  const below = anchor.bottom + 4;
+  const above = anchor.top - menu.height - 4;
+  let top = below + menu.height <= viewH - VIEWPORT_PAD ? below : above;
+  top = Math.min(Math.max(VIEWPORT_PAD, top), Math.max(VIEWPORT_PAD, viewH - menu.height - VIEWPORT_PAD));
+  return { top, left };
+}
+
+function MenuItemList({
+  items,
+  busy,
+  compact,
+  onChoose,
+}: {
+  items: MessageMenuItem[];
+  busy: boolean;
+  compact: boolean;
+  onChoose: (action: MessageMenuAction) => void;
+}) {
+  return (
+    <>
+      {items.map((item) => {
+        const Icon = ICONS[item.action];
+        return (
+          <div key={item.action}>
+            {item.separatorBefore ? <div className="my-1 border-t border-[#eceff5]" role="separator" /> : null}
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!item.enabled || busy}
+              title={item.hint ?? item.label}
+              data-action={item.action}
+              className={`flex w-full items-center gap-3 text-left ${
+                compact ? "px-3.5 py-2.5 text-[14px]" : "min-h-11 px-4 py-3 text-[16px]"
+              } ${
+                item.enabled ? (item.danger ? "text-[#c0392b] hover:bg-[#fef4f3]" : "text-[#1d2433] hover:bg-[#f4f7ff]") : "cursor-not-allowed text-[#b0b6c0]"
+              } disabled:cursor-not-allowed`}
+              onClick={() => {
+                if (!item.enabled || busy) return;
+                onChoose(item.action);
+              }}
+            >
+              <Icon className={`h-4 w-4 shrink-0 ${item.action === "unlike" ? "fill-current text-[#e11d48]" : item.action === "unbookmark" || item.action === "unpin" ? "fill-current" : ""}`} aria-hidden />
+              <span className="flex-1">{item.label}</span>
+              {!item.enabled ? <span className="text-[11px] text-[#9aa3b2]">{item.hint}</span> : null}
+            </button>
+          </div>
+        );
+      })}
+    </>
+  );
+}
 
 const ICONS: Record<MessageMenuAction, typeof Copy> = {
   copy: Copy,
@@ -35,12 +110,28 @@ export function MessageActionMenu({
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const items = messageMenuItems({ fromFan, liked, pinned, bookmarked, unsended });
+  const mobile = useMobileMessageMenu();
+  const [popover, setPopover] = useState<{ top: number; left: number } | null>(null);
+  const canPortal = typeof document !== "undefined";
+
+  function closeMenu() {
+    setOpen(false);
+  }
+
+  function choose(action: MessageMenuAction) {
+    setOpen(false);
+    onAction(action);
+  }
 
   useEffect(() => {
     if (!open) return;
     const close = (event: MouseEvent) => {
-      if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (root.current?.contains(target) || menu.current?.contains(target)) return;
+      setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);
@@ -53,10 +144,75 @@ export function MessageActionMenu({
     };
   }, [open]);
 
+  useLayoutEffect(() => {
+    if (!open || mobile) {
+      setPopover(null);
+      return;
+    }
+    const place = () => {
+      const anchor = button.current?.getBoundingClientRect();
+      const box = menu.current?.getBoundingClientRect();
+      if (!anchor || !box || box.width === 0) return;
+      setPopover(popoverPosition(anchor, box, fromFan));
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, mobile, fromFan, items.length]);
+
+  useEffect(() => {
+    if (!open || !mobile) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [open, mobile]);
+
+  const panel = !open || !canPortal ? null : mobile ? (
+    <div className="fixed inset-0 z-50" role="presentation" data-testid="message-menu-backdrop" onClick={closeMenu}>
+      <div className="absolute inset-0 bg-[#1d2433]/40" />
+      <div
+        ref={menu}
+        role="menu"
+        aria-label="Opciones del mensaje"
+        data-testid="message-menu"
+        className="absolute inset-x-0 bottom-0 rounded-t-2xl bg-white pt-2 shadow-[0_-10px_30px_-12px_rgba(29,36,51,0.35)]"
+        style={{ paddingBottom: "max(8px, env(safe-area-inset-bottom))" }}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-[#e6e8ee]" aria-hidden />
+        <MenuItemList items={items} busy={busy} compact={false} onChoose={choose} />
+      </div>
+    </div>
+  ) : (
+    <div
+      ref={menu}
+      role="menu"
+      aria-label="Opciones del mensaje"
+      data-testid="message-menu"
+      style={{
+        position: "fixed",
+        top: popover?.top ?? 0,
+        left: popover?.left ?? 0,
+        width: POPOVER_WIDTH,
+        visibility: popover ? "visible" : "hidden",
+      }}
+      className="z-50 overflow-hidden rounded-2xl border border-[#eceff5] bg-white py-1 shadow-[0_10px_30px_-12px_rgba(29,36,51,0.35)]"
+    >
+      <MenuItemList items={items} busy={busy} compact={true} onChoose={choose} />
+    </div>
+  );
+
   return (
-    <div ref={root} className={`relative ${open ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"} transition-opacity`}>
+    <div ref={root} className={`relative ${open ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100"} transition-opacity`}>
       <button
         type="button"
+        ref={button}
         aria-label="Opciones del mensaje"
         aria-expanded={open}
         aria-haspopup="menu"
@@ -66,41 +222,7 @@ export function MessageActionMenu({
       >
         <span className="flex h-4 w-4 items-center justify-center text-[18px] leading-none" aria-hidden>⋮</span>
       </button>
-      {open ? (
-        <div
-          role="menu"
-          data-testid="message-menu"
-          className={`absolute z-30 mt-1 w-56 overflow-hidden rounded-2xl border border-[#eceff5] bg-white py-1 shadow-[0_10px_30px_-12px_rgba(29,36,51,0.35)] ${fromFan ? "left-0" : "right-0"}`}
-        >
-          {items.map((item) => {
-            const Icon = ICONS[item.action];
-            return (
-              <div key={item.action}>
-                {item.separatorBefore ? <div className="my-1 border-t border-[#eceff5]" role="separator" /> : null}
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!item.enabled || busy}
-                  title={item.hint ?? item.label}
-                  data-action={item.action}
-                  className={`flex w-full items-center gap-3 px-3.5 py-2.5 text-left text-[14px] ${
-                    item.enabled ? (item.danger ? "text-[#c0392b] hover:bg-[#fef4f3]" : "text-[#1d2433] hover:bg-[#f4f7ff]") : "cursor-not-allowed text-[#b0b6c0]"
-                  } disabled:cursor-not-allowed`}
-                  onClick={() => {
-                    if (!item.enabled || busy) return;
-                    setOpen(false);
-                    onAction(item.action);
-                  }}
-                >
-                  <Icon className={`h-4 w-4 shrink-0 ${item.action === "unlike" ? "fill-current text-[#e11d48]" : item.action === "unbookmark" || item.action === "unpin" ? "fill-current" : ""}`} aria-hidden />
-                  <span className="flex-1">{item.label}</span>
-                  {!item.enabled ? <span className="text-[11px] text-[#9aa3b2]">{item.hint}</span> : null}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
+      {panel ? createPortal(panel, document.body) : null}
     </div>
   );
 }
