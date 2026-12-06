@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useCurrentUser } from "@/lib/auth/use-current-user";
 import { useCrm } from "@/lib/crm";
 import { adoptStaffDisplayName, loadWorkspace, saveWorkspace, snapshot, type SharedSlice } from "@/lib/workspace";
-import { createWorkspaceSaver, registerWorkspaceReload } from "@/lib/workspace-sync";
+import { createWorkspaceSaver, mergeWorkspaceFields, registerWorkspaceReload, sameWorkspaceValue } from "@/lib/workspace-sync";
 import { friendlyError, isTransientError, workspacePollMs } from "@/lib/user-error";
 
 const LEGACY_KEY = "fanlink-management-v2";
@@ -63,15 +63,19 @@ export function SessionSync() {
         const id = useCrm.getState().teamAccess?.userId ?? "";
         return id || null;
       },
-      apply: (state, version, notice) => {
+      apply: (state, version, notice, localBase) => {
+        // CDF-48: lo que se escribió en pantalla después de la copia que se mezcló se reaplica encima.
+        const screen = snapshot(useCrm.getState());
+        const shown = mergeWorkspaceFields(localBase, screen, state, true) as SharedSlice;
         applying = true;
         useCrm.setState({
-          ...(state as SharedSlice),
+          ...shown,
           workspaceNotice: notice,
           workspaceReady: true,
         });
         saver.reset(version, state);
         applying = false;
+        if (!sameWorkspaceValue(shown, state) && !sameWorkspaceValue(screen, localBase)) saver.push(shown);
       },
       notice: (message) => {
         useCrm.setState({ workspaceNotice: message });
@@ -139,9 +143,16 @@ export function SessionSync() {
       }
       dropLegacy();
       if (remote.version === saver.knownVersion() && ready) return;
+      // CDF-48: con un guardado en vuelo, el propio guardado mezcla al volver; no se pisa la pantalla.
+      if (ready && saver.busy()) return;
+      const known = saver.baseState();
+      const screen = ready ? snapshot(useCrm.getState()) : null;
+      const unsaved = Boolean(known && screen && !sameWorkspaceValue(known, screen));
+      // Cambios en pantalla aún sin guardar (dentro de los 700 ms): se mezclan con la copia nueva.
+      const shown = unsaved && known && screen ? (mergeWorkspaceFields(known, screen, remote.state, true) as SharedSlice) : remote.state;
       applying = true;
       useCrm.setState({
-        ...remote.state,
+        ...shown,
         workspaceReady: true,
         teamAccess: remote.access,
         workspaceNotice: null,
@@ -149,6 +160,7 @@ export function SessionSync() {
       saver.reset(remote.version, remote.state);
       applying = false;
       ready = true;
+      if (unsaved && !sameWorkspaceValue(shown, remote.state)) saver.push(shown);
     }
 
     const schedulePull = () => {

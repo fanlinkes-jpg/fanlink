@@ -4,7 +4,7 @@ import { backoffDelayMs } from "./backoff.ts";
 import { fetchSignedVault, vaultPageReason, VAULT_MEDIA_LIMIT, type SignedVaultRead } from "./of-chat-api.ts";
 import type { ReadSql } from "./store.ts";
 import { folderMediaCap, mediaStateHits, mergeVaultList, parseVaultBundle, vaultAllList, vaultFolderMark, vaultKeyNames, vaultMediaMatching, vaultPayloadKind, type VaultFile, type VaultList } from "./vault-model.ts";
-import { beginVaultTail, clearVaultPace, finishVaultTail, folderCursorState, forgetFolderCursor, listMediaDown, noteListMediaDown, pauseVaultRate, recordFolderRead, rememberFolderCursor, rememberFolderCut, shareFolderRead, vaultPageWaitMs, vaultTailLive, VAULT_FOLDER_BATCH, VAULT_FOLDER_CUT_PASSES, VAULT_FOLDER_GAP_MS } from "./vault-pace.ts";
+import { beginVaultTail, clearVaultPace, finishVaultTail, folderCursorState, forgetFolderCursor, folderReadPromoted, listMediaDown, noteListMediaDown, pauseVaultRate, recordFolderRead, rememberFolderCursor, rememberFolderCut, shareFolderRead, vaultPageWaitMs, vaultTailLive, VAULT_FOLDER_BATCH, VAULT_FOLDER_CUT_PASSES, VAULT_FOLDER_GAP_MS } from "./vault-pace.ts";
 import { finishListMembers, listMemberCount, mirroredFolderItems, persistVaultRead, storedFolderCounts } from "./vault-store.ts";
 
 /** Mínimo entre páginas de la bóveda. El hueco real suma un jitter. */
@@ -240,7 +240,7 @@ async function walkOne(
   listName: string | null = null,
   singlePage = false,
 ): Promise<PageWalk> {
-  return shareFolderRead(input.creatorId, listId, () => readFolderWalk(input, listId, start, includeLists, budget, store, listName, singlePage));
+  return shareFolderRead(input.creatorId, listId, () => readFolderWalk(input, listId, start, includeLists, budget, store, listName, singlePage), !input.background);
 }
 
 async function readFolderWalk(
@@ -578,7 +578,10 @@ function vaultDeps(input: WalkInput): { fetch: typeof fetch; now: () => number; 
 
 async function readVaultPage(input: WalkInput, listId: string, offset: number, includeLists: boolean, listName: string | null, expectMedia = false, forceWebList = false): Promise<SignedVaultRead> {
   try {
-    return await fetchSignedVault(input.state, vaultDeps(input), listId, offset, {
+    // CDF-49: si un chatter abrió esta carpeta mientras la leía el fondo, las páginas que quedan van con su prioridad.
+    const lane = vaultDeps(input);
+    const priority = input.background ? () => (folderReadPromoted(input.creatorId, listId) ? "ui" as const : "background" as const) : lane.priority;
+    return await fetchSignedVault(input.state, { ...lane, priority }, listId, offset, {
       includeLists,
       includeMedia: true,
       listName,

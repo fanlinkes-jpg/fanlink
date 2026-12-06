@@ -395,8 +395,9 @@ function chartRows(record: Record<string, unknown>, kind: EarningKind, currency:
   if (!Array.isArray(chart)) return false;
   const points: Array<{ day: string; cents: number }> = [];
   for (const item of chart.slice(0, 400)) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const point = item as Record<string, unknown>;
+    if (!item || typeof item !== "object") continue;
+    // Punto como par `[fecha, importe]` (lo que ya mira dateShapeOfBody en point[0]). Sin probar contra OnlyFans.
+    const point = (Array.isArray(item) ? { date: item[0], count: item[1] } : item) as Record<string, unknown>;
     const day = DATE_KEYS.map((key) => chartDayOf(point[key])).find((value) => value != null) ?? null;
     const amount = cents(point.count ?? point.amount ?? point.value);
     if (day && amount != null) points.push({ day, cents: amount });
