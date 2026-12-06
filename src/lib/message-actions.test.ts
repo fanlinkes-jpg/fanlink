@@ -2,29 +2,30 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { messageMenuItems, replyBarTitle, replyQuoteText, replyQuoteWhen } from "./message-actions.ts";
 
-test("el menú del fan tiene las opciones de OnlyFans y deja desactivadas las sin ruta confirmada", () => {
-  const items = messageMenuItems({ fromFan: true, liked: false });
+test("el menú del fan tiene las opciones de OnlyFans y deja activas las rutas del bundle", () => {
+  const items = messageMenuItems({ fromFan: true, liked: false, pinned: false, bookmarked: false });
   assert.deepEqual(items.map((item) => item.action), ["copy", "like", "reply", "bookmark", "pin", "hide", "report"]);
   assert.equal(items.find((item) => item.action === "copy")?.enabled, true);
   assert.equal(items.find((item) => item.action === "like")?.label, "Me gusta");
   assert.equal(items.find((item) => item.action === "reply")?.enabled, true);
+  assert.equal(items.find((item) => item.action === "bookmark")?.enabled, true);
+  assert.equal(items.find((item) => item.action === "pin")?.enabled, true);
   assert.equal(items.find((item) => item.action === "hide")?.enabled, true);
   assert.equal(items.find((item) => item.action === "hide")?.separatorBefore, true);
-  for (const action of ["bookmark", "pin", "report"] as const) {
-    const item = items.find((row) => row.action === action);
-    assert.equal(item?.enabled, false);
-    assert.equal(item?.hint, "Próximamente");
-  }
+  assert.equal(items.find((item) => item.action === "report")?.enabled, true);
+  assert.equal(items.find((item) => item.action === "report")?.danger, true);
   assert.equal(items.some((item) => item.action === "unsend"), false);
 });
 
-test("en un mensaje propio aparece Cancelar envío desactivado y Me gusta se puede quitar", () => {
-  const items = messageMenuItems({ fromFan: false, liked: true });
+test("en un mensaje propio aparece Cancelar envío y se puede quitar el marcador, el pin y el me gusta", () => {
+  const items = messageMenuItems({ fromFan: false, liked: true, pinned: true, bookmarked: true });
   assert.equal(items.find((item) => item.action === "unlike")?.label, "Quitar me gusta");
+  assert.equal(items.find((item) => item.action === "unbookmark")?.label, "Eliminar marcador");
+  assert.equal(items.find((item) => item.action === "unpin")?.label, "Desanclar");
   const unsend = items.find((item) => item.action === "unsend");
-  assert.equal(unsend?.enabled, false);
-  assert.equal(unsend?.hint, "Próximamente");
+  assert.equal(unsend?.enabled, true);
   assert.equal(unsend?.danger, true);
+  assert.equal(items.some((item) => item.action === "hide" || item.action === "report"), false);
 });
 
 test("la barra de respuesta usa el nombre, Hoy y la hora de Madrid", () => {

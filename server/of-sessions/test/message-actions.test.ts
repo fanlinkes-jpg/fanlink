@@ -2,11 +2,19 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 import {
+  bookmarkBody,
   likeBody,
   messageActionPlan,
+  messageBookmarkPath,
   messageHidePath,
   messageLikePath,
+  messagePinPath,
+  messageReportPath,
+  messageUnsendPath,
   normalizeMessageActionRequest,
+  normalizeReportReasons,
+  readReportReasons,
+  reportReasonsPath,
   writeMessageAction,
 } from "../sync/message-actions.ts";
 import type { SignRules } from "../sync/of-sign.ts";
@@ -30,7 +38,7 @@ function state(): StorageStateFile {
   };
 }
 
-function harness(status = 200) {
+function harness(status = 200, payload: unknown = { success: true }) {
   const calls: Array<{ method: string; path: string; body: unknown }> = [];
   const deps = {
     rules,
@@ -42,31 +50,33 @@ function harness(status = 200) {
         path: url.pathname + url.search,
         body: init?.body ? JSON.parse(String(init.body)) : null,
       });
-      return { status, ok: status >= 200 && status < 300, json: async () => ({ success: true }) } as unknown as Response;
+      return { status, ok: status >= 200 && status < 300, json: async () => payload } as unknown as Response;
     }) as typeof fetch,
   };
   return { calls, deps };
 }
 
-test("las rutas de like y ocultar solo aceptan ids numéricos", () => {
+const report = { reasonId: "12", issue: "Spam en el chat", signature: true, username: "fan" };
+
+test("las rutas del menú solo aceptan ids numéricos", () => {
   assert.equal(messageLikePath("9001"), "/api2/v2/messages/9001/like");
   assert.equal(messageHidePath("9001"), "/api2/v2/messages/9001/hide");
+  assert.equal(messagePinPath("9001", "482191"), "/api2/v2/messages/9001/pin/user/482191");
+  assert.equal(messagePinPath("9001", "fan"), null);
+  assert.equal(messageUnsendPath("9001"), "/api2/v2/messages/9001");
+  assert.equal(messageBookmarkPath("9001"), "/api2/v2/posts/9001/bookmarks");
+  assert.equal(messageReportPath("9001"), "/api2/v2/messages/9001/report");
+  assert.equal(reportReasonsPath(), "/api2/v2/reports/reasons");
   assert.equal(messageLikePath("9001/../x"), null);
-  assert.equal(messageHidePath("abc"), null);
   assert.deepEqual(likeBody("482191"), { withUserId: 482191 });
-  assert.equal(likeBody("fan"), null);
+  assert.deepEqual(bookmarkBody("55"), { chat_group_id: 55 });
+  assert.equal(bookmarkBody(undefined), null);
 });
 
-test("el plan confirma like, unlike y hide, y deja el resto en Próximamente", () => {
+test("el plan confirma pin, marcador, reportar y cancelar envío con las rutas del bundle", () => {
   assert.deepEqual(messageActionPlan({ action: "like", messageId: "9", fanId: "2" }), {
     ok: true,
     method: "POST",
-    path: "/api2/v2/messages/9/like",
-    body: { withUserId: 2 },
-  });
-  assert.deepEqual(messageActionPlan({ action: "unlike", messageId: "9", fanId: "2" }), {
-    ok: true,
-    method: "DELETE",
     path: "/api2/v2/messages/9/like",
     body: { withUserId: 2 },
   });
@@ -74,17 +84,56 @@ test("el plan confirma like, unlike y hide, y deja el resto en Próximamente", (
     ok: true,
     method: "PUT",
     path: "/api2/v2/messages/9/hide",
-    body: {},
+    body: { withUserId: 2 },
   });
-  for (const action of ["pin", "bookmark", "report", "unsend"] as const) {
-    assert.deepEqual(messageActionPlan({ action, messageId: "9", fanId: "2" }), { ok: false, reason: "Próximamente" });
-  }
+  assert.deepEqual(messageActionPlan({ action: "pin", messageId: "9", fanId: "2" }), {
+    ok: true,
+    method: "POST",
+    path: "/api2/v2/messages/9/pin/user/2",
+    body: null,
+  });
+  assert.deepEqual(messageActionPlan({ action: "unpin", messageId: "9", fanId: "2" }), {
+    ok: true,
+    method: "DELETE",
+    path: "/api2/v2/messages/9/pin/user/2",
+    body: null,
+  });
+  assert.deepEqual(messageActionPlan({ action: "bookmark", messageId: "9", fanId: "2" }), {
+    ok: true,
+    method: "POST",
+    path: "/api2/v2/posts/9/bookmarks",
+    body: null,
+  });
+  assert.deepEqual(messageActionPlan({ action: "unbookmark", messageId: "9", fanId: "2", queueId: "88" }), {
+    ok: true,
+    method: "DELETE",
+    path: "/api2/v2/posts/9/bookmarks",
+    body: { chat_group_id: 88 },
+  });
+  assert.deepEqual(messageActionPlan({ action: "unsend", messageId: "9", fanId: "2" }), {
+    ok: true,
+    method: "DELETE",
+    path: "/api2/v2/messages/9",
+    body: { withUserId: 2 },
+  });
+  assert.deepEqual(messageActionPlan({ action: "report", messageId: "9", fanId: "2", report }), {
+    ok: true,
+    method: "POST",
+    path: "/api2/v2/messages/9/report",
+    body: { issues: ["other"], reasonId: "12", issue: "Spam en el chat", signature: true, username: "fan", withUserId: 2 },
+  });
+  assert.deepEqual(messageActionPlan({ action: "report", messageId: "9", fanId: "2" }), { ok: false, reason: "Confirma el reporte y el motivo." });
 });
 
 test("solo se aceptan peticiones con ids numéricos y una acción conocida", () => {
   assert.deepEqual(normalizeMessageActionRequest({ action: "like", messageId: "9", fanId: "2" }), { action: "like", messageId: "9", fanId: "2" });
   assert.equal(normalizeMessageActionRequest({ action: "copy", messageId: "9", fanId: "2" }), null);
   assert.equal(normalizeMessageActionRequest({ action: "like", messageId: "x", fanId: "2" }), null);
+  assert.equal(normalizeMessageActionRequest({ action: "report", messageId: "9", fanId: "2" }), null);
+  assert.deepEqual(
+    normalizeMessageActionRequest({ action: "report", messageId: "9", fanId: "2", report }),
+    { action: "report", messageId: "9", fanId: "2", report },
+  );
   assert.equal(normalizeMessageActionRequest(null), null);
 });
 
@@ -105,7 +154,7 @@ test("sin el gate de envío no se llama a OnlyFans", async () => {
   }
 });
 
-test("con el gate abierto like, unlike y hide llaman a las rutas confirmadas", async () => {
+test("con el gate abierto las acciones confirmadas del bundle llaman a OnlyFans", async () => {
   const like = harness();
   const liked = await writeMessageAction({
     flag: "true",
@@ -118,32 +167,60 @@ test("con el gate abierto like, unlike y hide llaman a las rutas confirmadas", a
   assert.equal(liked.ok, true);
   assert.deepEqual(like.calls, [{ method: "POST", path: "/api2/v2/messages/9/like", body: { withUserId: 2 } }]);
 
-  const unlike = harness();
-  const unliked = await writeMessageAction({
+  const pin = harness();
+  const pinned = await writeMessageAction({
     flag: "true",
     allowlist: "c1",
     account,
     state: state(),
-    deps: unlike.deps,
-    request: { action: "unlike", messageId: "9", fanId: "2" },
+    deps: pin.deps,
+    request: { action: "pin", messageId: "9", fanId: "2" },
   });
-  assert.equal(unliked.ok, true);
-  assert.deepEqual(unlike.calls, [{ method: "DELETE", path: "/api2/v2/messages/9/like", body: { withUserId: 2 } }]);
+  assert.equal(pinned.ok, true);
+  assert.deepEqual(pin.calls, [{ method: "POST", path: "/api2/v2/messages/9/pin/user/2", body: null }]);
 
-  const hide = harness();
-  const hidden = await writeMessageAction({
+  const bookmark = harness();
+  const marked = await writeMessageAction({
     flag: "true",
     allowlist: "c1",
     account,
     state: state(),
-    deps: hide.deps,
-    request: { action: "hide", messageId: "9", fanId: "2" },
+    deps: bookmark.deps,
+    request: { action: "bookmark", messageId: "9", fanId: "2" },
   });
-  assert.equal(hidden.ok, true);
-  assert.deepEqual(hide.calls, [{ method: "PUT", path: "/api2/v2/messages/9/hide", body: {} }]);
+  assert.equal(marked.ok, true);
+  assert.deepEqual(bookmark.calls, [{ method: "POST", path: "/api2/v2/posts/9/bookmarks", body: null }]);
+
+  const unsend = harness();
+  const canceled = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: unsend.deps,
+    request: { action: "unsend", messageId: "9", fanId: "2" },
+  });
+  assert.equal(canceled.ok, true);
+  assert.deepEqual(unsend.calls, [{ method: "DELETE", path: "/api2/v2/messages/9", body: { withUserId: 2 } }]);
+
+  const reportCall = harness();
+  const reported = await writeMessageAction({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: reportCall.deps,
+    request: { action: "report", messageId: "9", fanId: "2", report },
+  });
+  assert.equal(reported.ok, true);
+  assert.deepEqual(reportCall.calls, [{
+    method: "POST",
+    path: "/api2/v2/messages/9/report",
+    body: { issues: ["other"], reasonId: "12", issue: "Spam en el chat", signature: true, username: "fan", withUserId: 2 },
+  }]);
 });
 
-test("una acción sin ruta confirmada no llama a OnlyFans aunque el gate esté abierto", async () => {
+test("un reporte sin confirmación ni motivo no llama a OnlyFans aunque el gate esté abierto", async () => {
   const { calls, deps } = harness();
   const result = await writeMessageAction({
     flag: "true",
@@ -151,12 +228,41 @@ test("una acción sin ruta confirmada no llama a OnlyFans aunque el gate esté a
     account,
     state: state(),
     deps,
-    request: { action: "unsend", messageId: "9", fanId: "2" },
+    request: { action: "report", messageId: "9", fanId: "2" },
   });
   assert.equal(result.ok, false);
-  assert.equal(result.reason, "Próximamente");
+  assert.equal(result.reason, "Confirma el reporte y el motivo.");
   assert.equal(result.wrote, false);
   assert.equal(calls.length, 0);
+});
+
+test("los motivos de reporte se leen por GET y también respetan el gate", async () => {
+  const closed = harness(200, { list: [{ id: "12", name: "Spam" }] });
+  const denied = await readReportReasons({
+    flag: undefined,
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: closed.deps,
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(closed.calls.length, 0);
+
+  const open = harness(200, { list: [{ id: "12", name: "Spam" }, { title: "sin id" }] });
+  const listed = await readReportReasons({
+    flag: "true",
+    allowlist: "c1",
+    account,
+    state: state(),
+    deps: open.deps,
+  });
+  assert.equal(listed.ok, true);
+  assert.deepEqual(open.calls, [{ method: "GET", path: "/api2/v2/reports/reasons", body: null }]);
+  assert.deepEqual(listed.reasons, [{ id: "12", label: "Spam" }]);
+});
+
+test("normalizeReportReasons ignora entradas sin id", () => {
+  assert.deepEqual(normalizeReportReasons([{ id: "1", title: "Odioso" }, { name: "no" }]), [{ id: "1", label: "Odioso" }]);
 });
 
 test("un rechazo de OnlyFans no se da por hecho", async () => {

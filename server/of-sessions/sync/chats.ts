@@ -64,6 +64,8 @@ export type ChatMessage = {
   mediaPreview?: string | null;
   media?: ChatMedia[] | null;
   liked?: boolean | null;
+  pinned?: boolean | null;
+  bookmarked?: boolean | null;
   replyBody?: string | null;
   eventKind?: "compra" | "propina" | null;
   eventCents?: number | null;
@@ -589,6 +591,8 @@ function messageFrom(
     ...mediaFacts(record),
     media,
     liked: likedFlag(record),
+    pinned: booleanFlag(record, "isPinned"),
+    bookmarked: booleanFlag(record, "isAddedToBookmarks"),
     replyBody: replyText(record),
     eventKind: event?.kind ?? null,
     eventCents: event?.cents ?? null,
@@ -701,6 +705,13 @@ function mediaKind(value: unknown): ChatMedia["kind"] {
 function likedFlag(record: Record<string, unknown>): boolean | null {
   if (typeof record.isLiked === "boolean") return record.isLiked;
   if (typeof record.isFavorite === "boolean") return record.isFavorite;
+  return null;
+}
+
+function booleanFlag(record: Record<string, unknown>, ...keys: string[]): boolean | null {
+  for (const key of keys) {
+    if (typeof record[key] === "boolean") return record[key] as boolean;
+  }
   return null;
 }
 
