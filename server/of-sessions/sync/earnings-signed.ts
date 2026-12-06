@@ -19,8 +19,19 @@ export const EARNINGS_GET_TIMEOUT_MS = 25_000;
 const ORIGIN = "onlyfans";
 
 /** Nombres del rango en la query. Parametrizable: sin probar contra OnlyFans. */
-export type EarningsChartQuery = { startKey: string; endKey: string; startSuffix: string; endSuffix: string };
-export const DEFAULT_EARNINGS_QUERY: EarningsChartQuery = { startKey: "startDate", endKey: "endDate", startSuffix: "", endSuffix: "" };
+export type EarningsChartQuery = { startKey: string; endKey: string; startSuffix: string; endSuffix: string; extra?: string };
+/**
+ * Igual que la URL capturada de Estado de cuenta > Ganancias:
+ * `?startDate=2026-10-29%2000:00:00&endDate=2026-11-28%2023:59:59&withTotal=true&filter[total_amount]=total_amount`.
+ * Sin probar contra OnlyFans desde el servidor (solo se vio en el navegador).
+ */
+export const DEFAULT_EARNINGS_QUERY: EarningsChartQuery = {
+  startKey: "startDate",
+  endKey: "endDate",
+  startSuffix: " 00:00:00",
+  endSuffix: " 23:59:59",
+  extra: "withTotal=true&filter[total_amount]=total_amount",
+};
 
 /** Día natural (AAAA-MM-DD) en Madrid de un instante. */
 export function madridDay(at: Date): string {
@@ -47,9 +58,10 @@ export function earningsDaysFromEnv(raw: string | undefined): number {
 export function earningsChartPath(range: { start: string; end: string }, opts: { by?: string | null; query?: EarningsChartQuery } = {}): string {
   const query = opts.query ?? DEFAULT_EARNINGS_QUERY;
   const params = [
-    `${encodeURIComponent(query.startKey)}=${encodeURIComponent(`${range.start}${query.startSuffix}`)}`,
-    `${encodeURIComponent(query.endKey)}=${encodeURIComponent(`${range.end}${query.endSuffix}`)}`,
+    `${encodeURIComponent(query.startKey)}=${encodeURIComponent(`${range.start}${query.startSuffix}`).replace(/%3A/g, ":")}`,
+    `${encodeURIComponent(query.endKey)}=${encodeURIComponent(`${range.end}${query.endSuffix}`).replace(/%3A/g, ":")}`,
   ];
+  if (query.extra && /^[A-Za-z0-9_\[\]=&]{1,120}$/.test(query.extra)) params.push(query.extra);
   if (opts.by && /^[a-z_]{1,24}$/i.test(opts.by) && chartKindOf(opts.by)) params.push(`by=${encodeURIComponent(opts.by)}`);
   return `${EARNINGS_CHART_PATH}?${params.join("&")}`;
 }
@@ -122,6 +134,10 @@ export type SignedEarningsRead = {
   keys: string[];
   /** Formato (no valor) de la fecha del primer punto, solo para el log. */
   dateFormat: string | null;
+  /** Puntos de `chartAmount` en el cuerpo (todos los bloques), solo para el log. */
+  points: number;
+  /** Filas que el parser sacó pero caen fuera de la ventana pedida (p. ej. si OnlyFans ignora las fechas), solo para el log. */
+  outside: number;
   reason: string | null;
   /** OnlyFans pidió esperar (429): hay que pausar la cuenta. No se reintenta. */
   rateLimited: boolean;
@@ -145,7 +161,7 @@ export async function readSignedEarnings(input: {
 }): Promise<SignedEarningsRead> {
   const range = madridDayRange(input.now, input.days ?? DEFAULT_EARNINGS_DAYS);
   const path = earningsChartPath(range, { by: input.by ?? null, query: input.query });
-  const base = { rows: [] as EarningRow[], keys: [] as string[], dateFormat: null as string | null, range, path: EARNINGS_CHART_PATH, rateLimited: false };
+  const base = { rows: [] as EarningRow[], keys: [] as string[], dateFormat: null as string | null, points: 0, outside: 0, range, path: EARNINGS_CHART_PATH, rateLimited: false };
   // El tiempo máximo vive en el fetch (AbortSignal que se crea al salir la petición, ver el runtime), no aquí: así la espera en la
   // cola de la cuenta no cuenta y no se tira un resultado de una petición que sí salió. `timeoutMs` solo si quien llama lo pide.
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -171,10 +187,13 @@ export async function readSignedEarnings(input: {
   }
   const keys = safeKeys(page.body);
   const dateFormat = dateShapeOfBody(page.body);
-  const rows = parseEarningsJson(page.body, input.now, { by: input.by ?? null }).filter((row) => row.day >= range.start && row.day <= range.end);
-  if (rows.length > 0) return { ...base, outcome: "ok", rows, status: 200, keys, dateFormat, reason: null };
-  if (isEmptyChart(page.body)) return { ...base, outcome: "empty", status: 200, keys, dateFormat, reason: null };
-  return { ...base, outcome: "changed", status: 200, keys, dateFormat, reason: "página cambiada (ingresos)" };
+  const points = chartBlocks(page.body).reduce((total, block) => total + (block.chartAmount as unknown[]).length, 0);
+  const parsed = parseEarningsJson(page.body, input.now, { by: input.by ?? null });
+  const rows = parsed.filter((row) => row.day >= range.start && row.day <= range.end);
+  const seen = { ...base, status: 200, keys, dateFormat, points, outside: parsed.length - rows.length };
+  if (rows.length > 0) return { ...seen, outcome: "ok", rows, reason: null };
+  if (isEmptyChart(page.body)) return { ...seen, outcome: "empty", reason: null };
+  return { ...seen, outcome: "changed", reason: "página cambiada (ingresos)" };
 }
 
 /** Quita de una razón solo la parte que habla de ingresos («sin datos todavía (ingresos). sin datos todavía (fans)»). */
@@ -283,7 +302,8 @@ export function signedEarningsLogLine(creatorId: string, read: SignedEarningsRea
   const keys = read.keys.length ? ` claves=${read.keys.join(",")}` : "";
   const fecha = read.dateFormat ? ` fecha=${read.dateFormat}` : "";
   const wrote = saved ? ` escrito=${saved.written ? "sí" : `no(${saved.why})`}` : "";
-  return `[fanlink:ingresos-firmados] creator=${creatorId} ruta=${read.path} status=${read.status ?? "sin-respuesta"} resultado=${read.outcome} filas=${read.rows.length}${fecha}${keys}${wrote}`;
+  const shape = read.status === 200 ? ` puntos=${read.points ?? 0} fuera=${read.outside ?? 0}` : "";
+  return `[fanlink:ingresos-firmados] creator=${creatorId} ruta=${read.path} status=${read.status ?? "sin-respuesta"} resultado=${read.outcome} filas=${read.rows.length}${shape}${fecha}${keys}${wrote}`;
 }
 
 /**

@@ -25,6 +25,23 @@ export function cutSkipReason(account: CutAccount, now: Date, hours: readonly nu
   return null;
 }
 
+/**
+ * Por qué una cuenta se quedó fuera del corte (todo menos «done», que ya se leyó). Una línea por cuenta, sin secretos:
+ * `[fanlink:corte] fuera creator=… motivo=not_allowed|blocked|paused|backoff`. Sin esto, una cuenta que falta en `cuentas=` no deja rastro.
+ */
+export function cutSkipLines(accounts: readonly CutAccount[], now: Date, hours: readonly number[]): string[] {
+  const lines: string[] = [];
+  for (const account of accounts) {
+    const reason = cutSkipReason(account, now, hours);
+    if (reason == null || reason === "done") continue;
+    const detail = reason === "blocked"
+      ? ` estado=${account.status} identidad=${account.identityState} sesion=${account.hasStorageState ? "sí" : "no"} conexion=${account.connection ?? "-"} rechazada=${account.sessionRejected === true ? "sí" : "no"}`
+      : reason === "backoff" ? ` fallos=${account.consecutiveFailures}` : "";
+    lines.push(`[fanlink:corte] fuera creator=${account.creatorId} motivo=${reason}${detail}`);
+  }
+  return lines;
+}
+
 /** La cuenta que toca en este corte: la que lleva más tiempo sin leerse. */
 export function pickCutAccount(accounts: readonly CutAccount[], now: Date, hours: readonly number[]): CutAccount | null {
   const due = accounts.filter((account) => cutSkipReason(account, now, hours) == null);
@@ -110,6 +127,7 @@ export function startCutLoop(deps: {
         if (currentCut === cutAt.getTime()) {
           await deps.cutFinished?.(cutAt, readThisCut);
           log(`[fanlink:corte] terminado corte=${cutAt.toISOString()} cuentas=${readThisCut}`);
+          for (const line of cutSkipLines(view, at, deps.hours)) log(line);
           currentCut = null;
         }
         if (forcing && !pick) forcing = false;
