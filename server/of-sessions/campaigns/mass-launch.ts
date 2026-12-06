@@ -15,7 +15,10 @@ import { massSendGate, type MassEnv } from "../../../src/lib/mass/gates.ts";
 import { runMassBatch, type DeliverContext, type DeliverResult, type RunnerRecipient, type RunnerResult } from "../../../src/lib/mass/runner.ts";
 import { fillMassName } from "../../../src/lib/fan-name.ts";
 import type { MassWizard } from "../../../src/lib/mass/wizard.ts";
-import { massTestLaunchBlock, massTestMaxFans } from "../send/mass-transport.ts";
+import { massLaunchBlock, massTestMaxFans } from "../send/mass-transport.ts";
+import { missingVaultMediaError } from "../../../src/lib/mass/media-pick.ts";
+import { itemSaleBlocked } from "../sync/vault-block.ts";
+import { loadSaleContext } from "../sync/vault-store.ts";
 import {
   acquireLaunchLock,
   claimRecipient,
@@ -75,6 +78,36 @@ async function defaultLoadMassTransport(): Promise<MassTransportModules> {
   return { bindLiveMassDeliver, getOfSessionManager } as MassTransportModules;
 }
 
+/** Cuánto espera el servidor a que termine un lanzamiento real antes de dejarlo seguir solo en segundo plano. */
+export const LAUNCH_GRACE_MS = 3_000;
+
+/**
+ * Un masivo a muchos fans tarda minutos u horas (el cupo por minuto es bajo): la pantalla no puede esperar a que
+ * acabe. Si termina dentro del plazo, devuelve su resultado; si no, devuelve `done: false` y el envío sigue en el
+ * servidor (con su candado, su reserva por fan y su log). Un error posterior se pasa a `onError`, nunca se pierde en silencio.
+ */
+export function settleOrDetach<T>(work: Promise<T>, graceMs: number, onError: (error: unknown) => void): Promise<{ done: true; value: T } | { done: false }> {
+  return new Promise((resolve, reject) => {
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      resolve({ done: false });
+    }, graceMs);
+    work.then(
+      (value) => {
+        if (late) return;
+        clearTimeout(timer);
+        resolve({ done: true, value });
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        if (late) onError(error);
+        else reject(error);
+      },
+    );
+  });
+}
+
 export type DryRunResult = { status: "simulado"; fans: number; who: string[]; text: string; blocked: string | null };
 
 export type LaunchOutcome = RunnerResult | DryRunResult;
@@ -111,6 +144,19 @@ type Preflight = {
   block: string | null;
 };
 
+/**
+ * Los medios se vuelven a mirar al lanzar (no solo al guardar): siguen en la bóveda de esta creadora y ninguno ha
+ * pasado a NO VENDER (ni cuelga de una carpeta NO VENDER) desde que se guardó el masivo. Sin medios no toca la base.
+ */
+async function mediaBlock(sql: ReadSql, creatorId: string, wizard: MassWizard): Promise<string | null> {
+  const media = [...new Set(wizard.messages.flatMap((piece) => piece.vaultIds))];
+  if (media.length === 0) return null;
+  const sale = await loadSaleContext(sql, creatorId, media);
+  if (sale.missing.length) return missingVaultMediaError(sale.missing);
+  if (sale.sales.some((item) => itemSaleBlocked(item))) return "Un medio está en NO VENDER. Quítalo del masivo.";
+  return null;
+}
+
 export async function massPreflight(sql: ReadSql, draftId: string, env: LaunchEnv): Promise<Preflight | null> {
   const meta = await readDraftMeta(sql, draftId);
   const loaded = await loadWizardDraft(sql, draftId);
@@ -118,26 +164,18 @@ export async function massPreflight(sql: ReadSql, draftId: string, env: LaunchEn
   const rows = await loadRecipients(sql, draftId);
   const pending = rows.filter((row) => row.state === "pendiente");
   const wizard = loaded.wizard;
-  const first = wizard.messages[0];
   const maxFans = massTestMaxFans(env.FANLINK_MASS_TEST_MAX_FANS);
   // FANLINK_MASS_TEST_ACCOUNTS compara el UUID de la sesión (account.id), no el creatorId del CRM.
   const accountId = await sessionAccountId(sql, meta.creatorId);
   const gate = massSendGate(accountId, env);
-  const priced = Boolean(
-    first && (Object.values(first.prices).some((value) => typeof value === "number" && value > 0) || pending.some((row) => row.priceCents && row.priceCents > 0)),
-  );
   const block =
     meta.runState === "cancelado"
       ? "El masivo está cancelado."
-      : massTestLaunchBlock({
-          audienceAll: wizard.audience.all,
+      : (await mediaBlock(sql, meta.creatorId, wizard)) ??
+        massLaunchBlock({
           recipients: pending.length,
-          priced,
-          hasPpv: wizard.messages.some((piece) => piece.ppvVaultIds.length > 0),
-          hasMedia: wizard.messages.some((piece) => piece.vaultIds.length > 0),
           messages: wizard.messages.length,
           unsend: wizard.unsend.enabled,
-          stopOnReply: wizard.kind === "prioritario" && wizard.stopOnReply,
           tagged: wizard.tagCreatorIds.length,
           maxFans,
           alreadyUsed: await countMassTestUse(sql, meta.creatorId),
