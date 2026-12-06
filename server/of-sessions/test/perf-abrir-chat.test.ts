@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAccountNet, canRetryRead, readKeepAliveMs, READ_KEEPALIVE_MS_DEFAULT } from "../net/account-net.ts";
-import { accountApiUiWaiting, clearAccountChatPace, queueWaitLine, withAccountApiChat, withAccountApiUi, withAccountApi } from "../sync/api-list-pace.ts";
-import { clearFanSpendCache, SPEND_NULL_TTL_MS } from "../sync/fan-spend.ts";
+import { accountApiUiWaiting, clearAccountChatPace, queueWaitLine, withAccountApiChat, withAccountApiSend, withAccountApiUi, withAccountApiVault, withAccountApi } from "../sync/api-list-pace.ts";
+import { clearFanSpendCache, peekFanSpend, SPEND_NULL_TTL_MS } from "../sync/fan-spend.ts";
 import { OPEN_THREAD_MAX_PAGES, openThreadMaxPages, refreshOpenThread, type OpenThreadGap, type OpenThreadPage, type OpenThreadRefreshDeps } from "../sync/open-thread-refresh.ts";
 import { createPhaseTimer } from "../sync/phase-timer.ts";
 import { parseSignRules } from "../sync/of-sign.ts";
@@ -290,4 +290,92 @@ test("lecturas y envíos usan clientes distintos y solo el de lectura guarda la 
   assert.equal(readKeepAliveMs({ FANLINK_PROXY_KEEPALIVE_MS: "0" }), 0);
   assert.equal(readKeepAliveMs({ FANLINK_PROXY_KEEPALIVE_MS: "999999" }), 60_000);
   assert.equal(readKeepAliveMs({ FANLINK_PROXY_KEEPALIVE_MS: "abc" }), 0);
+});
+
+test("con la bóveda abierta y en cola, el gasto hace al menos una petición por pasada (sin bucle de cesión a cero)", async () => {
+  clearFanSpendCache();
+  clearAccountChatPace();
+  const seen: string[] = [];
+  let vaultPromise: Promise<string> | null = null;
+  const result = await withAccountApiChat("acc-vault", async () => {
+    vaultPromise = withAccountApiVault("acc-vault", async () => "v");
+    return runVisibleFanSpend({
+      accountId: "acc-vault",
+      creatorId: "c-v",
+      fanIds: ["1", "2", "3"],
+      auth,
+      rules: rules!,
+      fetch: async (url) => {
+        seen.push(new URL(String(url)).pathname);
+        return json(200, { subscribedOnData: { totalSumm: 1 } });
+      },
+      now: () => NOW,
+      sleep: async () => undefined,
+      sql,
+    });
+  });
+  assert.deepEqual(seen, ["/api2/v2/users/1"]);
+  assert.equal(result.byFan["1"], 100);
+  assert.ok(result.retryAfterMs > 0);
+  assert.equal(await vaultPromise, "v");
+});
+
+test("un envío en cola sigue soltando el turno antes de la primera petición", async () => {
+  clearFanSpendCache();
+  clearAccountChatPace();
+  const seen: string[] = [];
+  let sendPromise: Promise<string> | null = null;
+  const result = await withAccountApiChat("acc-send", async () => {
+    sendPromise = withAccountApiSend("acc-send", async () => "s");
+    return runVisibleFanSpend({
+      accountId: "acc-send",
+      creatorId: "c-s",
+      fanIds: ["1"],
+      auth,
+      rules: rules!,
+      fetch: async (url) => {
+        seen.push(new URL(String(url)).pathname);
+        return json(200, {});
+      },
+      now: () => NOW,
+      sleep: async () => undefined,
+      sql,
+    });
+  });
+  assert.equal(seen.length, 0);
+  assert.ok(result.retryAfterMs > 0);
+  assert.equal(await sendPromise, "s");
+});
+
+test("peekFanSpend: lo ya sabido se contesta sin cola y solo falta lo desconocido", async () => {
+  clearFanSpendCache();
+  const known = new Map<string, number | null>([["1", 500], ["2", null]]);
+  const read = async (ids: string[], cards: string[] = []) => runVisibleFanSpend({
+    accountId: "acc-peek",
+    creatorId: "c-p",
+    fanIds: ids,
+    cardIds: cards,
+    knownSpend: known,
+    auth,
+    rules: rules!,
+    fetch: async (url) => {
+      const id = new URL(String(url)).pathname.split("/").pop();
+      return json(200, id === "4" ? { name: "sin total" } : { subscribedOnData: { totalSumm: 2 } });
+    },
+    now: () => NOW,
+    sleep: async () => undefined,
+    sql,
+  });
+  let peek = peekFanSpend({ accountId: "acc-peek", fanIds: ["1", "2", "3", "4"], cardIds: new Set(["2"]), known, now: NOW });
+  assert.deepEqual(peek.missing, ["3", "4"]);
+  assert.equal(peek.byFan["1"], 500);
+  assert.equal(peek.byFan["2"], null);
+  await read(["3", "4"]);
+  peek = peekFanSpend({ accountId: "acc-peek", fanIds: ["1", "2", "3", "4"], cardIds: new Set(["2"]), known, now: NOW + 5 * 60_000 });
+  assert.deepEqual(peek.missing, []);
+  assert.equal(peek.byFan["3"], 200);
+  assert.equal(peek.byFan["4"], null);
+  // Pasado el TTL de 10 min el gasto conocido se vuelve a pedir; el «sin total» sigue recordado (1 h).
+  peek = peekFanSpend({ accountId: "acc-peek", fanIds: ["3", "4"], known: new Map(), now: NOW + 11 * 60_000 });
+  assert.deepEqual(peek.missing, ["3"]);
 });
