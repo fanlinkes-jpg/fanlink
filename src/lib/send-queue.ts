@@ -1,3 +1,5 @@
+import { friendlyOfReason } from "./of-reject-reason.ts";
+
 export const DOUBLE_ENTER_MS = 1_000;
 /** Tope de un pending sin motivo: como el de 3 min del POST en vuelo. Luego es «Pendiente de confirmar». */
 export const PENDING_EXPIRE_MS = 180_000;
@@ -111,7 +113,7 @@ export function bubbleCaption(state: SendJobState, reason: string | null): strin
   if (state === "error") {
     const text = reason?.trim();
     if (!text || text === "no enviado") return "No se envió";
-    return `No se envió: ${text}`;
+    return `No se envió: ${friendlyOfReason(text)}`;
   }
   return null;
 }

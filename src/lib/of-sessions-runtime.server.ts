@@ -106,7 +106,8 @@ import { claimOnlineOutbound, finishOnlineOutbound, noteStaleOnlineSends, resolv
 import { fetchOfLists, normalizeFanListsRequest, writeFanList } from "../../server/of-sessions/sync/fan-lists-api.ts";
 import { chatPageUrl } from "../../server/of-sessions/sync/chats.ts";
 import { sendPace } from "../../server/of-sessions/send/gate.ts";
-import { chatSendGate, publicSendReason, type SendAccount } from "../../server/of-sessions/send/gate.ts";
+import { chatSendGate, publicSendReason, sendFlagEnabled, type SendAccount } from "../../server/of-sessions/send/gate.ts";
+import { loadMediaReleaseForms } from "../../server/of-sessions/send/release-forms.ts";
 import type { SendChatHooks } from "../../server/of-sessions/send/chat-message.ts";
 import { composeChat } from "../../server/of-sessions/send/compose.ts";
 import { liveViewGate } from "../../server/of-sessions/live/desk.ts";
@@ -2137,6 +2138,24 @@ export async function resolveChatSendHooks(
       const rules = await loadSignRules(fetch, Date.now());
       return deliverPpvPost({
         ...posted,
+        // El responsable activa el consentimiento por cuenta (FANLINK_CONSENT_ACCEPTED_ACCOUNTS). Sin probar contra OnlyFans.
+        consentAccepted: accountOnAllowlist(process.env.FANLINK_CONSENT_ACCEPTED_ACCOUNTS, sendAccount(account)),
+        // Etiquetas reales del medio (GET por medio), solo con FANLINK_PPV_RELEASE_FORMS=true. Sin probar contra OnlyFans.
+        loadReleaseForms: sendFlagEnabled(process.env.FANLINK_PPV_RELEASE_FORMS)
+          ? (mediaIds) => loadMediaReleaseForms(mediaIds, (path) => withAccountApiSend(account.id, async () => {
+            await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+            const response = await sessions.netFetch(account.id, "api2-lectura")(`https://onlyfans.com${path}`, {
+              method: "GET",
+              headers: signedHeaders(rules, path, auth, Date.now()),
+              signal: AbortSignal.timeout(SEND_POST_TIMEOUT_MS),
+            });
+            if (response.status === 429) {
+              const retry = Number(response.headers.get("retry-after"));
+              return { status: 429, json: null, retryAfterMs: Number.isFinite(retry) && retry > 0 ? retry * 1000 : 1_500 };
+            }
+            return { status: response.status, json: response.ok ? await response.json().catch(() => null) : null, retryAfterMs: 0 };
+          }))
+          : undefined,
         dryRun: ppvDryRun(process.env),
         request: (path, payload) => withAccountApiSend(account.id, async () => {
           await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));

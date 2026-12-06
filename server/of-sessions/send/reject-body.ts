@@ -3,6 +3,8 @@
  * error.code y error.message saneado. Un cuerpo que no sea JSON no va
  * ni al log ni al chatter.
  */
+import { friendlyOfReason } from "../../../src/lib/of-reject-reason.ts";
+
 const MAX = 150;
 
 /** Palabra por palabra: se queda solo lo que parece lenguaje; todo lo demás sale como «…». */
@@ -53,7 +55,7 @@ export function rejectLogLine(status: number, raw: string | null | undefined): s
 /** Motivo para el chatter: solo error.message saneado. */
 export function rejectReason(raw: string | null | undefined): string | null {
   const got = pick(raw);
-  return got?.message ? `OnlyFans dice: ${got.message}` : null;
+  return got?.message ? friendlyOfReason(`OnlyFans dice: ${got.message}`) : null;
 }
 
 function numericRejectCode(code: unknown): string {

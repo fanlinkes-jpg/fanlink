@@ -1,5 +1,6 @@
 import { ONLINE_FAN_CAP } from "../../../src/lib/online-fan-row.ts";
 import { rejectLogLine, rejectReason } from "./reject-body.ts";
+import { releaseFormFields, type ReleaseFormRef } from "./release-forms.ts";
 import { PPV_NEEDS_MEDIA } from "../../../src/lib/composer-tools.ts";
 import type { SignRules } from "../sync/of-sign.ts";
 import { readJsonBody } from "../sync/of-sign.ts";
@@ -157,17 +158,7 @@ export function onlineMessagePath(fanKey: string): string {
   return `/api2/v2/chats/${fanKey}/messages`;
 }
 
-/**
- * Cuerpo de POST /chats/{userId}/messages del bundle (vuex chats/sendChatMessage).
- * El precio va en dólares. El cuerpo no entra en la firma.
- */
-export function onlineMessageBody(input: {
-  text: string;
-  mediaIds: number[];
-  price: number;
-  /** Id del mensaje citado. Campo del contrato OF (FansMetric). */
-  replyToMessageId?: string | null;
-}): {
+export type OnlineMessageBody = {
   text: string;
   lockedText: false;
   mediaFiles: number[];
@@ -178,29 +169,37 @@ export function onlineMessageBody(input: {
   rfPartner: number[];
   isForward: false;
   replyToMessageId?: number;
-} {
-  const body: {
-    text: string;
-    lockedText: false;
-    mediaFiles: number[];
-    price: number;
-    previews: number[];
-    rfTag: number[];
-    rfGuest: number[];
-    rfPartner: number[];
-    isForward: false;
-    replyToMessageId?: number;
-  } = {
+  isConsentAccepted?: true;
+};
+
+/**
+ * Cuerpo de POST /chats/{userId}/messages del bundle (vuex chats/sendChatMessage).
+ * El precio va en dólares. El cuerpo no entra en la firma.
+ */
+export function onlineMessageBody(input: {
+  text: string;
+  mediaIds: number[];
+  price: number;
+  /** Id del mensaje citado. Campo del contrato OF (FansMetric). */
+  replyToMessageId?: string | null;
+  /** Release forms de los medios (cliente web: `getReleaseFormsFromVaultImages` + módulo rf*). Sin ellos, rf* va vacío. */
+  releaseForms?: readonly ReleaseFormRef[];
+  /** El cliente web manda `isConsentAccepted` cuando la cuenta tiene `needConsent` y el mensaje lleva medios. */
+  consentAccepted?: boolean;
+}): OnlineMessageBody {
+  const rf = releaseFormFields(input.releaseForms ?? []);
+  const body: OnlineMessageBody = {
     text: input.text,
     lockedText: false,
     mediaFiles: input.mediaIds,
     price: input.price,
     previews: [],
-    rfTag: [],
-    rfGuest: [],
-    rfPartner: [],
+    rfTag: rf.rfTag,
+    rfGuest: rf.rfGuest,
+    rfPartner: rf.rfPartner,
     isForward: false,
   };
+  if (input.consentAccepted === true && input.mediaIds.length > 0) body.isConsentAccepted = true;
   const reply = input.replyToMessageId && /^\d{1,18}$/.test(input.replyToMessageId) ? Number(input.replyToMessageId) : null;
   if (reply != null) body.replyToMessageId = reply;
   return body;

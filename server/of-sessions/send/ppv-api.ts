@@ -1,6 +1,7 @@
 import { ppvSendProblem } from "../../../src/lib/composer-tools.ts";
 import { rejectLogLine, rejectReason } from "./reject-body.ts";
 import { onlineChatId, onlineMessageBody, onlineMessagePath } from "./online-broadcast.ts";
+import { releaseFormFields, type ReleaseFormRef, type ReleaseFormsLoad } from "./release-forms.ts";
 
 export { ppvSendProblem };
 
@@ -18,6 +19,10 @@ export function buildPpvPost(input: {
   mediaIds: readonly string[];
   previewIds: readonly string[];
   replyToMessageId?: string | null;
+  /** Release forms de los medios (rfTag, rfGuest, rfPartner). Sin probar contra OnlyFans. */
+  releaseForms?: readonly ReleaseFormRef[];
+  /** `isConsentAccepted: true` en el cuerpo. Solo si el responsable lo activó para la cuenta. */
+  consentAccepted?: boolean;
 }): { ok: true; path: string; body: PpvApiBody } | { ok: false; reason: string } {
   const fanId = onlineChatId(input.fanId);
   if (!fanId) return { ok: false, reason: "Sin datos" };
@@ -34,8 +39,29 @@ export function buildPpvPost(input: {
   return {
     ok: true,
     path: onlineMessagePath(fanId),
-    body: { ...onlineMessageBody({ text, mediaIds: mediaFiles, price, replyToMessageId: input.replyToMessageId }), previews },
+    body: {
+      ...onlineMessageBody({
+        text,
+        mediaIds: mediaFiles,
+        price,
+        replyToMessageId: input.replyToMessageId,
+        releaseForms: input.releaseForms,
+        consentAccepted: input.consentAccepted,
+      }),
+      previews,
+    },
   };
+}
+
+/**
+ * Añade a un cuerpo ya armado (el del masivo) las etiquetas de los medios y el consentimiento.
+ * Un cuerpo sin medios queda igual.
+ */
+export function withPpvExtras(body: PpvApiBody, extras: { releaseForms?: readonly ReleaseFormRef[]; consentAccepted?: boolean }): PpvApiBody {
+  if (body.mediaFiles.length === 0) return body;
+  const out: PpvApiBody = { ...body, ...releaseFormFields(extras.releaseForms ?? []) };
+  if (extras.consentAccepted === true) out.isConsentAccepted = true;
+  return out;
 }
 
 /** Tope del POST de envío. Menor que los 45 s tras los que la burbuja del chat pasa a «Pendiente de confirmar». */
@@ -56,12 +82,22 @@ export async function deliverPpvPost(input: {
   mediaIds: readonly string[];
   previewIds: readonly string[];
   replyToMessageId?: string | null;
+  releaseForms?: readonly ReleaseFormRef[];
+  consentAccepted?: boolean;
+  /** Si está, lee los release forms de los medios antes de armar el cuerpo. Si falla, no se envía. */
+  loadReleaseForms?: (mediaIds: readonly string[]) => Promise<ReleaseFormsLoad>;
   dryRun: boolean;
   request: (path: string, body: PpvApiBody) => Promise<{ status: number; json: unknown; retryAfterMs: number; errorText?: string }>;
   log?: (line: string) => void;
 }): Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }> {
-  const built = buildPpvPost(input);
+  let built = buildPpvPost(input);
   if (!built.ok) return { messageId: null, reason: built.reason, dryRun: false };
+  if (input.loadReleaseForms) {
+    const loaded = await input.loadReleaseForms(input.mediaIds);
+    if (!loaded.ok) return { messageId: null, reason: loaded.reason, dryRun: false };
+    built = buildPpvPost({ ...input, releaseForms: [...(input.releaseForms ?? []), ...loaded.forms] });
+    if (!built.ok) return { messageId: null, reason: built.reason, dryRun: false };
+  }
   const line = ppvLogLine(built.body);
   if (input.dryRun) {
     (input.log ?? console.info)(`[fanlink:send] dry-run ${line}`);
@@ -92,7 +128,7 @@ export async function deliverPpvPost(input: {
 }
 
 export function ppvLogLine(body: PpvApiBody): string {
-  return `price=${body.price} mediaFiles=${body.mediaFiles.join(",")} previews=${body.previews.join(",")}`;
+  return `price=${body.price} mediaFiles=${body.mediaFiles.join(",")} previews=${body.previews.join(",")} rf=${body.rfTag.length}/${body.rfGuest.length}/${body.rfPartner.length} consent=${body.isConsentAccepted === true}`;
 }
 
 function numericIds(ids: readonly string[]): number[] | null {
