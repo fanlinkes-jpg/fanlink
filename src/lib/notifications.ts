@@ -112,9 +112,40 @@ export function noticesForOfTab<T extends { ofType?: string | null; kind?: Notif
   return out;
 }
 
+/** No vistas del CRM, por pestaña. Todo cuenta todas. La categoría usa noticeTab. */
+export function crmUnreadCountsByTab(
+  rows: readonly { key?: string; ofType?: string | null; kind?: NotificationKind | null; seen: boolean }[],
+): NotificationCounts {
+  const counts: NotificationCounts = {
+    all: 0,
+    subscriptions: 0,
+    purchases: 0,
+    tips: 0,
+    tags: 0,
+    comments: 0,
+    mentions: 0,
+    likes: 0,
+    promotions: 0,
+    onlyfans: 0,
+  };
+  const keys = new Set<string>();
+  for (const row of rows) {
+    if (row.seen) continue;
+    const id = row.key ?? "";
+    if (id) {
+      if (keys.has(id)) continue;
+      keys.add(id);
+    }
+    counts.all = (counts.all ?? 0) + 1;
+    const tab = noticeTab(row);
+    if (tab && tab !== "all") counts[tab] = (counts[tab] ?? 0) + 1;
+  }
+  return counts;
+}
+
 /**
- * El número de la pestaña es el de no leídas de OnlyFans. La lista es la página
- * de ese type, que puede incluir leídas.
+ * El número de la pestaña es el de no vistas guardadas en el CRM. La lista es
+ * una página de lo guardado, que puede incluir vistas.
  */
 export function ofTabListNote(input: { tab: NotificationTab; unread: number | null; listed: number }): string | null {
   if (input.unread == null || input.unread <= 0) return null;
@@ -122,7 +153,7 @@ export function ofTabListNote(input: { tab: NotificationTab; unread: number | nu
   if (input.tab === "tags" && input.listed === 0) {
     return `${input.unread} no leídas. La lista de etiquetas de OnlyFans aún no ha traído ninguna.`;
   }
-  return `${input.unread} no leídas. La lista es la página de OnlyFans para esta pestaña.`;
+  return `${input.unread} no leídas. La lista es una página de lo guardado en el CRM para esta pestaña.`;
 }
 
 export const TAB_LABEL: Record<NotificationTab, string> = {

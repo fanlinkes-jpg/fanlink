@@ -42,6 +42,8 @@ export type NotificationList = {
   status: number | null;
   markOnOnlyfans: boolean;
   fanlinkUnread: number | null;
+  /** No vistas del CRM por pestaña del panel del chat. No es el contador de OnlyFans. */
+  crmCounts: NotificationCounts | null;
   /** Cuenta con la sesión caducada. No es un cero de avisos. */
   sessionNotice: string | null;
 };
@@ -54,6 +56,7 @@ export type NotificationMarkResult = {
   cleared: boolean;
   markOnOnlyfans: boolean;
   fanlinkUnread: number | null;
+  crmCounts: NotificationCounts | null;
 };
 
 export const ensureNoticeTab = createServerFn({ method: "POST" })
@@ -94,7 +97,7 @@ export const markCreatorNotificationsRead = createServerFn({ method: "POST" })
     const { getSql } = await import("@/lib/db");
     const { ensureStaff } = await import("@/lib/workspace-store");
     const { DEV_USER_ID, authConfigured } = await import("@/lib/auth/verify.server");
-    const { markableNotifications, markNotificationsSeen, saveNotificationRead, countFanlinkUnread, notificationSyncState } = await import("../../server/of-sessions/sync/notification-store.ts");
+    const { markableNotifications, markNotificationsSeen, saveNotificationRead, countFanlinkUnread, countCrmUnreadByTab, notificationSyncState } = await import("../../server/of-sessions/sync/notification-store.ts");
     const { visibleMarkScope } = await import("@/lib/notifications");
     const { notificationLogLine } = await import("../../server/of-sessions/sync/of-notifications-api.ts");
     const { getOfSessionManager } = await import("@/lib/of-sessions-runtime.server");
@@ -108,11 +111,12 @@ export const markCreatorNotificationsRead = createServerFn({ method: "POST" })
     if (data.tab === "tags" && !scope.all && !scope.types.includes("tags")) scope.types.push("tags");
     const sync = await notificationSyncState(sql, data.creatorId);
     const fanlinkUnread = sync.ok ? await countFanlinkUnread(sql, data.creatorId, access.userId, access.role) : null;
+    const crmCounts = await countCrmUnreadByTab(sql, data.creatorId, access.userId, access.role);
     const sessions = await getOfSessionManager();
     const account = (await sessions.listAccounts()).find((item) => item.creatorId === data.creatorId);
     if (!account) {
       console.info(notificationLogLine({ creatorId: data.creatorId, route: "marcar", count: 0, motivo: "marcado apagado", status: null }));
-      return { updated, keys: visible.map((row) => row.key), counts: null, motivo: "marcado apagado", cleared: false, markOnOnlyfans: false, fanlinkUnread };
+      return { updated, keys: visible.map((row) => row.key), counts: null, motivo: "marcado apagado", cleared: false, markOnOnlyfans: false, fanlinkUnread, crmCounts };
     }
     const marked = await sessions.markNotificationsOnOnlyfans(account.id, scope);
     for (const route of marked.routes) {
@@ -130,6 +134,7 @@ export const markCreatorNotificationsRead = createServerFn({ method: "POST" })
       cleared,
       markOnOnlyfans: marked.motivo !== "marcado apagado",
       fanlinkUnread,
+      crmCounts,
     };
   });
 

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
@@ -27,6 +28,7 @@ import {
   notesForCreator,
   noticeFace,
   noticesForOfTab,
+  crmUnreadCountsByTab,
   ofListType,
   ofTabListNote,
   ofNoticeTotal,
@@ -531,6 +533,36 @@ test("cada pestaña usa el type de OnlyFans y no mezcla compras con propinas", (
   assert.equal(live[0]?.ofType, "message");
   assert.deepEqual(noticesForOfTab(live, "promotions").map((row) => row.key), [live[0]?.key]);
   assert.deepEqual(noticesForOfTab(live, "tips"), []);
+});
+
+test("abrir el panel no marca las notificaciones como vistas a los 2 segundos", () => {
+  const chats = readFileSync(new URL("../features/real-chats.tsx", import.meta.url), "utf8");
+  assert.equal(chats.includes("Verla es leerla"), false);
+  assert.equal(chats.includes("setTimeout(() => markNotes(unread), 2_000)"), false);
+  assert.match(chats, /!isOwnerOnlyKind\(item\.kind\) && !item\.seen/);
+});
+
+test("el contador de pastillas del panel no suma avisos de agencia, tampoco para la dueña", () => {
+  const store = readFileSync(new URL("../../server/of-sessions/sync/notification-store.ts", import.meta.url), "utf8");
+  const start = store.indexOf("export async function countCrmUnreadByTab");
+  const end = store.indexOf("export async function countFanlinkUnread");
+  const body = store.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(body, /const kinds = chatterVisibleKinds\(\);/);
+  assert.equal(body.includes("NOTIFICATION_KINDS"), false);
+});
+
+test("las pastillas del panel cuentan solo las no vistas del CRM, en Todo y en la categoría", () => {
+  const counts = crmUnreadCountsByTab([
+    { key: "sub-vista", ofType: "subscribed", kind: "subscription", seen: true },
+    { key: "sub-nueva", ofType: "subscribed", kind: "subscription", seen: false },
+    { key: "like-nuevo", ofType: "favorited", kind: "like", seen: false },
+    { key: "like-nuevo", ofType: "favorited", kind: "like", seen: false },
+  ]);
+  assert.equal(counts.all, 2);
+  assert.equal(counts.subscriptions, 1);
+  assert.equal(counts.likes, 1);
+  assert.equal(counts.purchases, 0);
 });
 
 test("la foto sale del fromUser si el user no la trae, y un lote rellena las que faltan", () => {
