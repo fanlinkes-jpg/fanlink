@@ -159,4 +159,32 @@ html[data-sfw="1"] .sfw-media.sfw-revealed video {
   html[data-chat-thread] [data-app-main] {
     padding-bottom: 0;
   }
+  /* Todo lo que no es el hilo (carril de creadoras, cabecera, avisos) fuera mientras el hilo móvil está abierto. */
+  html[data-chat-thread] [data-app-chrome] {
+    display: none;
+  }
+  /* Fondo opaco del color del composer: cualquier hueco sale blanco, nunca con contenido de detrás. */
+  html[data-chat-thread],
+  html[data-chat-thread] body {
+    background: #fff;
+  }
+  /* iOS no puede desplazar la página: el body queda fijo (no hay scroll de documento; los mensajes scrollean dentro del hilo). */
+  html[data-chat-thread] body {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    overflow: hidden;
+  }
+  html[data-chat-thread] [data-mobile-thread="1"]::before {
+    content: "";
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: calc(100lvh + 600px);
+    z-index: -1;
+    background: #fff;
+    pointer-events: none;
+  }
 }
