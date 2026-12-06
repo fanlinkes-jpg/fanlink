@@ -466,6 +466,7 @@ export async function fetchSignedMediaDetail(state: StorageStateFile, deps: {
   now: () => number;
   accountId?: string;
   sleep?: (ms: number) => Promise<void>;
+  priority?: AccountApiPriority | (() => AccountApiPriority);
 }, mediaId: string): Promise<{ status: number | null; body: unknown; reason: string | null }> {
   const auth = sessionForApi(state, deps.now());
   if ("reason" in auth) return { status: null, body: null, reason: auth.reason };
@@ -927,6 +928,21 @@ export function chatListPagePath(offset: number): string {
 /** Tope de la lectura de fondo: el scroll del chatter empieza a pedir desde ahí. */
 export function backgroundChatListCap(): number {
   return listCapOf({});
+}
+
+/**
+ * Offset que se comprueba la primera vez que el chatter baja la lista.
+ * Si la base ya tiene más hilos que el tope del fondo (p. ej. 805 tras un reinicio),
+ * no se vuelve a pedir desde 60: se comprueba la última página ya guardada.
+ */
+export function firstChatScrollProbeOffset(knownCount: number, pageSize = CHAT_LIST_PAGE, backgroundCap = backgroundChatListCap()): number {
+  const size = Number.isFinite(pageSize) && pageSize > 0 ? Math.floor(pageSize) : CHAT_LIST_PAGE;
+  const pages = Math.max(1, Math.ceil(Math.max(0, backgroundCap) / size));
+  const lastBackground = (pages - 1) * size;
+  const known = Number.isFinite(knownCount) ? Math.max(0, Math.floor(knownCount)) : 0;
+  const knownPage = Math.floor(known / size) * size;
+  if (knownPage > lastBackground) return Math.max(0, knownPage - size);
+  return lastBackground;
 }
 
 /** Páginas de 10 que junta una búsqueda de la lupa. Tope para no encadenar lecturas sin fin. Sin probar contra OnlyFans. */

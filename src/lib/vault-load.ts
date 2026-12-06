@@ -1,10 +1,12 @@
-export type VaultLoadState = { busy: boolean; listId: string };
+export type VaultLoadState = { busy: boolean; listId: string; offset?: number; refreshing?: boolean };
 
-/** Otra carpeta puede salir aunque Todos siga paginando. La misma lista espera. */
+/** Otra carpeta puede salir aunque Todos siga paginando. El refresco en vivo de la primera página no bloquea la siguiente. */
 export function vaultLoadAllowed(state: VaultLoadState, next: { listId: string; offset: number }): boolean {
   if (next.offset < 0) return false;
   if (!state.busy) return true;
-  return next.listId !== state.listId;
+  if (next.listId !== state.listId) return true;
+  if (state.refreshing === true && next.offset > (state.offset ?? 0)) return true;
+  return false;
 }
 
 export function mergeVaultPage<T extends { id: string }>(current: readonly T[], next: readonly T[]): T[] {

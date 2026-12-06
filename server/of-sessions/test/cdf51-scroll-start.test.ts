@@ -9,6 +9,7 @@ import type { StorageStateFile } from "../sessions/storage-state.ts";
 import { clearAccountChatPace } from "../sync/api-list-pace.ts";
 import { clearAccountPauses } from "../sync/backoff.ts";
 import { clearSignRulesCache } from "../sync/of-sign.ts";
+import { firstChatScrollProbeOffset } from "../sync/of-chat-api.ts";
 import { bindSignedViews, loadMoreChatsSignedView, resetChatScrollState } from "../sync/signed-views.ts";
 import type { ReadSql } from "../sync/store.ts";
 import { removeDir, tempDataDir, TEST_SESSION_KEY, testConfig, testDisplay } from "./helpers.ts";
@@ -98,6 +99,27 @@ test("CDF-51: si el fondo llegó al tope, el scroll sigue desde ahí y dos scrol
     ]);
   });
   assert.deepEqual(offsets, [40, 60, 80]);
+});
+
+
+test("la primera bajada comprueba cerca de los hilos ya guardados, no desde el tope del fondo", () => {
+  assert.equal(firstChatScrollProbeOffset(60), 40);
+  assert.equal(firstChatScrollProbeOffset(20), 40);
+  assert.equal(firstChatScrollProbeOffset(0), 40);
+  assert.equal(firstChatScrollProbeOffset(805), 780);
+  assert.equal(firstChatScrollProbeOffset(80), 60);
+});
+
+test("si la base ya tiene más hilos que el tope del fondo, el scroll no vuelve a pedir las páginas ya guardadas", async () => {
+  const known = Array.from({ length: 80 }, (_, i) => i + 1);
+  let result = { ok: false, added: 0, done: false, reason: null as string | null };
+  const offsets = await scrollCase(known, async () => {
+    result = await loadMoreChatsSignedView("dueña", { creatorId: "3zk7kbr" });
+  });
+  assert.deepEqual(offsets, [60, 80]);
+  assert.equal(result.ok, true);
+  assert.equal(result.added, 20);
+  assert.equal(result.done, true);
 });
 
 function closedBrowser(): BrowserFactory {

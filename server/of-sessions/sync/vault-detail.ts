@@ -21,6 +21,7 @@ export async function loadMediaDetail(creatorId: string, mediaId: string, origin
     now: () => Date.now(),
     accountId: account.id,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    priority: "ui",
   }, mediaId);
   const row = vaultDetailRow(read.body);
   const flags = row ? videoFlagLine(row) : "convertedToVideo=ausente canView=ausente hasError=ausente isReady=ausente";

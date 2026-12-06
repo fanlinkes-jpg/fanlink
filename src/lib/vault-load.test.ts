@@ -9,6 +9,9 @@ test("una carpeta entra aunque Todos siga ocupado", () => {
   assert.equal(vaultLoadAllowed({ busy: false, listId: "all" }, { listId: "all", offset: 40 }), true);
   assert.equal(vaultLoadAllowed({ busy: true, listId: "nocturno" }, { listId: "nocturno", offset: 40 }), false);
   assert.equal(vaultLoadAllowed(busyAll, { listId: "nocturno", offset: -1 }), false);
+  // El refresco en vivo de la primera página no impide pedir la siguiente.
+  assert.equal(vaultLoadAllowed({ busy: true, listId: "all", offset: 0, refreshing: true }, { listId: "all", offset: 40 }), true);
+  assert.equal(vaultLoadAllowed({ busy: true, listId: "all", offset: 0, refreshing: true }, { listId: "all", offset: 0 }), false);
 });
 
 test("al cambiar de cuenta la carpeta no se arrastra", () => {
