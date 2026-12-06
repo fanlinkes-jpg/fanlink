@@ -92,7 +92,7 @@ export function persistentContextLaunchOptions(options: PersistentLaunchOptions)
   chromiumSandbox?: true;
 } {
   const useChrome = options.channel === "chrome" && !options.executablePath;
-  // Chrome estable va con su UA nativo y nunca con --headless=new (dispara el reto de OnlyFans).
+  // Chrome estable va con la huella fija (UA del Mac) y nunca con --headless=new (dispara el reto de OnlyFans).
   // En el contenedor hay Xvfb (DISPLAY=:99); en un Mac este canal no se activa solo.
   const live = useChrome && options.live === "headless" ? "offscreen" : options.live;
   const isLive = live === "headless" || live === "offscreen" || live === "window";
@@ -101,7 +101,8 @@ export function persistentContextLaunchOptions(options: PersistentLaunchOptions)
   return {
     headless: useChrome ? false : isLive ? false : options.headless,
     ...(isLive ? { ignoreDefaultArgs: [...LIVE_IGNORED_DEFAULT_ARGS], args: args ? [...args] : [] } : {}),
-    ...(useChrome ? {} : { userAgent: BROWSER_FINGERPRINT.userAgent }),
+    // Siempre la huella del Mac (UA Chrome/131), también con Chrome estable.
+    userAgent: BROWSER_FINGERPRINT.userAgent,
     viewport: BROWSER_FINGERPRINT.viewport,
     locale: BROWSER_FINGERPRINT.locale,
     timezoneId: BROWSER_FINGERPRINT.timezoneId,
@@ -169,7 +170,7 @@ export function createPlaywrightFactory(): BrowserFactory {
         newContext(options) {
           return browser.newContext({
             storageState: options.storageState,
-            ...(channel === "chrome" ? {} : { userAgent: BROWSER_FINGERPRINT.userAgent }),
+            userAgent: BROWSER_FINGERPRINT.userAgent,
             viewport: BROWSER_FINGERPRINT.viewport,
             locale: BROWSER_FINGERPRINT.locale,
             timezoneId: BROWSER_FINGERPRINT.timezoneId,

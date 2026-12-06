@@ -377,6 +377,22 @@ function unixSeconds(raw: string): number | null {
   return seconds;
 }
 
+/**
+ * Solo para el log: si la Policy de CloudFront ata la URL a una IP (AWS:SourceIp).
+ * Una URL firmada desde el Mac (base migrada) daría 403 desde el servidor.
+ * Nunca se escribe la IP ni la URL.
+ */
+export function signedUrlIpBound(raw: string): "si" | "no" | "sin-policy" {
+  try {
+    const policy = new URL(raw).searchParams.get("Policy");
+    if (!policy) return "sin-policy";
+    const json = Buffer.from(policy.replace(/-/g, "+").replace(/_/g, "/").replace(/~/g, "="), "base64").toString("utf8");
+    return json.includes("AWS:SourceIp") ? "si" : "no";
+  } catch {
+    return "sin-policy";
+  }
+}
+
 function policyEpoch(policy: string): number | null {
   try {
     const padded = policy.replace(/-/g, "+").replace(/_/g, "/");

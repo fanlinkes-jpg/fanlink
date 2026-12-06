@@ -13,9 +13,20 @@ export const FULL_EMOJIS = [
   "🍓", "🍒", "💃", "🕺", "💌", "💎", "🌙", "⭐", "🌈", "🍀",
 ];
 
-/** Un PPV de pago con medios y sin vista previa gratis no puede salir. */
-export function ppvPreviewMissing(priceCents: number | null, mediaCount: number, previewCount: number): boolean {
-  return priceCents != null && priceCents > 0 && mediaCount > 0 && previewCount === 0;
+/** Precio mínimo de un PPV en OnlyFans: 3 $. */
+export const PPV_MIN_PRICE_CENTS = 300;
+export const PPV_PRICE_TOO_LOW = "PPV: el precio mínimo es 3 $.";
+export const PPV_NEEDS_MEDIA = "PPV: añade al menos un medio de la bóveda.";
+
+/**
+ * Lo que impide mandar un PPV de pago, o null. La vista previa gratis es opcional:
+ * OnlyFans acepta un PPV solo con medios de pago (`previews: []`).
+ */
+export function ppvSendProblem(priceCents: number | null, mediaCount: number): string | null {
+  if (priceCents == null || priceCents <= 0) return null;
+  if (priceCents < PPV_MIN_PRICE_CENTS) return PPV_PRICE_TOO_LOW;
+  if (mediaCount <= 0) return PPV_NEEDS_MEDIA;
+  return null;
 }
 
 type VaultOfferRow = { id: string; free?: boolean };

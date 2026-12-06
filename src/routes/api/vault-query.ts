@@ -10,6 +10,7 @@ import { fetchSignedVault } from "../../../server/of-sessions/sync/of-chat-api.t
 import { persistVaultRead } from "../../../server/of-sessions/sync/vault-store.ts";
 import { rememberVaultThumbs } from "../../../server/of-sessions/sync/vault-thumbs.ts";
 import { vaultTailBusy } from "../../../server/of-sessions/sync/vault-pace.ts";
+import { errorCode, vaultAccountProblem, vaultDiag } from "../../../server/of-sessions/sync/vault-diag.ts";
 import { continueVaultSlowly, walkVault } from "../../../server/of-sessions/sync/vault-walk.ts";
 import { openProfileThumbs } from "../../../server/of-sessions/sync/vault-owner.ts";
 
@@ -54,11 +55,21 @@ async function refreshVault(sql: Awaited<ReturnType<typeof getSql>>, raw: string
   } catch {
     return;
   }
-  if (!creatorId || vaultTailBusy(creatorId)) return;
+  if (!creatorId) return;
+  if (vaultTailBusy(creatorId)) {
+    vaultDiag(`api sin-refresco creator=${creatorId} motivo=lectura-en-curso`);
+    return;
+  }
   try {
     const sessions = await getOfSessionManager();
-    const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId && item.status === "active" && item.hasStorageState);
-    if (!account) return;
+    const listed = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+    const problem = vaultAccountProblem(listed);
+    if (!listed || problem) {
+      // Sin esto, la carpeta enseña «No se ha podido actualizar» sin rastro en el log.
+      vaultDiag(`api sin-refresco creator=${creatorId} motivo=${problem ?? "sin-cuenta"}`);
+      return;
+    }
+    const account = listed;
     const state = await sessions.readStorageState(account.id);
     const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
     const walked = await walkVault({
@@ -88,7 +99,10 @@ async function refreshVault(sql: Awaited<ReturnType<typeof getSql>>, raw: string
       });
     }
     console.info(`[fanlink:vault] creator=${creatorId} status=${walked.status ?? "sin"}`);
-    if (walked.sessionRejected || walked.signatureRejected || walked.retryAfterMs > 0) return;
+    if (walked.sessionRejected || walked.signatureRejected || walked.retryAfterMs > 0) {
+      vaultDiag(`api sin-refresco creator=${creatorId} status=${walked.status ?? "sin"} sesion=${walked.sessionRejected ? "rechazada" : "ok"} firma=${walked.signatureRejected ? "rechazada" : "ok"} espera=${walked.retryAfterMs}`);
+      return;
+    }
     const saved = walked.thumbItems.length > 0 ? walked.thumbItems : walked.items;
     console.info(`[fanlink:vault] api medios=${walked.items.length} fotos=${walked.items.filter((item) => item.preview).length}`);
     if (saved.length === 0) return;
@@ -108,6 +122,6 @@ async function refreshVault(sql: Awaited<ReturnType<typeof getSql>>, raw: string
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "no se pudo leer la bóveda";
-    console.info(`[fanlink:vault] api ${message.replace(/https?:\/\/\S+/gi, "").slice(0, 120)}`);
+    console.info(`[fanlink:vault] api error=${errorCode(error)} ${message.replace(/https?:\/\/\S+/gi, "").slice(0, 120)}`);
   }
 }

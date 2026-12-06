@@ -1,13 +1,14 @@
-import { ppvPreviewMissing } from "../../../src/lib/composer-tools.ts";
+import { ppvSendProblem } from "../../../src/lib/composer-tools.ts";
 import { onlineChatId, onlineMessageBody, onlineMessagePath } from "./online-broadcast.ts";
 
-export { ppvPreviewMissing };
+export { ppvSendProblem };
 
 export type PpvApiBody = ReturnType<typeof onlineMessageBody>;
 
 /**
  * POST /api2/v2/chats/{fan}/messages. El precio va en dólares.
- * `previews` son los ids que el fan ve gratis. El resto queda de pago.
+ * `previews` son los ids que el fan ve gratis (opcional: vacío = todo de pago,
+ * como lo manda la web de OnlyFans). El resto queda de pago.
  */
 export function buildPpvPost(input: {
   fanId: string;
@@ -26,9 +27,8 @@ export function buildPpvPost(input: {
   const media = new Set(mediaFiles);
   if (previews.some((id) => !media.has(id))) return { ok: false, reason: "No está la vista previa" };
   const price = input.priceCents != null && input.priceCents > 0 ? input.priceCents / 100 : 0;
-  if (ppvPreviewMissing(input.priceCents, mediaFiles.length, previews.length)) {
-    return { ok: false, reason: "No está la vista previa" };
-  }
+  const problem = ppvSendProblem(input.priceCents, mediaFiles.length);
+  if (problem) return { ok: false, reason: problem };
   const text = input.text.replace(/\s+/g, " ").trim();
   return {
     ok: true,

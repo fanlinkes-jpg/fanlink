@@ -10,6 +10,7 @@ import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { getSql } from "@/lib/db";
 import { ensureStaff } from "@/lib/workspace-store";
 import { beginCreatorLogin } from "../../server/of-sessions/connect.ts";
+import { readWhenFree } from "../../server/of-sessions/sync/read-queue.ts";
 import { messages, publicSyncReason } from "../../server/of-sessions/messages.ts";
 import { syncStatusOf } from "./sync-status.ts";
 import { parseCreatorId } from "../../server/of-sessions/types.ts";
@@ -233,9 +234,11 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
   }
   console.info(`[fanlink:sync] creator=${creator} estado=primera-lectura`);
   await withAccountApi(accountId, async () => {
+    const onWait = (ms: number) => console.info(`[fanlink:sync] creator=${creator} estado=espera-turno ms=${ms}`);
     try {
-      const read = await sessions.readCreatorChats(accountId);
-      if (read.loginRequired) await sessions.markLoginRequired(accountId);
+      const epoch = sessions.sessionGeneration(accountId);
+      const read = await readWhenFree(() => sessions.readsBusy(accountId), () => sessions.readCreatorChats(accountId), { onWait });
+      if (read.loginRequired) await sessions.markLoginRequired(accountId, { readEpoch: epoch });
       if (!read.alreadyRunning) {
         const events = await saveChatRead(await getSql(), creator, read);
         await deliverFanAlerts(await getSql(), events);
@@ -248,10 +251,11 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       console.info(`[fanlink:sync] creator=${creator} estado=error motivo=${text}`);
     }
     try {
-      const read = await sessions.readCreatorData(accountId, true, txCursorOf(prior[0]));
+      const epoch = sessions.sessionGeneration(accountId);
+      const read = await readWhenFree(() => sessions.readsBusy(accountId), () => sessions.readCreatorData(accountId, true, txCursorOf(prior[0])), { onWait });
       logCreatorRead(creator, read);
       if (read.alreadyRunning) return;
-      if (read.loginRequired) await sessions.markLoginRequired(accountId);
+      if (read.loginRequired) await sessions.markLoginRequired(accountId, { readEpoch: epoch });
       await saveCreatorRead(await getSql(), creator, read);
       await saveReadSnapshots(await getSql(), creator, read);
       await syncAssignments(await getSql(), creator);

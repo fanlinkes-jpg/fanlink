@@ -132,7 +132,7 @@ function Modal({ title, step, onClose, wide, children, footer }: { title: string
   }, [onClose, wide]);
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={title}>
-      <div className={`flex max-h-[94dvh] w-full flex-col rounded-2xl border border-line bg-surface shadow-xl ${wide ? "max-w-5xl" : "max-w-md"}`}>
+      <div className={`flex max-h-[94dvh] w-full flex-col rounded-2xl border border-line bg-surface shadow-xl ${wide ? "max-w-[min(1488px,98vw)]" : "max-w-md"}`}>
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div>
             {step && <div className="mb-1 text-xs font-medium text-[#3b6cff]">{step}</div>}

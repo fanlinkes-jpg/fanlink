@@ -50,11 +50,18 @@ export async function tuckLiveWindow(send: CdpSend): Promise<"hidden" | "shown" 
     if (windowId == null) return "fail";
     const current = await send("Browser.getWindowBounds", { windowId });
     const state = windowStateOf(current);
+    // Solo si de verdad cambió: ya minimizada no se vuelve a tocar.
+    if (state === "minimized") return "hidden";
     await send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
-    return state === "minimized" ? "hidden" : "shown";
+    return "shown";
   } catch {
     return "fail";
   }
+}
+
+/** Ocultar la ventana solo tiene sentido en el Mac del dueño. En Linux nadie la ve. */
+export function liveWindowTuckNeeded(platform: string): boolean {
+  return platform === "darwin";
 }
 
 export function minimizeLiveWindow(send: CdpSend): Promise<boolean> {

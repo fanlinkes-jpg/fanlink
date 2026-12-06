@@ -117,3 +117,14 @@ test("login embebido: si el login acaba sin sesión guardada, avisa con ok=false
   });
   assert.ok(socket.sent.some((item) => typeof item === "string" && item.includes('"ok":false')));
 });
+
+test("login embebido: Ctrl+A llega como atajo con modificador y el texto sin modificadores", () => {
+  const viewport = { width: 1440, height: 900 };
+  const selectAll = loginInputCommand({ type: "key", key: "a", code: "KeyA", down: true, modifiers: 2 }, viewport);
+  assert.equal(selectAll?.method, "Input.dispatchKeyEvent");
+  assert.deepEqual(
+    selectAll && "params" in selectAll ? { type: selectAll.params.type, modifiers: (selectAll.params as Record<string, unknown>).modifiers, vk: (selectAll.params as Record<string, unknown>).windowsVirtualKeyCode } : null,
+    { type: "rawKeyDown", modifiers: 2, vk: 65 },
+  );
+  assert.deepEqual(loginInputCommand({ type: "text", text: "@" }, viewport), { method: "Input.insertText", params: { text: "@" } });
+});

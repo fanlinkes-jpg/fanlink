@@ -1,6 +1,12 @@
 import type { CDPSession, Page } from "playwright";
 import type { RawData, WebSocket } from "ws";
 import { deskCommand, parseLiveEvent, type DeskInput } from "./desk.ts";
+import { captureSharp, SharpStill } from "./sharp.ts";
+
+/** Calidad del screencast en movimiento: equilibrio entre nitidez y latencia (≈15-60 KB por fotograma). */
+export const LOGIN_CAST_QUALITY = 80;
+/** Solo un fotograma en vuelo: si el anterior no ha salido, el nuevo se descarta (no se encola). */
+export const LOGIN_MAX_BUFFERED = 160_000;
 
 /**
  * Vista del login de OnlyFans dentro de la ficha Conectar del CRM.
@@ -89,18 +95,28 @@ export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, dep
     return;
   }
   const session = cdp;
+  const pushFrame = (jpeg: Buffer) => {
+    if (socket.readyState !== socket.OPEN || socket.bufferedAmount > LOGIN_MAX_BUFFERED) return;
+    socket.send(jpeg, { binary: true, compress: false });
+  };
+  const sharp = new SharpStill(
+    () => captureSharp((method, params) => session.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport),
+    pushFrame,
+  );
   session.on("Page.screencastFrame", (frame: { data: string; sessionId: number }) => {
+    // El ack va primero y sin esperar: Chrome no frena el siguiente fotograma.
     void session.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => undefined);
-    if (socket.readyState !== socket.OPEN || socket.bufferedAmount > 400_000) return;
-    socket.send(Buffer.from(frame.data, "base64"));
+    pushFrame(Buffer.from(frame.data, "base64"));
+    sharp.touch();
   });
   await session.send("Page.startScreencast", {
     format: "jpeg",
-    quality: 70,
+    quality: LOGIN_CAST_QUALITY,
     maxWidth: viewport.width,
     maxHeight: viewport.height,
     everyNthFrame: 1,
   }).catch(() => undefined);
+  sharp.touch();
   send(socket, { type: "status", role: "control", send: false });
   send(socket, { type: "phase", name: "listo" });
   console.info(`[fanlink:login] vista=crm abierta cuenta=${ticket.accountId}`);
@@ -110,6 +126,7 @@ export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, dep
     if (!event || event.type === "auth" || event.type === "file" || event.type === "release" || event.type === "claim") return;
     const command = loginInputCommand(event, viewport);
     if (!command || command.method === "resize") return;
+    sharp.touch();
     void session.send(command.method as "Input.dispatchMouseEvent", command.params as never).catch(() => undefined);
   });
   try {
@@ -126,6 +143,7 @@ export async function serveLoginView(socket: WebSocket, ticket: LoginTicket, dep
       await wait(700);
     }
   } finally {
+    sharp.stop();
     await session.send("Page.stopScreencast").catch(() => undefined);
     await session.detach().catch(() => undefined);
     console.info(`[fanlink:login] vista=crm cerrada cuenta=${ticket.accountId}`);

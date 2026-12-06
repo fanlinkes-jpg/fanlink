@@ -50,6 +50,8 @@ import { openWorkPage } from "./work-page.ts";
 import { closeIfIdle } from "../live/pages.ts";
 import { readAccountProxy } from "../proxy.ts";
 import { ProfileOwner, type ProfileLease } from "./profile-owner.ts";
+import { syncBrowserCookies } from "./cookie-sync.ts";
+import { armPageFingerprint } from "./page-fingerprint.ts";
 import { PROXY_REQUIRED_LABEL, supervisorEnabled } from "./browser-supervisor.ts";
 import { preparePrivateDir } from "./private-dir.ts";
 import type { SiteAdapter } from "./site.ts";
@@ -72,6 +74,9 @@ import {
   type StorageCookie,
   type StorageStateFile,
 } from "./storage-state.ts";
+
+/** Tras guardar una sesión nueva, ninguna lectura la marca caída durante este tiempo. */
+export const FRESH_SESSION_GRACE_MS = 90_000;
 
 export interface SessionFetchResult {
   status: number;
@@ -119,6 +124,8 @@ export class SessionManager {
   /** Un 401 sin confirmar no vuelve a pedir users/me hasta esta marca. */
   private readonly confirmNotBefore = new Map<string, number>();
   private readonly loginPages = new Map<string, Page>();
+  /** Cuándo se guardó la última sesión de cada cuenta (Reconectar). */
+  private readonly sessionStoredAt = new Map<string, number>();
   private readonly loginCancelled = new Set<string>();
   private closed = false;
   private started = false;
@@ -356,7 +363,35 @@ export class SessionManager {
   }
 
   /** La cookie sigue en disco, pero OnlyFans ha pedido login. */
-  async markLoginRequired(accountId: string): Promise<Account> {
+  /**
+   * Marcar caída solo con la sesión vigente y un 401 confirmado. Una lectura
+   * que vio el login (web, sesión anterior, carrera con Reconectar) no basta:
+   * - en los 90 s tras guardar una sesión nueva no se marca;
+   * - si la API firmada con la sesión guardada ahora la acepta, no se marca.
+   */
+  async markLoginRequired(accountId: string, options: { readEpoch?: number } = {}): Promise<Account> {
+    const current = this.sessionGeneration(accountId);
+    if (options.readEpoch != null && options.readEpoch !== current) {
+      console.info(`[fanlink:sesion] cuenta=${accountId} no-marco-caida motivo=lectura-de-otra-sesion`);
+      return this.options.store.get(accountId);
+    }
+    const storedAt = this.sessionStoredAt.get(accountId) ?? 0;
+    if (this.now().getTime() - storedAt < FRESH_SESSION_GRACE_MS) {
+      console.info(`[fanlink:sesion] cuenta=${accountId} no-marco-caida motivo=sesion-recien-guardada`);
+      return this.options.store.get(accountId);
+    }
+    const hasFile = await this.localVerdict(accountId).catch(() => "missing" as const);
+    if (hasFile === "valid") {
+      const dead = await this.confirmSessionRejected(accountId, current).catch(() => false);
+      if (!dead) {
+        console.info(`[fanlink:sesion] cuenta=${accountId} no-marco-caida motivo=api-no-confirma`);
+        return this.options.store.get(accountId);
+      }
+    }
+    return this.forceLoginRequired(accountId);
+  }
+
+  private async forceLoginRequired(accountId: string): Promise<Account> {
     const now = this.now().toISOString();
     return this.options.store.update(accountId, {
       status: "expired",
@@ -416,6 +451,11 @@ export class SessionManager {
       () => undefined,
     );
     return job;
+  }
+
+  /** true si una lectura de chats o datos daría «sincronización en curso» ahora mismo. */
+  readsBusy(accountId: string): boolean {
+    return liveHoldsAccount(accountId) || this.reading.size > 0;
   }
 
   readCreatorChats(accountId: string): Promise<CollectedChats> {
@@ -725,6 +765,10 @@ export class SessionManager {
    */
   async recordSignedRead(accountId: string, httpStatus: number, reason?: string | null, readEpoch?: number): Promise<Account> {
     const account = await this.options.store.get(accountId);
+    if (httpStatus === 401 && this.now().getTime() - (this.sessionStoredAt.get(accountId) ?? 0) < FRESH_SESSION_GRACE_MS) {
+      console.info(`[fanlink:sesion] cuenta=${accountId} no-marco-caida motivo=sesion-recien-guardada ruta=firmada`);
+      return account;
+    }
     const patch = applySignedRead(account, httpStatus, {
       loginAlreadyOpen: this.loginTasks.has(accountId),
       reason,
@@ -1156,6 +1200,8 @@ export class SessionManager {
         lastCheckedAt: this.now().toISOString(),
       });
       stored = true;
+      this.sessionStoredAt.set(accountId, this.now().getTime());
+      this.confirmNotBefore.delete(accountId);
       const saved = await this.options.store.get(accountId);
       console.info(`[fanlink:sync] creator=${saved.creatorId ?? "-"} estado=sesion-guardada`);
       this.log.info(`session stored account=${accountId}`);
@@ -1484,6 +1530,7 @@ export class SessionManager {
         proxy,
       });
       this.openContexts.add(context);
+      armPageFingerprint(context);
       try {
         await this.seedPersistentProfile(context, accountId);
       } catch (error) {
@@ -1497,6 +1544,7 @@ export class SessionManager {
     try {
       const context = await browser.newContext({ storageState: plainPath, proxy: await this.launchProxy(accountId) });
       this.openContexts.add(context);
+      armPageFingerprint(context);
       return context;
     } finally {
       await rm(plainPath, { force: true });
@@ -1540,9 +1588,10 @@ export class SessionManager {
       console.info(`[fanlink:navegador] vista=live lanza perfil=${accountId} modo=${choice.visibility} origen=${chrome.source} proxy=${proxy ? "si" : "no"}${missing}`);
       const context = await this.launchLiveBrowser(profile, mode, choice.visibility === "minimized", proxy, chrome);
       this.openContexts.add(context);
+      armPageFingerprint(context);
       this.liveContexts.add(context);
       const origen = liveChromeOrigin();
-      console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=${browserChannel() ? "no" : "si"} oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
+      console.info(`[fanlink:navegador] vista=live binario=${context.browser()?.version() ?? "desconocida"} origen=${origen} ua-forzado=si oculto=${origen === "testing" ? "cdp+testing" : "cdp"}`);
       if (choice.visibility === "minimized") {
         const hidden = await this.minimizeLive(context);
         const dock = origen === "testing" && hidden ? await hideLiveProcess(this.options.displayEnv.platform) : false;
@@ -1568,6 +1617,7 @@ export class SessionManager {
     try {
       const context = await browser.newContext({ storageState: plainPath, proxy: await this.launchProxy(accountId) });
       this.openContexts.add(context);
+      armPageFingerprint(context);
       return context;
     } finally {
       await rm(plainPath, { force: true });
@@ -1739,7 +1789,59 @@ export class SessionManager {
 
   async readStorageState(accountId: string): Promise<StorageStateFile> {
     const raw = await readFile(this.storagePath(accountId));
-    return parseStorageState(JSON.parse(decryptBytes(raw, this.requireSessionKey()).toString("utf8")) as unknown);
+    const stored = parseStorageState(JSON.parse(decryptBytes(raw, this.requireSessionKey()).toString("utf8")) as unknown);
+    return this.syncFromBrowser(accountId, stored);
+  }
+
+  private readonly cookieSyncs = new Map<string, Promise<StorageStateFile>>();
+
+  /**
+   * Una sola fuente de sesión: si el Chrome de la cuenta está abierto, sus cookies
+   * (OnlyFans puede rotar `sess` con Set-Cookie en la pestaña) pasan al JSON cifrado
+   * antes de cada lectura api2. Solo nombres en el log, nunca valores.
+   */
+  private async syncFromBrowser(accountId: string, stored: StorageStateFile): Promise<StorageStateFile> {
+    const context = this.profiles.openContext(accountId);
+    if (!context) return stored;
+    const running = this.cookieSyncs.get(accountId);
+    if (running) return running.catch(() => stored);
+    const job = (async () => {
+      let live;
+      try {
+        live = await context.cookies("https://onlyfans.com");
+      } catch {
+        return stored;
+      }
+      const result = syncBrowserCookies(stored, live.map((cookie) => ({
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain,
+        path: cookie.path,
+        expires: cookie.expires,
+        httpOnly: cookie.httpOnly,
+        secure: cookie.secure,
+        sameSite: cookie.sameSite,
+      })), this.now().getTime());
+      if (result.kind === "igual") return stored;
+      if (result.kind !== "cambiadas") {
+        console.info(`[fanlink:sesion] cuenta=${accountId} cookies=no-sincronizo motivo=${result.kind}`);
+        return stored;
+      }
+      const key = this.options.config.sessionKey;
+      if (key) {
+        const storagePath = this.storagePath(accountId);
+        await preparePrivateDir(path.dirname(storagePath));
+        await writeEncryptedSession(storagePath, result.state, key);
+      }
+      console.info(`[fanlink:sesion] cuenta=${accountId} cookies=sincronizadas origen=navegador cambiadas=${result.names.join(",")}`);
+      return result.state;
+    })();
+    this.cookieSyncs.set(accountId, job);
+    try {
+      return await job;
+    } finally {
+      this.cookieSyncs.delete(accountId);
+    }
   }
 
   private async localVerdict(
@@ -1780,6 +1882,7 @@ export class SessionManager {
       proxy: await this.launchProxy(accountId),
     });
     this.openContexts.add(context);
+      armPageFingerprint(context);
     try {
       await chmod(profileDir, 0o700);
     } catch (error) {

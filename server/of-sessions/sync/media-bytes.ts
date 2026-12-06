@@ -1,3 +1,4 @@
+import { errorCode, hostOf, vaultAccountProblem, vaultDiag } from "./vault-diag.ts";
 import { browserVideoType, videoContainer } from "./vault-model.ts";
 import { sessionForApi } from "./of-chat-api.ts";
 import { mediaHostAllowed, nextMediaUrl } from "./history.ts";
@@ -190,7 +191,12 @@ export async function readSessionMediaResult(
     const { getOfSessionManager } = await import("../../../src/lib/of-sessions-runtime.server.ts");
     const sessions = await getOfSessionManager();
     const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
-    if (!account || account.status !== "active" || !account.hasStorageState) return { status: 0, media: null };
+    const problem = vaultAccountProblem(account);
+    if (!account || problem) {
+      // Antes salía sin rastro: la miniatura quedaba en «Sin miniatura» sin saber por qué.
+      vaultDiag(`miniatura sin-sesion creator=${creatorId} motivo=${problem ?? "sin-cuenta"}`);
+      return { status: 0, media: null };
+    }
     const state = await sessions.readStorageState(account.id);
     const auth = sessionForApi(state, Date.now());
     const cookie = "cookie" in auth ? auth.cookie : "";
@@ -215,11 +221,19 @@ export async function readSessionMediaResult(
       lastStatus = loaded.status;
       if (lastStatus === 403 || lastStatus === 410) {
         if (options?.expectVideo) console.info(`[fanlink:vault] reproductor error status=${lastStatus} motivo=cdn`);
-        else noteVaultThumb(lastStatus, attempt.cookie ? "sesion" : "sin-cookie");
+        else {
+          noteVaultThumb(lastStatus, attempt.cookie ? "sesion" : "sin-cookie");
+          const { signedUrlIpBound } = await import("./vault-thumbs.ts");
+          vaultDiag(`miniatura status=${lastStatus} host=${hostOf(target)} politica-ip=${signedUrlIpBound(target)} creator=${creatorId}`);
+        }
       } else break;
     }
+    if (lastStatus !== 0 && lastStatus !== 403 && lastStatus !== 410 && !options?.expectVideo) {
+      vaultDiag(`miniatura status=${lastStatus} host=${hostOf(target)} creator=${creatorId}`);
+    }
     return { status: lastStatus, media: null };
-  } catch {
+  } catch (error) {
+    vaultDiag(`miniatura error=${errorCode(error)} creator=${creatorId}`);
     return { status: 0, media: null };
   }
 }
@@ -267,6 +281,8 @@ async function loadMedia(target: string, headers: Record<string, string>, expect
     response = await fetch(target, { headers: outbound, redirect: "manual", signal });
   } catch (error) {
     stopTimeout();
+    // El vídeo ya deja su línea (timeout); aquí solo la miniatura.
+    if (!client?.aborted && !expectVideo) vaultDiag(`miniatura error=red causa=${errorCode(error)}`);
     if (expectVideo && headerTimeout?.aborted && !client?.aborted) console.info("[fanlink:vault] reproductor error motivo=timeout");
     return { status: 0 };
   }

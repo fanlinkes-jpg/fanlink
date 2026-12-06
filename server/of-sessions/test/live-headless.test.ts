@@ -12,7 +12,7 @@ import { profileHasClearanceName } from "../live/clearance-file.ts";
 import { clearancePresent, liveRequestTrace, liveViewDebug, vaultCdnTrace, vaultWebTrace } from "../live/debug.ts";
 import { liveLaunchMode, liveVisibility } from "../live/headless.ts";
 import { profileSaveReason } from "../sessions/profile-owner.ts";
-import { hideLiveProcess, liveContextOpen, liveHideScript, tuckLiveWindow } from "../live/window.ts";
+import { hideLiveProcess, liveContextOpen, liveHideScript, liveWindowTuckNeeded, tuckLiveWindow } from "../live/window.ts";
 import { browserChannel, LIVE_BASE_ARGS, LIVE_HEADLESS_ARGS, LIVE_IGNORED_DEFAULT_ARGS, LIVE_WINDOW_ARGS, persistentContextLaunchOptions } from "../sessions/browser-factory.ts";
 import { chooseLiveChrome } from "../live/chrome.ts";
 import { minimizeLiveWindow } from "../live/window.ts";
@@ -91,21 +91,22 @@ test("la vista prefiere Chrome estable y no toca una ruta que no existe", () => 
   assert.equal(asked.channel, "chrome");
 });
 
-test("FANLINK_BROWSER_CHANNEL=chrome lanza Chrome estable sin UA forzado ni headless=new", () => {
+test("FANLINK_BROWSER_CHANNEL=chrome lanza Chrome estable con la huella del Mac y sin headless=new", () => {
   assert.equal(browserChannel({}), undefined);
   assert.equal(browserChannel({ FANLINK_BROWSER_CHANNEL: "chrome" }), "chrome");
   assert.equal(browserChannel({ FANLINK_BROWSER_CHANNEL: "Chrome" }), "chrome");
   assert.equal(browserChannel({ FANLINK_BROWSER_CHANNEL: "chromium" }), undefined);
   const work = persistentContextLaunchOptions({ headless: true, channel: "chrome" });
   assert.equal(work.channel, "chrome");
-  assert.equal(work.userAgent, undefined);
+  assert.equal(work.userAgent?.includes("Chrome/131"), true);
+  assert.equal(work.userAgent?.includes("Macintosh"), true);
   assert.equal(work.headless, false);
   assert.equal((work.args ?? []).join(" ").includes("headless=new"), false);
   assert.equal(work.locale, "es-ES");
   assert.equal(work.timezoneId, "Europe/Madrid");
   const live = persistentContextLaunchOptions({ headless: false, live: "headless", channel: "chrome" });
   assert.equal(live.channel, "chrome");
-  assert.equal(live.userAgent, undefined);
+  assert.equal(live.userAgent?.includes("Chrome/131"), true);
   assert.equal(live.headless, false);
   assert.equal((live.args ?? []).join(" ").includes("headless=new"), false);
   assert.deepEqual(live.args, [...LIVE_WINDOW_ARGS]);
@@ -126,12 +127,17 @@ test("si la ventana vuelve a maximizarse, se minimiza otra vez", async () => {
     return {};
   });
   assert.equal(shown, "shown");
+  let touched = 0;
   const hidden = await tuckLiveWindow(async (method) => {
     if (method === "Browser.getWindowForTarget") return { windowId: 3 };
     if (method === "Browser.getWindowBounds") return { bounds: { windowState: "minimized" } };
+    if (method === "Browser.setWindowBounds") touched += 1;
     return {};
   });
   assert.equal(hidden, "hidden");
+  assert.equal(touched, 0, "ya minimizada no se vuelve a tocar");
+  assert.equal(liveWindowTuckNeeded("linux"), false);
+  assert.equal(liveWindowTuckNeeded("darwin"), true);
 });
 
 test("fuera de macOS no se llama a osascript", async () => {
