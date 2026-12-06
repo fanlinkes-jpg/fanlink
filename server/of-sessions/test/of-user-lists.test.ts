@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listItems, OF_PAGE_SIZE, ofListsProgress, readOfList, signedGet, syncOfUserLists, systemListsOf, type OfGet } from "../sync/of-user-lists.ts";
+import { followedAtOf, listItems, OF_PAGE_SIZE, ofListsProgress, readOfList, signedGet, syncOfUserLists, systemListsOf, type OfGet } from "../sync/of-user-lists.ts";
 import { listFanLists, refreshFanLists } from "../campaigns/fan-lists-store.ts";
 import { loadSmartFans } from "../campaigns/smart-data.ts";
 import { migratedDb } from "./pg-all.ts";
@@ -270,4 +270,44 @@ test("systemListsOf encuentra los ids reales por tipo y signedGet no revienta si
   assert.equal(page.ok, false);
   assert.equal(page.stop, true);
   assert.match(page.reason ?? "", /firma|conectar/);
+});
+
+
+test("la fecha del follow sale de subscribedByData y se guarda en Seguidos; sin esa fecha no se inventa", async () => {
+  assert.equal(followedAtOf({
+    subscribedByData: { subscribeAt: "2026-11-30T23:30:00.000Z" },
+    subscribedOnData: { subscribeAt: "2025-01-01T00:00:00Z" },
+  }), "2026-11-30T23:30:00.000Z");
+  assert.equal(followedAtOf({ subscribedOnData: { subscribeAt: "2025-01-01T00:00:00Z" } }), null);
+
+  const { db, sql } = await migratedDb();
+  try {
+    const of = fakeOf({
+      following: [
+        {
+          id: 7, username: "confecha", name: "Con fecha",
+          subscribedByData: { subscribeAt: "2026-11-30T23:30:00.000Z" },
+          subscribedOnData: { subscribeAt: "2025-01-01T00:00:00Z", totalSumm: 0 },
+        },
+        {
+          id: 8, username: "sinfecha", name: "Sin fecha",
+          subscribedOnData: { subscribeAt: "2025-01-01T00:00:00Z", totalSumm: 0 },
+        },
+      ],
+    });
+    const summary = await syncOfUserLists(sql, "c-follow", of.get, now);
+    assert.equal(summary.find((item) => item.key === "following")?.complete, true);
+    const rows = await sql.query<{ fan_key: string; followed_at: Date | string | null }>(
+      "select fan_key, followed_at from of_list_member where creator_id = $1 and list_key = $2 order by fan_key",
+      ["c-follow", "following"],
+    );
+    assert.equal(rows.length, 2);
+    const withDate = rows.find((row) => row.fan_key === "7");
+    const without = rows.find((row) => row.fan_key === "8");
+    const stamp = withDate?.followed_at instanceof Date ? withDate.followed_at.toISOString() : withDate?.followed_at;
+    assert.equal(stamp, "2026-11-30T23:30:00.000Z");
+    assert.equal(without?.followed_at ?? null, null);
+  } finally {
+    await db.close();
+  }
 });
