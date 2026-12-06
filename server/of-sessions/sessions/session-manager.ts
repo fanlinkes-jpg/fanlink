@@ -48,7 +48,7 @@ import { hideLiveProcess, liveContextOpen, setLiveProcessHide, tuckLiveWindow } 
 import { waitForProfileLock } from "./profile-lock.ts";
 import { openWorkPage } from "./work-page.ts";
 import { closeIfIdle } from "../live/pages.ts";
-import { readAccountProxy } from "../proxy.ts";
+import { createAccountNet, diskProxyLookup, PROXY_FAILED_LABEL, type AccountNet, type NetKind, type ProxyLookup } from "../net/account-net.ts";
 import { ProfileOwner, type ProfileLease } from "./profile-owner.ts";
 import { syncBrowserCookies } from "./cookie-sync.ts";
 import { armPageFingerprint } from "./page-fingerprint.ts";
@@ -130,9 +130,13 @@ export class SessionManager {
   private closed = false;
   private started = false;
   private readonly options: SessionManagerOptions;
+  private readonly proxyLookup: (accountId: string) => Promise<ProxyLookup>;
+  private readonly net: AccountNet;
 
   constructor(options: SessionManagerOptions) {
     this.options = options;
+    this.proxyLookup = diskProxyLookup(options.config.dataDir, options.config.sessionKey);
+    this.net = createAccountNet({ lookup: (accountId) => this.proxyLookup(accountId) });
     this.profiles = new ProfileOwner({
       openShared: (accountId) => this.newRestoredContext(accountId),
       openExclusive: (accountId) => this.launchLoginContext(accountId),
@@ -506,7 +510,7 @@ export class SessionManager {
       }
       const state = await this.readStorageState(accountId);
       const read = await fetchSignedNotifications(state, {
-        fetch: this.options.fetch ?? fetch,
+        fetch: this.netFetch(accountId, "avisos"),
         now: () => this.now().getTime(),
         sleep: this.options.sleep ?? ((ms) => delay(ms)),
         minGapMs: 300,
@@ -567,7 +571,7 @@ export class SessionManager {
         },
         state,
         deps: {
-          fetch: this.options.fetch ?? fetch,
+          fetch: this.netFetch(accountId, "avisos"),
           now: () => this.now().getTime(),
           sleep: this.options.sleep ?? ((ms) => delay(ms)),
           minGapMs: 300,
@@ -623,7 +627,7 @@ export class SessionManager {
     if (this.options.site.id === "onlyfans" && !options?.read) {
       try {
         const signed = await withAccountApi(accountId, async () => fetchSignedOnlineFans(await this.readStorageState(accountId), {
-          fetch: options?.fetch ?? this.options.fetch ?? fetch,
+          fetch: options?.fetch ?? this.netFetch(accountId, "api2-lectura"),
           now: () => this.now().getTime(),
         }));
         if (signed.status === 429 || (signed.retryAfterMs ?? 0) > 0) {
@@ -695,7 +699,7 @@ export class SessionManager {
     try {
       const state = await this.readStorageState(accountId);
       const read = await fetchSignedChats(state, {
-        fetch: this.options.fetch ?? fetch,
+        fetch: this.netFetch(accountId, "api2-lectura"),
         now: () => this.now().getTime(),
         sleep: this.options.sleep ?? ((ms) => delay(ms)),
         minGapMs: 300,
@@ -821,7 +825,7 @@ export class SessionManager {
     } catch {
       return "sin-dato";
     }
-    const me = await fetchSignedUsersMe(state, { fetch: this.options.fetch ?? fetch, now: () => this.now().getTime() }).catch(() => ({ status: null, guest: false }));
+    const me = await fetchSignedUsersMe(state, { fetch: this.netFetch(accountId, "api2-lectura"), now: () => this.now().getTime() }).catch(() => ({ status: null, guest: false }));
     if (me.status === 200 && !me.guest) {
       await this.options.store.update(accountId, { ...successfulLoginPatch(), lastCheckedAt: this.now().toISOString() });
       return "revivida";
@@ -838,7 +842,7 @@ export class SessionManager {
     } catch {
       return false;
     }
-    const deps = { fetch: this.options.fetch ?? fetch, now: () => this.now().getTime() };
+    const deps = { fetch: this.netFetch(accountId, "api2-lectura"), now: () => this.now().getTime() };
     const probes: SessionConfirmProbe[] = [];
     const usersMe = await fetchSignedUsersMe(state, deps);
     probes.push({ route: "users-me", status: usersMe.status ?? 0, guest: usersMe.guest });
@@ -996,8 +1000,31 @@ export class SessionManager {
     }
   }
 
+  /**
+   * fetch de la cuenta para hablar con OnlyFans (api2, CDN, bóveda, avisos): sale por el
+   * mismo proxy que su Chrome. Si el proxy falla devuelve error; nunca usa la IP del servidor.
+   */
+  netFetch(accountId: string, kind: NetKind): typeof fetch {
+    if (this.options.fetch) return this.options.fetch;
+    return this.net.fetchFor(accountId, kind);
+  }
+
+  /** Igual que `netFetch`, buscando la cuenta por creadora. Sin cuenta no hay sesión: sale directa. */
+  async netFetchForCreator(creatorId: string, kind: NetKind): Promise<typeof fetch> {
+    if (this.options.fetch) return this.options.fetch;
+    const account = (await this.listAccounts()).find((item) => item.creatorId === creatorId);
+    return account ? this.net.fetchFor(account.id, kind) : this.net.directFor("sin-cuenta", kind);
+  }
+
+  /** El supervisor pide dentro de Chrome: sale por el proxy del navegador. Solo se registra. */
+  async noteBrowserRoute(accountId: string, kind: NetKind): Promise<void> {
+    const found = await this.proxyLookup(accountId).catch(() => ({ kind: "broken" }) as const);
+    this.net.noteRoute(accountId, kind, found.kind === "none" ? "directa" : "proxy");
+  }
+
+  /** Un fichero de proxy ilegible cuenta como proxy: así nunca se trata la cuenta como directa. */
   async hasAccountProxy(accountId: string): Promise<boolean> {
-    return (await this.accountProxy(accountId)) != null;
+    return (await this.proxyLookup(accountId)).kind !== "none";
   }
 
   async markProxyMissing(accountId: string): Promise<void> {
@@ -1029,6 +1056,7 @@ export class SessionManager {
       contexts.map((context) => context.close().catch(() => undefined)),
     );
     await Promise.allSettled([...this.loginTasks.values()]);
+    await this.net.close().catch(() => undefined);
     if (this.background) {
       await this.background.close().catch(() => undefined);
       this.background = null;
@@ -1948,11 +1976,15 @@ export class SessionManager {
     await context.close().catch(() => undefined);
   }
 
+  /** Mismo lector que `netFetch`. Un fichero de proxy ilegible no abre Chrome sin proxy. */
   private async accountProxy(accountId: string) {
-    const key = this.options.config.sessionKey;
-    if (!key) return null;
-    const stored = await readAccountProxy(path.join(this.options.config.dataDir, "proxies", `${accountId}.bin`), key);
-    if (!stored) return null;
+    const found = await this.proxyLookup(accountId);
+    if (found.kind === "none") return null;
+    if (found.kind === "broken") {
+      console.info(`[fanlink:red] proxy=fallo cuenta=${accountId} tipo=navegador motivo=proxy-ilegible salida=ninguna`);
+      throw new Error(PROXY_FAILED_LABEL);
+    }
+    const stored = found.proxy;
     return {
       server: stored.server,
       ...(stored.username ? { username: stored.username } : {}),

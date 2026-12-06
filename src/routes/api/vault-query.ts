@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { authConfigured, DEV_USER_ID, requireUserId, UnauthorizedError } from "@/lib/auth/verify.server";
 import { getSql } from "@/lib/db";
+import { netFetchOf } from "../../../server/of-sessions/net/account-net.ts";
 import { getOfSessionManager } from "@/lib/of-sessions-runtime.server";
 import { ensureStaff } from "@/lib/workspace-store";
 import { creatorAllowed } from "../../../server/of-sessions/sync/vault-query.ts";
@@ -72,6 +73,8 @@ async function refreshVault(sql: Awaited<ReturnType<typeof getSql>>, raw: string
     const account = listed;
     const state = await sessions.readStorageState(account.id);
     const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    // Por el proxy de la cuenta, como su Chrome. Si el proxy falla no se usa la IP del servidor.
+    const fetch = netFetchOf(sessions, account.id, "boveda");
     const walked = await walkVault({
       creatorId,
       accountId: account.id,

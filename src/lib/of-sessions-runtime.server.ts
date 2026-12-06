@@ -19,6 +19,7 @@ import { loadCrmSessionConfig } from "../../server/of-sessions/config.ts";
 import { onlyFansSite } from "../../server/of-sessions/sessions/onlyfans.ts";
 import { createPlaywrightFactory } from "../../server/of-sessions/sessions/browser-factory.ts";
 import type { SessionManager } from "../../server/of-sessions/sessions/session-manager.ts";
+import { netFetchForCreatorOf } from "../../server/of-sessions/net/account-net.ts";
 import {
   attachProcessShutdown,
   BrowserSupervisor,
@@ -181,7 +182,11 @@ function bootBrowserSupervisor(sessions: SessionManager): BrowserSupervisor | nu
     },
     confirmLoginRequired: (accountId) => sessions.confirmLoginRequired(accountId),
     reviveIfApiAccepts: (accountId) => sessions.reviveIfApiAccepts(accountId),
-    keepAlive: async (_accountId, context) => signedKeepAliveFromContext(context),
+    keepAlive: async (accountId, context) => {
+      // El ping va dentro de Chrome, que ya usa el proxy de la cuenta. Solo se registra la salida.
+      await sessions.noteBrowserRoute(accountId, "supervisor");
+      return signedKeepAliveFromContext(context);
+    },
     showHome: async (_accountId, context) => {
       // Navegar la pestaña visible solo si se pide: con sesiones migradas, la web
       // en el Chrome del servidor daba 401 y la cuenta acababa marcada caída.
@@ -322,7 +327,7 @@ async function syncOfListsQuietly(sessions: SessionManager, sql: Awaited<ReturnT
   try {
     const state = await sessions.readStorageState(accountId);
     const deps = {
-      fetch: globalThis.fetch,
+      fetch: sessions.netFetch(accountId, "api2-lectura"),
       now: () => Date.now(),
       sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
       minGapMs: REQUEST_GAP_MS,
@@ -591,7 +596,7 @@ async function pullOlder(sessions: SessionManager, accountId: string, creatorId:
     return { status: "busy", hasMore: true, retryAfterMs: 0 };
   }
   const page = await withAccountApi(accountId, () => fetchOlderChatPage(state, {
-    fetch: globalThis.fetch,
+    fetch: sessions.netFetch(accountId, "api2-lectura"),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     minGapMs: REQUEST_GAP_MS,
@@ -1608,7 +1613,7 @@ export async function resolveChatSendHooks(
         dryRun: ppvDryRun(process.env),
         request: (path, payload) => withAccountApi(account.id, async () => {
           await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-          const response = await fetch(`https://onlyfans.com${path}`, {
+          const response = await sessions.netFetch(account.id, "api2-envio")(`https://onlyfans.com${path}`, {
             method: "POST",
             headers: { ...signedHeaders(rules, path, auth, Date.now()), "content-type": "application/json" },
             body: JSON.stringify(payload),
@@ -1638,7 +1643,7 @@ export async function resolveChatSendHooks(
         dryRun: ppvDryRun(process.env),
         request: (path, payload) => withAccountApi(account.id, async () => {
           await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-          const response = await fetch(`https://onlyfans.com${path}`, {
+          const response = await sessions.netFetch(account.id, "api2-envio")(`https://onlyfans.com${path}`, {
             method: "POST",
             headers: { ...signedHeaders(rules, path, auth, Date.now()), "content-type": "application/json" },
             body: JSON.stringify(payload),
@@ -1683,11 +1688,12 @@ export async function readChatVaultView(
   }
   // En producción `own` trae las cuentas asignadas. Los tests enchufan su propio acceso.
   if (own) assertCreatorAccess(own, input.creatorId);
+  const vaultSessions = deps?.sessions ?? await getOfSessionManager();
   return readVaultPage(input, {
-    fetch: deps?.fetch ?? fetch,
+    fetch: deps?.fetch ?? await netFetchForCreatorOf(vaultSessions, input.creatorId, "boveda"),
     now: deps?.now ?? (() => Date.now()),
     sql: deps?.sql ?? await getSql(),
-    sessions: deps?.sessions ?? await getOfSessionManager(),
+    sessions: vaultSessions,
     access,
     openBrowser: deps?.openBrowser,
   });
@@ -1753,7 +1759,7 @@ export async function broadcastOnlineFansView(
   } catch {
     return emptyOnlineBroadcast("No se pudo leer.");
   }
-  const fresh = await withAccountApi(account.id, () => fetchSignedOnlineFans(state, { fetch, now: () => Date.now(), rules }));
+  const fresh = await withAccountApi(account.id, () => fetchSignedOnlineFans(state, { fetch: sessions.netFetch(account.id, "api2-lectura"), now: () => Date.now(), rules }));
   if (fresh.fans.length === 0 && fresh.reason && fresh.reason !== "Nadie en línea") {
     return emptyOnlineBroadcast(fresh.reason);
   }
@@ -1773,7 +1779,7 @@ export async function broadcastOnlineFansView(
     mediaIds,
     priceCents: input.priceCents,
     vaultReason: null,
-    fetch,
+    fetch: sessions.netFetch(account.id, "api2-envio"),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => {
       setTimeout(resolve, ms);
@@ -1819,7 +1825,7 @@ export async function runFanChatMenuView(userId: string, input: { creatorId: str
     return { ok: false, reason: "La sesión de OnlyFans no está lista.", lists: [] };
   }
   const deps = {
-    fetch: globalThis.fetch,
+    fetch: sessions.netFetch(account.id, "api2-envio"),
     now: () => Date.now(),
     sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     minGapMs: 1_500,
@@ -1892,7 +1898,7 @@ export async function runChatMessageActionView(
     return { ok: false, reason: "La sesión de OnlyFans no está lista.", wrote: false, action: request.action };
   }
   const deps = {
-    fetch: globalThis.fetch,
+    fetch: sessions.netFetch(account.id, "api2-envio"),
     now: () => Date.now(),
     sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     minGapMs: 1_500,
@@ -1947,9 +1953,9 @@ export async function runChatMessageActionView(
   return { ok: wrote.ok, reason: wrote.reason, wrote: wrote.wrote, action: request.action };
 }
 
-function messageActionDeps(accountId: string) {
+function messageActionDeps(sessions: SessionManager, accountId: string) {
   return {
-    fetch: globalThis.fetch,
+    fetch: sessions.netFetch(accountId, "api2-envio"),
     now: () => Date.now(),
     sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     minGapMs: 1_500,
@@ -1980,7 +1986,7 @@ export async function listMessageReportReasonsView(
     allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
     account: sendAccount(account),
     state,
-    deps: messageActionDeps(account.id),
+    deps: messageActionDeps(sessions, account.id),
     reasonId: input.reasonId ?? null,
   }));
   return { ok: listed.ok, reason: listed.reason, reasons: listed.reasons };
@@ -2017,7 +2023,7 @@ export async function ensureNotificationTabView(userId: string, input: { creator
     return { ok: false, fresh: false };
   }
   const deps = {
-    fetch: globalThis.fetch,
+    fetch: sessions.netFetch(account.id, "avisos"),
     now: () => Date.now(),
     sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     minGapMs: 1_500,

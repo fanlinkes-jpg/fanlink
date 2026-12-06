@@ -211,6 +211,15 @@ En Proxys, o en Administrar → Creadoras (Más), la dueña guarda un proxy `htt
 
 Con el supervisor encendido el proxy es obligatorio: sin `data/proxies/<cuenta>.bin` esa cuenta no arranca y el dashboard muestra «Falta el proxy de esta cuenta. No se ha abierto el navegador.» El procedimiento de proxies (sin ids ni puertos en el repo) está en `docs/despliegue-notas.md`. Las credenciales las escribe el bot del servidor; no van en el repo ni en los logs.
 
+### 3b. Todo el tráfico de la cuenta por su proxy
+
+No solo Chrome: api2 (lecturas y envíos), miniaturas/CDN, bóveda, avisos y el supervisor salen por el mismo proxy de la cuenta (`server/of-sessions/net/account-net.ts`, undici `ProxyAgent`/`Socks5ProxyAgent` por cuenta). Así OnlyFans ve una sola IP por sesión. El proxy se lee del mismo `data/proxies/<cuenta>.bin` que Chrome.
+
+- Si la cuenta tiene proxy y el proxy falla (caído, 407, fichero ilegible o sin `FANLINK_SESSION_KEY`), **no** se usa la IP del servidor: la petición devuelve error «El proxy de la cuenta no responde. No se usa la IP del servidor.» y queda en el log `[fanlink:red] proxy=fallo cuenta=<id> tipo=<tipo> motivo=<código> salida=ninguna`. Un fichero ilegible tampoco abre Chrome sin proxy.
+- Una línea por cuenta y tipo (se repite cada 10 min): `[fanlink:red] cuenta=<id> tipo=<api2-lectura|api2-envio|boveda|cdn|avisos|supervisor> salida=<proxy|directa>`. `salida=directa` solo aparece si la cuenta no tiene proxy guardado.
+- El log nunca lleva usuario, contraseña, host ni puerto del proxy.
+- Lo único que sigue saliendo directo es la descarga de las reglas de firma (GitHub, sin cookies ni sesión).
+
 ## 4. WhatsApp
 
 Sin estas variables, el aviso se queda en el log como `simulado` y el teléfono sale enmascarado. No pongas claves de ejemplo reales.

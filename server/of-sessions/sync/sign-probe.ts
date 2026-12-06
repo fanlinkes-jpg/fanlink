@@ -4,6 +4,7 @@
  * con 0 y no manda esa cabecera. La salida es ruta, variante y estado.
  */
 import { readFile } from "node:fs/promises";
+import { createAccountNet, diskProxyLookup } from "../net/account-net.ts";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
@@ -140,10 +141,14 @@ function rulesWithoutUserId(rules: SignRules): SignRules {
 
 const isMain = process.argv[1] != null && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
+  const account = readProbeAccount(process.argv);
+  const probeConfig = loadConfig(process.env);
+  // Igual que la app: por el proxy de la cuenta; si el proxy falla, no sale directo.
+  const probeNet = createAccountNet({ lookup: diskProxyLookup(probeConfig.dataDir, probeConfig.sessionKey) });
   executeSignProbe({
-    account: readProbeAccount(process.argv),
+    account,
     env: process.env,
-    fetch: globalThis.fetch,
+    fetch: probeNet.fetchFor(account, "api2-lectura"),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
     stdout: (line) => console.log(line),
