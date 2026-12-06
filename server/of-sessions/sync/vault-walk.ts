@@ -15,6 +15,22 @@ export const VAULT_WALK_CAP = 40;
 /** Páginas en total. La lista «all» tiene que poder terminar antes de las carpetas. */
 export const VAULT_WALK_BUDGET = 200;
 export const VAULT_WALK_CACHE_MS = 10 * 60 * 1000;
+/**
+ * Carpeta cuya lista llega vacía: se rellena desde «Todos» por trozos. El offset que se devuelve al cliente
+ * lleva el punto de Todos donde seguir, sumado a esta base (por encima de cualquier offset real de carpeta).
+ * Sin probar contra OnlyFans: que una carpeta llegue vacía de su propia lista.
+ */
+export const FOLDER_FILL_BASE = 500_000;
+/** Páginas de Todos que lee cada trozo. Con el hueco de 1,5 s por cuenta, unos 4,5 s como mucho. */
+export const FOLDER_FILL_CHUNK_PAGES = 3;
+
+export function folderFillOffset(allOffset: number): number {
+  return FOLDER_FILL_BASE + Math.max(0, Math.floor(allOffset));
+}
+
+export function isFolderFillOffset(offset: number): boolean {
+  return Number.isFinite(offset) && offset >= FOLDER_FILL_BASE;
+}
 
 export type VaultWalk = {
   items: VaultFile[];
@@ -309,7 +325,22 @@ async function readFolderWalk(
   let suspicious = false;
   let viaWeb = listId !== "all" && listMediaDown(input.accountId || input.creatorId, input.now());
   let askedLists = false;
-  while (pages < VAULT_WALK_CAP) {
+  // Segundo trozo en adelante del relleno desde Todos: no se vuelve a leer la lista vacía de la carpeta.
+  const resumeFill = singlePage && listId !== "all" && isFolderFillOffset(start);
+  let filling = false;
+  if (resumeFill) {
+    const chunk = await fillFolderChunk(input, listId, listName, folderTotal(counts), items, seen, start - FOLDER_FILL_BASE);
+    thumbItems = chunk.thumbs;
+    status = chunk.status;
+    sessionRejected = chunk.sessionRejected;
+    signatureRejected = chunk.signatureRejected;
+    retryAfterMs = chunk.retryAfterMs;
+    hasMore = chunk.next != null;
+    nextOffset = chunk.next != null ? folderFillOffset(chunk.next) : start;
+    filling = hasMore;
+    pages += 1;
+  }
+  while (!resumeFill && pages < VAULT_WALK_CAP) {
     const mustRead = pages === 0 && listId !== "all" && counts != null && !countsAreEmpty(counts);
     if (budget.left <= 0 && !mustRead) {
       hasMore = true;
@@ -416,14 +447,27 @@ async function readFolderWalk(
         seen.add(item.id);
         items.push(item);
       }
+      let fillNext: number | null = null;
       if (ignoredEmpty && items.length < folderTotal(counts)) {
-        const extra = await fillFolderFromAll(input, listId, listName, folderTotal(counts), items, seen);
-        if (thumbItems.length === 0 && extra.length > 0) thumbItems = extra;
+        if (singlePage) {
+          // Una persona espera: se devuelve lo que ya hay y el resto llega por trozos (FOLDER_FILL_CHUNK_PAGES de Todos).
+          const chunk = await fillFolderChunk(input, listId, listName, folderTotal(counts), items, seen, 0);
+          if (thumbItems.length === 0 && chunk.thumbs.length > 0) thumbItems = chunk.thumbs;
+          status = chunk.status ?? status;
+          sessionRejected = chunk.sessionRejected;
+          signatureRejected = chunk.signatureRejected;
+          retryAfterMs = chunk.retryAfterMs;
+          fillNext = chunk.next;
+        } else {
+          const extra = await fillFolderFromAll(input, listId, listName, folderTotal(counts), items, seen);
+          if (thumbItems.length === 0 && extra.length > 0) thumbItems = extra;
+        }
       }
       const used = items.length > 0;
       console.info(`[fanlink:vault] carpeta=${vaultFolderMark(listId)} pagina param=${param} offset=${offset} n=${peekedCount} status=${read.status ?? "sin"} enLista=${hits} respaldo=${used ? "si" : "no"}${suspicious ? ` sospechosa tope=${cap}` : ""}`);
-      hasMore = false;
-      nextOffset = offset;
+      hasMore = fillNext != null;
+      filling = hasMore;
+      nextOffset = fillNext != null ? folderFillOffset(fillNext) : offset;
       pages += 1;
       break;
     }
@@ -484,11 +528,11 @@ async function readFolderWalk(
   if (listId !== "all" && start === 0 && !hasMore && !suspicious && !sessionRejected && !signatureRejected && retryAfterMs === 0 && (items.length > 0 || countsAreEmpty(counts))) {
     await finishListMembers(input.sql, input.creatorId, listId, items.map((item) => item.id));
   }
-  const needsFullMembers = singlePage && listId !== "all" && start === 0 && hasMore && !suspicious && items.length > 0 && !sessionRejected && !signatureRejected && retryAfterMs === 0;
+  const needsFullMembers = singlePage && listId !== "all" && start === 0 && hasMore && !filling && !suspicious && items.length > 0 && !sessionRejected && !signatureRejected && retryAfterMs === 0;
   const counted = counts != null && ((counts.photos ?? 0) > 0 || (counts.videos ?? 0) > 0 || (counts.gifs ?? 0) > 0 || (counts.audios ?? 0) > 0);
   if (listId !== "all" && rateLimited) {
     recordFolderRead(input.creatorId, listId, "parcial");
-  } else if (listId !== "all" && items.length === 0 && counted) {
+  } else if (listId !== "all" && items.length === 0 && counted && !filling) {
     recordFolderRead(input.creatorId, listId, "fallo");
     console.info(`[fanlink:vault] carpeta=${vaultFolderMark(listId)} error=sin-medios fotos=${counts?.photos ?? "sin"} videos=${counts?.videos ?? "sin"} status=${status ?? "sin"}`);
     reason = VAULT_FOLDER_READ_ERROR;
@@ -553,6 +597,75 @@ async function fillFolderFromAll(
   }
   console.info(`[fanlink:vault] carpeta=${vaultFolderMark(listId)} respaldo=todos n=${items.length}`);
   return thumbs;
+}
+
+type FillChunk = {
+  thumbs: VaultFile[];
+  /** Offset de Todos por donde seguir; null cuando ya no hay más que leer. */
+  next: number | null;
+  status: number | null;
+  sessionRejected: boolean;
+  signatureRejected: boolean;
+  retryAfterMs: number;
+};
+
+/**
+ * Un trozo del relleno de una carpeta desde Todos: lee como mucho FOLDER_FILL_CHUNK_PAGES páginas y vuelve en cuanto
+ * una página trae medios de la carpeta, para que la persona los vea sin esperar al resto. Sin espera propia entre
+ * páginas: el hueco de 1,5 s por cuenta ya las separa. Solo lectura. Sin probar contra OnlyFans.
+ */
+async function fillFolderChunk(
+  input: WalkInput,
+  listId: string,
+  listName: string | null,
+  expected: number,
+  items: VaultFile[],
+  seen: Set<string>,
+  from: number,
+): Promise<FillChunk> {
+  let offset = from;
+  let thumbs: VaultFile[] = [];
+  const chunk: FillChunk = { thumbs, next: offset, status: null, sessionRejected: false, signatureRejected: false, retryAfterMs: 0 };
+  for (let page = 0; page < FOLDER_FILL_CHUNK_PAGES; page += 1) {
+    const read = await fetchSignedVault(input.state, vaultDeps(input), "all", offset, { includeLists: false, includeMedia: true });
+    chunk.status = read.status;
+    if (read.sessionRejected || read.signatureRejected || read.retryAfterMs > 0) {
+      chunk.sessionRejected = read.sessionRejected;
+      chunk.signatureRejected = read.signatureRejected;
+      chunk.retryAfterMs = read.retryAfterMs;
+      chunk.next = offset;
+      break;
+    }
+    const body = mediaBody(read.payloads);
+    const matches = vaultMediaMatching(body, listId);
+    let found = 0;
+    if (matches.length > 0) {
+      const saved = await persistVaultRead(input.sql, input.creatorId, [{ list: matches, hasMore: false }], { listId, offset, listName });
+      if (thumbs.length === 0) thumbs = saved;
+      for (const item of saved) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        items.push(item);
+        found += 1;
+      }
+    }
+    const count = mediaCount(body);
+    const next = !explicitHasMore(body) && count < VAULT_MEDIA_LIMIT ? offset : followingOffset(body, offset, count);
+    if (next <= offset) {
+      chunk.next = null;
+      break;
+    }
+    offset = next;
+    chunk.next = offset;
+    if (found > 0) {
+      const stored = await listMemberCount(input.sql, input.creatorId, listId);
+      if (stored != null && stored >= expected) chunk.next = null;
+      break;
+    }
+  }
+  chunk.thumbs = thumbs;
+  console.info(`[fanlink:vault] carpeta=${vaultFolderMark(listId)} relleno=trozo desde=${from} n=${items.length} sigue=${chunk.next != null ? "si" : "no"}`);
+  return chunk;
 }
 
 async function walkListPages(input: WalkInput, payloads: readonly unknown[], budget: { left: number }): Promise<unknown[]> {
