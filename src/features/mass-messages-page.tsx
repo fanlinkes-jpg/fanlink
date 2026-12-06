@@ -212,6 +212,20 @@ function ResultsPanel({ id, row, onChange }: { id: string; row: MassRow | null; 
     };
   }, [id]);
 
+  // Un envío largo sigue en el servidor (candado vivo): se refresca solo el avance cada 10 s mientras dure.
+  const sending = view?.lockUntil != null && Date.parse(view.lockUntil) > Date.now();
+  useEffect(() => {
+    if (!sending) return;
+    let alive = true;
+    const timer = setInterval(() => {
+      void massTracking({ data: { id } }).then((value) => alive && setView(value)).catch(() => undefined);
+    }, 10_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [id, sending]);
+
   async function act(action: "pausar" | "reanudar") {
     setBusy(true);
     try {
