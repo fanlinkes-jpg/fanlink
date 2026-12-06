@@ -1,7 +1,7 @@
 import { fillFanTokens } from "./fan-name.ts";
 import { SPEND_SEGMENTS } from "./fan-segments.ts";
 import { PPV_MAX_CENTS, PPV_MIN_CENTS, suggestForGroup, type PaidPpv, type PpvSuggestion } from "./ppv-suggest.ts";
-import { audienceOf, priceTierOf, type PriceTier, type SmartFan, type SmartGroupId, type SmartOptions } from "./smart-lists.ts";
+import { audienceOf, priceTierOf, type PriceTier, type SmartFan, type MassGroupId, type SmartOptions } from "./smart-lists.ts";
 
 export type MassMode = "general" | "online";
 
@@ -18,7 +18,7 @@ export type MassPlanInput = {
   mode: MassMode;
   fans: readonly SmartFan[];
   paid: readonly PaidPpv[];
-  groups: readonly SmartGroupId[];
+  groups: readonly MassGroupId[];
   /** Todos los fans de la creadora (general) o todos los conectados (online), sin filtrar por grupo. */
   all?: boolean;
   options: SmartOptions;

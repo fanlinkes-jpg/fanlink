@@ -1,3 +1,4 @@
+import { refreshFanLists } from "../../server/of-sessions/campaigns/fan-lists-store.ts";
 import path from "node:path";
 import { loadMessageDashboard } from "../../server/of-sessions/metrics/message-dashboard.ts";
 import { normalizeMessageQuery, type MessageDashboardView } from "./message-dashboard.ts";
@@ -193,6 +194,7 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       await saveCreatorRead(await getSql(), creator, read);
       await saveReadSnapshots(await getSql(), creator, read);
       await syncAssignments(await getSql(), creator);
+      await refreshListsQuietly(await getSql(), creator);
     } catch (error) {
       const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
       logCreatorRead(creator, { reason: text, fans: [], earnings: [], transactions: [] });
@@ -244,6 +246,16 @@ function readAllowlist(): string | undefined {
  * una cuenta de la allowlist cada vez (estadísticas, fans y fans online), con margen entre cuentas y
  * respetando la pausa por 429. Entre cortes no se pide nada salvo que `FANLINK_ONLINE_SNAPSHOT_MIN` lo active.
  */
+/** Tras cada lectura buena (los cortes de 00:00, 08:00 y 16:00 y la sincronización manual) se recalculan las listas de fans. Si falla, no tumba la lectura. */
+async function refreshListsQuietly(sql: Awaited<ReturnType<typeof getSql>>, creatorId: string): Promise<void> {
+  try {
+    await refreshFanLists(sql, creatorId);
+  } catch (error) {
+    const text = error instanceof Error ? error.message.replace(/https?:\/\/\S+/gi, "").slice(0, 80) : "error";
+    console.info(`[fanlink:listas] creator=${creatorId} estado=error motivo=${text}`);
+  }
+}
+
 function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: () => void } {
   const onlineMin = onlineSnapshotMinFromEnv(process.env.FANLINK_ONLINE_SNAPSHOT_MIN);
   const lastOnline = new Map<string, string>();
@@ -289,6 +301,7 @@ function bootDashboardCuts(sessions: SessionManager, hours: number[]): { stop: (
         await saveCreatorRead(sql, row.creatorId, read);
         await saveReadSnapshots(sql, row.creatorId, read);
         await syncAssignments(sql, row.creatorId);
+        await refreshListsQuietly(sql, row.creatorId);
         if (blocked || read.loginRequired) return;
         await readOnline(row.accountId, row.creatorId).catch(() => undefined);
       } catch (error) {
@@ -941,6 +954,7 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
     await saveCreatorRead(sql, id, read);
     await saveReadSnapshots(sql, id, read);
     await syncAssignments(sql, id);
+    await refreshListsQuietly(sql, id);
   }
   const [stored] = await listCreatorReads(sql, [id]);
   if (!stored) {

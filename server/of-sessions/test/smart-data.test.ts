@@ -39,6 +39,8 @@ test("las listas leen la base y no mezclan creadoras", async () => {
     const fans = await loadSmartFans(sql, "c-1");
     assert.equal(fans.length, 3);
     assert.equal(fans.find((f) => f.fanKey === "w1")?.nickname, "Willy");
+    assert.equal(fans.find((f) => f.fanKey === "w1")?.spentCents, 37_500);
+    assert.equal(fans.find((f) => f.fanKey === "w1")?.tipsCents, null);
     const recover = fansInGroup(fans, "recuperar", { now }).fans.map((f) => f.fanKey);
     assert.deepEqual(recover, ["w1"]);
     const inactive = fansInGroup(fans, "inactivos", { now });
@@ -56,7 +58,8 @@ test("las listas leen la base y no mezclan creadoras", async () => {
     const paid = (await loadPaidPpv(sql, "c-1")).sort((a, b) => a.priceCents - b.priceCents);
     assert.deepEqual(paid, [{ fanKey: "low", priceCents: 1477 }, { fanKey: "w1", priceCents: 1500 }]);
     const spend = await loadFanSpend(sql, "c-1");
-    assert.equal(spend.get("low"), 2000);
+    // OnlyFans da el neto (2000): el CRM enseña el bruto, neto / 0,8.
+    assert.equal(spend.get("low"), 2500);
     assert.equal(spend.has("zzz"), false);
   } finally {
     await db.close();

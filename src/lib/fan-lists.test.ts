@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { BASE_LISTS, CriteriaError, canEditFanLists, canViewFanLists, describeCriteria, editableFields, evaluateCriteria, fansInCriteria, parseCriteria, type ListCriteria } from "./fan-lists.ts";
+import { audienceOf, type SmartFan } from "./smart-lists.ts";
+import type { TeamAccess } from "./access-policy.ts";
+
+const now = new Date("2026-11-29T12:00:00Z");
+const ago = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+const covered = { now, paymentsSinceMs: now.getTime() - 400 * 86_400_000 };
+const base = (key: string) => BASE_LISTS.find((item) => item.key === key)!.criteria;
+
+function fan(key: string, patch: Partial<SmartFan> = {}): SmartFan {
+  return {
+    fanKey: key, name: key, handle: null, nickname: null, status: "active", spentCents: 0, subscribedAt: ago(200),
+    renewAuto: true, expiresAt: null, lastFanMessageAt: null, lastPurchaseAt: null, lastRenewalAt: null, tipsCents: null, ppvCents: null, ...patch,
+  };
+}
+
+const inList = (key: string, fans: SmartFan[], opts: { now: Date; paymentsSinceMs: number | null } = covered) => fansInCriteria(fans, base(key), opts).fans.map((item) => item.fanKey);
+
+test("listas por gasto: Whale 201 $+, Top 101–200, Spender 51–100, Low 1–50 y los cortes exactos", () => {
+  const fans = [
+    fan("w", { spentCents: 20_001 }), fan("t0", { spentCents: 20_000 }), fan("t1", { spentCents: 10_001 }),
+    fan("s0", { spentCents: 10_000 }), fan("s1", { spentCents: 5_001 }), fan("l0", { spentCents: 5_000 }), fan("l1", { spentCents: 1 }),
+    fan("zero", { spentCents: 0 }), fan("nulo", { spentCents: null }),
+  ];
+  assert.deepEqual(inList("whale", fans), ["w"]);
+  assert.deepEqual(inList("top", fans), ["t0", "t1"]);
+  assert.deepEqual(inList("spender", fans), ["s0", "s1"]);
+  assert.deepEqual(inList("low", fans), ["l0", "l1"]);
+  // Un fan sin gasto conocido no cae en ninguna y se cuenta como «Sin datos»: no se inventa un cero.
+  assert.equal(fansInCriteria(fans, base("whale"), covered).sinDatos, 1);
+});
+
+test("Freeloader (más de 1 mes y 0 $), Nuevos (último mes) y Fans", () => {
+  const fans = [
+    fan("free", { spentCents: 0, subscribedAt: ago(40) }),
+    fan("free-nuevo", { spentCents: 0, subscribedAt: ago(10) }),
+    fan("gasta", { spentCents: 500, subscribedAt: ago(40) }),
+    fan("sin-fecha", { spentCents: 0, subscribedAt: null }),
+    fan("caducado", { spentCents: 0, subscribedAt: ago(90), status: "expired" }),
+  ];
+  assert.deepEqual(inList("freeloader", fans), ["free", "caducado"]);
+  assert.deepEqual(inList("nuevos", fans), ["free-nuevo"]);
+  assert.equal(fansInCriteria(fans, base("nuevos"), covered).sinDatos, 1);
+  assert.deepEqual(inList("fans", fans), ["free", "free-nuevo", "gasta", "sin-fecha"]);
+});
+
+test("Inactivos: gastó antes y más de 1 mes sin comprar; sin fecha de compra solo si los movimientos cubren esa ventana", () => {
+  const fans = [
+    fan("viejo", { spentCents: 3_000, lastPurchaseAt: ago(45) }),
+    fan("reciente", { spentCents: 3_000, lastPurchaseAt: ago(5) }),
+    fan("nunca", { spentCents: 0 }),
+    fan("sin-fecha", { spentCents: 3_000 }),
+  ];
+  assert.deepEqual(inList("inactivos", fans), ["viejo", "sin-fecha"]);
+  // Sin movimientos sincronizados no se puede afirmar que lleve un mes sin comprar.
+  const short = { now, paymentsSinceMs: now.getTime() - 10 * 86_400_000 };
+  assert.deepEqual(inList("inactivos", fans, short), ["viejo"]);
+  assert.equal(fansInCriteria(fans, base("inactivos"), short).sinDatos, 1);
+  assert.deepEqual(inList("inactivos", fans, { now, paymentsSinceMs: null }), ["viejo"]);
+});
+
+test("renovación activa / sin renovación activa / caducados con gasto / gastó en 7 días", () => {
+  const fans = [
+    fan("on", { renewAuto: true }),
+    fan("off", { renewAuto: false }),
+    fan("sin-dato", { renewAuto: null }),
+    fan("exp-gasto", { status: "expired", spentCents: 900, renewAuto: false }),
+    fan("exp-cero", { status: "expired", spentCents: 0 }),
+    fan("compro", { spentCents: 900, lastPurchaseAt: ago(3) }),
+    fan("renovo", { spentCents: 900, lastRenewalAt: ago(6) }),
+    fan("compro-viejo", { spentCents: 900, lastPurchaseAt: ago(30) }),
+  ];
+  assert.deepEqual(inList("renovacion-on", fans), ["on", "compro", "renovo", "compro-viejo"]);
+  assert.deepEqual(inList("renovacion-off", fans), ["off"]);
+  assert.equal(fansInCriteria(fans, base("renovacion-on"), covered).sinDatos, 1);
+  assert.deepEqual(inList("caducados-con-gasto", fans), ["exp-gasto"]);
+  assert.deepEqual(inList("gasto-7d", fans), ["compro", "renovo"]);
+});
+
+test("Compra PPV pero no da propinas: solo con el desglose de OnlyFans; sin ficha es Sin datos", () => {
+  const fans = [
+    fan("si", { ppvCents: 4_000, tipsCents: 0 }),
+    fan("da-propinas", { ppvCents: 4_000, tipsCents: 500 }),
+    fan("sin-ppv", { ppvCents: 0, tipsCents: 0 }),
+    fan("sin-ficha"),
+  ];
+  assert.deepEqual(inList("ppv-sin-propinas", fans), ["si"]);
+  assert.equal(fansInCriteria(fans, base("ppv-sin-propinas"), covered).sinDatos, 1);
+});
+
+test("un fan puede estar en varias listas", () => {
+  const f = fan("multi", { spentCents: 30_000, lastPurchaseAt: ago(45), subscribedAt: ago(100) });
+  const names = BASE_LISTS.filter((item) => evaluateCriteria(f, item.criteria, covered) === "si").map((item) => item.key);
+  assert.ok(["whale", "inactivos", "fans", "renovacion-on"].every((key) => names.includes(key as never)), names.join());
+  assert.ok(names.length >= 4);
+});
+
+test("lista propia combinando gasto, antigüedad, días sin comprar y estado", () => {
+  const c: ListCriteria = { spendOverCents: 1_000, spendUpToCents: 9_000, subAgeMinDays: 60, sinceBuyMinDays: 20, sinceBuyMaxDays: 90, status: "active" };
+  const fans = [
+    fan("ok", { spentCents: 5_000, subscribedAt: ago(100), lastPurchaseAt: ago(40) }),
+    fan("poco-gasto", { spentCents: 500, subscribedAt: ago(100), lastPurchaseAt: ago(40) }),
+    fan("mucho-gasto", { spentCents: 20_000, subscribedAt: ago(100), lastPurchaseAt: ago(40) }),
+    fan("nuevo", { spentCents: 5_000, subscribedAt: ago(10), lastPurchaseAt: ago(40) }),
+    fan("compro-hoy", { spentCents: 5_000, subscribedAt: ago(100), lastPurchaseAt: ago(1) }),
+    fan("muy-viejo", { spentCents: 5_000, subscribedAt: ago(100), lastPurchaseAt: ago(200) }),
+    fan("caducado", { spentCents: 5_000, subscribedAt: ago(100), lastPurchaseAt: ago(40), status: "expired" }),
+  ];
+  assert.deepEqual(fansInCriteria(fans, c, covered).fans.map((item) => item.fanKey), ["ok"]);
+  assert.match(describeCriteria(c), /gasto de más de 10 \$ hasta 90 \$/i);
+});
+
+test("validación: números enteros, rangos coherentes y sin campos desconocidos", () => {
+  assert.deepEqual(parseCriteria({ spendOverCents: 1000, evil: 1, status: "active" }), { spendOverCents: 1000, status: "active" });
+  assert.throws(() => parseCriteria({ spendOverCents: -1 }), CriteriaError);
+  assert.throws(() => parseCriteria({ subAgeMinDays: 1.5 }), CriteriaError);
+  assert.throws(() => parseCriteria({ spendOverCents: 5000, spendUpToCents: 5000 }), CriteriaError);
+  assert.throws(() => parseCriteria({ subAgeMinDays: 40, subAgeMaxDays: 10 }), CriteriaError);
+  assert.throws(() => parseCriteria({ subAgeMinDays: 99999 }), CriteriaError);
+  assert.deepEqual(parseCriteria(null), {});
+  assert.deepEqual(editableFields("whale"), ["spendOverCents"]);
+  assert.deepEqual(editableFields("fans"), []);
+});
+
+test("las listas sirven de segmento en un masivo y las desconocidas no dejan a nadie", () => {
+  const fans = [fan("a", { spentCents: 30_000 }), fan("b", { spentCents: 100 })];
+  const lists = new Map<string, ListCriteria>([["x", base("whale")]]);
+  assert.deepEqual(audienceOf(fans, ["list:x"], { now, lists, paymentsSinceMs: null }).map((item) => item.fanKey), ["a"]);
+  assert.deepEqual(audienceOf(fans, ["list:otra"], { now, lists, paymentsSinceMs: null }), []);
+});
+
+test("permisos: una chatter solo ve las listas de sus creadoras y no las edita sin campañas", () => {
+  const chatter: TeamAccess = { userId: "u", role: "member", perms: ["mensajes"], creatorIds: ["c-1"] };
+  assert.equal(canViewFanLists(chatter, "c-1"), true);
+  assert.equal(canViewFanLists(chatter, "c-2"), false);
+  assert.equal(canEditFanLists(chatter, "c-1"), false);
+  const none: TeamAccess = { userId: "u", role: "member", perms: ["finanzas"], creatorIds: ["c-1"] };
+  assert.equal(canViewFanLists(none, "c-1"), false);
+  const owner: TeamAccess = { userId: "o", role: "owner", perms: [], creatorIds: [] };
+  assert.equal(canViewFanLists(owner, "c-9"), true);
+  assert.equal(canEditFanLists(owner, "c-9"), true);
+  assert.equal(canViewFanLists(null, "c-1"), false);
+});

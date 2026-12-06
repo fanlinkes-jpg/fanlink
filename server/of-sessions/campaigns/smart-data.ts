@@ -1,5 +1,6 @@
 import type { PaidPpv } from "../../../src/lib/ppv-suggest.ts";
 import type { SmartFan } from "../../../src/lib/smart-lists.ts";
+import { shownSpendCents } from "../../../src/lib/row-spend.ts";
 import type { ReadSql } from "../sync/store.ts";
 
 type FanRow = {
@@ -15,6 +16,8 @@ type FanRow = {
   last_msg: Date | string | null;
   last_purchase: Date | string | null;
   last_renewal: Date | string | null;
+  tips_cents: number | string | null;
+  ppv_cents: number | string | null;
 };
 
 function iso(value: Date | string | null): string | null {
@@ -25,12 +28,18 @@ function iso(value: Date | string | null): string | null {
 
 /**
  * Los fans de UNA creadora con su último mensaje, su última compra y su última renovación.
- * Compras: mensaje de pago, propina, post y stream. La suscripción y la renovación van aparte.
+ * Compras: mensaje de pago, propina, post y stream (movimientos, PPV marcados como pagados en el chat y avisos de compra).
+ * La suscripción y la renovación van aparte.
+ * Gasto: el que enseña el CRM (bruto = neto de OnlyFans / 0,8), la misma regla que la ficha del fan.
+ * Propinas y PPV de toda la vida salen del desglose de OnlyFans en la ficha del fan, si el fan tiene ficha leída.
  */
 export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<SmartFan[]> {
   const rows = await sql.query<FanRow>(
     `select f.fan_key, f.display_name, f.handle, p.nickname, f.status, f.spent_cents, f.subscribed_at, f.renew_auto, f.expires_at,
-            m.last_msg, t.last_purchase, t.last_renewal
+            m.last_msg,
+            greatest(t.last_purchase, c.last_chat_purchase, n.last_notice) as last_purchase,
+            t.last_renewal,
+            th.tips_cents, th.ppv_cents
      from of_fan_read f
      left join of_fan_profile p on p.creator_id = f.creator_id and p.fan_key = f.fan_key
      left join (
@@ -43,6 +52,18 @@ export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<Sm
               max(occurred_at) filter (where kind in ('subscription', 'renewal') and gross_cents > 0) as last_renewal
        from of_transaction where creator_id = $1 and fan_key is not null group by fan_key
      ) t on t.fan_key = f.fan_key
+     left join (
+       select fan_key, max(sent_at) as last_chat_purchase
+       from of_chat_message where creator_id = $1 and from_fan = false and purchased = true and price_cents > 0 and fan_key is not null group by fan_key
+     ) c on c.fan_key = f.fan_key
+     left join (
+       select fan_key, max(coalesce(occurred_at, first_seen_at)) as last_notice
+       from of_notification where creator_id = $1 and kind in ('ppv', 'tip') and amount_cents > 0 and fan_key is not null group by fan_key
+     ) n on n.fan_key = f.fan_key
+     left join (
+       select fan_key, max(tips_cents) as tips_cents, max(messages_cents) as ppv_cents
+       from of_chat_thread where creator_id = $1 and fan_key is not null group by fan_key
+     ) th on th.fan_key = f.fan_key
      where f.creator_id = $1`,
     [creatorId],
   );
@@ -52,14 +73,25 @@ export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<Sm
     handle: row.handle,
     nickname: row.nickname,
     status: row.status === "expired" ? "expired" : "active",
-    spentCents: row.spent_cents == null ? null : Number(row.spent_cents),
+    spentCents: row.spent_cents == null ? null : shownSpendCents(Number(row.spent_cents)),
     subscribedAt: iso(row.subscribed_at),
     renewAuto: row.renew_auto == null ? null : row.renew_auto === true || row.renew_auto === "t" || row.renew_auto === "true",
     expiresAt: iso(row.expires_at),
     lastFanMessageAt: iso(row.last_msg),
     lastPurchaseAt: iso(row.last_purchase),
     lastRenewalAt: iso(row.last_renewal),
+    tipsCents: row.tips_cents == null ? null : Number(row.tips_cents),
+    ppvCents: row.ppv_cents == null ? null : Number(row.ppv_cents),
   }));
+}
+
+/** Primer movimiento sincronizado de la creadora (ms). Null si no hay ninguno: entonces no se sabe cuándo pagó nadie. */
+export async function loadPaymentsSince(sql: ReadSql, creatorId: string): Promise<number | null> {
+  const rows = await sql.query<{ first: Date | string | null }>("select min(occurred_at) as first from of_transaction where creator_id = $1", [creatorId]);
+  const first = rows[0]?.first;
+  if (first == null) return null;
+  const ms = (first instanceof Date ? first : new Date(first)).getTime();
+  return Number.isFinite(ms) ? ms : null;
 }
 
 /**
@@ -85,11 +117,11 @@ export async function loadPaidPpv(sql: ReadSql, creatorId: string): Promise<Paid
   return [...moves, ...chats.filter((row) => !withMoves.has(row.fan_key))].map((row) => ({ fanKey: row.fan_key, priceCents: Number(row.price_cents) }));
 }
 
-/** Gasto total (céntimos) que OnlyFans da para cada fan de la creadora. Null si no lo dio. */
+/** Gasto total (céntimos, el que enseña el CRM) de cada fan de la creadora. Null si OnlyFans no lo dio. */
 export async function loadFanSpend(sql: ReadSql, creatorId: string): Promise<Map<string, number | null>> {
   const rows = await sql.query<{ fan_key: string; spent_cents: number | string | null }>(
     "select fan_key, spent_cents from of_fan_read where creator_id = $1",
     [creatorId],
   );
-  return new Map(rows.map((row) => [row.fan_key, row.spent_cents == null ? null : Number(row.spent_cents)]));
+  return new Map(rows.map((row) => [row.fan_key, row.spent_cents == null ? null : shownSpendCents(Number(row.spent_cents))]));
 }

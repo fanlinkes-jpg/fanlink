@@ -3,18 +3,41 @@
 Todo sale de lo que el CRM ya lee de OnlyFans. Un dato que falta se muestra como «Sin datos»: no se inventa un cero.
 `FANLINK_ENABLE_MASS_SEND` sigue en `false`: los masivos son borrador o programado y no se envía nada.
 
-## Listas inteligentes (Mensajes inteligentes → Listas inteligentes)
+## Listas inteligentes (Funciones → Listas)
 
-Por creadora, nunca mezcladas. Cada fan tiene «Abrir chat» y cada lista tiene «Usar en un masivo».
+Migración `0076_listas_fans.sql` (`fan_list`, `fan_list_member`). Por creadora, nunca mezcladas. Un fan puede estar en varias listas.
+Cada lista enseña su número de fans (y cuántos están «Sin datos»), «Ver fans» (con «Abrir chat») y «Usar en un masivo».
+Se recalculan en cada corte (00:00, 08:00 y 16:00 Madrid, tras leer a la creadora), al pulsar «Actualizar», al editar una lista y al abrir la pantalla si lo calculado tiene más de 8 horas.
 
-| Lista | Regla | Dato |
+**Unidad del gasto:** la que enseña el CRM en la ficha del fan, es decir el bruto (el `totalSumm` neto de OnlyFans entre 0,8). Con esa misma unidad se calculan ahora los segmentos, la alerta de whale en línea y el PPV sugerido por segmento. Los importes de las listas van en dólares del bruto.
+
+**Listas base** (se crean solas por creadora, no se borran; se editan las cifras y hay «Volver a valores por defecto»):
+
+| Lista | Regla por defecto (editable) | Dato |
 | --- | --- | --- |
-| A recuperar | Whale o Top spender (más de 100 $) con N días (14 por defecto) sin comprar ni escribir | `of_fan_read.spent_cents`, último mensaje del fan (`of_chat_message`) y última compra (`of_transaction`: mensaje, propina, post, stream) |
-| Inactivos | 60 días o más sin mensajes, compras ni renovaciones | Lo anterior más renovaciones (`of_transaction`: subscription, renewal) |
-| Renovación en riesgo | Activo y con renovación automática desactivada, o que caduca en 7 días | `of_fan_read.renew_auto` y `expires_at`; sin el dato: «Sin datos» |
+| Whale | gasto de 201 $ o más | `of_fan_read.spent_cents` |
+| Top spender / Spender / Low spender | 101–200 / 51–100 / 1–50 $ | ídem |
+| Freeloader | más de 30 días suscrito y 0 $ | ídem y `subscribed_at` |
+| Nuevos | suscrito en los últimos 30 días | `subscribed_at` |
+| Inactivos | gastó antes y lleva más de 30 días sin comprar | última compra: movimientos (`of_transaction`), PPV pagados del chat y avisos de compra |
+| A recuperar | gasto de más de 100 $ y 14 días o más sin escribir ni comprar | último mensaje del fan y última compra |
+| Renovación en riesgo | activo con renovación desactivada o que caduca en 7 días | `renew_auto`, `expires_at` |
+| Con renovación activa / Sin renovación activa | activo con la renovación automática activada / desactivada | `renew_auto` |
+| Fans | todos con suscripción activa | `status` |
+| Gastó en los últimos 7 días | pagó (compra, propina o suscripción) en 7 días | movimientos, chat y avisos |
+| Compra PPV pero no da propinas | PPV comprado y 0 en propinas | desglose de OnlyFans por fan (`of_chat_thread.messages_cents` / `tips_cents`) |
+| Caducados con gasto | suscripción caducada y gasto mayor que 0 | `status`, `spent_cents` |
 
-Un fan sin ningún contacto registrado no entra: se cuenta como «Sin datos» (el historial sincronizado puede no llegar tan atrás).
-Segmentos de gasto: Freeloader 0 $, Low 1–50, Spender 51–100, Top 101–200, Whale 201 o más (solo lo pagado).
+**Lista propia («Crear lista»):** gasto total (mín. y máx.), antigüedad de la suscripción, días desde la última compra, estado (activa o caducada), renovación y «compra PPV pero no da propinas». Se guarda, se edita y se borra.
+
+**Datos que faltan (siempre «Sin datos», nunca un cero inventado):**
+- Fan sin gasto, sin fecha de suscripción o sin dato de renovación: no entra en las listas que lo usan y se cuenta aparte.
+- «Inactivos» y «Gastó en 7 días»: si un fan gastó pero no hay fecha de compra, solo se decide si los movimientos sincronizados cubren esa ventana (se compara con el primer movimiento de la creadora).
+- «Compra PPV pero no da propinas»: solo para fans con ficha leída (el desglose lo da OnlyFans por fan); el resto, «Sin datos».
+- **«Seguidos» (Following) no se crea:** OnlyFans solo da los nombres de las listas del fan en las fichas ya leídas, y el nombre de la lista por defecto depende del idioma, sin verificarlo. Haría una lista incompleta que parecería completa.
+
+**Permisos:** la dueña, o quien tenga asignada la creadora con permiso de mensajes o campañas, ve sus listas (nunca las de otra creadora). Crear, editar y borrar: dueña o permiso `campanas`.
+**Masivos:** las listas son los grupos de fans del masivo (`list:<id>`); la audiencia se calcula con los criterios al momento. Siguen siendo borrador o programado.
 
 ## Apodo y {nombre}
 
