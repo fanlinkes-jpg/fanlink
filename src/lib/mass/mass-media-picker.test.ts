@@ -147,6 +147,7 @@ test("Abrir bóveda abre el modal del chat; se eligen 2 medios, uno gratis y otr
     assert.equal(cards.length, 3);
     assert.equal(mod.calls.live.length, 1);
     assert.equal(mod.calls.live[0]!.creatorId, "c1");
+    assert.equal(mod.calls.live[0]!.purpose, "masivo");
 
     // 3. Elegir 2 y añadir: entran los dos, gratis (el mensaje aún no tiene precio).
     const pick = (index: number) => (cards[index]!.closest("button[aria-pressed]") as HTMLButtonElement);
@@ -157,36 +158,84 @@ test("Abrir bóveda abre el modal del chat; se eligen 2 medios, uno gratis y otr
     assert.equal(document.querySelector("[data-vault-modal]"), null, "el modal se cierra al añadir");
     assert.deepEqual(mod.getPiece().vaultIds, ["m1", "m2"]);
     assert.deepEqual(mod.getPiece().ppvVaultIds, []);
-    assert.equal(document.querySelectorAll("[data-testid='mass-media-free'] figure").length, 2);
-    assert.equal(document.querySelectorAll("[data-testid='mass-media-free'] img").length, 2);
+    assert.equal(document.querySelectorAll("[data-testid='mass-media-chosen'] [data-media-id]").length, 2);
+    assert.deepEqual([...document.querySelectorAll("[data-testid='mass-media-chosen'] [data-media-id]")].map((n) => n.getAttribute("data-media-id")), ["m1", "m2"]);
 
     // 4. El segundo pasa a de pago: pide el precio como el chat y lo guarda para los tipos de fan.
-    const toPaid = document.querySelectorAll("[data-testid='mass-media-free'] figure button[aria-pressed]")[1] as HTMLButtonElement;
+    const toPaid = document.querySelector("[data-media-id='m2'] button[aria-pressed]") as HTMLButtonElement;
     assert.match(toPaid.getAttribute("aria-label") ?? "", /Gratis\. Pulsar para dejarlo de pago/);
     await act(() => { toPaid.click(); });
     const dialog = await until(() => document.querySelector("[role='dialog'][aria-labelledby='precio-del-mensaje']"), "diálogo de precio");
+    assert.match(dialog.textContent ?? "", /PPV del masivo/);
+    assert.doesNotMatch(dialog.textContent ?? "", /PPV para este fan/);
     const input = dialog.querySelector("input[aria-label='Precio']") as HTMLInputElement;
-    await act(() => {
+    const typePrice = async (value: string) => {
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
-      setter.call(input, "10");
+      setter.call(input, value);
       input.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
-    });
+      await act(() => undefined);
+    };
+    await typePrice("5,50");
+    assert.match(dialog.textContent ?? "", /número entero de 3 a 200/);
+    await typePrice("201");
+    assert.match(dialog.textContent ?? "", /número entero de 3 a 200/);
+    await typePrice("10");
     const save = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Guardar") as HTMLButtonElement;
+    assert.equal(save.disabled, false);
     await act(() => { save.click(); });
     const piece = mod.getPiece();
     assert.deepEqual(piece.vaultIds, ["m1", "m2"]);
     assert.deepEqual(piece.ppvVaultIds, ["m2"]);
     assert.deepEqual(piece.prices, { whale: 1_000, top: 1_000 });
-    assert.equal(document.querySelectorAll("[data-testid='mass-media-free'] figure").length, 1);
-    assert.equal(document.querySelectorAll("[data-testid='mass-media-paid'] figure").length, 1);
+    const order = [...document.querySelectorAll("[data-testid='mass-media-chosen'] [data-media-id]")].map((n) => n.getAttribute("data-media-id"));
+    assert.deepEqual(order, ["m1", "m2"], "el orden en pantalla es el de envío, no gratis primero");
+    assert.equal(document.querySelectorAll("[data-testid='mass-media-free-item']").length, 1);
+    assert.equal(document.querySelectorAll("[data-testid='mass-media-paid-item']").length, 1);
     const wizard = { ...emptyWizard(), name: "Prueba", messages: [piece] };
     assert.deepEqual(validateStep(2, wizard, { now: new Date("2026-12-02T10:00:00Z"), audience: { count: 3, clusters: [{ tier: "whale", label: "Whale", count: 2 }, { tier: "top", label: "Top", count: 1 }], drops: {} as never, missing: [] } }), []);
 
     // 5. Quitar el de pago deja el gratis y sin precio huérfano.
-    const remove = document.querySelector("[data-testid='mass-media-paid'] button[aria-label^='Quitar']") as HTMLButtonElement;
+    const remove = document.querySelector("[data-testid='mass-media-paid-item'] button[aria-label^='Quitar']") as HTMLButtonElement;
     await act(() => { remove.click(); });
     assert.deepEqual(mod.getPiece().vaultIds, ["m1"]);
     assert.deepEqual(mod.getPiece().prices, {});
+  } finally {
+    root?.unmount();
+    await window.happyDOM.close();
+    restore();
+    rmSync(built.dir, { recursive: true, force: true });
+  }
+});
+
+test("Cambiar precio se abre con el importe actual y avisa si los tipos ya tienen precios distintos (B3)", async () => {
+  const { restore, document, window } = installDom();
+  const built = await bundleHarness();
+  let root: { unmount(): void } | null = null;
+  try {
+    const mod = await import(pathToFileURL(built.file).href) as {
+      mount: (container: Element, initial: MassPiece) => { unmount(): void };
+      getPiece: () => MassPiece;
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const base = { ...emptyPiece(), body: "Hola {name}", vaultIds: ["m1", "m2"], ppvVaultIds: ["m2"] };
+    root = mod.mount(container, { ...base, prices: { whale: 1_000, top: 1_000 } });
+    const change = await until(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Cambiar precio"), "botón Cambiar precio");
+    await act(() => { (change as HTMLButtonElement).click(); });
+    const dialog = await until(() => document.querySelector("[role='dialog'][aria-labelledby='precio-del-mensaje']"), "diálogo de precio");
+    const input = dialog.querySelector("input[aria-label='Precio']") as HTMLInputElement;
+    assert.equal(input.value, "10");
+    assert.equal(dialog.querySelector("[data-testid='price-dialog-warning']"), null);
+    const cancel = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Cancelar") as HTMLButtonElement;
+    await act(() => { cancel.click(); });
+    root.unmount();
+    container.replaceChildren();
+    root = mod.mount(container, { ...base, prices: { whale: 1_000, top: 2_000 } });
+    const changeMixed = await until(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Cambiar precio"), "botón Cambiar precio (distintos)");
+    await act(() => { changeMixed.click(); });
+    const mixed = await until(() => document.querySelector("[role='dialog'][aria-labelledby='precio-del-mensaje']"), "diálogo con aviso");
+    assert.match(mixed.querySelector("[data-testid='price-dialog-warning']")?.textContent ?? "", /precios distintos por tipo de fan/);
+    assert.equal((mixed.querySelector("input[aria-label='Precio']") as HTMLInputElement).value, "");
   } finally {
     root?.unmount();
     await window.happyDOM.close();

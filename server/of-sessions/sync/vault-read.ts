@@ -11,6 +11,23 @@ import { rememberVaultThumbs, type ThumbBrowser } from "./vault-thumbs.ts";
 import { walkVault } from "./vault-walk.ts";
 import { vaultPageWaitMs } from "./vault-pace.ts";
 
+
+export type VaultReadPurpose = "chat" | "masivo";
+
+/** Quién puede leer la bóveda: el chat exige «mensajes»; el masivo acepta bóveda o masivos. */
+export function vaultReadAccessError(
+  access: { role: string; perms: readonly string[] },
+  purpose: VaultReadPurpose = "chat",
+): string | null {
+  if (access.role === "owner") return null;
+  if (purpose === "masivo") {
+    if (access.perms.includes("vault") || access.perms.includes("campanas") || access.perms.includes("mensajes")) return null;
+    return "No tienes permiso para abrir la bóveda en los masivos. Hace falta el permiso de bóveda o el de masivos.";
+  }
+  if (access.perms.includes("mensajes")) return null;
+  return "No tienes permiso para escribir.";
+}
+
 export type VaultReadSessions = Pick<SessionManager, "listAccounts" | "readStorageState" | "borrowProfile"> & {
   sessionGeneration?: (accountId: string) => number;
   noteRouteRejection?: (accountId: string, reason: string | null, readEpoch?: number) => Promise<boolean>;
@@ -36,12 +53,11 @@ export type VaultPageResult = {
 
 /** Medios de una página y sus miniaturas. No abre un segundo Chromium. */
 export async function readChatVaultView(
-  input: { creatorId: string; threadKey?: string; listId?: string; offset?: number; refresh?: boolean },
+  input: { creatorId: string; threadKey?: string; listId?: string; offset?: number; refresh?: boolean; purpose?: VaultReadPurpose },
   deps: VaultReadDeps,
 ): Promise<VaultPageResult> {
-  if (deps.access.role !== "owner" && !deps.access.perms.includes("mensajes")) {
-    throw new Error("No tienes permiso para escribir.");
-  }
+  const denied = vaultReadAccessError(deps.access, input.purpose ?? "chat");
+  if (denied) throw new Error(denied);
   const account = (await deps.sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account || !account.hasStorageState) {
     console.info(`[fanlink:sync] creator=${input.creatorId} estado=${account?.loginInProgress ? "sincronizando" : "sin-sesion"}`);

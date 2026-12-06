@@ -105,9 +105,9 @@ test("un medio gratis y otro de pago: el gratis sale como vista previa y el prec
   assert.equal(priced.body.price, 10);
   assert.deepEqual(priced.body.mediaFiles, [111, 222]);
   assert.deepEqual(priced.body.previews, [111]);
-  // Un fan de un tipo sin precio recibe todo gratis: ningún medio queda de pago.
+  // Un fan de un tipo sin precio no se envía a 0 $ (los medios de pago no se regalan).
   const unpriced = buildMassMessagePost({ fanKey: "12345", text: "Hola", mediaIds: ["111", "222"], ppvVaultIds: ["222"], priceCents: null });
-  assert.equal(unpriced.ok, true);
-  if (!unpriced.ok) return;
-  assert.equal(unpriced.body.price, 0);
+  assert.equal(unpriced.ok, false);
+  if (unpriced.ok) return;
+  assert.match(unpriced.reason, /No se envía a 0/);
 });

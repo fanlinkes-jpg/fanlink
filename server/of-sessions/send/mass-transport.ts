@@ -44,6 +44,8 @@ export function buildMassMessagePost(input: {
   if (media.length > 0) {
     const ppv = new Set(input.ppvVaultIds.map((id) => id.trim()).filter(Boolean));
     const previews = media.filter((id) => !ppv.has(id));
+    // Con medios de pago, un fan sin precio no se envía a 0 $ (los vería gratis).
+    if (ppv.size > 0 && !priced) return { ok: false, reason: "Falta el precio de este tipo de fan. No se envía a 0 $." };
     return buildPpvPost({
       fanId,
       text,

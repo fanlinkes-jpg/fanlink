@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { BarChart3, DollarSign, TrendingUp, X } from "lucide-react";
 import { messagePriceCents, moneyLabel, priceChartLayout, type PpvPoint } from "@/lib/composer-tools";
+import { massMessagePriceCents } from "@/lib/mass/media-pick";
 import { readFanPurchases } from "@/lib/of-sessions";
 import { ppvOriginLabel, useFanPpv } from "@/features/fan-ppv-hint";
 import { dollars } from "@/lib/ppv-suggest";
@@ -16,6 +17,8 @@ export function MessagePriceDialog({
   creatorId,
   threadKey,
   fanKey = null,
+  mode = "chat",
+  warning = null,
   onCancel,
   onSave,
 }: {
@@ -23,11 +26,15 @@ export function MessagePriceDialog({
   creatorId: string | null;
   threadKey: string | null;
   fanKey?: string | null;
+  /** En el masivo el texto y la validación son los del masivo, no «PPV para este fan». */
+  mode?: "chat" | "masivo";
+  warning?: string | null;
   onCancel: () => void;
   onSave: (cents: number | null) => void;
 }) {
+  const mass = mode === "masivo";
   const [raw, setRaw] = useState(initial);
-  const parsed = messagePriceCents(raw);
+  const parsed = mass ? massMessagePriceCents(raw) : messagePriceCents(raw);
   const [series, setSeries] = useState<PurchaseSeries>(EMPTY_SERIES);
   const [ready, setReady] = useState(false);
   const shortcuts = useMemo(() => priceShortcuts(series), [series]);
@@ -84,7 +91,7 @@ export function MessagePriceDialog({
           </span>
           <div className="min-w-0 flex-1">
             <h2 id="precio-del-mensaje" className="font-display text-lg font-semibold text-fg">Precio del mensaje</h2>
-            <p className="mt-0.5 text-xs text-muted">PPV para este fan · mínimo $3 o gratis</p>
+            <p className="mt-0.5 text-xs text-muted">{mass ? "PPV del masivo · de 3 a 200 $ en dólares enteros" : "PPV para este fan · mínimo $3 o gratis"}</p>
           </div>
           <button
             type="button"
@@ -114,10 +121,13 @@ export function MessagePriceDialog({
             />
           </div>
           <p className={`mt-2 text-xs ${parsed.ok ? "text-muted" : "font-medium text-danger"}`}>
-            {parsed.ok ? "Mínimo $3 USD o gratis" : "Importe no válido: usa un número ≥ 3 o deja gratis"}
+            {parsed.ok
+              ? (mass ? "De 3 a 200 $ en dólares enteros, o gratis" : "Mínimo $3 USD o gratis")
+              : (mass ? "Importe no válido: usa un número entero de 3 a 200, o deja gratis" : "Importe no válido: usa un número ≥ 3 o deja gratis")}
           </p>
+          {warning ? <p className="mt-2 text-xs font-medium text-[#8a5a12]" data-testid="price-dialog-warning">{warning}</p> : null}
 
-          {suggested ? (
+          {!mass && suggested ? (
             <p className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="price-dialog-suggest">
               {suggested.suggestion ? (
                 <>
@@ -158,7 +168,7 @@ export function MessagePriceDialog({
             </div>
           ) : null}
 
-          <section className="mt-5 rounded-xl border border-line bg-linear-to-b from-[#fafbfc] to-surface p-4">
+          {!mass ? <section className="mt-5 rounded-xl border border-line bg-linear-to-b from-[#fafbfc] to-surface p-4">
             <div className="flex items-center gap-2">
               <BarChart3 className="h-4 w-4 text-[#1f9d55]" aria-hidden />
               <h3 className="text-sm font-semibold text-fg">Últimos PPV comprados por el fan</h3>
@@ -187,7 +197,7 @@ export function MessagePriceDialog({
                 <PpvPriceChart points={series.points} />
               )}
             </div>
-          </section>
+          </section> : null}
         </div>
 
         <footer className="flex justify-end gap-2 border-t border-line bg-surface px-5 py-4">
