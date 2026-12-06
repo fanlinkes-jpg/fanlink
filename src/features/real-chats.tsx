@@ -43,6 +43,8 @@ import { acceptedVaultPieces, chatVaultCreator, chatVaultOnThreadChange, mergeVa
 import { VAULT_FOLDER_READ_ERROR } from "@/lib/vault-folder-label";
 import { clearOpenThread, peekOpenThread } from "@/lib/open-thread";
 import { useChatFanCards } from "@/lib/use-chat-fan-cards";
+import { createRefreshCoalescer, sameJson } from "@/lib/refresh-coalescer";
+import { planSpendAsk } from "@/lib/spend-ask";
 import { chatFanCardFor, fanCardTransactions } from "@/lib/chat-fan-cards";
 import { FanInsights } from "@/features/fan-insights";
 import { mergePpvSources } from "@/lib/ppv-timeline";
@@ -809,9 +811,26 @@ export function RealChatsPage() {
   const openThreadRef = useRef<{ creatorId: string; threadKey: string } | null>(null);
   const chatAlertSnap = useRef(emptyChatAlertSnapshot());
 
-  async function refresh() {
+  // Una lectura de la lista a la vez (los avisos en vivo, el intervalo y los guardados se juntan en una repetición) y
+  // sin repintar si la respuesta es idéntica a la anterior: en el iPhone cada setData nuevo repintaba toda la pantalla.
+  const lastListJson = useRef<string | null>(null);
+  const refreshLatest = useRef<() => Promise<void>>(async () => undefined);
+  const refreshCoalesced = useRef<(() => Promise<void>) | null>(null);
+  if (!refreshCoalesced.current) refreshCoalesced.current = createRefreshCoalescer(() => refreshLatest.current());
+  const [, setPresenceTick] = useState(0);
+  function refresh(): Promise<void> {
+    return refreshCoalesced.current!();
+  }
+  refreshLatest.current = refreshNow;
+  async function refreshNow() {
     try {
       const list = await listCreatorChats({ data: { open: openThreadRef.current } });
+      const unchanged = sameJson(lastListJson.current, list);
+      lastListJson.current = unchanged.text;
+      if (unchanged.same) {
+        setError(null);
+        return;
+      }
       setData(list);
       const nextPending = list.pending.flatMap((item) => (
         item.threadKey ? [{
@@ -846,8 +865,21 @@ export function RealChatsPage() {
     void refresh();
     void chatSendAccess().then((access) => setSendCreators(access.creatorIds)).catch(() => setSendCreators([]));
     setMarks(readChatMarks());
-    const timer = setInterval(() => { void refresh(); }, 5_000);
-    return () => clearInterval(timer);
+    // Solo con la pantalla visible (el iPhone sigue lanzando el temporizador con la app en segundo plano) y, al volver, al momento.
+    let beats = 0;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      void refresh();
+      beats += 1;
+      // Las etiquetas «visto hace…» se calculan al pintar: sin cambios en la lista se repintan cada 30 s.
+      if (beats % 6 === 0) setPresenceTick((tick) => tick + 1);
+    }, 5_000);
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
 
   async function loadNotes(tab: NotificationTab = noteFilter) {
@@ -1131,6 +1163,7 @@ export function RealChatsPage() {
     ...(notes ?? []).flatMap((item) => item.creatorId === inboxCreator && item.fanKey ? [{ creatorId: item.creatorId, fanKey: item.fanKey }] : []),
   ]);
   const spendAsked = useRef("");
+  const spendAskedAt = useRef(new Map<string, number>());
   const spendTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [spendTick, setSpendTick] = useState(0);
   const spendCreator = inboxCreator;
@@ -1160,13 +1193,27 @@ export function RealChatsPage() {
     if (spendAsked.current === spendKey) return;
     // Una sola lectura de gasto en vuelo; al terminar se vuelve a mirar qué falta.
     if (spendBusy.current) return;
+    // Un fan pedido hace menos de 30 s sin respuesta (error, corte del iPhone, cesión) no se vuelve a pedir aunque cambie
+    // la lista de visibles; se reintenta cuando se cumple el plazo.
+    const plan = planSpendAsk(spendIds, spendAskedAt.current, Date.now());
+    if (plan.ask.length === 0) {
+      if (plan.waitMs != null) {
+        if (spendTimer.current) clearTimeout(spendTimer.current);
+        spendTimer.current = setTimeout(() => setSpendTick((tick) => tick + 1), plan.waitMs + 50);
+      }
+      return;
+    }
     const asked = spendKey;
     spendAsked.current = asked;
     spendBusy.current = true;
-    const ids = spendIds;
+    const ids = plan.ask;
     const creator = spendCreator;
+    const askedNow = Date.now();
+    for (const id of ids) spendAskedAt.current.set(`${id}`, askedNow);
     void readVisibleFanSpend({ data: { creatorId: creator, fanIds: ids, cardIds: spendCardIds } }).then((result) => {
       if (result.retryAfterMs > 0) {
+        // El servidor dijo cuándo volver a pedir: ese plazo manda, no el de 30 s.
+        for (const id of ids) spendAskedAt.current.delete(id);
         spendAsked.current = "";
         if (spendTimer.current) clearTimeout(spendTimer.current);
         spendTimer.current = setTimeout(() => setSpendTick((tick) => tick + 1), result.retryAfterMs);
@@ -1176,6 +1223,7 @@ export function RealChatsPage() {
         for (const id of ids) {
           if (!(id in result.byFan)) continue;
           next[`${creator}:${id}`] = result.byFan[id] ?? null;
+          spendAskedAt.current.delete(id);
         }
         return next;
       });

@@ -44,8 +44,18 @@ export function useChatFanCards(threads: ReadonlyArray<{ creatorId: string; fanK
   useEffect(() => {
     void refresh();
     if (!signature) return;
-    const timer = setInterval(() => void refresh(), 15_000);
-    return () => clearInterval(timer);
+    // Con la app en segundo plano (iPhone) no se sigue pidiendo; al volver se refresca al momento.
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") void refresh();
+    }, 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [refresh, signature]);
 
   return { fans, error, refresh, loaded };

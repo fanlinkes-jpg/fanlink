@@ -18,6 +18,7 @@ import type { ReadSql } from "./store.ts";
 import { parseCreatorId, type Account } from "../types.ts";
 import { saveSnapshot } from "../metrics/insights-store.ts";
 import { noteOnlineRead } from "../notify/whale-online.ts";
+import { peekFanSpend } from "./fan-spend.ts";
 import { blockedVisibleSpend, canReadFanSpend, runVisibleFanSpend, spendReadsBlocked } from "./visible-spend.ts";
 import { createPhaseTimer, type PhaseTimer } from "./phase-timer.ts";
 import { createSingleFlight } from "./single-flight.ts";
@@ -188,6 +189,13 @@ async function readVisibleFanSpendTimed(userId: string, input: { creatorId: stri
     [creatorId, fanIds],
   ).catch(() => [] as Array<{ fan_key: string; spent_cents: number | null }>));
   const knownSpend = new Map(known.map((row) => [row.fan_key, row.spent_cents]));
+  // Si todo se sabe ya (guardado, ficha, caché de 10 min o «sin total» de 1 h), se contesta al momento: una repetición
+  // del panel no hace cola de 15 s detrás de otras lecturas de la cuenta para no leer nada nuevo.
+  const peek = peekFanSpend({ accountId: account.id, fanIds, cardIds: new Set(input.cardIds ?? []), known: knownSpend, now: Date.now() });
+  if (peek.missing.length === 0) {
+    phases.count("de_cache");
+    return { byFan: peek.byFan, retryAfterMs: 0, blocked: false };
+  }
   const queuedAt = Date.now();
   return withAccountApiChat(account.id, async () => {
     // cola: lo que esperó este lote detrás de otras lecturas de la misma cuenta.

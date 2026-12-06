@@ -1,4 +1,4 @@
-import { accountApiUiWaiting, accountApiYieldWaiting, awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
+import { accountApiSendWaiting, accountApiUiWaiting, accountApiVaultWaiting, awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
 import type { PhaseTimer } from "./phase-timer.ts";
 import { collectFanSpend } from "./fan-spend.ts";
 import { signedHeaders } from "./of-chat-api.ts";
@@ -71,14 +71,15 @@ export async function runVisibleFanSpend(input: {
     now: input.now(),
     log: input.log,
     request: async (path) => {
-      // CDF-49: entre fan y fan, si hay un envío esperando, se suelta el turno (no se pide este fan).
-      if (accountApiYieldWaiting(input.accountId)) {
+      // CDF-49: si hay un envío esperando, se suelta el turno ya (no se pide este fan): el envío no espera a nadie.
+      if (accountApiSendWaiting(input.accountId)) {
         input.phases?.count("cedidas");
         return { ok: false, status: 0, body: null, retryAfterMs: 0, sessionRejected: false, yielded: true };
       }
-      // El gasto no es lo que el chatter espera: si se abrió un hilo (petición "ui" en cola), este lote se corta aquí
-      // y el panel lo reintenta; la apertura espera como mucho a la petición en curso, no a las 10 del lote.
-      if (made > 0 && accountApiUiWaiting(input.accountId)) {
+      // La bóveda abierta y la apertura de un hilo («ui») también van antes que el gasto, pero la pasada siempre hace
+      // al menos UNA petición: si cediera antes de la primera, con la bóveda abierta (hasta 60 s) cada reintento del
+      // panel volvía a esperar su turno en la cola, cedía sin leer nada y se pedía otra vez, en bucle.
+      if (made > 0 && (accountApiVaultWaiting(input.accountId) || accountApiUiWaiting(input.accountId))) {
         input.phases?.count("cedidas");
         return { ok: false, status: 0, body: null, retryAfterMs: 0, sessionRejected: false, yielded: true };
       }

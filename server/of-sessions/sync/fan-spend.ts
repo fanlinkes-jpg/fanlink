@@ -94,6 +94,37 @@ export function userSpendCents(body: unknown): number | null {
 }
 
 /**
+ * Lo que ya se sabe de estos fans sin llamar a OnlyFans: gasto guardado, ficha (`cardIds`), lista de suscriptores en
+ * memoria, GET /users/{id} reciente o «sin total» recordado. Los que quedan en `missing` sí necesitan una petición.
+ * Si no falta ninguno, la lectura contesta al momento y no entra en la cola de la cuenta.
+ */
+export function peekFanSpend(input: {
+  accountId: string;
+  fanIds: readonly string[];
+  cardIds?: ReadonlySet<string>;
+  known: ReadonlyMap<string, number | null>;
+  now: number;
+}): { byFan: Record<string, number | null>; missing: string[] } {
+  const byFan: Record<string, number | null> = {};
+  const missing: string[] = [];
+  const subs = subscribers.get(input.accountId)?.byId;
+  for (const id of input.fanIds) {
+    const stored = input.known.get(id);
+    if (stored != null) { byFan[id] = stored; continue; }
+    const fromSubs = subs?.get(id);
+    if (fromSubs != null) { byFan[id] = fromSubs; continue; }
+    if (input.cardIds?.has(id)) { byFan[id] = null; continue; }
+    const key = cacheKey(input.accountId, id);
+    const hit = userKnown.get(key);
+    if (hit && input.now - hit.at < SUBSCRIBER_TTL_MS) { byFan[id] = hit.cents; continue; }
+    const until = nullUntil.get(key);
+    if (until != null && until > input.now) { byFan[id] = null; continue; }
+    missing.push(id);
+  }
+  return { byFan, missing };
+}
+
+/**
  * Suscriptores activos (con caché) y, como mucho 10, GET /users/{id}
  * de los hilos visibles que siguen sin total. No marca leído.
  */
