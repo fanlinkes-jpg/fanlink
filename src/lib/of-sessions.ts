@@ -409,6 +409,17 @@ export const loadMoreChats = createServerFn({ method: "POST" })
     return loadMoreChatsView(context.userId, data);
   });
 
+export const searchCreatorChats = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; query: string }) => ({
+    creatorId: input.creatorId.slice(0, 80),
+    query: input.query.slice(0, 30),
+  }))
+  .handler(async ({ context, data }) => {
+    const { searchChatsView } = await import("./of-sessions-runtime.server");
+    return searchChatsView(context.userId, data);
+  });
+
 export const readChatVault = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; threadKey: string; listId?: string; offset?: number }) => input)
