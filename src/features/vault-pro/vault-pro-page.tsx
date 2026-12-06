@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { CreatorMark } from "@/components/creator-mark";
 import { SfwMedia } from "@/components/sfw-media";
 import { VaultPlayback } from "@/features/vault-browser";
 import { useOverlayEscape } from "@/lib/overlay-escape";
@@ -109,23 +110,52 @@ function baseQuery(input: { text: string; kind: string; folderId: string | null 
 export function VaultProPage() {
   const creators = useCrm((s) => s.creators);
   const creatorId = useCrm((s) => s.creatorId);
+  const setCreator = useCrm((s) => s.setCreator);
   const options = creators.filter((creator) => creator.id && creator.id !== "all");
-  const current = options.find((creator) => creator.id === creatorId) ?? options[0] ?? null;
+  const selected = options.find((creator) => creator.id === creatorId) ?? null;
 
-  if (!current) {
+  if (options.length === 0) {
     return (
       <div className="p-6">
         <div className="rounded-2xl border border-[#e7eaf0] bg-white p-10 text-center text-sm text-[#6b7385]">Sin creadoras conectadas. Conecta una cuenta para ver su bóveda.</div>
       </div>
     );
   }
-  return <VaultProScreen key={current.id} creator={current} />;
+  if (!selected) {
+    return (
+      <div className="p-6">
+        <div className="mx-auto max-w-lg rounded-2xl border border-[#e7eaf0] bg-white p-8 text-center">
+          <h2 className="font-display text-xl font-semibold tracking-tight text-[#141a2a]">Vault Pro</h2>
+          <p className="mt-3 text-sm text-[#6b7385]">La columna izquierda está en «Todas». Elige una creadora antes de abrir su bóveda.</p>
+          <ul className="mt-5 space-y-1 text-left">
+            {options.map((creator) => (
+              <li key={creator.id}>
+                <button
+                  type="button"
+                  onClick={() => setCreator(creator.id)}
+                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-[#f5f7fb]"
+                >
+                  <CreatorMark name={creator.name} hue={creator.hue} size="md" />
+                  <span className="min-w-0 flex-1 truncate font-medium text-[#141a2a]">{creator.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    );
+  }
+  return <VaultProScreen key={selected.id} creator={selected} creators={options} onCreator={setCreator} />;
 }
 
 function VaultProScreen({
   creator,
+  creators,
+  onCreator,
 }: {
   creator: { id: string; name: string; hue: number; handle?: string };
+  creators: Array<{ id: string; name: string; hue: number; handle?: string }>;
+  onCreator: (id: string) => void;
 }) {
   const creatorId = creator.id;
   const { sessions } = useCreatorSessions();
@@ -273,9 +303,7 @@ function VaultProScreen({
     <div className="flex min-h-[calc(100vh-140px)] flex-col bg-[#f6f7fb] text-[#141a2a]">
       <header className="flex flex-wrap items-center gap-3 border-b border-[#e7eaf0] bg-white px-4 py-3 md:px-6">
         <h2 className="font-display text-xl font-semibold tracking-tight">Vault Pro</h2>
-        <div className="inline-flex h-9 items-center rounded-full border border-[#e3e7ef] bg-white px-3 text-sm font-medium">
-          <span className="max-w-[180px] truncate">{creator.name}</span>
-        </div>
+        <CreatorPicker creator={creator} creators={creators} avatars={avatars} onCreator={onCreator} />
         <GateChip gate={gate} />
         <div className="ml-auto flex items-center gap-2">
           <LearnButton />
@@ -462,6 +490,60 @@ function VaultProScreen({
             }
           }}
         />
+      ) : null}
+    </div>
+  );
+}
+
+function CreatorPicker({
+  creator,
+  creators,
+  avatars,
+  onCreator,
+}: {
+  creator: { id: string; name: string; hue: number; handle?: string };
+  creators: Array<{ id: string; name: string; hue: number; handle?: string }>;
+  avatars: Record<string, string | null>;
+  onCreator: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        className="inline-flex h-9 items-center gap-2 rounded-full border border-[#e3e7ef] bg-white pl-1 pr-3 text-sm font-medium hover:border-[#c9d3ea]"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+      >
+        <CreatorMark name={creator.name} hue={creator.hue} avatarUrl={avatars[creator.id] ?? null} size="md" />
+        <span className="max-w-[180px] truncate">{creator.name}</span>
+        <ChevronDown className="h-4 w-4 text-[#8a93a6]" />
+      </button>
+      {open ? (
+        <>
+          <button type="button" aria-label="Cerrar" className="fixed inset-0 z-30 cursor-default" onClick={() => setOpen(false)} />
+          <ul role="listbox" className="absolute left-0 top-11 z-40 max-h-80 w-64 overflow-y-auto rounded-xl border border-[#e7eaf0] bg-white p-1 shadow-xl">
+            {creators.map((item) => (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={item.id === creator.id}
+                  onClick={() => {
+                    onCreator(item.id);
+                    setOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm ${item.id === creator.id ? "bg-[#eef3ff] font-semibold" : "hover:bg-[#f5f7fb]"}`}
+                >
+                  <CreatorMark name={item.name} hue={item.hue} avatarUrl={avatars[item.id] ?? null} size="md" />
+                  <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                  {item.id === creator.id ? <Check className="h-4 w-4" style={{ color: BRAND }} /> : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
       ) : null}
     </div>
   );

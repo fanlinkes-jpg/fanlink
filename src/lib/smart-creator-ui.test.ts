@@ -26,19 +26,24 @@ test("la creadora de la columna izquierda sigue mandando en Mensajes inteligente
   assert.equal(hook.includes('aria-label="Creadora"'), false);
 });
 
-test("Listas, automáticos, enlaces y bóveda ya no tienen desplegable de modelos", () => {
+test("Listas, automáticos y enlaces ya no tienen desplegable de modelos", () => {
   const lists = read("../features/smart-lists-panel.tsx");
   const autos = read("../features/auto-messages-tab.tsx");
   const links = read("../features/trial-links-page.tsx");
-  const vault = read("../features/vault-pro/vault-pro-page.tsx");
   assert.equal(lists.includes('aria-label="Creadora"'), false);
   assert.equal(autos.includes('aria-label="Creadora"'), false);
   assert.equal(links.includes('aria-label="Creadora"'), false);
   assert.equal(/<select[\s\S]*aria-label="Creadora"/i.test(links), false);
-  assert.equal(vault.includes("function CreatorPicker"), false);
-  assert.equal(vault.includes("<CreatorPicker"), false);
   assert.match(lists, /Creadora:/);
   assert.match(autos, /Creadora:/);
+});
+
+test("Vault Pro recupera su selector y, con «Todas», avisa antes de abrir la primera creadora", () => {
+  const vault = read("../features/vault-pro/vault-pro-page.tsx");
+  assert.equal(vault.includes("function CreatorPicker"), true);
+  assert.equal(vault.includes("<CreatorPicker"), true);
+  assert.equal(vault.includes("options[0]"), false);
+  assert.match(vault, /La columna izquierda está en «Todas»\. Elige una creadora antes de abrir su bóveda\./);
 });
 
 test("Promoción ya no duplica la columna de creadoras; la selección de la izquierda manda", () => {
