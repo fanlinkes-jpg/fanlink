@@ -49,6 +49,19 @@ export function openThreadPriority(first: boolean | undefined): "ui" | "backgrou
   return first === true ? "ui" : "background";
 }
 
+/**
+ * Páginas por refresco. La apertura (`first`) la espera una persona y cada página cuesta ≥ 1,5 s de hueco por cuenta
+ * más la llamada (~1,4 s): pide solo la reciente y el hueco se cierra de fondo (los refrescos siguientes ya lo hacen,
+ * con `OPEN_THREAD_MAX_PAGES`). FANLINK_OPEN_THREAD_UI_PAGES=N cambia ese tope (1..OPEN_THREAD_MAX_PAGES).
+ */
+export const OPEN_THREAD_UI_PAGES = 1;
+export function openThreadMaxPages(first: boolean | undefined, env: Record<string, string | undefined> = process.env): number {
+  if (first !== true) return OPEN_THREAD_MAX_PAGES;
+  const raw = Number.parseInt((env.FANLINK_OPEN_THREAD_UI_PAGES ?? "").trim(), 10);
+  if (!Number.isFinite(raw) || raw < 1) return OPEN_THREAD_UI_PAGES;
+  return Math.min(raw, OPEN_THREAD_MAX_PAGES);
+}
+
 /** El hilo de OnlyFans es el id numérico del fan. Cualquier otra cosa cambiaría la ruta de la API. */
 export function validOpenThreadKey(threadKey: string): boolean {
   return /^[0-9]{1,20}$/.test(threadKey);

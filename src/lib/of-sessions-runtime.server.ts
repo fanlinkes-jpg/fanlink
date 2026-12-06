@@ -79,7 +79,7 @@ import { type VaultFile } from "../../server/of-sessions/sync/vault-listen.ts";
 import { readChatVaultView as readVaultPage, vaultReadAccessError, type VaultPageResult, type VaultReadDeps, type VaultReadPurpose } from "../../server/of-sessions/sync/vault-read.ts";
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
-import { OPEN_THREAD_ALERT_MAX_AGE_MS, openThreadPriority, openThreadRefreshEnabled, refreshOpenThread, validOpenThreadKey } from "../../server/of-sessions/sync/open-thread-refresh.ts";
+import { OPEN_THREAD_ALERT_MAX_AGE_MS, openThreadMaxPages, openThreadPriority, openThreadRefreshEnabled, refreshOpenThread, validOpenThreadKey } from "../../server/of-sessions/sync/open-thread-refresh.ts";
 import { deliverPpvPost, ppvDryRun, SEND_POST_TIMEOUT_MS } from "../../server/of-sessions/send/ppv-api.ts";
 import { readSessionMediaBytes as readUnsentMediaBytes } from "../../server/of-sessions/sync/media-bytes.ts";
 import { keepUnsentThumbs } from "../../server/of-sessions/sync/unsend-media.ts";
@@ -94,6 +94,7 @@ import { errorLogText, logMark } from "../../server/of-sessions/live/log-safe.ts
 import { accountBudget, IDLE_REFRESH_TICK_MS_DEFAULT, remainingDailyPages, runIdleRefreshTick } from "../../server/of-sessions/sync/idle-refresh.ts";
 import { idleListGet, idleRefreshEnv, refreshIdleSpend, refreshIdleVault } from "../../server/of-sessions/sync/idle-refresh-run.ts";
 import { claimFirstSync, releaseFirstSync, shouldKickCreatorRead } from "./first-sync.ts";
+import { createPhaseTimer, type PhaseTimer } from "../../server/of-sessions/sync/phase-timer.ts";
 import { bindSignedViews, listOnlineFansView, loadMoreChatsSignedView, markChatOpenedView, readVisibleFanSpendView, searchChatsView } from "../../server/of-sessions/sync/signed-views.ts";
 
 export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView, searchChatsView };
@@ -2727,7 +2728,17 @@ const openThreadInflight = new Map<string, ReturnType<typeof refreshOpenThread>>
  * cuenta. FANLINK_OPEN_THREAD_REFRESH=0 lo apaga.
  */
 export async function refreshOpenThreadView(userId: string, input: { creatorId: string; threadKey: string; first?: boolean }): Promise<{ ok: boolean; saved: number; retryAfterMs: number; changedAt: number | null; gap: boolean }> {
-  const access = await accessFor(userId);
+  // Tiempos por tramos (solo ms y contadores, sin datos): acceso, cola de la cuenta, hueco de 1,5 s, red, base de datos.
+  const phases = createPhaseTimer();
+  try {
+    return await refreshOpenThreadTimed(userId, input, phases);
+  } finally {
+    console.info(phases.line("refreshOpenThread", input.creatorId, { primera: input.first === true ? "si" : "no" }));
+  }
+}
+
+async function refreshOpenThreadTimed(userId: string, input: { creatorId: string; threadKey: string; first?: boolean }, phases: PhaseTimer): Promise<{ ok: boolean; saved: number; retryAfterMs: number; changedAt: number | null; gap: boolean }> {
+  const access = await phases.wrap("acceso", () => accessFor(userId));
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para leer los chats.");
   }
@@ -2736,7 +2747,7 @@ export async function refreshOpenThreadView(userId: string, input: { creatorId: 
   if (!openThreadRefreshEnabled()) return { ok: true, saved: 0, retryAfterMs: 0, changedAt: null, gap: false };
   if (!validOpenThreadKey(threadKey)) return { ok: false, saved: 0, retryAfterMs: 0, changedAt: null, gap: false };
   const sessions = await getOfSessionManager();
-  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
+  const account = (await phases.wrap("cuentas", () => sessions.listAccounts())).find((item) => item.creatorId === input.creatorId);
   if (!account || account.identityState === "mismatch" || signedReadsBlocked(account)) return { ok: false, saved: 0, retryAfterMs: 0, changedAt: null, gap: false };
   await assertCreatorNotPaused(input.creatorId);
   const pause = accountPause(account.id);
@@ -2745,36 +2756,55 @@ export async function refreshOpenThreadView(userId: string, input: { creatorId: 
   const epoch = sessions.sessionGeneration(account.id);
   // Solo la apertura del hilo es de una persona que espera ("ui"). Los refrescos de 45 s y el cierre del hueco van de fondo y ceden.
   const priority = openThreadPriority(input.first);
+  const db = <T>(run: () => Promise<T>): Promise<T> => phases.wrap("db", run);
   const got = await refreshOpenThread({ creatorId: input.creatorId, threadKey }, {
     now: () => Date.now(),
     lastAt: openThreadRefreshAt,
     changedAt: openThreadChangedAt,
+    maxPages: openThreadMaxPages(input.first),
     fetchPage: async (cursor) => {
-      const state = await sessions.readStorageState(account.id);
-      const page = await withAccountApi(account.id, () => fetchOlderChatPage(state, {
-        fetch: sessions.netFetch(account.id, "api2-lectura"),
-        now: () => Date.now(),
-        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-        minGapMs: REQUEST_GAP_MS,
-        accountId: account.id,
-      }, {
-        threadKey,
-        // Igual que la escucha en vivo: el hilo de OnlyFans es el id del fan.
-        fanKey: threadKey,
-        accountUserId: account.identityUserId ?? "",
-        oldestMessageId: cursor,
-      }), priority);
+      phases.count("paginas");
+      const state = await phases.wrap("sesion", () => sessions.readStorageState(account.id));
+      const queuedAt = Date.now();
+      const page = await withAccountApi(account.id, async () => {
+        // cola: lo que esta página esperó detrás de otras lecturas de la misma cuenta.
+        phases.add("cola", Date.now() - queuedAt);
+        const ranAt = Date.now();
+        let slept = 0;
+        try {
+          return await fetchOlderChatPage(state, {
+            fetch: sessions.netFetch(account.id, "api2-lectura"),
+            now: () => Date.now(),
+            sleep: async (ms) => {
+              slept += ms;
+              await new Promise((resolve) => setTimeout(resolve, ms));
+            },
+            minGapMs: REQUEST_GAP_MS,
+            accountId: account.id,
+          }, {
+            threadKey,
+            // Igual que la escucha en vivo: el hilo de OnlyFans es el id del fan.
+            fanKey: threadKey,
+            accountUserId: account.identityUserId ?? "",
+            oldestMessageId: cursor,
+          });
+        } finally {
+          // hueco: espera obligada de 1,5 s entre dos GET de la cuenta; red: el resto (sesión, proxy y OnlyFans).
+          phases.add("hueco", slept);
+          phases.add("red", Date.now() - ranAt - slept);
+        }
+      }, priority);
       return page;
     },
     inflight: openThreadInflight,
     gap: {
-      get: () => readOpenGap(sql, input.creatorId, threadKey),
-      set: (gap) => writeOpenGap(sql, input.creatorId, threadKey, gap),
+      get: () => db(() => readOpenGap(sql, input.creatorId, threadKey)),
+      set: (gap) => db(() => writeOpenGap(sql, input.creatorId, threadKey, gap)),
     },
-    stored: (keys) => storedMessageSignatures(sql, input.creatorId, threadKey, keys),
-    hasStored: () => threadHasStoredMessages(sql, input.creatorId, threadKey),
-    storedTopBelow: (below) => storedTopBelow(sql, input.creatorId, threadKey, below),
-    save: async (messages, source) => {
+    stored: (keys) => db(() => storedMessageSignatures(sql, input.creatorId, threadKey, keys)),
+    hasStored: () => db(() => threadHasStoredMessages(sql, input.creatorId, threadKey)),
+    storedTopBelow: (below) => db(() => storedTopBelow(sql, input.creatorId, threadKey, below)),
+    save: (messages, source) => db(async () => {
       // Sin tocar el estado de la lista: un refresco correcto no borra un error previo de sincronización.
       // Las páginas del hueco (historial hacia atrás) no avisan; la reciente, solo si el sent_at es reciente.
       const alertsAfter = new Date(Date.now() - OPEN_THREAD_ALERT_MAX_AGE_MS).toISOString();
@@ -2794,7 +2824,7 @@ export async function refreshOpenThreadView(userId: string, input: { creatorId: 
       );
       const fanName = names[0]?.fan_name ?? null;
       await deliverFanAlerts(sql, events.map((event) => ({ ...event, fanName: event.fanName ?? fanName })));
-    },
+    }),
     onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
   });
   if (got.status === "wait") noteAccountBlock(account.id, "429");
