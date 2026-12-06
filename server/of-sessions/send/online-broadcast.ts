@@ -1,5 +1,5 @@
 import { ONLINE_FAN_CAP } from "../../../src/lib/online-fan-row.ts";
-import { isConsentRejected } from "../../../src/lib/of-reject-reason.ts";
+import { friendlyOfReason, isConsentRejected } from "../../../src/lib/of-reject-reason.ts";
 import { rejectLogLine, rejectReason } from "./reject-body.ts";
 import { releaseFormFields, type ReleaseFormRef } from "./release-forms.ts";
 import { PPV_NEEDS_MEDIA } from "../../../src/lib/composer-tools.ts";
@@ -269,7 +269,7 @@ export async function deliverTextReplyPost(input: {
   }
   if (response.status < 200 || response.status >= 300) {
     (input.log ?? console.info)(`[fanlink:send] texto rechazado ${rejectLogLine(response.status, response.errorText)}`);
-    return { messageId: null, reason: rejectReason(response.errorText) ?? "No se envió", dryRun: false };
+    return { messageId: null, reason: friendlyOfReason(rejectReason(response.errorText) ?? "No se envió"), dryRun: false };
   }
   const messageId = textReplyIdOf(response.json);
   if (!messageId) return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };

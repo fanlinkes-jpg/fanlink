@@ -337,7 +337,7 @@ test("400 «Consent not accepted» sale en español para el chatter y el log sol
   assert.equal(out.reason, CONSENT_REJECTED_REASON);
   assert.equal(lines.length, 1);
   assert.match(lines[0] ?? "", /ppv rechazado status=400 code=0 mensaje=Consent not accepted$/);
-  assert.equal(rejectReason(raw), CONSENT_REJECTED_REASON);
+  assert.equal(friendlyOfReason(rejectReason(raw) ?? ""), CONSENT_REJECTED_REASON);
   assert.equal(rejectReason(JSON.stringify({ error: { code: 0, message: "Wrong price" } })), "OnlyFans dice: Wrong price");
 });
 
