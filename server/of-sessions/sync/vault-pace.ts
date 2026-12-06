@@ -75,17 +75,33 @@ export function folderReadMark(creatorId: string, listId: string): "ok" | "fallo
   return readMarks.get(`${creatorId}\n${listId}`) ?? null;
 }
 
-/** La apertura manual reutiliza la lectura que ya va, no espera a que termine para empezar otra. */
-export function shareFolderRead<T>(creatorId: string, listId: string, run: () => Promise<T>): Promise<T> {
+const promotedFolders = new Set<string>();
+
+/**
+ * La apertura manual reutiliza la lectura que ya va, no espera a que termine para empezar otra.
+ * CDF-49: si se engancha una apertura manual (`manual`) a una lectura de fondo, esa lectura pasa a
+ * prioridad de persona en las páginas que le quedan (folderReadPromoted).
+ */
+export function shareFolderRead<T>(creatorId: string, listId: string, run: () => Promise<T>, manual = false): Promise<T> {
   if (!listId || listId === "all") return run();
   const key = `${creatorId}\n${listId}`;
   const pending = folderFlights.get(key);
-  if (pending) return pending as Promise<T>;
+  if (pending) {
+    if (manual) promotedFolders.add(key);
+    return pending as Promise<T>;
+  }
   const next = run().finally(() => {
-    if (folderFlights.get(key) === next) folderFlights.delete(key);
+    if (folderFlights.get(key) === next) {
+      folderFlights.delete(key);
+      promotedFolders.delete(key);
+    }
   });
   folderFlights.set(key, next);
   return next;
+}
+
+export function folderReadPromoted(creatorId: string, listId: string): boolean {
+  return promotedFolders.has(`${creatorId}\n${listId}`);
 }
 
 export function folderCursorState(creatorId: string): FolderCursor | null {
@@ -123,6 +139,7 @@ export function pauseVaultRate(accountId: string, retryAfterMs: number, now: num
 export function clearVaultPace(): void {
   listDownUntil.clear();
   folderFlights.clear();
+  promotedFolders.clear();
   readMarks.clear();
   folderCursor.clear();
   tailTicket += 1;

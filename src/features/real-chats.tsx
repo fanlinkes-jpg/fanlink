@@ -1325,6 +1325,7 @@ export function RealChatsPage() {
         void readChatVault({ data: { creatorId: requestCreatorId, threadKey: selected.threadKey, listId, offset, refresh: true } }).then((fresh) => {
           if (!stillCurrent()) return;
           setOfVault(fresh.items);
+          if (fresh.items.length === 0 && listId !== "all" && fresh.reason === VAULT_FOLDER_READ_ERROR) setError(fresh.reason);
           setVaultReload((value) => value + 1);
           const step = fresh.nextOffset > offset ? fresh.nextOffset : offset + 40;
           vaultPage.current = { listId, offset: fresh.hasMore ? step : -1, busy: false };
@@ -1335,7 +1336,8 @@ export function RealChatsPage() {
       const step = result.nextOffset > offset ? result.nextOffset : offset + 40;
       vaultPage.current = { listId, offset: result.hasMore ? step : -1, busy: false };
       if (offset === 0 && result.items.length === 0 && listId === "all") setError(result.reason ?? "La bóveda de OnlyFans ha llegado vacía.");
-      if (offset === 0 && result.items.length === 0 && listId !== "all" && result.reason === VAULT_FOLDER_READ_ERROR) setError(result.reason);
+      // CDF-49: con la copia en caché y la lectura en vivo en marcha, el error espera a la respuesta en vivo.
+      if (offset === 0 && result.items.length === 0 && listId !== "all" && result.reason === VAULT_FOLDER_READ_ERROR && !result.cached) setError(result.reason);
     } catch (err) {
       if (!stillCurrent()) return;
       vaultPage.current = { listId, offset, busy: false };

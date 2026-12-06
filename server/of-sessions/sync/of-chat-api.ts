@@ -5,7 +5,7 @@ import { mergeMessages, mergeThreads, parseChatList, parseChatMessages, parsePre
 import { chatSearchPath } from "../../../src/lib/chat-list-search.ts";
 import { olderChatMessagesPath } from "./history.ts";
 import { collectFanSpend } from "./fan-spend.ts";
-import { type AccountApiPriority, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiUi } from "./api-list-pace.ts";
+import { type AccountApiPriority, awaitAccountGap, REQUEST_GAP_MS, withAccountApi, withAccountApiVault } from "./api-list-pace.ts";
 import { accountPause } from "./backoff.ts";
 import { pauseVaultRate, VAULT_RATE_CAP_MS } from "./vault-pace.ts";
 import { noteMissingUnread } from "./unread-chats.ts";
@@ -360,7 +360,7 @@ export async function fetchSignedVault(state: StorageStateFile, deps: {
   accountId?: string;
   sleep?: (ms: number) => Promise<void>;
   /** "ui" solo si una persona espera la página (abrir la bóveda, una miniatura). Por defecto de fondo. */
-  priority?: AccountApiPriority;
+  priority?: AccountApiPriority | (() => AccountApiPriority);
 }, listId = "all", offset = 0, options?: VaultFetchOptions): Promise<SignedVaultRead> {
   const empty: SignedVaultRead = {
     payloads: [],
@@ -586,11 +586,13 @@ async function readVaultPath(deps: {
   accountId?: string;
   now: () => number;
   sleep?: (ms: number) => Promise<void>;
-  priority?: AccountApiPriority;
+  priority?: AccountApiPriority | (() => AccountApiPriority);
 }, load: () => Promise<JsonPage>): Promise<JsonPage> {
   if (!deps.accountId) return load();
   const accountId = deps.accountId;
-  const queue = deps.priority === "ui" ? withAccountApiUi : withAccountApi;
+  // CDF-49: la bóveda que mira una persona frena el fondo de la cuenta (withAccountApiVault).
+  const priority = typeof deps.priority === "function" ? deps.priority() : deps.priority;
+  const queue = priority === "ui" ? withAccountApiVault : withAccountApi;
   return queue(accountId, async () => {
     const paused = accountPause(accountId, deps.now());
     if (paused && deps.sleep) {
