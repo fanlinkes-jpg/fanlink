@@ -19,7 +19,7 @@ import {
   type TranslateErrorCode,
 } from "@/lib/translator";
 import { useFanLanguage, useTranslatorSupport } from "@/lib/use-translator";
-import { fanLanguageAuto, serverConfigured, translateTextAuto } from "@/lib/translate-client";
+import { MIN_TRANSLATE_CHARS, fanLanguageAuto, serverConfigured, translateTextAuto } from "@/lib/translate-client";
 
 /** Spinner pequeño de un mensaje mientras se traduce o se descarga el modelo la primera vez. */
 export function TranslateSpinner({ progress }: { progress: number | null }) {
@@ -148,7 +148,7 @@ export function MessageTranslateButton({ active, onClick }: { active: boolean; o
 }
 
 /** Pausa antes de traducir lo que se escribe, para no pedir una traducción por cada tecla. */
-export const COMPOSER_TRANSLATE_DEBOUNCE_MS = 500;
+export const COMPOSER_TRANSLATE_DEBOUNCE_MS = 600;
 
 type LiveTranslation =
   | { status: "loading"; text: string | null }
@@ -194,9 +194,12 @@ export function ComposerTranslation({
 
   useEffect(() => {
     sent.current = false;
-    if (hidden || !supported || text === "") return;
+    // Menos de 2 caracteres no se traduce: no sale ninguna petición.
+    if (hidden || !supported || text.length < MIN_TRANSLATE_CHARS) return;
     let stop = false;
-    setLive((current) => ({ status: "loading", text: current.status === "done" ? current.text : null }));
+    const abort = new AbortController();
+    // Ya en «loading»: mismo estado, sin repintar en cada tecla.
+    setLive((current) => (current.status === "loading" ? current : { status: "loading", text: current.status === "done" ? current.text : null }));
     const timer = setTimeout(() => {
       void (async () => {
         try {
@@ -206,11 +209,11 @@ export function ComposerTranslation({
             setLive({ status: "error", code: "detect-failed", source: null, target: null });
             return;
           }
-          const result = await translateTextAuto(text, { source: null, fallbackSource: own, target: to, gesture: false });
+          const result = await translateTextAuto(text, { source: null, fallbackSource: own, target: to, gesture: false, signal: abort.signal });
           if (stop) return;
           setLive(result.same ? { status: "same", language: to } : { status: "done", text: result.text, draft: text });
         } catch (error) {
-          if (stop) return;
+          if (stop || abort.signal.aborted) return;
           const code = error instanceof TranslateError ? error.code : "failed";
           setLive({ status: "error", code, source: error instanceof TranslateError ? error.source : null, target: error instanceof TranslateError ? error.target : target ?? null });
         }
@@ -219,6 +222,8 @@ export function ComposerTranslation({
     return () => {
       stop = true;
       clearTimeout(timer);
+      // El texto cambió: la petición anterior ya no sirve.
+      abort.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, target, fanKey, hidden, supported]);
@@ -242,8 +247,8 @@ export function ComposerTranslation({
       <div role="status" aria-live="polite" className="rounded-xl bg-[#f3f5f9] px-3 py-2 text-sm leading-relaxed text-[#1c2333] max-md:text-base">
         {!supported ? <span className="text-[#8a5a12]">{translateNotice("unsupported")}</span> : null}
         {supported && live.status === "loading" && live.text == null ? <span className="inline-flex items-center gap-1.5 text-[#6d7585]"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />Traduciendo…</span> : null}
-        {supported && live.status === "loading" && live.text != null ? <span className="whitespace-pre-wrap break-words opacity-60" data-translation-text>{live.text}</span> : null}
-        {supported && live.status === "done" ? <span className="whitespace-pre-wrap break-words" data-translation-text>{live.text}</span> : null}
+        {supported && live.status === "loading" && live.text != null ? <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:normal] opacity-60" data-translation-text>{live.text}</span> : null}
+        {supported && live.status === "done" ? <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:normal]" data-translation-text>{live.text}</span> : null}
         {supported && live.status === "same" ? <span className="text-[#6d7585]">El texto ya está en {languageLabel(live.language)}.</span> : null}
         {supported && live.status === "error" ? <TranslateNotice code={live.code} source={live.source} target={live.target} /> : null}
       </div>

@@ -136,7 +136,7 @@ export function MessageReplyQuote({ body }: { body: string }): ReactNode {
   const text = body.replace(/\s+/g, " ").trim();
   if (!text) return null;
   return (
-    <p data-testid="message-reply-quote" className="border-l-2 border-[#9db8f5] px-3 py-1.5 text-[13px] italic text-[#3c4a66]">
+    <p data-testid="message-reply-quote" className="border-l-2 border-[#9db8f5] px-3 py-1.5 text-[13px] italic text-[#3c4a66] break-words [overflow-wrap:anywhere] [word-break:normal]">
       “{text}
     </p>
   );
