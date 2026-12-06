@@ -1,7 +1,8 @@
 import { effectiveUserAgent } from "../sessions/native-identity.ts";
 import { domainMatches, isCookieUnexpired, type StorageCookie, type StorageStateFile } from "../sessions/storage-state.ts";
 import { backoffDelayMs } from "./backoff.ts";
-import { mergeMessages, mergeThreads, parseChatList, parseChatMessages, parsePreviewMessages, type ChatMessage, type ChatThread } from "./chats.ts";
+import { applyUserDirectory, mergeMessages, mergeThreads, parseChatList, parseChatMessages, parsePreviewMessages, parseUsersDirectory, type ChatMessage, type ChatThread } from "./chats.ts";
+import { usersListPath } from "../../../src/lib/notifications.ts";
 import { chatSearchPath } from "../../../src/lib/chat-list-search.ts";
 import { olderChatMessagesPath } from "./history.ts";
 import { collectFanSpend } from "./fan-spend.ts";
@@ -164,7 +165,7 @@ export async function fetchSignedChats(state: StorageStateFile, deps: SignedChat
     const known = new Set<string>();
     while (pages < maxPages && threads.length < cap) {
       pages += 1;
-      const listPath = `/api2/v2/chats?limit=${CHAT_LIST_PAGE}&offset=${offset}&skip_users=none&order=recent`;
+      const listPath = chatListPagePath(offset);
       const list = await request(listPath);
       const stopped = take(list);
       if (stopped) return stopped;
@@ -860,10 +861,67 @@ export function parseSetCookieLine(line: string, nowMs: number): StorageCookie |
 }
 
 /** Búsqueda de la lista de chats. Solo lectura. Confirmada en el bundle, no probada en una cuenta real. */
+/**
+ * CDF-51: una página de la lista de chats por offset, para el scroll del chatter (como la web de
+ * OnlyFans, que pide más al bajar). Misma ruta que la lectura firmada de fondo (skip_users=none).
+ * Sin probar contra OnlyFans.
+ */
+export async function fetchSignedChatListPage(state: StorageStateFile, deps: {
+  fetch: typeof fetch;
+  now: () => number;
+  rules?: SignRules;
+}, input: { offset: number }): Promise<{
+  threads: ChatThread[];
+  hasMore: boolean;
+  nextOffset: number;
+  reason: string | null;
+  sessionRejected: boolean;
+  signatureRejected: boolean;
+  retryAfterMs: number;
+  status: number | null;
+}> {
+  const offset = Number.isFinite(input.offset) ? Math.max(0, Math.floor(input.offset)) : 0;
+  const auth = sessionForApi(state, deps.now());
+  if ("reason" in auth) {
+    return { threads: [], hasMore: false, nextOffset: offset, reason: auth.reason, sessionRejected: false, signatureRejected: false, retryAfterMs: 0, status: null };
+  }
+  const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
+  const path = chatListPagePath(offset);
+  const page = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now());
+  if (!page.ok) {
+    return { threads: [], hasMore: false, nextOffset: offset, reason: page.reason, sessionRejected: page.sessionRejected, signatureRejected: page.signatureRejected, retryAfterMs: page.retryAfterMs, status: page.status };
+  }
+  const threads = parseChatList(page.body, auth.userId);
+  return {
+    threads,
+    hasMore: threads.length > 0 && listHasMore(page.body, threads.length),
+    nextOffset: nextListOffset(page.body, offset),
+    reason: null,
+    sessionRejected: false,
+    signatureRejected: false,
+    retryAfterMs: 0,
+    status: page.status,
+  };
+}
+
+export function chatListPagePath(offset: number): string {
+  return `/api2/v2/chats?limit=${CHAT_LIST_PAGE}&offset=${Math.max(0, Math.floor(offset))}&skip_users=none&order=recent`;
+}
+
+/** Tope de la lectura de fondo: el scroll del chatter empieza a pedir desde ahí. */
+export function backgroundChatListCap(): number {
+  return listCapOf({});
+}
+
 export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
   fetch: typeof fetch;
   now: () => number;
   rules?: SignRules;
+  /**
+   * Hueco entre la búsqueda y la ficha de usuarios. Con él, los hilos que llegan sin nombre
+   * (la lupa usa skip_users=all, como la web de OnlyFans) se completan con /users/list.
+   */
+  usersGap?: () => Promise<void>;
 }, input: { query: string; offset?: number }): Promise<{
   threads: ChatThread[];
   reason: string | null;
@@ -892,8 +950,17 @@ export async function fetchSignedChatSearch(state: StorageStateFile, deps: {
       status: page.status,
     };
   }
+  let threads = parseChatList(page.body, auth.userId);
+  // CDF-51: sin user en la respuesta, los hilos se guardaban como «Fan» / «Sin datos».
+  const missing = threads.flatMap((thread) => (!thread.fanName && !thread.fanHandle && thread.fanKey ? [thread.fanKey] : []));
+  const usersPath = deps.usersGap ? usersListPath(missing) : null;
+  if (usersPath && deps.usersGap) {
+    await deps.usersGap();
+    const users = await getJson(deps.fetch, usersPath, signedHeaders(rules, usersPath, auth, deps.now()), deps.now()).catch(() => null);
+    if (users?.ok) threads = applyUserDirectory(threads, parseUsersDirectory(users.body));
+  }
   return {
-    threads: parseChatList(page.body, auth.userId),
+    threads,
     reason: null,
     sessionRejected: false,
     signatureRejected: false,

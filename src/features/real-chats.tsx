@@ -80,6 +80,48 @@ function madridClock(value: string): string {
 
 type NoteRow = NotificationListItem & { creatorId: string };
 
+type SearchHitRow = CreatorChatList["threads"][number];
+
+/** Fila de bandeja para un hit de OnlyFans que no estaba cargado. Lo que la búsqueda no trae queda en null. */
+function threadFromSearchHit(hit: {
+  creatorId: string;
+  threadKey: string;
+  fanKey: string | null;
+  fanHandle: string | null;
+  fanName: string | null;
+  lastMessageAt: string | null;
+  excerpt: string | null;
+  unread: number | null;
+  avatarUrl: string | null;
+  online: boolean | null;
+  lastSeenAt: string | null;
+  spentCents: number | null;
+}): SearchHitRow {
+  return {
+    creatorId: hit.creatorId,
+    threadKey: hit.threadKey,
+    fanKey: hit.fanKey,
+    fanHandle: hit.fanHandle,
+    fanName: hit.fanName,
+    lastMessageAt: hit.lastMessageAt,
+    excerpt: hit.excerpt,
+    unread: hit.unread,
+    lastFromFan: null,
+    spentCents: hit.spentCents,
+    subscribesCents: null,
+    tipsCents: null,
+    postsCents: null,
+    messagesCents: null,
+    avatarUrl: hit.avatarUrl,
+    online: hit.online,
+    lastSeenAt: hit.lastSeenAt,
+    subPriceCents: null,
+    subExpiresAt: null,
+    renewAuto: null,
+    lists: null,
+  };
+}
+
 function panelNotes(rows: NoteRow[] | null, creatorId: string | null, tab: NotificationTab): NoteRow[] {
   return noticesForOfTab(notesForCreator(rows ?? [], creatorId).filter((item) => !isOwnerOnlyKind(item.kind)), tab);
 }
@@ -478,6 +520,9 @@ export function RealChatsPage() {
   const [listQuery, setListQuery] = useState("");
   const [ofHits, setOfHits] = useState<Array<{ creatorId: string; threadKey: string; fanKey: string | null; fanHandle: string | null; fanName: string | null; lastMessageAt: string | null; excerpt: string | null; unread: number | null; avatarUrl: string | null; online: boolean | null; lastSeenAt: string | null; spentCents: number | null }>>([]);
   const [ofBusy, setOfBusy] = useState(false);
+  // CDF-51: cargando al bajar la lista y fin de lista por creadora (OnlyFans dijo hasMore=false).
+  const [listLoading, setListLoading] = useState(false);
+  const [listEnd, setListEnd] = useState<Record<string, true>>({});
   const [ofNote, setOfNote] = useState<string | null>(null);
   const ofTriedQuery = useRef("");
   const [findIndex, setFindIndex] = useState(0);
@@ -1492,7 +1537,7 @@ export function RealChatsPage() {
     ).filter((thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)))
     : visible;
   const listed = searchingFans
-    ? mergeChatSearchHits(localHits, ofHits, threads, inboxCreator, (thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)))
+    ? mergeChatSearchHits(localHits, ofHits, threads, inboxCreator, (thread) => showHidden || !marks.hidden.includes(threadMark(thread.creatorId, thread.threadKey)), threadFromSearchHit)
     : visible;
 
   function searchOnOf() {
@@ -1504,7 +1549,7 @@ export function RealChatsPage() {
     void searchCreatorChats({ data: { creatorId: creator, query: listQuery } }).then((result) => {
       if (creator !== inboxCreator) return;
       setOfHits(result.hits.filter((hit) => hit.creatorId === creator));
-      setOfNote(result.reason ?? (result.hits.length === 0 ? "Sin resultados en OnlyFans. Sin probar en real." : "Resultados de OnlyFans. Sin probar en real."));
+      setOfNote(result.reason ?? (result.hits.length === 0 ? "Sin resultados en OnlyFans." : "Resultados de OnlyFans."));
       if (result.ok && result.hits.length > 0) void refresh();
     }).catch((err: unknown) => {
       if (creator !== inboxCreator) return;
@@ -1514,12 +1559,13 @@ export function RealChatsPage() {
     });
   }
 
+  // CDF-51: busca también en OnlyFans aunque haya resultados en la bandeja cargada, para sacar fans antiguos.
   useEffect(() => {
-    if (!searchingFans || localHits.length > 0 || !canSearchChatsOnOnlyFans(listQuery) || !inboxCreator) return;
+    if (!searchingFans || !canSearchChatsOnOnlyFans(listQuery) || !inboxCreator) return;
     if (ofTriedQuery.current === listQuery.trim()) return;
     const timer = setTimeout(() => searchOnOf(), 500);
     return () => clearTimeout(timer);
-  }, [listQuery, localHits.length, inboxCreator, searchingFans]);
+  }, [listQuery, inboxCreator, searchingFans, ofBusy]);
 
   function messageAuthorName(message: { fromFan: boolean; authorName: string | null }): string {
     if (message.fromFan) return selected ? fanTitle(selected) : "Fan";
@@ -1892,9 +1938,15 @@ export function RealChatsPage() {
           if (node.scrollHeight - node.scrollTop - node.clientHeight > 48 || listLock.current) return;
           const creator = inboxCreator;
           if (!creator) return;
+          if (listEnd[creator] || searchingFans) return;
           listLock.current = true;
-          void loadMoreChats({ data: { creatorId: creator } }).then(() => refresh()).catch(() => undefined).finally(() => {
+          setListLoading(true);
+          void loadMoreChats({ data: { creatorId: creator } }).then((result) => {
+            if (result?.done) setListEnd((current) => ({ ...current, [creator]: true }));
+            return refresh();
+          }).catch(() => undefined).finally(() => {
             listLock.current = false;
+            setListLoading(false);
           });
         }}>
         {listed.length === 0 ? (
@@ -1944,6 +1996,12 @@ export function RealChatsPage() {
             })}
           </ul>
         )}
+        {listLoading ? (
+          // Indicador funcional mientras llega la página siguiente. El diseño final lo hace Diseño.
+          <div role="status" aria-label="Cargando más conversaciones" className="flex justify-center gap-1 py-4">
+            {[0, 150, 300].map((delay) => <span key={delay} className="h-2 w-2 animate-bounce rounded-full bg-[#00aff0]" style={{ animationDelay: `${delay}ms` }} />)}
+          </div>
+        ) : null}
         </div>
       </section>
       <section className="hidden h-full min-h-0 min-w-0 flex-1 md:flex">

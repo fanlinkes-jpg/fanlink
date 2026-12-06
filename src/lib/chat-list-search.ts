@@ -67,13 +67,18 @@ export function canSearchChatsOnOnlyFans(query: string): boolean {
   return chatSearchPath(query) != null;
 }
 
-/** Junta los resultados locales con los de OnlyFans, sin mezclar creadoras ni repetir hilos. */
-export function mergeChatSearchHits<T extends { creatorId: string; threadKey: string }>(
+/**
+ * Junta los resultados locales con los de OnlyFans, sin mezclar creadoras ni repetir hilos.
+ * Un hit de OnlyFans que no está en la bandeja cargada (fan antiguo) se añade con `build`;
+ * sin `build`, se descarta como antes.
+ */
+export function mergeChatSearchHits<T extends { creatorId: string; threadKey: string }, R extends { creatorId: string; threadKey: string } = { creatorId: string; threadKey: string }>(
   local: readonly T[],
-  remote: readonly { creatorId: string; threadKey: string }[],
+  remote: readonly R[],
   allThreads: readonly T[],
   creatorId: string | null,
   keep: (thread: T) => boolean = () => true,
+  build?: (hit: R) => T | null,
 ): T[] {
   const listed = [...local];
   const keys = new Set(local.map((thread) => `${thread.creatorId}:${thread.threadKey}`));
@@ -81,7 +86,7 @@ export function mergeChatSearchHits<T extends { creatorId: string; threadKey: st
     if (creatorId && hit.creatorId !== creatorId) continue;
     const key = `${hit.creatorId}:${hit.threadKey}`;
     if (keys.has(key)) continue;
-    const full = allThreads.find((thread) => thread.creatorId === hit.creatorId && thread.threadKey === hit.threadKey);
+    const full = allThreads.find((thread) => thread.creatorId === hit.creatorId && thread.threadKey === hit.threadKey) ?? build?.(hit) ?? null;
     if (!full || !keep(full)) continue;
     keys.add(key);
     listed.push(full);
