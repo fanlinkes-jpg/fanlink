@@ -1,8 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
-import { ComingSoonPage } from "@/features/coming-soon-page";
 import { AutoFollowPage } from "@/features/auto-follow-page";
 import { ProfilePromotionsPage } from "@/features/profile-promotions-page";
-import { CampaignsPage, LinksPage, ListsPage, ScriptsPage, VaultPage } from "@/features/growth-pages";
+import { TrialLinksPage } from "@/features/trial-links-page";
+import { CampaignsPage, ListsPage, ScriptsPage, VaultPage } from "@/features/growth-pages";
 import { useCrm } from "@/lib/crm";
 import { FUNCTION_TABS, navRoleFromAccess, visibleFunctionTabs, type FunctionTabId } from "@/lib/nav-config";
 
@@ -61,9 +61,9 @@ function FunctionBody({ tab }: { tab: FunctionTabId }) {
     case "promocion":
       return <ProfilePromotionsPage />;
     case "prueba":
-      return <ComingSoonPage title="Enlaces de prueba gratuita" hint="Acceso gratuito" />;
+      return <TrialLinksPage />;
     case "enlaces":
-      return <LinksPage />;
+      return <TrialLinksPage focus="campaign" />;
     default: {
       const exhaustive: never = tab;
       return exhaustive;
