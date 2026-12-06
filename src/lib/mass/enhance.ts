@@ -162,19 +162,31 @@ export function scrubText(input: string): { text: string; scrubbed: boolean } {
   cut(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
   cut(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS.toUpperCase()})(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "gu"));
   cut(new RegExp(`${host}\\.(?:${TLD_AMBIGUOUS})(?=[/?#])[/?#][^\\s]*`, "giu"));
-  // Con espacio (nunca un salto de línea), (.) o [.]: TLD inequívoco (com/net/org/ly…, no palabras como live/info/club) o una marca conocida (onlyfans, ig, t…). Lookahead Unicode: «vale.comó» no se corta. El punto pegado sin espacios lo cubre la regla de arriba, no esta.
+  // Punto suelto con espacios: solo TLD inequívoco (com/net/org/ly…, no app/shop/bio/live). (.) y [.] sí cortan con cualquier TLD.
+  // «me» (y TLD de palabra) sin ruta solo con marca larga (telegram . me); marca corta exige ruta (t . me/laura).
   const asciiHost = `(?<![\\p{L}\\p{N}_@.-])[A-Za-z][A-Za-z0-9-]*`;
-  const spacedDot = `(?:[ \\t]+\\.[ \\t]*|[ \\t]*\\.[ \\t]+|[ \\t]*\\([ \\t]*\\.[ \\t]*\\)[ \\t]*|[ \\t]*\\[[ \\t]*\\.[ \\t]*\\][ \\t]*)`;
+  const spacedPeriod = `(?:[ \\t]+\\.[ \\t]*|[ \\t]*\\.[ \\t]+)`;
+  const defangedDot = `(?:[ \\t]*\\([ \\t]*\\.[ \\t]*\\)[ \\t]*|[ \\t]*\\[[ \\t]*\\.[ \\t]*\\][ \\t]*)`;
   const tldSpaced = "(?:com|net|org|ly|gg|xyz|ws|cc|fm|c0m)";
-  const domainBrand = "onlyfans|fansly|instagram|insta|telegram|tele|snapchat|snap|whatsapp|wasap|tiktok|twitter|discord|kik|skype|wechat|reddit|bit(?:ly)?|ig|tg|wa|tw|of|t|x";
+  const brandLong = "onlyfans|fansly|instagram|telegram|snapchat|whatsapp|wasap|tiktok|twitter|discord|skype|wechat|reddit";
+  const brandShort = "insta|tele|snap|bit(?:ly)?|ig|tg|wa|tw|of|t|x|kik";
   const tldAfterBrand = `(?:${TLD_CLEAR}|c0m|me|io)`;
-  cut(new RegExp(`${asciiHost}${spacedDot}${tldSpaced}(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "giu"));
-  cut(new RegExp(`(?<![\\p{L}\\p{N}_@.-])(?:${domainBrand})${spacedDot}${tldAfterBrand}(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`, "giu"));
-  // «onlyfans dot com» / «onlyfans punto c o m», o «punto com» al final de la frase. No «polka dot com fortable» ni «punto com de reunión».
+  const afterTld = `(?![\\p{L}\\p{N}])(?:[/?#][^\\s]*)?`;
+  const withPath = `(?![\\p{L}\\p{N}])[/?#][^\\s]*`;
+  cut(new RegExp(`${asciiHost}${spacedPeriod}${tldSpaced}${afterTld}`, "giu"));
+  cut(new RegExp(`${asciiHost}${defangedDot}${clearTld}${afterTld}`, "giu"));
+  cut(new RegExp(`${asciiHost}${defangedDot}(?:${TLD_AMBIGUOUS})${afterTld}`, "gu"));
+  cut(new RegExp(`${asciiHost}${defangedDot}(?:${TLD_AMBIGUOUS.toUpperCase()})${afterTld}`, "gu"));
+  cut(new RegExp(`${asciiHost}${defangedDot}(?:${TLD_AMBIGUOUS})(?=[/?#])[/?#][^\\s]*`, "giu"));
+  cut(new RegExp(`(?<![\\p{L}\\p{N}_@.-])(?:${brandLong})${spacedPeriod}${tldAfterBrand}${afterTld}`, "giu"));
+  cut(new RegExp(`(?<![\\p{L}\\p{N}_@.-])(?:${brandLong}|${brandShort})${spacedPeriod}${tldAfterBrand}${withPath}`, "giu"));
+  // «X punto com» si X es una etiqueta tipo host (no «polka» ni palabras vacías); «punto com» también al final, con coma u otra puntuación.
+  const hostLabel = `(?<![\\p{L}\\p{N}_@.-])(?!(?:polka|el|la|lo|los|las|un|una|uno|de|del|en|es|al|mi|tu|su|me|te|se|da|he|ha|si|no|ya|ok|que|the|and|or|of|to|in|it|at|on|for|is|be|do|my)\\b)[A-Za-z][A-Za-z0-9-]{1,}`;
   const dotWords = "(?:punto|dot)";
   const dotTld = "(?:com|net|org|ly|c[ \\t]+o[ \\t]+m)";
-  cut(new RegExp(`(?<![\\p{L}\\p{N}_@.-])(?:${domainBrand})[ \\t]+${dotWords}[ \\t]+${dotTld}(?![\\p{L}\\p{N}])`, "giu"));
-  cut(new RegExp(`${dotWords}[ \\t]+${dotTld}[ \\t]*[.!?…]*\\s*$`, "giu"));
+  const dotPath = `(?:[ \\t]+(?:barra|slash)(?:[ \\t]+[A-Za-z0-9._~-]+)?|/[^\\s]*)?`;
+  cut(new RegExp(`${hostLabel}[ \\t]+${dotWords}[ \\t]+${dotTld}(?![\\p{L}\\p{N}])${dotPath}`, "giu"));
+  cut(new RegExp(`${dotWords}[ \\t]+${dotTld}(?![\\p{L}\\p{N}])(?=[ \\t]*[,.!?;:…¿?¡]|[ \\t]*$)`, "giu"));
   cut(/(?<![\p{L}\p{N}_])[@＠][\p{L}\p{N}_.]{2,}/gu);
   cut(/(?<![\p{L}\p{N}_])arroba\s+[\p{L}\p{N}_.]{2,}/giu);
   // Usuario sin @: «snap: pepe», «ig = pepe», «mi insta es pepe».
