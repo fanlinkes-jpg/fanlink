@@ -1,3 +1,4 @@
+import { logMark } from "../live/log-safe.ts";
 import { noteChatterActivity } from "./idle-refresh.ts";
 /** Primera página de cada hilo abierto. */
 export const OPEN_PULL_MS = 2_000;
@@ -136,6 +137,14 @@ export function accountApiUrgentWaiting(accountId: string): boolean {
   return (pendingApi.get(accountId) ?? []).some((job) => job.priority !== "background");
 }
 
+/**
+ * Hay una petición "ui" (la apertura de un hilo, que una persona espera) en la cola, aún sin arrancar.
+ * La lectura del gasto, que ocupa el carril "chat" durante varias peticiones seguidas, suelta el turno por esto.
+ */
+export function accountApiUiWaiting(accountId: string): boolean {
+  return (pendingApi.get(accountId) ?? []).some((job) => job.priority === "ui");
+}
+
 /** Hay un envío de mensaje o PPV del chat esperando en la cola (aún no en curso). */
 export function accountApiSendWaiting(accountId: string): boolean {
   return (pendingApi.get(accountId) ?? []).some((job) => job.priority === "send");
@@ -272,9 +281,22 @@ export function withAccountApiUi<T>(accountId: string, run: () => Promise<T>): P
   return withAccountChatReader(accountId, run, "ui");
 }
 
+/** Espera en la cola de la cuenta a partir de la cual se deja una línea en el log (solo prioridad y ms; la cuenta, como marca). */
+export const QUEUE_WAIT_LOG_MS = 1_000;
+export function queueWaitLine(accountId: string, priority: string, waitedMs: number): string | null {
+  if (waitedMs < QUEUE_WAIT_LOG_MS) return null;
+  return `[fanlink:cola] cuenta=${logMark(accountId)} prioridad=${priority} espera_ms=${Math.round(waitedMs)}`;
+}
+function noteQueueWait(accountId: string, priority: string, waitedMs: number): void {
+  const line = queueWaitLine(accountId, priority, waitedMs);
+  if (line) console.info(line);
+}
+
 export function withAccountChatReader<T>(accountId: string, run: () => Promise<T>, priority: AccountApiPriority = "background", vault = false, bulk = false): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    const queuedAt = Date.now();
     const start = (): void => {
+      noteQueueWait(accountId, priority, Date.now() - queuedAt);
       inflight.set(accountId, (inflight.get(accountId) ?? 0) + 1);
       const finish = (): void => {
         const left = (inflight.get(accountId) ?? 1) - 1;

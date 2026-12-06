@@ -4,8 +4,10 @@ import { itemShape, listsDebugEnabled } from "./lists-debug.ts";
 
 /** La lista de suscriptores activos se refresca cada 10 minutos. */
 export const SUBSCRIBER_TTL_MS = 10 * 60_000;
-/** Un id sin totalSumm no se vuelve a pedir antes de 10 minutos. */
-export const SPEND_NULL_TTL_MS = 10 * 60_000;
+/** Un id sin totalSumm no se vuelve a pedir antes de 1 hora (eran ~9 fans que volvían a pedirse cada 10–15 min). Se olvida al reiniciar. */
+export const SPEND_NULL_TTL_MS = 60 * 60_000;
+/** Un fallo de la lista de suscriptores (403, 404, 5xx) no se repite antes de 10 minutos. */
+export const SUBSCRIBER_HOLD_MS = 10 * 60_000;
 /** Los GET /users/{id} van de uno en uno: cada uno espera su hueco por cuenta y un 429/401 corta antes del siguiente. */
 export const USER_SPEND_CONCURRENCY = 1;
 /** Como mucho estos GET /users/{id} por pasada. */
@@ -237,7 +239,7 @@ async function refreshSubscribers(input: {
     const read = await input.request(subscriberSpendPath(offset));
     if (!read.ok) {
       if (!read.sessionRejected && read.retryAfterMs === 0 && read.status !== 400) {
-        subscriberHold.set(input.accountId, input.now + SPEND_NULL_TTL_MS);
+        subscriberHold.set(input.accountId, input.now + SUBSCRIBER_HOLD_MS);
         input.log?.(`[fanlink:spend] creator=${input.creatorId} subscribers status=${read.status}`);
       }
       return { status: read.status, retryAfterMs: read.retryAfterMs, sessionRejected: read.sessionRejected };
