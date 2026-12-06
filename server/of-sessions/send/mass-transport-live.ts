@@ -21,7 +21,7 @@ import { awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../sync/api-lis
 import { accountPause, pauseAccountFor } from "../sync/backoff.ts";
 import { isPausedAccount } from "../store/creator-pause.ts";
 import { sendPerMinute, sharedSendLimiter } from "./gate.ts";
-import { buildMassMessagePost, postMassMessage } from "./mass-transport.ts";
+import { buildMassMessagePost, MASS_UNSUPPORTED, postMassMessage, type MassPostResult } from "./mass-transport.ts";
 import type { SessionManager } from "../sessions/session-manager.ts";
 
 /** Hueco mínimo entre dos peticiones de la misma cuenta (1,5 s). */
@@ -32,13 +32,14 @@ export function massSendGapMs(perMinute: number): number {
   return Math.ceil(60_000 / Math.max(1, perMinute));
 }
 
-/** Lo que el transporte de la prueba no sabe hacer todavía. Se niega antes de abrir nada. */
+/**
+ * Lo que el transporte no sabe hacer todavía (varios mensajes, desenvío automático, etiquetas). Se niega antes de
+ * abrir nada. Precio, PPV y medios de la bóveda sí salen: el cuerpo es el del envío 1:1 con medios (ppv-api.ts).
+ */
 export function liveTransportRefusal(wizard: MassWizard): string | null {
-  if (wizard.messages.length !== 1) return "Solo se envía un mensaje por masivo por ahora.";
-  const piece = wizard.messages[0]!;
-  if (piece.vaultIds.length || piece.ppvVaultIds.length) return "La prueba es solo texto.";
-  if (wizard.unsend.enabled) return "El desenvío automático no está conectado.";
-  if (wizard.tagCreatorIds.length) return "Etiquetar creadoras no está conectado.";
+  if (wizard.messages.length !== 1) return MASS_UNSUPPORTED.messages;
+  if (wizard.unsend.enabled) return MASS_UNSUPPORTED.unsend;
+  if (wizard.tagCreatorIds.length) return MASS_UNSUPPORTED.tags;
   return null;
 }
 
@@ -110,6 +111,29 @@ class LockLostDuringWait extends Error {
   }
 }
 
+/**
+ * Resultado de un POST del masivo para el motor: qué pasa con el fan y si el lote sigue.
+ * 401 y 429 pausan la cuenta (y el fan sigue pendiente); un corte de red queda «comprobar»;
+ * un rechazo de consentimiento (cuenta, no fan) deja el fan fallido y para el lote.
+ */
+export function deliverResultFromPost(posted: MassPostResult, accountId: string): DeliverResult {
+  if (posted.delivered) return { ok: true, messageId: posted.messageId };
+  if (posted.stop === "401") {
+    pauseAccountFor(accountId, "401", 60_000);
+    return { ok: false, error: posted.reason ?? "Sesión caducada", outcome: "no-salio", stop: "401" };
+  }
+  if (posted.stop === "429") {
+    pauseAccountFor(accountId, "429", posted.retryAfterMs > 0 ? posted.retryAfterMs : 60_000);
+    return { ok: false, error: posted.reason ?? "OnlyFans respondió 429", outcome: "no-salio", stop: "429" };
+  }
+  if (posted.check) return { ok: false, error: posted.reason ?? "Hay que comprobar si salió", outcome: "comprobar", stop: posted.stop ?? "parado" };
+  if (posted.dryRun) return { ok: false, error: posted.reason ?? "En seco", outcome: "no-salio", stop: "parado" };
+  // Consentimiento sin aceptar: es de la cuenta, no del fan. Este fan queda fallido y el lote para (no se golpea
+  // a OnlyFans con un rechazo por fan). Al aceptarlo, «Enviar ahora» sigue con los pendientes.
+  if (posted.consent) return { ok: false, error: posted.reason ?? "No se envió", outcome: "fallido", stop: "parado" };
+  return { ok: false, error: posted.reason ?? "No se envió", outcome: "fallido" };
+}
+
 export async function bindLiveMassDeliver(input: {
   creatorId: string;
   wizard: MassWizard;
@@ -171,19 +195,7 @@ export async function bindLiveMassDeliver(input: {
         ? { ok: false, error: ACCOUNT_PAUSED_REASON, outcome: "no-salio", stop: "pausa" }
         : { ok: false, error: "Parado antes de enviar", outcome: "no-salio", stop: "parado" };
     }
-    const posted = slot.value;
-    if (posted.delivered) return { ok: true, messageId: posted.messageId };
-    if (posted.stop === "401") {
-      pauseAccountFor(account.id, "401", 60_000);
-      return { ok: false, error: posted.reason ?? "Sesión caducada", outcome: "no-salio", stop: "401" };
-    }
-    if (posted.stop === "429") {
-      pauseAccountFor(account.id, "429", posted.retryAfterMs > 0 ? posted.retryAfterMs : 60_000);
-      return { ok: false, error: posted.reason ?? "OnlyFans respondió 429", outcome: "no-salio", stop: "429" };
-    }
-    if (posted.check) return { ok: false, error: posted.reason ?? "Hay que comprobar si salió", outcome: "comprobar", stop: posted.stop ?? "parado" };
-    if (posted.dryRun) return { ok: false, error: posted.reason ?? "En seco", outcome: "no-salio", stop: "parado" };
-    return { ok: false, error: posted.reason ?? "No se envió", outcome: "fallido" };
+    return deliverResultFromPost(slot.value, account.id);
   };
   return { ok: true, deliver };
 }
@@ -194,7 +206,7 @@ async function requestSigned(
   auth: { cookie: string; userId: string; xBc: string },
   path: string,
   body: PpvApiBody,
-): Promise<{ status: number; json: unknown; retryAfterMs: number }> {
+): Promise<{ status: number; json: unknown; retryAfterMs: number; errorText?: string }> {
   const response = await net(`https://onlyfans.com${path}`, {
     method: "POST",
     headers: {
@@ -207,10 +219,16 @@ async function requestSigned(
   const retryAfter = Number(response.headers.get("retry-after"));
   const retryAfterMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 0;
   let json: unknown = null;
-  try {
-    json = await response.json();
-  } catch {
-    json = null;
+  let errorText: string | undefined;
+  if (response.status >= 400 && response.status !== 401 && response.status !== 429) {
+    // El cuerpo del rechazo solo se usa para sacar status, code y message limpios (reject-body.ts); no se guarda.
+    errorText = (await response.text().catch(() => "")).slice(0, 8_000);
+  } else {
+    try {
+      json = await response.json();
+    } catch {
+      json = null;
+    }
   }
-  return { status: response.status, json, retryAfterMs };
+  return { status: response.status, json, retryAfterMs, errorText };
 }

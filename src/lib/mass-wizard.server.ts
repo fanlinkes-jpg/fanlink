@@ -50,7 +50,7 @@ import {
   type RunState,
 } from "@/lib/mass/wizard";
 import { launchNote, plainReason } from "@/lib/mass/runner";
-import { bindWizardMassDeliver, massDryRunForced, massPreflight, runMassLaunch, type LaunchEnv, type LaunchOutcome } from "../../server/of-sessions/campaigns/mass-launch.ts";
+import { bindWizardMassDeliver, LAUNCH_GRACE_MS, massDryRunForced, massPreflight, runMassLaunch, settleOrDetach, type LaunchEnv, type LaunchOutcome } from "../../server/of-sessions/campaigns/mass-launch.ts";
 import { copyNameOf, type MassReportRow } from "@/lib/mass/report";
 import { unsendMassDraft, type MassUnsendResult } from "../../server/of-sessions/campaigns/mass-unsend.ts";
 
@@ -282,7 +282,9 @@ export async function prepareMassLaunchView(userId: string, input: { id: string 
   };
 }
 
-export type LaunchReply = { outcome: LaunchOutcome; note: string; who: string[]; sample: string | null };
+export const LAUNCH_STARTED_NOTE = "El masivo ha empezado a enviarse y sigue en segundo plano. Aquí abajo ves cuántos van; no hace falta quedarse en la pantalla ni volver a lanzarlo. Si en un minuto no sube el número de enviados, pulsa «Enviar ahora» otra vez: te dirá el motivo.";
+
+export type LaunchReply = { outcome: LaunchOutcome | { status: "iniciado" }; note: string; who: string[]; sample: string | null };
 
 /**
  * Paso 2: el código vale una vez, para la misma persona y 2 minutos. «prueba» no envía nada y dice a quién iría.
@@ -299,7 +301,7 @@ export async function confirmMassLaunchView(userId: string, input: { id: string;
     : await takeLaunchConfirm(sql, input.id, access.userId, hash);
   if (!ok) throw new WorkspaceAccessError("La confirmación ha caducado. Pulsa «Enviar ahora» otra vez.");
   const env = launchEnv();
-  const outcome = await runMassLaunch(sql, {
+  const work = runMassLaunch(sql, {
     draftId: input.id,
     actorId: access.userId,
     env,
@@ -310,6 +312,14 @@ export async function confirmMassLaunchView(userId: string, input: { id: string;
     bind: ({ creatorId, accountId, wizard, names }) => bindWizardMassDeliver({ creatorId, accountId, wizard, names }, env),
     log: (line) => console.info(line),
   });
+  // «prueba» acaba al momento. «real» a muchos fans puede durar horas: tras unos segundos sigue solo en el servidor.
+  const settled = input.mode === "real"
+    ? await settleOrDetach(work, LAUNCH_GRACE_MS, (error) => {
+        console.error(`[fanlink:masivo] lanzamiento borrador=${input.id} falló en segundo plano: ${error instanceof Error ? error.message : "error"}`);
+      })
+    : { done: true as const, value: await work };
+  if (!settled.done) return { outcome: { status: "iniciado" }, note: LAUNCH_STARTED_NOTE, who: [], sample: null };
+  const outcome = settled.value;
   return {
     outcome,
     note: launchNote(outcome),

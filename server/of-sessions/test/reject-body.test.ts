@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rejectLogLine, rejectReason, safeText } from "../send/reject-body.ts";
+import { CONSENT_REASON, isConsentReason, rejectLogLine, rejectReason, safeText } from "../send/reject-body.ts";
 import { deliverPpvPost } from "../send/ppv-api.ts";
 import { deliverTextReplyPost } from "../send/online-broadcast.ts";
 
@@ -215,4 +215,45 @@ test("el code del log solo es numérico o un guion", () => {
   assert.match(line, /code=- /);
   assert.doesNotMatch(line, /SECRET/);
   assert.doesNotMatch(line, /abcdef/);
+});
+
+test("«Consent not accepted» se traduce al texto para el chatter y el log conserva el original", () => {
+  const raw = jsonError("Consent not accepted");
+  assert.equal(
+    CONSENT_REASON,
+    "OnlyFans no deja enviar contenido de pago en esta cuenta hasta que la creadora acepte el consentimiento (Release forms) en OnlyFans.",
+  );
+  assert.equal(rejectReason(raw), CONSENT_REASON);
+  assert.equal(isConsentReason(rejectReason(raw)), true);
+  assert.equal(rejectReason(jsonError("consent not accepted.")), CONSENT_REASON);
+  assert.equal(rejectLogLine(400, raw), "status=400 code=0 mensaje=Consent not accepted");
+  assert.equal(isConsentReason(rejectReason(jsonError("Wrong price"))), false);
+  assert.equal(isConsentReason(null), false);
+});
+
+test("1:1 con medios y texto: un 400 «Consent not accepted» devuelve el texto en español", async () => {
+  const lines: string[] = [];
+  const raw = jsonError("Consent not accepted");
+  const ppv = await deliverPpvPost({
+    fanId: "12345",
+    text: "Desbloquea bb",
+    priceCents: 5_900,
+    mediaIds: ["4782319944"],
+    previewIds: [],
+    dryRun: false,
+    request: async () => ({ status: 400, json: null, retryAfterMs: 0, errorText: raw }),
+    log: (line) => lines.push(line),
+  });
+  assert.equal(ppv.messageId, null);
+  assert.equal(ppv.reason, CONSENT_REASON);
+  assert.match(lines[0] ?? "", /mensaje=Consent not accepted/);
+  const text = await deliverTextReplyPost({
+    fanId: "12345",
+    text: "Hola",
+    priceCents: null,
+    dryRun: false,
+    request: async () => ({ status: 400, json: null, retryAfterMs: 0, errorText: raw }),
+    log: () => undefined,
+  });
+  assert.equal(text.reason, CONSENT_REASON);
 });

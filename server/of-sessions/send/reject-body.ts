@@ -50,10 +50,20 @@ export function rejectLogLine(status: number, raw: string | null | undefined): s
   return `status=${status} code=${got?.code || "-"} mensaje=${got?.message || "-"}`;
 }
 
-/** Motivo para el chatter: solo error.message saneado. */
+/** Texto para el chatter cuando OnlyFans contesta «Consent not accepted» (envío de pago sin consentimiento aceptado). */
+export const CONSENT_REASON =
+  "OnlyFans no deja enviar contenido de pago en esta cuenta hasta que la creadora acepte el consentimiento (Release forms) en OnlyFans.";
+
+export function isConsentReason(reason: string | null | undefined): boolean {
+  return reason === CONSENT_REASON;
+}
+
+/** Motivo para el chatter: error.message saneado (o su traducción si la conocemos). */
 export function rejectReason(raw: string | null | undefined): string | null {
   const got = pick(raw);
-  return got?.message ? `OnlyFans dice: ${got.message}` : null;
+  if (!got?.message) return null;
+  if (/^consent not accepted\.?$/i.test(got.message.trim())) return CONSENT_REASON;
+  return `OnlyFans dice: ${got.message}`;
 }
 
 function numericRejectCode(code: unknown): string {

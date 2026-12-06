@@ -57,12 +57,14 @@ test("con la cuenta en pausa (429 previo) no sale nada", async () => {
   }
 });
 
-test("el transporte se niega a lo que no sabe hacer: varios mensajes, medios, desenvío y etiquetas", () => {
+test("el transporte se niega a lo que no sabe hacer (varios mensajes, desenvío, etiquetas) y deja pasar medios, PPV y «Todos»", () => {
   const w = emptyWizard("general");
   w.messages = [{ ...w.messages[0]!, body: "Hola" }];
   assert.equal(liveTransportRefusal(w), null);
   assert.ok(liveTransportRefusal({ ...w, messages: [w.messages[0]!, { ...w.messages[0]!, delayMinutes: 5 }] }));
-  assert.ok(liveTransportRefusal({ ...w, messages: [{ ...w.messages[0]!, vaultIds: ["v1"] }] }));
+  assert.equal(liveTransportRefusal({ ...w, messages: [{ ...w.messages[0]!, vaultIds: ["1"], ppvVaultIds: ["1"], prices: { whale: 1_000 } }] }), null);
+  assert.equal(liveTransportRefusal({ ...w, audience: { ...w.audience, all: true } }), null);
+  assert.equal(liveTransportRefusal({ ...w, kind: "prioritario", stopOnReply: true }), null);
   assert.ok(liveTransportRefusal({ ...w, unsend: { enabled: true, hours: 1, minutes: 0 } }));
   assert.ok(liveTransportRefusal({ ...w, tagCreatorIds: ["c1"] }));
 });
