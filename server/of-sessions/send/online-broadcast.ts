@@ -1,4 +1,5 @@
 import { ONLINE_FAN_CAP } from "../../../src/lib/online-fan-row.ts";
+import { isConsentRejected } from "../../../src/lib/of-reject-reason.ts";
 import { rejectLogLine, rejectReason } from "./reject-body.ts";
 import { releaseFormFields, type ReleaseFormRef } from "./release-forms.ts";
 import { PPV_NEEDS_MEDIA } from "../../../src/lib/composer-tools.ts";
@@ -50,6 +51,16 @@ export type OnlineBroadcastInput = {
   online: ReadonlyArray<{ fanKey: string }>;
   text: string;
   mediaIds: readonly number[];
+  /** Etiquetas de los medios (rfTag, rfGuest, rfPartner). Sin ellas van vacías. Sin probar contra OnlyFans. */
+  releaseForms?: readonly ReleaseFormRef[];
+  /** isConsentAccepted en cada POST con medios (cuenta con needConsent). Sin probar contra OnlyFans. */
+  consentAccepted?: boolean;
+  /**
+   * Si un fan devuelve 400 «Consent not accepted» y el POST no llevaba la marca, se reintenta UNA vez con
+   * isConsentAccepted (misma reserva del fan: ese 4xx es que no se creó) y el resto del envío ya la lleva.
+   * Se avisa aquí para recordar la cuenta. Sin esta función no hay reintento. Sin probar contra OnlyFans.
+   */
+  onConsentRequired?: () => void;
   priceCents: number | null;
   vaultReason: string | null;
   fetch: typeof fetch;
@@ -304,6 +315,7 @@ async function runOnlineBroadcast(input: OnlineBroadcastInput, key: string): Pro
   const text = input.text.replace(/\s+/g, " ").trim();
   const price = input.priceCents != null && input.priceCents > 0 ? input.priceCents / 100 : 0;
   const mediaIds = input.mediaIds.filter((id) => Number.isSafeInteger(id) && id > 0);
+  let consent = input.consentAccepted === true;
   let posted = 0;
   let stopped = false;
   let retryAfter: number | null = null;
@@ -334,7 +346,12 @@ async function runOnlineBroadcast(input: OnlineBroadcastInput, key: string): Pro
       const path = onlineMessagePath(chatId);
       let response: Response;
       try {
-        response = await postWhenPaced(input, key, path, mediaIds, price, text, controller.signal);
+        response = await postWhenPaced(input, key, path, mediaIds, price, text, controller.signal, consent);
+        if (!consent && mediaIds.length > 0 && input.onConsentRequired && response.status === 400 && isConsentRejected(await response.clone().text().catch(() => ""))) {
+          consent = true;
+          input.onConsentRequired();
+          response = await postWhenPaced(input, key, path, mediaIds, price, text, controller.signal, true);
+        }
       } catch (error) {
         if (error instanceof AmbiguousOnlineSend) {
           results.push({ fanKey, status: "fallido", reason: ONLINE_STALE_REASON });
@@ -391,6 +408,7 @@ async function postWhenPaced(
   price: number,
   text: string,
   signal: AbortSignal,
+  consent: boolean,
 ): Promise<Response> {
   const limiter = input.limiter ?? sharedSendLimiter;
   return limiter.run(key, async () => {
@@ -404,7 +422,7 @@ async function postWhenPaced(
             ...signedHeaders(input.rules, path, input.auth, now),
             "content-type": "application/json",
           },
-          body: JSON.stringify(onlineMessageBody({ text, mediaIds, price })),
+          body: JSON.stringify(onlineMessageBody({ text, mediaIds, price, releaseForms: input.releaseForms, consentAccepted: consent })),
           signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
         });
       } catch {

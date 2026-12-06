@@ -1,6 +1,7 @@
 import { ppvSendProblem } from "../../../src/lib/composer-tools.ts";
 import { rejectLogLine, rejectReason } from "./reject-body.ts";
 import { onlineChatId, onlineMessageBody, onlineMessagePath } from "./online-broadcast.ts";
+import { isConsentRejected } from "../../../src/lib/of-reject-reason.ts";
 import { releaseFormFields, type ReleaseFormRef, type ReleaseFormsLoad } from "./release-forms.ts";
 
 export { ppvSendProblem };
@@ -86,6 +87,13 @@ export async function deliverPpvPost(input: {
   consentAccepted?: boolean;
   /** Si está, lee los release forms de los medios antes de armar el cuerpo. Si falla, no se envía. */
   loadReleaseForms?: (mediaIds: readonly string[]) => Promise<ReleaseFormsLoad>;
+  /**
+   * Si OnlyFans rechaza con «Consent not accepted» y el POST no llevaba isConsentAccepted, se reintenta UNA vez
+   * con la marca y se avisa aquí para recordar la cuenta. Sin esta función no hay reintento.
+   * Es seguro frente a duplicados: ese rechazo es un 4xx, el mensaje no se creó, y el reintento va dentro de
+   * esta misma llamada (misma reserva). Sin probar contra OnlyFans.
+   */
+  onConsentRequired?: () => void;
   dryRun: boolean;
   request: (path: string, body: PpvApiBody) => Promise<{ status: number; json: unknown; retryAfterMs: number; errorText?: string }>;
   log?: (line: string) => void;
@@ -110,6 +118,15 @@ export async function deliverPpvPost(input: {
     // El POST pudo salir (corte, tiempo agotado): no se sabe si llegó. No se reintenta.
     return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
   }
+  if (consentRetryWanted(input, built.body, response)) {
+    (input.log ?? console.info)(`[fanlink:send] ppv rechazado ${rejectLogLine(response.status, response.errorText)}; se reintenta una vez con isConsentAccepted`);
+    input.onConsentRequired?.();
+    try {
+      response = await input.request(built.path, { ...built.body, isConsentAccepted: true });
+    } catch {
+      return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
+    }
+  }
   if (response.status === 429 || response.retryAfterMs > 0) {
     (input.log ?? console.info)(`[fanlink:send] ppv rechazado ${rejectLogLine(response.status, response.errorText)}`);
     return { messageId: null, reason: "OnlyFans respondió 429", dryRun: false };
@@ -125,6 +142,19 @@ export async function deliverPpvPost(input: {
   const messageId = messageIdOf(response.json);
   if (!messageId) return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
   return { messageId, reason: null, dryRun: false };
+}
+
+/** Un 4xx «Consent not accepted» a un POST con medios que no llevaba la marca. */
+function consentRetryWanted(
+  input: { onConsentRequired?: () => void },
+  body: PpvApiBody,
+  response: { status: number; errorText?: string },
+): boolean {
+  return input.onConsentRequired != null
+    && body.isConsentAccepted !== true
+    && body.mediaFiles.length > 0
+    && response.status >= 400 && response.status < 500 && response.status !== 429
+    && isConsentRejected(response.errorText);
 }
 
 export function ppvLogLine(body: PpvApiBody): string {

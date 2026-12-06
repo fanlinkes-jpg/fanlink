@@ -12,6 +12,7 @@ import {
   type OfNotificationListType,
 } from "../../../src/lib/notifications.ts";
 import { usersMeVerdict, type ReadIdentity } from "../identity.ts";
+import { rememberConsentFacts } from "./consent-facts.ts";
 import { awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
 import { parsePerformerTop } from "./parse.ts";
 import { backoffDelayMs } from "./backoff.ts";
@@ -203,6 +204,7 @@ export async function fetchSignedNotifications(state: StorageStateFile, deps: Si
 
   const mePage = await request(NOTIFICATION_ME_PATH);
   const me = mePage.ok ? meCountsOf(mePage.body) : NO_ME_COUNTS;
+  if (mePage.ok) rememberConsentFacts(deps.accountId, mePage.body);
   const avatarUrl = mePage.ok ? creatorAvatarOf(mePage.body) : null;
   const meVerdict = mePage.ok ? usersMeVerdict(mePage.body) : null;
   const identity = meVerdict?.kind === "logged_in" ? meVerdict.identity : null;
@@ -344,6 +346,7 @@ export async function markSignedNotificationsRead(
   // Sin /users/me el contador volvería a quedar sin Etiquetas ni el total de la barra lateral.
   const mePage = await request(NOTIFICATION_ME_PATH, "GET");
   const me = mePage.ok ? meCountsOf(mePage.body) : NO_ME_COUNTS;
+  if (mePage.ok) rememberConsentFacts(deps.accountId, mePage.body);
   routes.push(routeLog("etiquetas", mePage, me.tags ?? 0));
   return { wrote: true, motivo: "ok", counts: withMe(counts, me), chatUnread: me.chats, routes, retryAfterMs: 0, sessionRejected: false, signatureRejected: false };
 }

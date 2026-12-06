@@ -423,6 +423,68 @@ test("readJsonBody cancela el cuerpo al cumplirse el tope", async () => {
   assert.equal(cancelled, true);
 });
 
+test("masivo a fans en línea: cada POST con medios lleva rf* e isConsentAccepted; sin medios no (Sin probar contra OnlyFans)", async () => {
+  clearOnlineBroadcastPace();
+  const bodies: Record<string, unknown>[] = [];
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return Response.json({ id: 9 });
+  };
+  const base = input(fetchImpl, openEnv());
+  const forms = [{ id: 11, type: "user" as const }, { id: 12, type: "guest" as const }, { id: 13, type: "link" as const }];
+  const withExtras = await sendOnlineBroadcast({ ...base, mediaIds: [44], priceCents: 500, releaseForms: forms, consentAccepted: true });
+  assert.equal(withExtras.posted, bodies.length);
+  assert.ok(bodies.length > 0);
+  for (const body of bodies) {
+    assert.deepEqual(body.rfTag, [11]);
+    assert.deepEqual(body.rfGuest, [12]);
+    assert.deepEqual(body.rfPartner, [13]);
+    assert.equal(body.isConsentAccepted, true);
+  }
+  bodies.length = 0;
+  clearOnlineBroadcastPace();
+  await sendOnlineBroadcast({ ...input(fetchImpl, openEnv()), mediaIds: [44], priceCents: 500 });
+  for (const body of bodies) {
+    assert.deepEqual(body.rfTag, []);
+    assert.equal("isConsentAccepted" in body, false);
+  }
+  bodies.length = 0;
+  clearOnlineBroadcastPace();
+  await sendOnlineBroadcast({ ...input(fetchImpl, openEnv()), mediaIds: [], priceCents: 0, consentAccepted: true });
+  for (const body of bodies) assert.equal("isConsentAccepted" in body, false);
+});
+
+test("masivo a fans en línea: «Consent not accepted» reintenta una vez ese fan con la marca y el resto ya la lleva (Sin probar contra OnlyFans)", async () => {
+  clearOnlineBroadcastPace();
+  const sent: Array<{ fan: string; consent: boolean }> = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    const consent = body.isConsentAccepted === true;
+    sent.push({ fan: String(url).split("/chats/")[1]?.split("/")[0] ?? "", consent });
+    if (!consent) return Response.json({ error: { code: 0, message: "Consent not accepted" } }, { status: 400 });
+    return Response.json({ id: 9 });
+  };
+  let remembered = 0;
+  const done = await sendOnlineBroadcast({
+    ...input(fetchImpl, openEnv()),
+    mediaIds: [44], priceCents: 500,
+    onConsentRequired: () => { remembered += 1; },
+  });
+  assert.equal(done.posted, 2);
+  assert.deepEqual(sent, [
+    { fan: "1", consent: false },
+    { fan: "1", consent: true },
+    { fan: "2", consent: true },
+  ]);
+  assert.equal(remembered, 1);
+  // Sin función de aviso no hay reintento: el fan falla con el motivo de siempre.
+  clearOnlineBroadcastPace();
+  sent.length = 0;
+  const plain = await sendOnlineBroadcast({ ...input(fetchImpl, openEnv()), mediaIds: [44], priceCents: 500 });
+  assert.equal(plain.posted, 0);
+  assert.equal(sent.length, 2);
+});
+
 function openEnv(): NodeJS.ProcessEnv {
   return { FANLINK_ENABLE_SEND: "true", FANLINK_ENABLE_ONLINE_BROADCAST: "true", FANLINK_SEND_ALLOW_ACCOUNTS: "3zk7kbr" };
 }
