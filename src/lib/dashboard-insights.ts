@@ -98,6 +98,8 @@ export type InsightData = {
   fanNames?: Record<string, string>;
   /** Cifras exactas de las pantallas de Estadísticas de OnlyFans (neto/bruto por tipo, saldos, visitantes, ranking) por periodo. */
   statValues?: InsightStatValue[];
+  /** Creadoras con la cuenta fallando de verdad (error o sesión no disponible; no las archivadas ni pausadas). Sin datos del rango, la cifra es «Parcial». */
+  failingCreatorIds?: string[];
 };
 
 /** Cifra leída tal cual de OnlyFans para un periodo (`startDay`..`endDay`, días de la cuenta). Dinero en céntimos. */
@@ -508,6 +510,8 @@ export type SummaryView = {
   online: OnlineView;
   /** Los importes salen tal cual de Estadísticas > Estado de cuenta de OnlyFans para este rango exacto. */
   exactFromOnlyFans?: boolean;
+  /** Falta alguna cuenta que falla y no trae nada de este rango: la cifra de ingresos es parcial. */
+  partial?: boolean;
 };
 
 export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, now: Date): SummaryView {
@@ -664,8 +668,15 @@ export function summaryOf(data: InsightData, query: InsightQuery, cutAt: Date, n
     }
   }
 
+  // «Parcial»: una cuenta que falla de verdad y no aporta nada del rango. Con cifra exacta de OnlyFans no aplica.
+  const rangeFrom = query.from;
+  const rangeTo = query.to;
+  const partial = exact == null && (data.failingCreatorIds ?? []).some((id) =>
+    !inRange.some((sale) => sale.creatorId === id)
+    && !data.earnings.some((row) => row.creatorId === id && row.day >= rangeFrom && row.day <= rangeTo));
   return {
     exactFromOnlyFans: exact != null,
+    ...(partial ? { partial: true } : {}),
     hasSales: inRange.length > 0,
     kpis: {
       total: channelKpi(),

@@ -162,6 +162,7 @@ export function buildInsightsView(input: {
     attributions: input.data.attributions.filter((row) => ids.has(row.creatorId)),
     snapshots: input.data.snapshots.filter((row) => ids.has(row.creatorId)),
     statValues: (input.data.statValues ?? []).filter((row) => ids.has(row.creatorId)),
+    failingCreatorIds: (input.data.failingCreatorIds ?? []).filter((id) => ids.has(id)),
   };
   const { query, cutAt, now } = input;
   const chatters = chattersOf(data, query, cutAt, now);

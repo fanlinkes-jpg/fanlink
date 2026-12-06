@@ -157,6 +157,7 @@ test("el resumen usa el bruto sincronizado y no inventa el resto", () => {
           { occurredAt: "2026-11-03T15:00:00.000Z", grossCents: 1000, netCents: 800, kind: "tip" },
           { occurredAt: "2026-11-04T15:00:00.000Z", grossCents: 400, netCents: 400, kind: "message" },
           { occurredAt: "2026-10-20T15:00:00.000Z", grossCents: 500, netCents: null, kind: "subscription" },
+          { occurredAt: "2026-09-15T15:00:00.000Z", grossCents: 100, netCents: null, kind: "tip" },
         ],
         fans: [
           { status: "active", subscribedAt: "2026-11-02T00:00:00.000Z", renewAuto: true },

@@ -7,7 +7,13 @@ export type MetricTx = {
   kind: string;
 };
 
-export type MetricEarning = { day: string; kind: string; amountCents: number };
+export type MetricEarning = {
+  day: string;
+  kind: string;
+  amountCents: number;
+  /** Cuándo se guardó la fila (of_earning.synced_at). El gráfico cubre solo hasta esa hora. */
+  syncedAt?: string | null;
+};
 
 export type MetricFan = {
   status: "active" | "expired";
@@ -77,12 +83,23 @@ function dayAfter(day: string): Date {
   return madridMidnight(year ?? 2026, month ?? 1, (date ?? 1) + 1);
 }
 
-/** True si hay una fila de gráfico en cada día de Madrid de [start, end). */
-function chartCoversEveryDay(earnings: MetricEarning[], start: Date, end: Date): boolean {
-  const needed = fillDays(start, end);
-  if (needed.length === 0) return false;
-  const have = new Set(earnings.map((row) => row.day));
-  return needed.every((day) => have.has(day));
+function dayStartOf(day: string): Date {
+  const [year, month, date] = day.split("-").map(Number);
+  return madridMidnight(year ?? 2026, month ?? 1, date ?? 1);
+}
+
+/**
+ * Hasta qué instante cuenta el gráfico. Su último día solo vale hasta la hora a la que se guardó (of_earning.synced_at):
+ * lo que entra después, en movimientos, se suma. Sin hora guardada, el día entero.
+ */
+function chartCutoff(earnings: MetricEarning[], lastDay: string, chartEnd: Date): Date {
+  const stamps = earnings
+    .filter((row) => row.day === lastDay && row.syncedAt)
+    .map((row) => Date.parse(row.syncedAt ?? ""))
+    .filter((value) => Number.isFinite(value));
+  if (stamps.length === 0) return chartEnd;
+  const synced = Math.max(...stamps);
+  return new Date(Math.min(Math.max(synced, dayStartOf(lastDay).getTime()), chartEnd.getTime()));
 }
 
 type PeriodMoney = {
@@ -90,27 +107,33 @@ type PeriodMoney = {
   netCents: number | null;
   byKind: Array<{ kind: string; grossCents: number }>;
   series: Array<{ label: string; grossCents: number; netCents: number | null }>;
-  usedChart: boolean;
+  /** El periodo está cubierto sin huecos: gráfico día a día, o movimientos con historia anterior al inicio. */
+  complete: boolean;
 };
 
-/** Gráfico hasta su último día cubierto; movimientos estrictamente posteriores, sin doble conteo. */
+/** Gráfico hasta su último día cubierto (y hasta su hora de guardado) y movimientos después, sin contar doble. */
 function periodMoney(earnings: MetricEarning[], transactions: MetricTx[], start: Date, end: Date): PeriodMoney {
   const lastDay = lastChartDayInRange(earnings, start, end);
   const txs = transactions.filter((row) => inRange(row.occurredAt, start, end));
   if (lastDay) {
-    const chartEnd = dayAfter(lastDay);
-    const chartEndClamped = chartEnd.getTime() < end.getTime() ? chartEnd : end;
-    const laterTxs = transactions.filter((row) => inRange(row.occurredAt, chartEndClamped, end));
-    const grossCents = chartGross(earnings, start, chartEndClamped) + sum(laterTxs, (row) => row.grossCents);
-    const chartParts = chartKindBreakdown(earnings, start, chartEndClamped);
-    const byKind = chartParts.length > 0
-      ? mergeKindBreakdowns([chartParts, kindBreakdown(laterTxs)])
-      : kindBreakdown(txs);
-    const series = mergeSeries([
-      seriesFromEarnings(earnings, start, chartEndClamped),
-      laterTxs.length > 0 ? seriesFrom(laterTxs, chartEndClamped, end) : [],
-    ]);
-    return { grossCents, netCents: null, byKind, series, usedChart: true };
+    const dayEnd = dayAfter(lastDay);
+    const chartEnd = dayEnd.getTime() < end.getTime() ? dayEnd : end;
+    const cut = chartCutoff(earnings, lastDay, chartEnd);
+    const later = transactions.filter((row) => inRange(row.occurredAt, cut, end));
+    const grossCents = chartGross(earnings, start, chartEnd) + sum(later, (row) => row.grossCents);
+    const chartParts = chartKindBreakdown(earnings, start, chartEnd);
+    let byKind: Array<{ kind: string; grossCents: number }>;
+    if (chartParts.length > 0) {
+      byKind = mergeKindBreakdowns([chartParts, kindBreakdown(later)]);
+    } else {
+      // El gráfico solo trae el total: los tipos salen de los movimientos, y solo si cuadran con ese total.
+      const fromTxs = kindBreakdown(txs);
+      byKind = sum(fromTxs, (row) => row.grossCents) === grossCents ? fromTxs : [];
+    }
+    const series = mergeSeries([seriesFromEarnings(earnings, start, chartEnd), later.length > 0 ? seriesFrom(later, cut, end) : []]);
+    const have = new Set(earnings.map((row) => row.day));
+    const complete = fillDays(start, dayEnd).every((day) => have.has(day));
+    return { grossCents, netCents: null, byKind, series, complete };
   }
   if (txs.length > 0) {
     return {
@@ -118,10 +141,10 @@ function periodMoney(earnings: MetricEarning[], transactions: MetricTx[], start:
       netCents: periodNet(txs),
       byKind: kindBreakdown(txs),
       series: seriesFrom(txs, start, end),
-      usedChart: false,
+      complete: transactions.some((row) => Date.parse(row.occurredAt) < start.getTime()),
     };
   }
-  return { grossCents: null, netCents: null, byKind: [], series: [], usedChart: false };
+  return { grossCents: null, netCents: null, byKind: [], series: [], complete: false };
 }
 
 export function creatorReport(input: {
@@ -137,10 +160,8 @@ export function creatorReport(input: {
   const { start, end, previousStart } = bounds(input.now, input.period);
   const current = periodMoney(input.earnings, input.transactions, start, end);
   const previous = periodMoney(input.earnings, input.transactions, previousStart, start);
-  // Si el periodo anterior no tiene gráfico completo (p. ej. la ventana de 30 días no llega al inicio del mes), no se publica un previous que sesgue el %.
-  const previousGrossCents = previous.usedChart && !chartCoversEveryDay(input.earnings, previousStart, start)
-    ? null
-    : previous.grossCents;
+  // Sin % si el periodo anterior no está completo: ni gráfico día a día ni movimientos con historia anterior a su inicio.
+  const previousGrossCents = previous.complete ? previous.grossCents : null;
   const previousNetCents = previousGrossCents == null ? null : previous.netCents;
   const activeFans = input.fansSynced ? input.fans.filter((fan) => fan.status === "active").length : null;
   const expiredFans = input.fansSynced ? input.fans.filter((fan) => fan.status === "expired").length : null;
@@ -178,13 +199,11 @@ export function accountHasEarningsData(input: {
   transactions: MetricTx[];
   earnings: MetricEarning[];
   earningsSyncedAt?: string | null;
+  /** Rango propio (p. ej. el del Resumen). Sin él, el del periodo. */
+  range?: { start: Date; end: Date };
 }): boolean {
-  if (chartCoversPeriod({
-    now: input.now,
-    period: input.period,
-    earnings: input.earnings,
-  })) return true;
-  const { start, end } = bounds(input.now, input.period);
+  const { start, end } = input.range ?? bounds(input.now, input.period);
+  if (chartCoversPeriod({ now: input.now, period: input.period, earnings: input.earnings, range: { start, end } })) return true;
   return input.transactions.some((row) => inRange(row.occurredAt, start, end));
 }
 
@@ -219,17 +238,19 @@ export function agencyEarningsReady(
   return required.every((row) => rowHasEarningsData(now, period, row));
 }
 
+/** Cuenta que falla de verdad (error o sesión no disponible). Borradas, archivadas y en pausa no cuentan como fallo. */
+export function readFailing(row: AgencyEarningsRead): boolean {
+  if (row.archived || row.paused) return false;
+  return row.unavailable === true || (row.lastStatus ?? "").toLowerCase() === "error";
+}
+
 /** Cuenta en error o no disponible, sin datos del periodo: la cifra de la agencia es parcial. */
 export function agencyEarningsPartial(
   now: Date,
   period: MetricPeriod,
   reads: AgencyEarningsRead[],
 ): boolean {
-  return reads.some((row) => {
-    if (row.archived || row.paused) return false;
-    const failing = row.unavailable === true || (row.lastStatus ?? "").toLowerCase() === "error";
-    return failing && !rowHasEarningsData(now, period, row);
-  });
+  return reads.some((row) => readFailing(row) && !rowHasEarningsData(now, period, row));
 }
 
 export type AgencyMetricReport = CreatorMetricReport & { partial: boolean };
@@ -307,9 +328,9 @@ export function changeRatio(current: number | null, previous: number | null): nu
 }
 
 /**
- * Bruto de un tipo ya sincronizado. Si el gráfico tiene desglose en el tramo
- * cubierto, manda ese desglose (más movimientos posteriores). Si el gráfico
- * solo trae «total», el tipo sale de los movimientos. Sin fila del tipo, null.
+ * Bruto de un tipo ya sincronizado: sale del mismo cálculo que el total del periodo (gráfico hasta su hora de guardado
+ * y movimientos después). Si el gráfico solo trae el total y los tipos de los movimientos no cuadran con él, no hay
+ * desglose. Sin fila del tipo, null: un cero no se inventa.
  */
 export function syncedKindGross(input: {
   now: Date;
@@ -321,24 +342,8 @@ export function syncedKindGross(input: {
   earningsSyncedAt?: string | null;
 }): number | null {
   const { start, end } = bounds(input.now, input.period);
-  const lastDay = lastChartDayInRange(input.earnings, start, end);
-  if (lastDay) {
-    const chartEnd = dayAfter(lastDay);
-    const chartEndClamped = chartEnd.getTime() < end.getTime() ? chartEnd : end;
-    const first = madridDay(start.toISOString());
-    const last = madridDay(new Date(chartEndClamped.getTime() - 1).toISOString());
-    const chartParts = input.earnings.some((row) => PART_KINDS.has(row.kind) && row.day >= first && row.day <= last);
-    const later = input.transactions.filter((row) => inRange(row.occurredAt, chartEndClamped, end) && row.kind === input.kind);
-    if (chartParts) {
-      const rows = input.earnings.filter((row) => row.kind === input.kind && row.day >= first && row.day <= last);
-      if (rows.length === 0 && later.length === 0) return null;
-      return sum(rows, (row) => row.amountCents) + sum(later, (row) => row.grossCents);
-    }
-    const txs = input.transactions.filter((row) => inRange(row.occurredAt, start, end) && row.kind === input.kind);
-    return txs.length > 0 ? sum(txs, (row) => row.grossCents) : null;
-  }
-  const txs = input.transactions.filter((row) => inRange(row.occurredAt, start, end) && row.kind === input.kind);
-  return txs.length > 0 ? sum(txs, (row) => row.grossCents) : null;
+  const money = periodMoney(input.earnings, input.transactions, start, end);
+  return money.byKind.find((row) => row.kind === input.kind)?.grossCents ?? null;
 }
 
 export function agencySyncedKindGross(input: {

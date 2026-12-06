@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chartKindOf, outcomeFromParsed, parseEarningsJson, parseTransactions } from "../sync/parse.ts";
+import { chartEarningsFromResponse, isEarningsChartUrl } from "../sync/collect.ts";
 
 const NOW = new Date("2026-11-28T12:00:00Z");
 
@@ -89,4 +90,32 @@ test("una lista de movimientos vacía sola no es un cero real; el gráfico vací
   assert.equal(earningsOutcomeFor("https://onlyfans.com/api2/v2/earnings/chart", 0, { chartAmount: [], total: 0 }), "empty");
   assert.equal(earningsOutcomeFor("https://onlyfans.com/api2/v2/earnings/chart", 3, CHART), "ok");
   assert.equal(earningsOutcomeFor("https://onlyfans.com/api2/v2/earnings/chart", 0, { algo: 1 }), "changed");
+});
+
+test("E4: un cuerpo de movimientos (createdAt/amount, o date+amount) no genera filas de of_earning", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const body = {
+    list: [
+      { id: 1, createdAt: "2026-12-02T07:00:00Z", amount: 10, net: 8, description: "Tip" },
+      { id: 2, date: "2026-12-02T07:10:00Z", amount: 5, net: 4 },
+    ],
+    hasMore: false,
+  };
+  const txUrl = "https://onlyfans.com/api2/v2/payouts/transactions";
+  const chartUrl = "https://onlyfans.com/api2/v2/earnings/chart?by=total";
+  assert.equal(isEarningsChartUrl(txUrl), false);
+  assert.equal(isEarningsChartUrl(chartUrl), true);
+  assert.equal(isEarningsChartUrl("https://onlyfans.com/api2/v2/statements/chart"), true);
+  // El parser suelto aún vería un «total» en la fila con date+amount; collect no lo guarda si no es la URL del gráfico.
+  const loose = parseEarningsJson(body, now, { by: null });
+  assert.ok(loose.some((row) => row.kind === "total"));
+  assert.deepEqual(chartEarningsFromResponse(txUrl, body, now), []);
+  assert.equal(parseTransactions(body, now).length, 1);
+  // El gráfico de verdad sí produce filas.
+  const chart = { chartAmount: [{ date: "2026-12-02", count: 7 }], total: 7 };
+  const rows = chartEarningsFromResponse(chartUrl, chart, now);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.kind, "total");
+  assert.equal(rows[0]?.amountCents, 700);
+  assert.deepEqual(chartEarningsFromResponse(txUrl, chart, now), []);
 });

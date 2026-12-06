@@ -22,6 +22,7 @@ import {
 } from "../../server/of-sessions/store/account-lifecycle.ts";
 import { CreatorPausedError, isPausedAccount, isPausedCreator, rememberAccountPause, setPausedCreators } from "../../server/of-sessions/store/creator-pause.ts";
 import { ensureStaff } from "@/lib/workspace-store";
+import { readFailing } from "@/lib/creator-metrics";
 import { beginCreatorLogin } from "../../server/of-sessions/connect.ts";
 import { readWhenFree, waitUntilAccountIdle } from "../../server/of-sessions/sync/read-queue.ts";
 import { messages, publicSyncReason } from "../../server/of-sessions/messages.ts";
@@ -1247,7 +1248,7 @@ export async function listCreatorReadViews(
     intervalMin: await readSyncIntervalMin(sql, intervalMinFromEnv(process.env.FANLINK_SYNC_INTERVAL_MIN)),
     chatIntervalMin: await readChatIntervalMin(sql, chatIntervalMinFromEnv(process.env.FANLINK_CHAT_SYNC_MIN)),
     runningCreatorIds: visibleRunning(accounts, new Set(creatorIds), running),
-    creators: rows.map((row) => presentRead(canSeeAgencyEarnings(access), row)),
+    creators: rows.map((row) => presentRead(canSeeAgencyEarnings(access), row, readFlagsOf(accounts, row.creatorId))),
   };
 }
 
@@ -1501,7 +1502,23 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
 }
 
 /** `owner`: la dueña o quien tenga el permiso de cifras de agencia (Admin, Supervisor). */
-function presentRead(owner: boolean, row: Awaited<ReturnType<typeof listCreatorReads>>[number]): CreatorReadView {
+type ReadFlags = { paused: boolean; unavailable: boolean };
+
+/** Pausa (cuenta, creadora o espera por límite) y sesión no disponible de la cuenta de una creadora. */
+function readFlagsOf(
+  accounts: Array<{ id: string; creatorId: string | null; status: string; connection: string }>,
+  creatorId: string,
+): ReadFlags {
+  const account = accounts.find((item) => item.creatorId === creatorId);
+  if (!account) return { paused: isPausedCreator(creatorId), unavailable: false };
+  const waiting = listAccountPauses().some((pause) => pause.accountId === account.id);
+  return {
+    paused: isPausedAccount(account.id) || isPausedCreator(creatorId) || waiting,
+    unavailable: account.connection === "login_required" || account.status === "expired",
+  };
+}
+
+function presentRead(owner: boolean, row: Awaited<ReturnType<typeof listCreatorReads>>[number], flags?: ReadFlags): CreatorReadView {
   return {
     creatorId: row.creatorId,
     earningsSyncedAt: owner ? row.earningsSyncedAt : null,
@@ -1513,12 +1530,14 @@ function presentRead(owner: boolean, row: Awaited<ReturnType<typeof listCreatorR
     lastAttemptAt: row.lastAttemptAt,
     consecutiveFailures: row.consecutiveFailures,
     lastStatus: row.lastStatus,
+    ...(flags ? { paused: flags.paused, unavailable: flags.unavailable } : {}),
     earnings: owner
       ? row.earnings.map((item) => ({
           day: item.day,
           kind: item.kind,
           amountCents: item.amountCents,
           currency: item.currency,
+          syncedAt: item.syncedAt || null,
         }))
       : null,
     fans: row.fans.map((item) => ({
@@ -1773,10 +1792,22 @@ export async function getDashboardInsightsView(userId: string, request: InsightR
       return !Number.isFinite(at) || at <= Date.parse(end);
     }),
   };
-  const syncRows = ids.length === 0 ? [] : await sql.query<{ creator_id: string; earnings_synced_at: Date | string | null; fans_synced_at: Date | string | null }>(
-    "select creator_id, earnings_synced_at, fans_synced_at from of_sync_state where creator_id = any($1::text[])",
+  const syncRows = ids.length === 0 ? [] : await sql.query<{ creator_id: string; earnings_synced_at: Date | string | null; fans_synced_at: Date | string | null; last_status: string | null }>(
+    "select creator_id, earnings_synced_at, fans_synced_at, last_status from of_sync_state where creator_id = any($1::text[])",
     [ids],
   );
+  // Mismas reglas que la agencia en Analítica: una cuenta que falla de verdad y no trae datos del rango deja la cifra «Parcial».
+  // Las archivadas y las pausadas no cuentan como fallo.
+  const archivedIds = new Set(archived.map((row) => row.creatorId));
+  const failingCreatorIds = ids.filter((id) => {
+    const flags = readFlagsOf(accounts, id);
+    return readFailing({
+      archived: archivedIds.has(id),
+      paused: flags.paused,
+      unavailable: flags.unavailable,
+      lastStatus: syncRows.find((row) => row.creator_id === id)?.last_status ?? null,
+    });
+  });
   const asIso = (value: Date | string | null) => (value == null ? null : new Date(value).toISOString());
   const lastReads = new Map(syncRows.map((row) => {
     const values = [asIso(row.earnings_synced_at), asIso(row.fans_synced_at)].filter((item): item is string => item != null).sort();
@@ -1785,7 +1816,7 @@ export async function getDashboardInsightsView(userId: string, request: InsightR
   const lastReadAt = [...lastReads.values()].filter((item): item is string => item != null).sort().at(-1) ?? null;
   const view = buildInsightsView({
     access,
-    data,
+    data: { ...data, failingCreatorIds },
     query,
     cutAt,
     now,
@@ -1801,7 +1832,14 @@ export async function getDashboardInsightsView(userId: string, request: InsightR
   });
   // Alertas de sesión y lectura, al momento (no piden nada a OnlyFans).
   const storedReads = await listCreatorReads(sql, ids);
-  const live = dashboardViewFor({ access, accounts, reads: storedReads, pauses: listAccountPauses(), now });
+  const live = dashboardViewFor({
+    access,
+    accounts: accounts.map((account) => ({ ...account, paused: readFlagsOf(accounts, account.creatorId ?? "").paused })),
+    reads: storedReads,
+    pauses: listAccountPauses(),
+    now,
+    archivedCreatorIds: [...archivedIds],
+  });
   const allow = readAllowlist();
   const sources = creators.map((creator) => {
     const read = storedReads.find((item) => item.creatorId === creator.id);

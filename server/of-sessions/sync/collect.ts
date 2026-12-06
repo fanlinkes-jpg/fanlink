@@ -439,7 +439,9 @@ async function observe(
     }
     const parsed = JSON.parse(raw) as unknown;
     if (kind === "earnings") {
-      const rows = parseEarningsJson(parsed, now, { by: earningsByParam(url) });
+      // Solo el gráfico (/earnings/chart o /statements/chart) produce filas de of_earning.
+      // Un cuerpo de movimientos, aunque traiga date+amount, no se guarda como «total».
+      const rows = chartEarningsFromResponse(url, parsed, now);
       const txs = parseTransactions(parsed, now);
       if (rows.length && notes.earningsSeenAt == null) notes.earningsSeenAt = Date.now();
       notes.earnings = mergeEarnings([...notes.earnings, ...rows]);
@@ -462,6 +464,23 @@ async function observe(
 /** Fans de una respuesta de suscriptores de la página. Una suscriptora que es creadora (isPerformer) cuenta como fan; isAuth no. */
 export function fansFromSubscribersJson(parsed: unknown, now: Date): FanRow[] {
   return parseFansJson(parsed, now, { keepPerformers: true });
+}
+
+
+/** Ruta de gráfico de ingresos que ya reconoce el código: /earnings/chart o /statements/chart. */
+export function isEarningsChartUrl(url: string): boolean {
+  try {
+    const path = new URL(url).pathname.toLowerCase();
+    return path.includes("/earnings/chart") || path.includes("/statements/chart");
+  } catch {
+    return false;
+  }
+}
+
+/** Filas de of_earning de una respuesta. Fuera de una URL de gráfico, nunca: los movimientos no cuentan como gráfico. */
+export function chartEarningsFromResponse(url: string, parsed: unknown, now: Date): EarningRow[] {
+  if (!isEarningsChartUrl(url)) return [];
+  return parseEarningsJson(parsed, now, { by: earningsByParam(url) });
 }
 
 /** El parámetro `by` de la petición del gráfico (total, subscribes, tips…). Es el tipo del gráfico, no un dato sensible. */

@@ -419,3 +419,27 @@ test("D7: cuenta en error sin datos avisa Parcial junto a la cifra de la agencia
   assert.equal(view.dayGrossPartial, true);
   assert.equal(view.alerts.some((alert) => alert.text === "Cifra parcial: falta alguna cuenta"), true);
 });
+
+test("#6: un estado de cuenta «pausa» suelto no cuenta como pausada; solo la pausa real o paused=true", () => {
+  const now = new Date("2026-12-02T08:00:00.000Z");
+  const zeros = Array.from({ length: 30 }, (_, i) => ({
+    day: new Date(Date.UTC(2026, 10, 3 + i)).toISOString().slice(0, 10),
+    kind: "total",
+    amountCents: 0,
+  }));
+  const baseRead = { fansSyncedAt: null, lastReason: null, fans: [], transactions: [] };
+  const view = dashboardViewFor({
+    access: { role: "owner", creatorIds: [] },
+    accounts: [
+      { id: "a", creatorId: "jose", label: "J", status: "active", connection: "live" },
+      { id: "b", creatorId: "rara", label: "R", status: "pausa", connection: "live" },
+    ],
+    reads: [
+      { creatorId: "jose", earningsSyncedAt: now.toISOString(), earnings: zeros, lastStatus: "ok", ...baseRead },
+      { creatorId: "rara", earningsSyncedAt: null, earnings: [], lastStatus: "ok", ...baseRead },
+    ],
+    pauses: [],
+    now,
+  });
+  assert.equal(view.dayGrossCents, null);
+});

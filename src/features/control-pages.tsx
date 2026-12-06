@@ -309,6 +309,9 @@ function scopedReport(ids: string[], reads: Map<string, CreatorReadView>, period
       transactions: row.transactions ?? [],
       earnings: row.earnings ?? [],
       earningsSyncedAt: row.earningsSyncedAt,
+      paused: row.paused,
+      unavailable: row.unavailable,
+      lastStatus: row.lastStatus,
     })),
     fans: rows.flatMap((row) => row.fans),
     fansSynced: rows.some((row) => row.fansSyncedAt),
@@ -320,7 +323,7 @@ function CreatorPeriod({
   period,
   onPeriod,
 }: {
-  report: ReturnType<typeof creatorReport>;
+  report: ReturnType<typeof creatorReport> & { partial?: boolean };
   period: MetricPeriod;
   onPeriod: (period: MetricPeriod) => void;
 }) {
@@ -335,7 +338,7 @@ function CreatorPeriod({
         ))}
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Metric label="Bruto" value={report.grossCents == null ? "Sin datos" : centsLabel(report.grossCents, "USD")} hint={delta == null ? "Sin comparación" : `${delta > 0 ? "+" : ""}${Math.round(delta * 100)}% vs anterior`} />
+        <Metric label="Bruto" value={report.grossCents == null ? "Sin datos" : centsLabel(report.grossCents, "USD")} hint={`${report.partial ? "Parcial: falta alguna cuenta · " : ""}${delta == null ? "Sin comparación" : `${delta > 0 ? "+" : ""}${Math.round(delta * 100)}% vs anterior`}`} />
         <Metric label="Neto" value={report.netCents == null ? "Sin datos" : centsLabel(report.netCents, "USD")} hint={report.previousNetCents == null ? "Sin comparación" : `Anterior ${centsLabel(report.previousNetCents, "USD")}`} />
         <Metric label="ARPU" value={report.arpuCents == null ? "Sin datos" : centsLabel(report.arpuCents, "USD")} hint="Ingreso medio por fan activo" />
         <Metric label="Fans activos" value={report.activeFans == null ? "Sin datos" : String(report.activeFans)} hint={`Nuevos ${report.newFans ?? "Sin datos"} · expirados ${report.expiredFans ?? "Sin datos"}`} />

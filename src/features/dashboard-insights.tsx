@@ -301,7 +301,7 @@ export function ResumenScreen({ view, config, audience, filters, onFilters }: { 
   if (!summary) return <Empty />;
   const k = summary.kpis;
   const cards: Array<{ id: string; label: string; kpi: Kpi; kind: ValueKind; hint?: string }> = [
-    { id: "ingresos", label: "Facturación total", kpi: k.total, kind: "money", hint: summary.exactFromOnlyFans ? "Cifra de OnlyFans (Estado de cuenta) para este rango" : undefined },
+    { id: "ingresos", label: "Facturación total", kpi: k.total, kind: "money", hint: [summary.exactFromOnlyFans ? "Cifra de OnlyFans (Estado de cuenta) para este rango" : null, summary.partial ? "Parcial: falta alguna cuenta que no se ha podido leer" : null].filter(Boolean).join(" · ") || undefined },
     { id: "suscripciones", label: "Suscripciones", kpi: k.subs, kind: "money" },
     { id: "ppv", label: "Mensajes y PPV", kpi: k.messages, kind: "money" },
     { id: "tips", label: "Propinas", kpi: k.tips, kind: "money" },
