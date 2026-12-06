@@ -1209,7 +1209,9 @@ export function RealChatsPage() {
       await readStored();
       void refresh();
     }).catch(() => undefined);
-    void readStored().then(() => pullRecent(true));
+    // Lo guardado se pinta ya y la página reciente de OnlyFans se pide a la vez: antes esta esperaba a la lectura local.
+    void readStored();
+    void pullRecent(true);
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void pullRecent();
     }, OPEN_THREAD_REFRESH_MS);

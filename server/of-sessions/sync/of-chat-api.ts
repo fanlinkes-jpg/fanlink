@@ -675,8 +675,8 @@ async function readMessagePages(
   return { page, messages };
 }
 
-async function getJson(fetchImpl: typeof fetch, pathWithQuery: string, headers: Record<string, string>, nowMs: number): Promise<JsonPage> {
-  const response = await fetchImpl(`https://onlyfans.com${pathWithQuery}`, { headers });
+async function getJson(fetchImpl: typeof fetch, pathWithQuery: string, headers: Record<string, string>, nowMs: number, timeoutMs?: number): Promise<JsonPage> {
+  const response = await fetchImpl(`https://onlyfans.com${pathWithQuery}`, { headers, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) });
   const rotatedCookies = setCookieLines(response).flatMap((line) => {
     const cookie = parseSetCookieLine(line, nowMs);
     return cookie ? [cookie] : [];
@@ -747,6 +747,9 @@ function messagesPath(threadKey: string, cursor: string | null): string {
 }
 
 /** Una página más antigua, GET firmado. Un 429 no marca leído y deja la espera. */
+/** Una página de mensajes que no responde en este tiempo se corta (antes esperaba sin límite y ocupaba la cola de la cuenta). */
+export const OLDER_PAGE_TIMEOUT_MS = 20_000;
+
 export async function fetchOlderChatPage(
   state: StorageStateFile,
   deps: SignedChatDeps,
@@ -759,7 +762,7 @@ export async function fetchOlderChatPage(
   const rules = deps.rules ?? await loadSignRules(deps.fetch, deps.now());
   const path = messagesPath(input.threadKey, input.oldestMessageId);
   if (deps.accountId && deps.sleep) await awaitAccountGap(deps.accountId, deps.now, deps.sleep, deps.minGapMs ?? REQUEST_GAP_MS);
-  const page = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now());
+  const page = await getJson(deps.fetch, path, signedHeaders(rules, path, auth, deps.now()), deps.now(), OLDER_PAGE_TIMEOUT_MS);
   if (!page.ok) {
     return { messages: [], hasMore: true, cursor: input.oldestMessageId, retryAfterMs: page.retryAfterMs, status: page.status, reason: page.reason };
   }
