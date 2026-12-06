@@ -4,7 +4,7 @@ import {
   Copy, Info, Loader2, Plus, RefreshCw, Search, X,
 } from "lucide-react";
 import { Button, Field, Select } from "@/components/ui";
-import { CreatorMark } from "@/components/creator-mark";
+import { CreatorChipPicker } from "@/components/creator-chip-picker";
 import { DateRangePicker } from "@/components/date-range-picker";
 import { copyText } from "@/lib/fan-links";
 import { useSmartCreator } from "@/features/smart-lists-panel";
@@ -120,7 +120,6 @@ export function TrialLinksPage({ kind = "trial" }: { kind?: GrowthLinkKind }) {
   const sources = uniqueSources(links);
   const tags = uniqueTags(links);
   const money = Boolean(view?.canSeeMoney);
-  const creator = creators.find((item) => item.id === creatorId);
   const stamp = view?.fetchedAt ? new Date(view.fetchedAt).toLocaleString("es-ES", { timeZone: "Europe/Madrid", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : null;
 
   function keyOf(link: GrowthLink) {
@@ -197,7 +196,15 @@ export function TrialLinksPage({ kind = "trial" }: { kind?: GrowthLinkKind }) {
     <div className="space-y-4 p-4 md:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-display text-2xl font-semibold text-fg">{config.title}</h2>
+          <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3">
+            <h2 className="font-display text-2xl font-semibold text-fg">{config.title}</h2>
+            <CreatorChipPicker
+              creator={creators.find((item) => item.id === creatorId) ?? null}
+              creators={creators}
+              avatars={avatars}
+              onCreator={setCreatorId}
+            />
+          </div>
           <p className="mt-1 flex items-center gap-1.5 text-sm text-muted">
             <span aria-hidden>🕒</span>
             {madridOffsetLabel()}
@@ -228,17 +235,6 @@ export function TrialLinksPage({ kind = "trial" }: { kind?: GrowthLinkKind }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <label className="inline-flex h-9 items-center gap-2 rounded-md border border-line-strong bg-white px-2 text-sm">
-          <CreatorMark name={creator?.name ?? "Creadora"} hue={creator?.hue ?? 210} avatarUrl={creator?.photoUrl || avatars[creatorId]} size="sm" />
-          <select
-            aria-label="Creadora"
-            value={creatorId}
-            onChange={(e) => setCreatorId(e.target.value)}
-            className="max-w-[160px] bg-transparent text-sm outline-none"
-          >
-            {creators.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-        </label>
         <label className="relative min-w-[220px] flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" aria-hidden />
           <Field value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por nombre de enlace" className="pl-8" aria-label="Buscar por nombre de enlace" />

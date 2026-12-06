@@ -2,9 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { Loader2, RefreshCw, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button, Field, Select } from "@/components/ui";
-import { CreatorMark } from "@/components/creator-mark";
+import { CreatorChipPicker } from "@/components/creator-chip-picker";
 import { useCrm } from "@/lib/crm";
-import { useCreatorNoticeBadges } from "@/lib/use-creator-notice-badges";
 import { useCreatorSessions } from "@/lib/use-creator-sessions";
 import {
   createProfilePromotion,
@@ -39,11 +38,8 @@ export function ProfilePromotionsPage() {
   const setSharedCreator = useCrm((s) => s.setCreator);
   const { sessions } = useCreatorSessions();
   const avatars = Object.fromEntries(sessions.map((session) => [session.creatorId, session.avatarUrl]));
-  const live = new Set(sessions.filter((session) => session.connection === "live").map((session) => session.creatorId));
-  const noticeBadges = useCreatorNoticeBadges(creators.map((creator) => creator.id));
 
-  const [creatorId, setCreatorId] = useState<string>(sharedId && sharedId !== "all" ? sharedId : "all");
-  const [creatorQuery, setCreatorQuery] = useState("");
+  const [creatorId, setCreatorId] = useState<string>(sharedId && sharedId !== "all" ? sharedId : creators[0]?.id ?? "");
   const [query, setQuery] = useState("");
   const [showFinished, setShowFinished] = useState(false);
   const [includeRevenue, setIncludeRevenue] = useState(false);
@@ -55,9 +51,7 @@ export function ProfilePromotionsPage() {
   const [detailsBusy, setDetailsBusy] = useState(false);
 
   useEffect(() => {
-    if (sharedId && sharedId !== "all" && creatorId !== "all" && creatorId !== sharedId) {
-      setCreatorId(sharedId);
-    }
+    if (sharedId && sharedId !== "all" && creatorId !== sharedId) setCreatorId(sharedId);
   }, [sharedId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(
@@ -92,8 +86,9 @@ export function ProfilePromotionsPage() {
   }, [creatorId, showFinished]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function pickCreator(id: string) {
+    if (!id || id === "all") return;
     setCreatorId(id);
-    if (id !== "all") setSharedCreator(id);
+    setSharedCreator(id);
   }
 
   const filtered = useMemo(() => {
@@ -173,81 +168,35 @@ export function ProfilePromotionsPage() {
   const oneCreator = creatorId !== "all";
 
   return (
-    <div className="flex min-h-[calc(100vh-8rem)] bg-white text-[#1d2433]">
-      <aside className="flex w-[260px] shrink-0 flex-col border-r border-[#e6e8ee] bg-[#f7f8fa]">
-        <div className="flex items-center gap-2 border-b border-[#e6e8ee] px-3 py-2">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8b93a3]" />
-            <input
-              aria-label="Buscar creadora"
-              placeholder="Buscar"
-              value={creatorQuery}
-              onChange={(event) => setCreatorQuery(event.target.value)}
-              className="h-8 w-full rounded-md border border-[#e6e8ee] bg-white pl-8 pr-2 text-xs outline-none focus:border-[#3b6cff]"
-            />
-          </div>
-          <button
-            type="button"
-            aria-label="Actualizar"
-            title="Actualizar"
-            disabled={busy}
-            onClick={() => void load({ offset: 0, revenue: includeRevenue })}
-            className="grid h-8 w-8 place-items-center rounded-md border border-[#e6e8ee] bg-white text-[#3b6cff] hover:bg-[#eef3ff] disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
-          </button>
-        </div>
+    <div className="min-h-[calc(100vh-8rem)] bg-white px-4 py-5 text-[#1d2433] md:px-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="font-display text-xl font-semibold">Campañas de promoción</h2>
+        <CreatorChipPicker
+          creator={creators.find((creator) => creator.id === creatorId) ?? null}
+          creators={creators}
+          avatars={avatars}
+          onCreator={pickCreator}
+        />
         <button
           type="button"
-          onClick={() => pickCreator("all")}
-          className={`mx-2 mt-2 rounded-md px-3 py-2 text-left text-[13px] font-semibold ${creatorId === "all" ? "bg-[#3b6cff] text-white" : "text-[#1d2433] hover:bg-white"}`}
+          aria-label="Actualizar"
+          title="Actualizar"
+          disabled={busy}
+          onClick={() => void load({ offset: 0, revenue: includeRevenue })}
+          className="grid h-11 w-11 place-items-center rounded-full border border-[#e6e8ee] bg-white text-[#3b6cff] hover:bg-[#eef3ff] disabled:opacity-50 md:h-9 md:w-9"
         >
-          Todas las creadoras
+          <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
         </button>
-        <ul className="min-h-0 flex-1 overflow-y-auto px-1 py-2">
-          {creators
-            .filter((creator) => !creatorQuery.trim() || creator.name.toLowerCase().includes(creatorQuery.trim().toLowerCase()))
-            .map((creator) => {
-              const active = creatorId === creator.id;
-              const notices = noticeBadges[creator.id] ?? 0;
-              return (
-                <li key={creator.id}>
-                  <button
-                    type="button"
-                    onClick={() => pickCreator(creator.id)}
-                    className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm ${active ? "bg-[#e7f3ff]" : "hover:bg-white"}`}
-                  >
-                    <span className="relative shrink-0">
-                      <CreatorMark name={creator.name} hue={creator.hue} avatarUrl={avatars[creator.id]} size="md" />
-                      <span
-                        className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white ${live.has(creator.id) ? "bg-[#1f9d55]" : "bg-[#c5cad3]"}`}
-                        title={live.has(creator.id) ? "Sesión de OnlyFans en vivo" : "Sesión no comprobada o inactiva"}
-                      />
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{creator.name}</span>
-                    {notices > 0 ? (
-                      <span className="min-w-5 rounded-full bg-[#3b6cff] px-1.5 text-center text-[10px] font-semibold leading-4 text-white">{notices}</span>
-                    ) : null}
-                  </button>
-                </li>
-              );
-            })}
-        </ul>
-      </aside>
-
-      <main className="min-w-0 flex-1 px-6 py-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-display text-xl font-semibold">Campañas de promoción</h2>
-          <Button
-            type="button"
-            disabled={!oneCreator}
-            title={oneCreator ? "Crear promoción" : "Elige una creadora"}
-            onClick={() => setCreating(true)}
-            className="bg-[#3b6cff] hover:bg-[#2f5ae6]"
-          >
-            Crear promoción
-          </Button>
-        </div>
+        <Button
+          type="button"
+          disabled={!oneCreator}
+          title={oneCreator ? "Crear promoción" : "Elige una creadora"}
+          onClick={() => setCreating(true)}
+          className="ml-auto bg-[#3b6cff] hover:bg-[#2f5ae6]"
+        >
+          Crear promoción
+        </Button>
+      </div>
 
         <p className="mt-3 rounded-md border border-[#d9e3ff] bg-[#f3f6ff] px-3 py-2 text-[12.5px] leading-5 text-[#3c4a6b]">
           Los insights cubren hasta 10.000 campañas de los últimos 365 días. Los ingresos son el gasto que OnlyFans asocia a cada promoción; no atribuimos al último enlace clicado porque esa cifra no viene en la api2.
@@ -408,7 +357,6 @@ export function ProfilePromotionsPage() {
             <Button type="button" variant="ghost" disabled={busy || !view?.hasMore} onClick={() => void load({ offset: view?.nextOffset ?? 0, revenue: includeRevenue })} className="h-8 px-3 text-xs">Siguiente</Button>
           </div>
         </div>
-      </main>
 
       {creating && oneCreator ? (
         <CreatePromoModal

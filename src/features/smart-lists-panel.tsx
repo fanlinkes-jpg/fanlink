@@ -25,11 +25,20 @@ const stamp = (iso: string | null) => (iso ? new Date(iso).toLocaleString("es-ES
 export function useSmartCreator() {
   const creators = useCrm((s) => s.creators);
   const sharedId = useCrm((s) => s.creatorId);
-  const initial = sharedId && sharedId !== "all" ? sharedId : creators.find((creator) => creator.id !== "all")?.id ?? "";
-  const [creatorId, setCreatorId] = useState(initial);
+  const setShared = useCrm((s) => s.setCreator);
+  const fallback = sharedId && sharedId !== "all" ? sharedId : creators.find((creator) => creator.id !== "all")?.id ?? "";
+  const [creatorId, setLocal] = useState(fallback);
   useEffect(() => {
-    if (!creatorId && initial) setCreatorId(initial);
-  }, [creatorId, initial]);
+    if (sharedId && sharedId !== "all") {
+      if (sharedId !== creatorId) setLocal(sharedId);
+      return;
+    }
+    if (!creatorId && fallback) setLocal(fallback);
+  }, [sharedId, fallback, creatorId]);
+  function setCreatorId(id: string) {
+    setLocal(id);
+    if (id && id !== "all") setShared(id);
+  }
   return { creators: creators.filter((creator) => creator.id !== "all"), creatorId, setCreatorId };
 }
 
@@ -67,7 +76,7 @@ function headline(list: FanListCard): { text: string; unsure: boolean } {
 /** Listas de fans por creadora: base ya creadas (con cifras editables) y propias. Nunca mezcla creadoras. */
 export function SmartListsPanel() {
   const navigate = useNavigate();
-  const { creators, creatorId, setCreatorId } = useSmartCreator();
+  const { creatorId } = useSmartCreator();
   const [view, setView] = useState<FanListsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -195,14 +204,6 @@ export function SmartListsPanel() {
         }
       >
         <div className="flex flex-wrap items-end gap-3 text-sm">
-          <label className="text-xs text-muted">
-            Creadora
-            <Select value={creatorId} onChange={(event) => setCreatorId(event.target.value)} className="mt-1 block" aria-label="Creadora">
-              {creators.map((creator) => (
-                <option key={creator.id} value={creator.id}>{creator.name}</option>
-              ))}
-            </Select>
-          </label>
           {busy ? <span className="flex items-center gap-1 text-xs text-muted"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />Cargando…</span> : null}
         </div>
         <p className="mt-2 text-xs text-muted">

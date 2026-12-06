@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, RotateCcw, Search, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
+import { CreatorChipPicker } from "@/components/creator-chip-picker";
 import { CreatorMark } from "@/components/creator-mark";
 import { Button, Select } from "@/components/ui";
 import {
@@ -38,7 +39,11 @@ const COLUMNS: Array<{ key: AutofollowSortKey; label: string; hint?: string; ali
 
 export function AutoFollowPage() {
   const creators = useCrm((s) => s.creators);
-  const { byCreator } = useCreatorSessions();
+  const creatorId = useCrm((s) => s.creatorId);
+  const setCreator = useCrm((s) => s.setCreator);
+  const { byCreator, sessions } = useCreatorSessions();
+  const options = creators.filter((creator) => creator.id && creator.id !== "all");
+  const avatars = Object.fromEntries(sessions.map((session) => [session.creatorId, session.avatarUrl]));
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<AutofollowFilter>("all");
   const [sortKey, setSortKey] = useState<AutofollowSortKey>("creator");
@@ -153,9 +158,17 @@ export function AutoFollowPage() {
 
   return (
     <div className="space-y-5 p-4 md:p-6">
-      <header className="flex flex-col gap-1">
-        <h1 className="font-display text-2xl font-semibold tracking-tight">Auto-seguir</h1>
-        <p className="text-sm text-muted">Sigue automáticamente a los fans cuya suscripción ha caducado.</p>
+      <header className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Auto-seguir</h1>
+          <p className="text-sm text-muted">Sigue automáticamente a los fans cuya suscripción ha caducado.</p>
+        </div>
+        <CreatorChipPicker
+          creator={options.find((creator) => creator.id === creatorId) ?? options[0] ?? null}
+          creators={options}
+          avatars={avatars}
+          onCreator={setCreator}
+        />
       </header>
 
       <div className="flex gap-3 rounded-xl border border-amber-200 bg-[#fff8e8] px-4 py-3 text-sm text-[#8a5a10]" role="note">

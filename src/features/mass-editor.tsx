@@ -1,12 +1,21 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Field } from "@/components/ui";
+import { CreatorChipPicker } from "@/components/creator-chip-picker";
 import { MassMediaPicker } from "@/features/mass-media-picker";
 import { EnhancePanel, type EnhanceBase } from "@/features/enhance-panel";
 import { useSmartCreator } from "@/features/smart-lists-panel";
 import { useCrm } from "@/lib/crm";
-import { lockedMassCreator, massCreatorRailHint, resolveMassCreator } from "@/lib/mass/creator";
+import {
+  CHANGE_CREATOR_CONFIRM,
+  lockedMassCreator,
+  massAudienceOrVaultDirty,
+  massFanListsQueryKey,
+  resetMassForCreatorChange,
+  resolveMassCreator,
+} from "@/lib/mass/creator";
 import { listOnlineFans } from "@/lib/of-sessions";
+import { useCreatorSessions } from "@/lib/use-creator-sessions";
 import { loadFanLists, type FanListCard } from "@/lib/smart-lists-api";
 import { previewWizard, saveWizard, type WizardPreview } from "@/lib/mass-wizard-api";
 import { takeMassPreset } from "@/lib/mass-preset";
@@ -252,10 +261,21 @@ function KindCard({ kind, active, onClick }: { kind: MassKind; active: boolean; 
 /** Editor del masivo: tipo (general / prioritario), Enviar a, Mensaje, Opciones y Revisar. Guardar no envía nada. */
 export function MassEditor({ onClose, initial }: { onClose: (savedId: string | null) => void; initial?: { creatorId: string; wizard: MassWizard } }) {
   const { creators } = useSmartCreator();
-  // Al abrir se fija la creadora (columna izquierda, o la del duplicado/atajo). Cambiar la columna no cambia el destino.
+  // La creadora del chip y la del carril son la misma. Si el borrador ya tiene listas o medios, se pide confirmación.
   const sharedCreatorId = useCrm((state) => state.creatorId);
+  const setSharedCreator = useCrm((state) => state.setCreator);
   const [forcedCreatorId, setForcedCreatorId] = useState<string | null>(initial?.creatorId ?? null);
+  const [pendingCreatorId, setPendingCreatorId] = useState<string | null>(null);
   const creatorId = resolveMassCreator({ sharedId: sharedCreatorId, creators, forcedId: forcedCreatorId });
+  const prevShared = useRef(sharedCreatorId);
+  const { sessions } = useCreatorSessions();
+  const avatars = useMemo(() => {
+    const fromSession = Object.fromEntries(sessions.map((session) => [session.creatorId, session.avatarUrl]));
+    for (const creator of creators) {
+      if (!fromSession[creator.id] && creator.photoUrl) fromSession[creator.id] = creator.photoUrl;
+    }
+    return fromSession;
+  }, [sessions, creators]);
   const [step, setStep] = useState<WizardStep>(1);
   const [wizard, setWizard] = useState<MassWizard>(() => initial?.wizard ?? emptyWizard());
   const [confirmGeneral, setConfirmGeneral] = useState(false);
@@ -286,9 +306,10 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
   useEffect(() => {
     setOnline(null);
     setPreview(null);
-    if (!creatorId) return;
+    const [, listsCreatorId] = massFanListsQueryKey(creatorId);
+    if (!listsCreatorId) return;
     let alive = true;
-    loadFanLists({ data: { creatorId } })
+    loadFanLists({ data: { creatorId: listsCreatorId } })
       .then((view) => {
         if (!alive) return;
         setLists(view.lists);
@@ -395,6 +416,50 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
     }
   }
 
+  function applyCreator(nextId: string) {
+    prevShared.current = nextId;
+    setForcedCreatorId(nextId);
+    setWizard((current) => resetMassForCreatorChange(current));
+    setOnline(null);
+    setPreview(null);
+    setPendingCreatorId(null);
+    if (nextId && nextId !== "all") setSharedCreator(nextId);
+  }
+
+  function dismissCreatorChange() {
+    setPendingCreatorId(null);
+    if (creatorId && creatorId !== "all") {
+      prevShared.current = creatorId;
+      setSharedCreator(creatorId);
+    }
+  }
+
+  function chooseCreator(nextId: string) {
+    if (!nextId || nextId === "all" || nextId === creatorId) return;
+    if (massAudienceOrVaultDirty(wizard) || (online && online.length > 0)) {
+      setPendingCreatorId(nextId);
+      return;
+    }
+    applyCreator(nextId);
+  }
+
+  useEffect(() => {
+    const prev = prevShared.current;
+    prevShared.current = sharedCreatorId;
+    if (prev === sharedCreatorId) return;
+    const next = sharedCreatorId && sharedCreatorId !== "all" ? sharedCreatorId : "";
+    if (!next || next === creatorId) return;
+    if (massAudienceOrVaultDirty(wizard) || (online && online.length > 0)) {
+      setPendingCreatorId(next);
+      // El carril ya cambió; si cancela, el chip se queda en la creadora del borrador
+      // y al confirmar se alinea otra vez el carril.
+      return;
+    }
+    applyCreator(next);
+    // wizard/online/creatorId se leen al cambiar el carril; no se re-dispara por ellos.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sharedCreatorId]);
+
   async function save() {
     setBusy(true);
     try {
@@ -428,8 +493,16 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="font-display text-xl font-semibold">Nuevo masivo</h2>
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3">
+            <h2 className="font-display text-xl font-semibold">Nuevo masivo</h2>
+            <CreatorChipPicker
+              creator={creators.find((creator) => creator.id === creatorId) ?? null}
+              creators={creators}
+              avatars={avatars}
+              onCreator={chooseCreator}
+            />
+          </div>
           <p className="text-xs text-muted">Puedes guardar en cualquier momento. En Revisar verás un resumen antes de dejarlo listo.</p>
         </div>
         <Button variant="ghost" onClick={() => onClose(null)}>Cerrar</Button>
@@ -455,10 +528,6 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
         <Section title="Enviar a" hint="Elige a quién se lo envías. Si un fan no tiene un dato del filtro, no entra.">
           <div className="space-y-3 text-sm">
             <div className="flex flex-wrap items-end gap-3">
-              <p className="text-xs text-muted" data-testid="mass-creator">
-                Creadora: <span className="font-semibold text-fg">{creatorName(creatorId) || "—"}</span>
-                {massCreatorRailHint(forcedCreatorId) ? <span className="ml-1">{massCreatorRailHint(forcedCreatorId)}</span> : null}
-              </p>
               <Field value={listQuery} onChange={(event) => setListQuery(event.target.value)} placeholder="Buscar lista" aria-label="Buscar lista" className="w-56" />
               <Toggle checked={wizard.audience.all} onChange={(all) => setA({ all, include: all ? [] : wizard.audience.include })} label="Todos los fans" />
             </div>
@@ -659,6 +728,16 @@ export function MassEditor({ onClose, initial }: { onClose: (savedId: string | n
             >
               Pasar a general
             </Button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {pendingCreatorId ? (
+        <Modal title="¿Cambiar de creadora?" onClose={dismissCreatorChange}>
+          <p className="text-sm">{CHANGE_CREATOR_CONFIRM}</p>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="ghost" onClick={dismissCreatorChange}>Seguir</Button>
+            <Button onClick={() => applyCreator(pendingCreatorId)}>Cambiar</Button>
           </div>
         </Modal>
       ) : null}

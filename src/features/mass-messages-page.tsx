@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Badge, Button, Field, Select } from "@/components/ui";
+import { CreatorChipPicker } from "@/components/creator-chip-picker";
 import { AutoMessagesTab } from "@/features/auto-messages-tab";
 import { MassEditor, Modal, Section, TZ } from "@/features/mass-editor";
 import { useSmartCreator } from "@/features/smart-lists-panel";
 import { confirmMassLaunch, listMassMessages, massTracking, prepareMassLaunch, resolveMassCheck, setMassRunState, type LaunchPrompt, type TrackingView } from "@/lib/mass-wizard-api";
 import { canManageOfSessions } from "@/lib/access-policy";
 import { useCrm } from "@/lib/crm";
+import { useCreatorSessions } from "@/lib/use-creator-sessions";
 import {
   EMPTY_FILTER,
   filterMassRows,
@@ -60,6 +62,12 @@ export function MassMessagesPage() {
 }
 
 function MassList() {
+  const { creators, creatorId, setCreatorId } = useSmartCreator();
+  const { sessions } = useCreatorSessions();
+  const avatars = useMemo(
+    () => Object.fromEntries(sessions.map((session) => [session.creatorId, session.avatarUrl])),
+    [sessions],
+  );
   const [rows, setRows] = useState<MassRow[]>([]);
   const [filter, setFilter] = useState<MassListFilter>(EMPTY_FILTER);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -99,12 +107,20 @@ function MassList() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+        <CreatorChipPicker
+          creator={creators.find((creator) => creator.id === creatorId) ?? null}
+          creators={creators}
+          avatars={avatars}
+          onCreator={setCreatorId}
+        />
         <div className="flex gap-1 rounded-full bg-raised p-1">
           {CHIPS.map((chip) => (
             <button key={chip.id} type="button" onClick={() => set({ chip: chip.id })} className={`rounded-full px-3 py-1.5 text-sm font-medium ${filter.chip === chip.id ? "bg-white text-fg shadow" : "text-muted"}`}>
               {chip.label}
             </button>
           ))}
+        </div>
         </div>
         <Button onClick={() => setEditorOpen(true)}>+ Nuevo masivo</Button>
       </div>
