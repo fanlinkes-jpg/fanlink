@@ -211,3 +211,18 @@ test("el borrado espera a que la cuenta esté libre antes de encolar, no dentro 
   assert.equal(ran, true);
   assert.ok(Date.now() - started < 200, "esperar antes de encolar termina enseguida si la cuenta ya está libre");
 });
+
+test("kickFirstSync recompueba la pausa antes de guardar y antes de la segunda lectura", async () => {
+  const source = await readFile(path.join(import.meta.dirname, "../../../src/lib/of-sessions-runtime.server.ts"), "utf8");
+  const start = source.indexOf("async function kickFirstSync(");
+  const end = source.indexOf("function bootSyncLoop(");
+  const body = source.slice(start, end);
+  const firstSave = body.indexOf("saveChatRead(");
+  const secondRead = body.indexOf("sessions.readCreatorData(");
+  const firstBlock = body.indexOf("firstSyncBlocked(");
+  const secondBlock = body.indexOf("firstSyncBlocked(", firstBlock + 1);
+  const thirdBlock = body.indexOf("firstSyncBlocked(", secondBlock + 1);
+  assert.ok(firstBlock > 0 && firstBlock < firstSave, "pausa comprobada antes de saveChatRead");
+  assert.ok(secondBlock > firstSave && secondBlock < secondRead, "pausa comprobada otra vez antes de readCreatorData");
+  assert.ok(thirdBlock > secondRead, "pausa comprobada otra vez antes de guardar la segunda lectura");
+});

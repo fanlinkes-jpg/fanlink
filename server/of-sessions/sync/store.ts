@@ -2,6 +2,7 @@ import { publicSyncReason } from "../messages.ts";
 import { errorLogText } from "../live/log-safe.ts";
 import type { EarningRow, FanRow, TransactionRow } from "./parse.ts";
 import { fillDefaultNicknames } from "./fan-profile.ts";
+import { creatorWriteAllowed } from "../store/creator-pause.ts";
 
 export type ReadSql = {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
@@ -99,6 +100,7 @@ export async function saveCreatorRead(
   now = new Date(),
 ): Promise<void> {
   const syncedAt = now.toISOString();
+  if (!(await creatorWriteAllowed(creatorId, (text, params) => sql.query(text, params)))) return;
   let fanWarning: string | null = null;
   await withSqlTransaction(sql, async (sql) => {
     if (read.earningsCaptured) {

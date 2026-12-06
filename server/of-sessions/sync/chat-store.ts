@@ -5,6 +5,7 @@ import { ONLINE_STALE_REASON } from "../send/online-claim.ts";
 import { newFanEvents, collapseFans, type ChatMessage, type ChatThread, type ChatUser, type FanMessageEvent } from "./chats.ts";
 import { decodeMedia, encodeMedia, oldestCursor } from "./history.ts";
 import { withSqlTransaction, type ReadSql } from "./store.ts";
+import { creatorWriteAllowed } from "../store/creator-pause.ts";
 
 const ORIGIN = "onlyfans";
 const RECENT_MESSAGES = 60;
@@ -55,6 +56,7 @@ export async function saveChatRead(
   now = new Date(),
 ): Promise<FanMessageEvent[]> {
   const syncedAt = now.toISOString();
+  if (!(await creatorWriteAllowed(creatorId, (text, params) => sql.query(text, params)))) return [];
   const known = await sql.query<{ message_key: string }>(
     "select message_key from of_chat_message where creator_id = $1",
     [creatorId],

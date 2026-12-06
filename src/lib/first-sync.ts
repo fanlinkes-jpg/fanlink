@@ -12,13 +12,16 @@ export function shouldKickCreatorRead(input: {
   return input.now - at >= input.intervalMs;
 }
 
+/** Si una lectura se queda colgada, la marca caduca y un kick posterior puede volver a entrar. */
+export const FIRST_SYNC_CLAIM_MS = 20 * 60_000;
 
-const firstSyncInFlight = new Set<string>();
+const firstSyncInFlight = new Map<string, number>();
 
-/** Reclama la primera lectura de una cuenta. Si otra ya está en curso, no se lanza una segunda. */
-export function claimFirstSync(accountId: string): boolean {
-  if (firstSyncInFlight.has(accountId)) return false;
-  firstSyncInFlight.add(accountId);
+/** Reclama la primera lectura de una cuenta. Si otra ya está en curso (y no ha caducado), no se lanza una segunda. */
+export function claimFirstSync(accountId: string, now = Date.now()): boolean {
+  const at = firstSyncInFlight.get(accountId);
+  if (at != null && now - at < FIRST_SYNC_CLAIM_MS) return false;
+  firstSyncInFlight.set(accountId, now);
   return true;
 }
 

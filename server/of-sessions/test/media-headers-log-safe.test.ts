@@ -126,3 +126,29 @@ test("logSafeText: camelCase, palabras juntas, user-id, auth_uid_ y texto libre 
     for (const secreto of secretos) assert.equal(out.includes(secreto), false, `«${input}» → «${out}» filtra ${secreto}`);
   }
 });
+
+test("logSafeText: APIKEY, csrftoken, JSESSIONID, sid, %XX, JSON escapado y name/value", () => {
+  const casos: Array<[string, string[]]> = [
+    ["APIKEY=s3cret1 y sigue", ["s3cret1"]],
+    ["fallo apikey: k1enclaro", ["k1enclaro"]],
+    ["csrftoken=tok123 al enviar", ["tok123"]],
+    ["JSESSIONID=jsess99 caducó", ["jsess99"]],
+    ["PHPSESSID=php55 inválido", ["php55"]],
+    ["sid=sidabc en la cookie", ["sidabc"]],
+    ["connect.sid=csid42 de express", ["csid42"]],
+    ["access%5Ftoken=atok99 roto", ["atok99"]],
+    ["x%2Dbc=xbc77 en cabecera", ["xbc77"]],
+    ["user%2Did=4242 rechazado", ["4242"]],
+    ['error "{\"sessionid\":\"s1esc\",\"apiKey\":\"k1esc\"}"', ["s1esc", "k1esc"]],
+    ['{"name":"sess","value":"cookieval"}', ["cookieval"]],
+    ['{"value":"revsecret","name":"sessionid"}', ["revsecret"]],
+  ];
+  for (const [input, secretos] of casos) {
+    const out = logSafeText(input);
+    for (const secreto of secretos) assert.equal(out.includes(secreto), false, `«${input}» → «${out}» filtra ${secreto}`);
+  }
+  assert.equal(logSafeText("session: expirada, pulsa Reconectar"), "session: expirada, pulsa Reconectar");
+  assert.equal(logSafeText("keyword: ofertas"), "keyword: ofertas");
+  assert.equal(logSafeText("fps: 30 y fps=24"), "fps: 30 y fps=24");
+  assert.equal(logSafeText("passed: 12 tests"), "passed: 12 tests");
+});

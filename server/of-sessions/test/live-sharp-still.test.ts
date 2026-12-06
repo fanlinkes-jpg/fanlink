@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { BROWSER_FINGERPRINT } from "../sessions/browser-factory.ts";
 import { startLiveCast, type LiveCast, type LiveFrame } from "../live/session.ts";
+import { SHARP_QUIET_MS } from "../live/sharp.ts";
 import { isRepeatScreencastFrame, MAX_FAILED_CALIBRATIONS, ScreencastEcho, screencastFrameHash } from "../live/screencast-dedupe.ts";
 
 test("un fotograma 1x idéntico se reconoce por sha1 de event.data", () => {
@@ -257,18 +258,40 @@ const quiet = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(condition: () => boolean, ms = 15_000): Promise<void> {
   const end = Date.now() + ms;
   while (!condition() && Date.now() < end) await quiet(25);
+  if (!condition()) throw new Error("la condición no se cumplió a tiempo");
+}
+/** Espera a que `probe` no cambie durante `stableMs` (reloj real, pero por condición, no un sleep fijo). */
+async function untilStable(probe: () => number, stableMs: number, maxMs = 20_000): Promise<void> {
+  const end = Date.now() + maxMs;
+  let last = probe();
+  let lastChange = Date.now();
+  while (Date.now() < end) {
+    await quiet(25);
+    const value = probe();
+    if (value !== last) {
+      last = value;
+      lastChange = Date.now();
+    } else if (Date.now() - lastChange >= stableMs) return;
+  }
+  throw new Error(`no se estabilizó (último=${last})`);
 }
 const PAGE_STATIC = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:#f4f4f4"><p id="n" style="font:32px/1.4 sans-serif;padding:24px">Saldo 120</p></body></html>`;
 
-/** Sin cambios, la captura nítida no realimenta el screencast: como mucho 2 capturas y 3 fotogramas en 10 s. */
-test("session.ts real: una página estática no realimenta la captura nítida (máx. 2 capturas y 3 fotogramas en 10 s)", { timeout: 40_000 }, async () => {
+/** Sin cambios, la captura nítida no realimenta el screencast: como mucho 2 capturas y 3 fotogramas una vez estable. */
+test("session.ts real: una página estática no realimenta la captura nítida (máx. 2 capturas y 3 fotogramas)", { timeout: 40_000 }, async () => {
   const live = await harness(PAGE_STATIC);
   try {
-    await quiet(10_000);
-    console.log(`[parpadeo] sesión real, página estática 10 s: capturas=${live.captures()} fotogramas=${live.frames.length}`);
-    assert.ok(live.captures() <= 2, `capturas=${live.captures()} (máximo 2)`);
-    assert.ok(live.frames.length <= 3, `fotogramas=${live.frames.length} (máximo 3)`);
+    await until(() => live.captures() >= 1 && live.frames.some((f) => f.sharp === true));
+    await untilStable(() => live.captures() + live.frames.length, SHARP_QUIET_MS * 4);
+    const captures = live.captures();
+    const frames = live.frames.length;
+    console.log(`[parpadeo] sesión real, página estática estable: capturas=${captures} fotogramas=${frames}`);
+    assert.ok(captures <= 2, `capturas=${captures} (máximo 2)`);
+    assert.ok(frames <= 3, `fotogramas=${frames} (máximo 3)`);
     assert.equal(live.frames.at(-1)?.sharp, true, "termina nítido");
+    await untilStable(() => live.captures() + live.frames.length, SHARP_QUIET_MS * 4);
+    assert.equal(live.captures(), captures, "en el silencio no hay más capturas");
+    assert.equal(live.frames.length, frames, "en el silencio no hay más fotogramas");
   } finally {
     await live.close();
   }
@@ -302,33 +325,38 @@ test("session.ts real: un cambio real tras la captura se repinta y se captura de
 test("session.ts real: un cambio que aparece y se revierte durante la captura no deja la 2x vieja", { timeout: 40_000 }, async () => {
   let armed = false;
   let flips = 0;
+  const shotText: string[] = [];
   const live = await harness(PAGE_STATIC, (page, send) => async (method, params) => {
-    if (method === "Page.captureScreenshot" && armed) {
-      armed = false;
-      flips += 1;
-      await page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 777"; });
+    if (method === "Page.captureScreenshot") {
+      if (armed) {
+        armed = false;
+        flips += 1;
+        await page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 777"; });
+      }
+      const text = await page.evaluate(() => document.getElementById("n")?.textContent ?? "");
       const shot = await send(method, params);
-      setTimeout(() => void page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 120"; }), 100);
+      shotText.push(text);
+      // Revertir en cuanto termina la captura, dentro de la ventana de eco (sin un 100 ms fijo).
+      if (text === "Saldo 777") {
+        await page.evaluate(() => { document.getElementById("n")!.textContent = "Saldo 120"; });
+      }
       return shot;
     }
     return send(method, params);
   });
   try {
     await until(() => live.captures() >= 2 && live.frames.some((f) => f.sharp));
-    await quiet(1_000);
-    const calm = live.frames.filter((f) => f.sharp).at(-1)!;
-    const sizeCalm = calm.jpeg.length;
+    await untilStable(() => live.captures(), SHARP_QUIET_MS * 2);
+    assert.equal(shotText.at(-1), "Saldo 120");
     armed = true;
     await live.cast.send({ type: "wheel", x: 10, y: 10, canvasWidth: 775, canvasHeight: 885, deltaX: 0, deltaY: 0 });
-    await until(() => flips === 1 && live.captures() >= 4 && live.frames.at(-1)?.sharp === true && live.frames.at(-1)?.jpeg.length === sizeCalm);
-    await quiet(500);
-    const sharps = live.frames.filter((f) => f.sharp);
-    console.log(`[parpadeo] cambio dentro de la captura: flips=${flips} capturas=${live.captures()} nitidas=${sharps.length} bytes=${sharps.map((f) => f.jpeg.length).join("/")}`);
+    await until(() => flips === 1 && shotText.includes("Saldo 777") && shotText.at(-1) === "Saldo 120" && live.frames.at(-1)?.sharp === true);
+    await untilStable(() => live.captures() + live.frames.length, SHARP_QUIET_MS * 2);
+    console.log(`[parpadeo] cambio dentro de la captura: flips=${flips} capturas=${live.captures()} textos=${shotText.join("/")}`);
     assert.equal(flips, 1);
-    assert.ok(sharps.length >= 4, `tras revertir debe haber otra 2x (nítidas=${sharps.length})`);
+    assert.ok(shotText.includes("Saldo 777"), "hubo una captura de «Saldo 777»");
+    assert.equal(shotText.at(-1), "Saldo 120", "la última captura es la de «Saldo 120», no la de 777");
     assert.equal(live.frames.at(-1)?.sharp, true, "termina nítido");
-    assert.equal(live.frames.at(-1)?.jpeg.length, sizeCalm, "la última 2x es la de «Saldo 120», no la de 777");
-    assert.ok(sharps.some((f) => f.jpeg.length !== sizeCalm), "hubo una 2x intermedia de «Saldo 777»");
   } finally {
     await live.close();
   }

@@ -18,7 +18,7 @@ import {
   deleteCreatorRows,
   setCreatorStatusInWorkspace,
 } from "../../server/of-sessions/store/account-lifecycle.ts";
-import { CreatorPausedError, isPausedCreator, rememberAccountPause, setPausedCreators } from "../../server/of-sessions/store/creator-pause.ts";
+import { CreatorPausedError, isPausedAccount, isPausedCreator, rememberAccountPause, setPausedCreators } from "../../server/of-sessions/store/creator-pause.ts";
 import { ensureStaff } from "@/lib/workspace-store";
 import { beginCreatorLogin } from "../../server/of-sessions/connect.ts";
 import { readWhenFree, waitUntilAccountIdle } from "../../server/of-sessions/sync/read-queue.ts";
@@ -242,6 +242,11 @@ function attachFanlinkShutdown(sessions: SessionManager, supervisor: BrowserSupe
   });
 }
 
+
+function firstSyncBlocked(accountId: string, creatorId: string, flaggedPaused: boolean, now = Date.now()): boolean {
+  return flaggedPaused || accountPause(accountId, now) != null || isPausedAccount(accountId) || isPausedCreator(creatorId);
+}
+
 async function kickFirstSync(sessions: SessionManager, accountId: string): Promise<void> {
   if (process.env.FANLINK_SYNC_ENABLED === "false") return;
   if (!claimFirstSync(accountId)) return;
@@ -278,8 +283,12 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       const read = await readWhenFree(() => sessions.readsBusy(accountId), () => sessions.readCreatorChats(accountId), { onWait });
       if (read.loginRequired) await sessions.markLoginRequired(accountId, { readEpoch: epoch });
       if (!read.alreadyRunning) {
-        const events = await saveChatRead(await getSql(), creator, read);
-        await deliverFanAlerts(await getSql(), events);
+        if (firstSyncBlocked(accountId, creator, Boolean(flagged?.paused))) {
+          console.info(`[fanlink:sync] creator=${creator} estado=pausa`);
+        } else {
+          const events = await saveChatRead(await getSql(), creator, read);
+          await deliverFanAlerts(await getSql(), events);
+        }
       }
       const blocked = blockKind(0, read.reason ?? "");
       if (blocked) noteAccountBlock(accountId, blocked);
@@ -289,10 +298,18 @@ async function kickFirstSync(sessions: SessionManager, accountId: string): Promi
       console.info(`[fanlink:sync] creator=${creator} estado=error motivo=${text}`);
     }
     try {
+      if (firstSyncBlocked(accountId, creator, Boolean(flagged?.paused))) {
+        console.info(`[fanlink:sync] creator=${creator} estado=pausa`);
+        return;
+      }
       const epoch = sessions.sessionGeneration(accountId);
       const read = await readWhenFree(() => sessions.readsBusy(accountId), () => sessions.readCreatorData(accountId, true, txCursorOf(prior[0])), { onWait });
       logCreatorRead(creator, read);
       if (read.alreadyRunning) return;
+      if (firstSyncBlocked(accountId, creator, Boolean(flagged?.paused))) {
+        console.info(`[fanlink:sync] creator=${creator} estado=pausa`);
+        return;
+      }
       if (read.loginRequired) await sessions.markLoginRequired(accountId, { readEpoch: epoch });
       await saveCreatorRead(await getSql(), creator, read);
       await saveReadSnapshots(await getSql(), creator, read);
