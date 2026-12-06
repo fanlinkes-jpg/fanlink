@@ -4,8 +4,10 @@ import { itemShape, listsDebugEnabled } from "./lists-debug.ts";
 
 /** La lista de suscriptores activos se refresca cada 10 minutos. */
 export const SUBSCRIBER_TTL_MS = 10 * 60_000;
-/** Un id sin totalSumm no se vuelve a pedir antes de 10 minutos. */
-export const SPEND_NULL_TTL_MS = 10 * 60_000;
+/** Un id sin totalSumm no se vuelve a pedir antes de 1 hora (eran ~9 fans que volvían a pedirse cada 10–15 min). Se olvida al reiniciar. */
+export const SPEND_NULL_TTL_MS = 60 * 60_000;
+/** Un fallo de la lista de suscriptores (403, 404, 5xx) no se repite antes de 10 minutos. */
+export const SUBSCRIBER_HOLD_MS = 10 * 60_000;
 /** Los GET /users/{id} van de uno en uno: cada uno espera su hueco por cuenta y un 429/401 corta antes del siguiente. */
 export const USER_SPEND_CONCURRENCY = 1;
 /** Como mucho estos GET /users/{id} por pasada. */
@@ -89,6 +91,37 @@ export function subscriberRows(body: unknown): Array<{ id: string; spentCents: n
 
 export function userSpendCents(body: unknown): number | null {
   return totalSummCents(asRecord(body));
+}
+
+/**
+ * Lo que ya se sabe de estos fans sin llamar a OnlyFans: gasto guardado, ficha (`cardIds`), lista de suscriptores en
+ * memoria, GET /users/{id} reciente o «sin total» recordado. Los que quedan en `missing` sí necesitan una petición.
+ * Si no falta ninguno, la lectura contesta al momento y no entra en la cola de la cuenta.
+ */
+export function peekFanSpend(input: {
+  accountId: string;
+  fanIds: readonly string[];
+  cardIds?: ReadonlySet<string>;
+  known: ReadonlyMap<string, number | null>;
+  now: number;
+}): { byFan: Record<string, number | null>; missing: string[] } {
+  const byFan: Record<string, number | null> = {};
+  const missing: string[] = [];
+  const subs = subscribers.get(input.accountId)?.byId;
+  for (const id of input.fanIds) {
+    const stored = input.known.get(id);
+    if (stored != null) { byFan[id] = stored; continue; }
+    const fromSubs = subs?.get(id);
+    if (fromSubs != null) { byFan[id] = fromSubs; continue; }
+    if (input.cardIds?.has(id)) { byFan[id] = null; continue; }
+    const key = cacheKey(input.accountId, id);
+    const hit = userKnown.get(key);
+    if (hit && input.now - hit.at < SUBSCRIBER_TTL_MS) { byFan[id] = hit.cents; continue; }
+    const until = nullUntil.get(key);
+    if (until != null && until > input.now) { byFan[id] = null; continue; }
+    missing.push(id);
+  }
+  return { byFan, missing };
 }
 
 /**
@@ -237,7 +270,7 @@ async function refreshSubscribers(input: {
     const read = await input.request(subscriberSpendPath(offset));
     if (!read.ok) {
       if (!read.sessionRejected && read.retryAfterMs === 0 && read.status !== 400) {
-        subscriberHold.set(input.accountId, input.now + SPEND_NULL_TTL_MS);
+        subscriberHold.set(input.accountId, input.now + SUBSCRIBER_HOLD_MS);
         input.log?.(`[fanlink:spend] creator=${input.creatorId} subscribers status=${read.status}`);
       }
       return { status: read.status, retryAfterMs: read.retryAfterMs, sessionRejected: read.sessionRejected };

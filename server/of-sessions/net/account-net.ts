@@ -37,10 +37,36 @@ export function isProxyFailure(error: unknown): error is ProxyFailedError {
 
 export type ProxiedClient = { fetch: typeof fetch; close: () => Promise<void> };
 
+/** Opciones de un cliente con proxy. `keepAliveMs`: cuánto se guarda una conexión libre (undici: 4 s por defecto). */
+export type ProxiedClientOptions = { keepAliveMs?: number };
+
+/** Lecturas (GET api2): conexión libre guardada 15 s por defecto. FANLINK_PROXY_KEEPALIVE_MS=0 deja el valor de undici. */
+export const READ_KEEPALIVE_MS_DEFAULT = 15_000;
+export function readKeepAliveMs(env: Record<string, string | undefined> = process.env): number {
+  const raw = (env.FANLINK_PROXY_KEEPALIVE_MS ?? "").trim();
+  if (raw === "") return READ_KEEPALIVE_MS_DEFAULT;
+  const value = Number.parseInt(raw, 10);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Math.max(value, 1_000), 60_000);
+}
+
+/** Una conexión reutilizada que el otro lado ya había cerrado. Solo estos códigos se reintentan, y solo en lecturas. */
+const STALE_SOCKET_MOTIVOS: ReadonlySet<string> = new Set(["ECONNRESET", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_CLOSED"]);
+
+/**
+ * ¿Se puede repetir esta petición tras un corte de conexión? Solo un GET de lectura api2 (no cambia nada en OnlyFans).
+ * Los envíos y cualquier otro método no se reintentan nunca.
+ */
+export function canRetryRead(kind: NetKind, method: string, input: unknown, motivo: string): boolean {
+  if (kind !== "api2-lectura" || method.toUpperCase() !== "GET") return false;
+  if (!(typeof input === "string" || input instanceof URL)) return false;
+  return STALE_SOCKET_MOTIVOS.has(motivo);
+}
+
 export type AccountNetDeps = {
   lookup: (accountId: string) => Promise<ProxyLookup>;
   direct?: typeof fetch;
-  proxied?: (proxy: AccountProxy) => ProxiedClient;
+  proxied?: (proxy: AccountProxy, options?: ProxiedClientOptions) => ProxiedClient;
   log?: (line: string) => void;
   now?: () => number;
   /**
@@ -50,6 +76,8 @@ export type AccountNetDeps = {
   requireProxy?: boolean;
   /** Registra la duración de cada llamada api2. Por defecto sí (FANLINK_NET_TIMING=false lo apaga). */
   timing?: boolean;
+  /** Tiempo que se guarda una conexión libre de lectura. Por defecto FANLINK_PROXY_KEEPALIVE_MS o 15 s. */
+  keepAliveMs?: number;
 };
 
 /** Cada cuánto se repite la línea `salida=` de una misma cuenta y tipo. */
@@ -106,13 +134,20 @@ export function createAccountNet(deps: AccountNetDeps) {
     noteOnce(`f:${who}:${kind}:${motivo}`, FAIL_LOG_EVERY_MS, `[fanlink:red] proxy=fallo cuenta=${who} tipo=${kind} motivo=${motivo} salida=ninguna`);
   };
 
-  const clientFor = (accountId: string, proxy: AccountProxy): ProxiedClient => {
+  const keepAliveMs = deps.keepAliveMs ?? readKeepAliveMs();
+  /**
+   * Un cliente por cuenta para las lecturas, con la conexión libre guardada más tiempo, y otro para el resto (envíos,
+   * bóveda, CDN) con el valor de undici: una conexión vieja no debe fallar un envío, que nunca se reintenta.
+   */
+  const clientFor = (accountId: string, proxy: AccountProxy, kind: NetKind): ProxiedClient => {
+    const lane = kind === "api2-lectura" && keepAliveMs > 0 ? "lectura" : "otros";
+    const slot = `${accountId}\u0000${lane}`;
     const key = proxyKey(proxy);
-    const known = clients.get(accountId);
+    const known = clients.get(slot);
     if (known && known.key === key) return known.client;
     if (known) void known.client.close().catch(() => undefined);
-    const client = proxied(proxy);
-    clients.set(accountId, { key, client });
+    const client = lane === "lectura" ? proxied(proxy, { keepAliveMs }) : proxied(proxy);
+    clients.set(slot, { key, client });
     return client;
   };
 
@@ -139,15 +174,25 @@ export function createAccountNet(deps: AccountNetDeps) {
           noteFail(who, kind, "proxy-ilegible");
           throw new ProxyFailedError("proxy-ilegible");
         }
-        const client = clientFor(accountId, found.proxy);
+        const client = clientFor(accountId, found.proxy, kind);
         noteRoute(who, kind, "proxy");
-        try {
-          return await timed(who, kind, "proxy", input, init, () => client.fetch(input, init));
-        } catch (error) {
-          if (init?.signal?.aborted || isAbort(error)) throw error;
-          const motivo = failureMotivo(error);
-          noteFail(who, kind, motivo);
-          throw new ProxyFailedError(motivo);
+        const method = (init?.method ?? (typeof input === "object" && "method" in input ? input.method : "GET")).toUpperCase();
+        let retried = false;
+        for (;;) {
+          try {
+            return await timed(who, kind, "proxy", input, init, () => client.fetch(input, init));
+          } catch (error) {
+            if (init?.signal?.aborted || isAbort(error)) throw error;
+            const motivo = failureMotivo(error);
+            // Una sola repetición, solo de una lectura GET y solo si la conexión estaba cortada. Envíos: nunca.
+            if (!retried && canRetryRead(kind, method, input, motivo)) {
+              retried = true;
+              log(`[fanlink:red] reintento=lectura cuenta=${who} tipo=${kind} motivo=${motivo}`);
+              continue;
+            }
+            noteFail(who, kind, motivo);
+            throw new ProxyFailedError(motivo);
+          }
         }
       }) as typeof fetch;
     },
@@ -200,7 +245,7 @@ export function diskProxyLookup(dataDir: string, key: Buffer | null | undefined)
 }
 
 /** Cliente undici con el proxy de la cuenta. Las credenciales van en la cabecera, no en la URL. */
-export function undiciProxyClient(proxy: AccountProxy): ProxiedClient {
+export function undiciProxyClient(proxy: AccountProxy, options: ProxiedClientOptions = {}): ProxiedClient {
   const url = new URL(proxy.server);
   let agent: Dispatcher;
   if (url.protocol === "socks5:") {
@@ -212,7 +257,12 @@ export function undiciProxyClient(proxy: AccountProxy): ProxiedClient {
     const token = proxy.username
       ? `Basic ${Buffer.from(`${proxy.username}:${proxy.password ?? ""}`).toString("base64")}`
       : undefined;
-    agent = new ProxyAgent({ uri: proxy.server, ...(token ? { token } : {}), proxyTunnel: true });
+    agent = new ProxyAgent({
+      uri: proxy.server,
+      ...(token ? { token } : {}),
+      proxyTunnel: true,
+      ...(options.keepAliveMs ? { keepAliveTimeout: options.keepAliveMs, keepAliveMaxTimeout: Math.max(options.keepAliveMs, 60_000) } : {}),
+    });
   }
   return {
     fetch: ((input: string | URL | Request, init?: RequestInit) =>

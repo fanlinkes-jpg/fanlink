@@ -1,8 +1,14 @@
-import { accountApiYieldWaiting, awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
+import { accountApiSendWaiting, accountApiUiWaiting, accountApiVaultWaiting, awaitAccountGap, REQUEST_GAP_MS } from "./api-list-pace.ts";
+import type { PhaseTimer } from "./phase-timer.ts";
 import { collectFanSpend } from "./fan-spend.ts";
 import { signedHeaders } from "./of-chat-api.ts";
 import type { SignRules } from "./of-sign.ts";
 import type { ReadSql } from "./store.ts";
+
+/** Un GET /users/{id} sin respuesta en este tiempo se corta: antes ocupaba el turno de la cuenta sin límite. */
+export const SPEND_GET_TIMEOUT_MS = 20_000;
+/** Si un GET de gasto se corta o no responde, no se guarda «sin dato» y el panel reintenta tras este plazo. */
+export const SPEND_NO_RESPONSE_RETRY_MS = 15_000;
 
 export type VisibleSpendResult = {
   byFan: Record<string, number | null>;
@@ -50,9 +56,13 @@ export async function runVisibleFanSpend(input: {
   onBlock?: (reason: "400" | "429") => void;
   /** 0..1, para el reintento tras ceder el turno. Solo cambia en los tests. */
   random?: () => number;
+  /** Tiempos por tramos (hueco de la cuenta y red) y peticiones hechas o cedidas. */
+  phases?: PhaseTimer;
 }): Promise<VisibleSpendResult> {
   const fanIds = [...new Set(input.fanIds.filter((id) => /^\d{1,20}$/.test(id)))].slice(0, 10);
   const cardIds = new Set((input.cardIds ?? []).filter((id) => /^\d{1,20}$/.test(id)));
+  // Peticiones que esta pasada ya hizo: la primera nunca se cede a una apertura de hilo (así avanza siempre), las demás sí.
+  let made = 0;
   const result = await collectFanSpend({
     accountId: input.accountId,
     creatorId: input.creatorId,
@@ -63,20 +73,44 @@ export async function runVisibleFanSpend(input: {
     now: input.now(),
     log: input.log,
     request: async (path) => {
-      // CDF-49: entre fan y fan, si hay un envío esperando, se suelta el turno (no se pide este fan).
-      if (accountApiYieldWaiting(input.accountId)) {
+      // CDF-49: si hay un envío esperando, se suelta el turno ya (no se pide este fan): el envío no espera a nadie.
+      if (accountApiSendWaiting(input.accountId)) {
+        input.phases?.count("cedidas");
         return { ok: false, status: 0, body: null, retryAfterMs: 0, sessionRejected: false, yielded: true };
       }
+      // La bóveda abierta y la apertura de un hilo («ui») también van antes que el gasto, pero la pasada siempre hace
+      // al menos UNA petición: si cediera antes de la primera, con la bóveda abierta (hasta 60 s) cada reintento del
+      // panel volvía a esperar su turno en la cola, cedía sin leer nada y se pedía otra vez, en bucle.
+      if (made > 0 && (accountApiVaultWaiting(input.accountId) || accountApiUiWaiting(input.accountId))) {
+        input.phases?.count("cedidas");
+        return { ok: false, status: 0, body: null, retryAfterMs: 0, sessionRejected: false, yielded: true };
+      }
+      made += 1;
+      input.phases?.count("peticiones");
       // Todos los GET (también los /users/{id}) respetan el hueco por cuenta: lastRequestAt reserva el turno.
+      const gapAt = input.now();
       await awaitAccountGap(input.accountId, input.now, input.sleep, REQUEST_GAP_MS);
-      const response = await input.fetch(`https://onlyfans.com${path}`, {
-        method: "GET",
-        headers: signedHeaders(input.rules, path, input.auth, input.now()),
-      });
+      input.phases?.add("hueco", input.now() - gapAt);
+      const netAt = input.now();
+      let response: Response;
+      try {
+        response = await input.fetch(`https://onlyfans.com${path}`, {
+          method: "GET",
+          headers: signedHeaders(input.rules, path, input.auth, input.now()),
+          signal: AbortSignal.timeout(SPEND_GET_TIMEOUT_MS),
+        });
+      } catch {
+        // Sin respuesta (corte o tiempo agotado): no se trata como «sin gasto». Los fans no leídos quedan fuera
+        // de byFan (el cliente no guarda null) y el panel reintenta tras SPEND_NO_RESPONSE_RETRY_MS. No es un 429.
+        input.phases?.add("red", input.now() - netAt);
+        input.phases?.count("sin_respuesta");
+        return { ok: false, status: 0, body: null, retryAfterMs: SPEND_NO_RESPONSE_RETRY_MS, sessionRejected: false };
+      }
       const retryHeader = response.headers.get("retry-after");
       let body: unknown = null;
       if (response.ok) body = await response.json().catch(() => null);
       else await response.body?.cancel().catch(() => undefined);
+      input.phases?.add("red", input.now() - netAt);
       return {
         ok: response.ok,
         status: response.status,
@@ -88,9 +122,9 @@ export async function runVisibleFanSpend(input: {
   });
   if (result.stopped?.sessionRejected) await input.onSessionRejected?.();
   // Un yield por envío no es un 429: no se pausa la cuenta.
-  if (result.stopped && result.stopped.retryAfterMs > 0 && !result.stopped.yielded) input.onBlock?.("429");
+  if (result.stopped && result.stopped.retryAfterMs > 0 && !result.stopped.yielded && result.stopped.status !== 0) input.onBlock?.("429");
   if (result.stopped?.status === 400) input.onBlock?.("400");
-  const stoppedEarly = result.stopped != null && (result.stopped.sessionRejected || result.stopped.retryAfterMs > 0 || result.stopped.status === 400 || result.stopped.yielded === true);
+  const stoppedEarly = result.stopped != null && (result.stopped.sessionRejected || result.stopped.retryAfterMs > 0 || result.stopped.status === 400 || result.stopped.status === 0 || result.stopped.yielded === true);
   const byFan: Record<string, number | null> = {};
   for (const id of fanIds) {
     if (!result.byFan.has(id)) {

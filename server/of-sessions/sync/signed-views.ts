@@ -18,7 +18,10 @@ import type { ReadSql } from "./store.ts";
 import { parseCreatorId, type Account } from "../types.ts";
 import { saveSnapshot } from "../metrics/insights-store.ts";
 import { noteOnlineRead } from "../notify/whale-online.ts";
+import { peekFanSpend } from "./fan-spend.ts";
 import { blockedVisibleSpend, canReadFanSpend, runVisibleFanSpend, spendReadsBlocked } from "./visible-spend.ts";
+import { createPhaseTimer, type PhaseTimer } from "./phase-timer.ts";
+import { createSingleFlight } from "./single-flight.ts";
 
 type StaffAccess = {
   userId: string;
@@ -132,9 +135,29 @@ export async function listOnlineFansView(userId: string, input: { creatorId: str
   return { fans: read.fans, reason: read.reason, notices, cap: ONLINE_FAN_CAP, send };
 }
 
+const spendFlights = createSingleFlight<{ byFan: Record<string, number | null>; retryAfterMs: number; blocked: boolean }>();
+
 export async function readVisibleFanSpendView(userId: string, input: { creatorId: string; fanIds: string[]; cardIds?: string[] }): Promise<{ byFan: Record<string, number | null>; retryAfterMs: number; blocked: boolean }> {
+  // Tiempos por tramos (solo ms y contadores): acceso, cuentas, sesión, reglas de firma, base de datos, cola, hueco y red.
+  const phases = createPhaseTimer();
+  const ids = [...new Set(input.fanIds.filter((id) => /^\d{1,20}$/.test(id)))].slice(0, 10).sort();
+  const cards = [...new Set((input.cardIds ?? []).filter((id) => /^\d{1,20}$/.test(id)))].sort();
+  // Misma creadora, mismos fans y mismo usuario: una sola lectura en vuelo (la ficha y la lista a la vez).
+  const flightKey = `${userId}\u0000${input.creatorId}\u0000${ids.join(",")}\u0000${cards.join(",")}`;
+  let shared = true;
+  try {
+    return await spendFlights.run(flightKey, () => {
+      shared = false;
+      return readVisibleFanSpendTimed(userId, input, phases);
+    });
+  } finally {
+    console.info(phases.line("readVisibleFanSpend", input.creatorId, { ids: ids.length, compartida: shared ? "si" : "no" }));
+  }
+}
+
+async function readVisibleFanSpendTimed(userId: string, input: { creatorId: string; fanIds: string[]; cardIds?: string[] }, phases: PhaseTimer): Promise<{ byFan: Record<string, number | null>; retryAfterMs: number; blocked: boolean }> {
   const kit = bound();
-  const access = await kit.accessFor(userId);
+  const access = await phases.wrap("acceso", () => kit.accessFor(userId));
   if (!canReadFanSpend(access.role, access.perms)) {
     throw new WorkspaceAccessError("No tienes permiso para leer los chats.");
   }
@@ -142,7 +165,7 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
   assertCreatorAccess(access, creatorId);
   const fanIds = [...new Set(input.fanIds.filter((id) => /^\d{1,20}$/.test(id)))].slice(0, 10);
   const sessions = await kit.sessions();
-  const account = (await sessions.listAccounts()).find((item) => item.creatorId === creatorId);
+  const account = (await phases.wrap("cuentas", () => sessions.listAccounts())).find((item) => item.creatorId === creatorId);
   if (!account || fanIds.length === 0) return { byFan: {}, retryAfterMs: 0, blocked: false };
   const epoch = sessions.sessionGeneration(account.id);
   const blocked = blockedVisibleSpend(
@@ -153,35 +176,48 @@ export async function readVisibleFanSpendView(userId: string, input: { creatorId
   if (blocked) return blocked;
   let state;
   try {
-    state = await sessions.readStorageState(account.id);
+    state = await phases.wrap("sesion", () => sessions.readStorageState(account.id));
   } catch {
     return { byFan: {}, retryAfterMs: 0, blocked: false };
   }
   const auth = sessionForApi(state, Date.now());
   if ("reason" in auth) return { byFan: {}, retryAfterMs: 0, blocked: false };
-  const rules = await loadSignRules(fetch, Date.now());
+  const rules = await phases.wrap("reglas", () => loadSignRules(fetch, Date.now()));
   const sql = await kit.sql();
-  const known = await sql.query<{ fan_key: string; spent_cents: number | null }>(
+  const known = await phases.wrap("db", () => sql.query<{ fan_key: string; spent_cents: number | null }>(
     "select fan_key, spent_cents from of_chat_thread where creator_id = $1 and fan_key = any($2)",
     [creatorId, fanIds],
-  ).catch(() => [] as Array<{ fan_key: string; spent_cents: number | null }>);
+  ).catch(() => [] as Array<{ fan_key: string; spent_cents: number | null }>));
   const knownSpend = new Map(known.map((row) => [row.fan_key, row.spent_cents]));
-  return withAccountApiChat(account.id, async () => runVisibleFanSpend({
-    accountId: account.id,
-    creatorId,
-    fanIds,
-    cardIds: input.cardIds,
-    knownSpend,
-    auth,
-    rules,
-    fetch: netFetchOf(sessions, account.id, "api2-lectura"),
-    now: () => Date.now(),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    sql,
-    log: (line) => console.info(line),
-    onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
-    onBlock: (reason) => noteAccountBlock(account.id, reason),
-  }));
+  // Si todo se sabe ya (guardado, ficha, caché de 10 min o «sin total» de 1 h), se contesta al momento: una repetición
+  // del panel no hace cola de 15 s detrás de otras lecturas de la cuenta para no leer nada nuevo.
+  const peek = peekFanSpend({ accountId: account.id, fanIds, cardIds: new Set(input.cardIds ?? []), known: knownSpend, now: Date.now() });
+  if (peek.missing.length === 0) {
+    phases.count("de_cache");
+    return { byFan: peek.byFan, retryAfterMs: 0, blocked: false };
+  }
+  const queuedAt = Date.now();
+  return withAccountApiChat(account.id, async () => {
+    // cola: lo que esperó este lote detrás de otras lecturas de la misma cuenta.
+    phases.add("cola", Date.now() - queuedAt);
+    return runVisibleFanSpend({
+      phases,
+      accountId: account.id,
+      creatorId,
+      fanIds,
+      cardIds: input.cardIds,
+      knownSpend,
+      auth,
+      rules,
+      fetch: netFetchOf(sessions, account.id, "api2-lectura"),
+      now: () => Date.now(),
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      sql,
+      log: (line) => console.info(line),
+      onSessionRejected: () => sessions.noteApiSessionRejected(account.id, epoch),
+      onBlock: (reason) => noteAccountBlock(account.id, reason),
+    });
+  });
 }
 
 export async function markChatOpenedView(userId: string, input: { creatorId: string; threadKey: string }): Promise<{ marked: boolean }> {
