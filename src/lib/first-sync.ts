@@ -11,3 +11,21 @@ export function shouldKickCreatorRead(input: {
   if (!Number.isFinite(at)) return true;
   return input.now - at >= input.intervalMs;
 }
+
+
+const firstSyncInFlight = new Set<string>();
+
+/** Reclama la primera lectura de una cuenta. Si otra ya está en curso, no se lanza una segunda. */
+export function claimFirstSync(accountId: string): boolean {
+  if (firstSyncInFlight.has(accountId)) return false;
+  firstSyncInFlight.add(accountId);
+  return true;
+}
+
+export function releaseFirstSync(accountId: string): void {
+  firstSyncInFlight.delete(accountId);
+}
+
+export function clearFirstSync(): void {
+  firstSyncInFlight.clear();
+}

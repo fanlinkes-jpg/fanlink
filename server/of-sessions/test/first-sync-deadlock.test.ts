@@ -7,7 +7,8 @@ import { createSessionRuntime } from "../runtime.ts";
 import type { BrowserFactory } from "../sessions/browser-factory.ts";
 import { onlyFansSite } from "../sessions/onlyfans.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
-import { clearAccountChatPace, withAccountApi } from "../sync/api-list-pace.ts";
+import { accountApiBusy, clearAccountChatPace, withAccountApi, withAccountApiUi } from "../sync/api-list-pace.ts";
+import { waitUntilAccountIdle } from "../sync/read-queue.ts";
 import { clearAccountPauses } from "../sync/backoff.ts";
 import { clearFanSpendCache } from "../sync/fan-spend.ts";
 import { clearIdleRefresh, lastChatterActivity } from "../sync/idle-refresh.ts";
@@ -170,4 +171,43 @@ test("el 401 de pullOlder (histórico) pasa la generación de la sesión leída 
   assert.ok(body.indexOf("sessions.sessionGeneration(accountId)") > 0);
   assert.ok(body.indexOf("sessions.sessionGeneration(accountId)") < body.indexOf("readStorageState"));
   assert.ok(body.includes("noteApiSessionRejected(accountId, epoch)"));
+});
+
+test("kickFirstSync reclama la cuenta antes de cualquier await para no duplicar la lectura", async () => {
+  const source = await readFile(path.join(import.meta.dirname, "../../../src/lib/of-sessions-runtime.server.ts"), "utf8");
+  const start = source.indexOf("async function kickFirstSync(");
+  const end = source.indexOf("function bootSyncLoop(");
+  const body = source.slice(start, end);
+  const claimAt = body.indexOf("claimFirstSync(accountId)");
+  const firstAwait = body.indexOf("await ");
+  assert.ok(claimAt > 0 && firstAwait > claimAt, "claimFirstSync va antes del primer await");
+  assert.ok(body.includes("releaseFirstSync(accountId)"));
+});
+
+test("el borrado espera a que la cuenta esté libre antes de encolar, no dentro de la cola", async () => {
+  const source = await readFile(path.join(import.meta.dirname, "../../../src/lib/of-sessions-runtime.server.ts"), "utf8");
+  const start = source.indexOf("export async function deleteCreatorAccountView(");
+  const end = source.indexOf("await afterDropCommitRows", start);
+  assert.ok(start > 0 && end > start);
+  const body = source.slice(start, end);
+  assert.equal(/withAccountApiUi\([^;]*waitUntilAccountIdle/.test(body), false);
+  assert.match(body, /await waitUntilAccountIdle\(/);
+  assert.equal(/withAccountApiUi\(/.test(body), false);
+
+  clearAccountChatPace();
+  const accountId = "acc-del-idle";
+  let releaseHeld!: () => void;
+  const held = withAccountApi(accountId, () => new Promise<void>((resolve) => { releaseHeld = resolve; }));
+  const stuck = withAccountApiUi(accountId, () => waitUntilAccountIdle(() => accountApiBusy(accountId), { stepMs: 10, maxWaitMs: 80 }));
+  const bad = await within(stuck, 120);
+  assert.equal(bad.done, false, "encolar la espera ocupa la cola que la lectura necesita");
+  releaseHeld();
+  await held;
+  await stuck.then(() => undefined, () => undefined);
+  const started = Date.now();
+  await waitUntilAccountIdle(() => accountApiBusy(accountId), { stepMs: 5, maxWaitMs: 200 });
+  let ran = false;
+  await withAccountApiUi(accountId, async () => { ran = true; });
+  assert.equal(ran, true);
+  assert.ok(Date.now() - started < 200, "esperar antes de encolar termina enseguida si la cuenta ya está libre");
 });
