@@ -303,7 +303,7 @@ function ShellFrame({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-40 flex min-h-[72px] shrink-0 items-center gap-3 border-b border-line bg-[rgba(255,255,255,0.9)] px-4 py-2 text-fg backdrop-blur-[14px]">
+        <header data-app-chrome className="sticky top-0 z-40 flex min-h-[72px] shrink-0 items-center gap-3 border-b border-line bg-[rgba(255,255,255,0.9)] px-4 py-2 text-fg backdrop-blur-[14px]">
           <button className="rounded-md p-2 md:hidden" onClick={() => setMobile(true)} aria-label="Abrir menú">
             <Menu className="h-4 w-4" />
           </button>
@@ -313,7 +313,7 @@ function ShellFrame({
         <main data-app-main className={cn("flex min-h-0 flex-1", creatorRail ? "overflow-hidden" : bleed ? "flex-col overflow-hidden" : "flex-col overflow-auto pb-16 md:pb-0", bleed && "max-md:pb-[calc(49px+env(safe-area-inset-bottom))]")}>
           {creatorRail ? <CreatorRail expanded={railExpanded} onToggle={toggleRail} onShowTip={showTip} onHideTip={hideTip} /> : null}
           <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", creatorRail && !bleed ? "overflow-auto pb-16 md:pb-0" : undefined)}>
-            {workspaceNotice && <p className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-800">{workspaceNotice}</p>}
+            {workspaceNotice && <p data-app-chrome className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-800">{workspaceNotice}</p>}
             <div className={bleed ? "relative min-h-0 flex-1 overflow-hidden" : creatorRail ? "min-h-0" : "shrink-0"}>
               {currentOk ? children : (
                 <div className="grid h-full place-items-center p-6 text-center">

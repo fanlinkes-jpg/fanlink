@@ -38,6 +38,7 @@ export function CreatorColumn({
   }
   return (
     <aside
+      data-app-chrome
       data-creator-rail="shared"
       data-expanded={expanded ? "1" : "0"}
       className={cn(

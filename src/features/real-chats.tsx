@@ -1932,11 +1932,13 @@ export function RealChatsPage() {
       if (box) {
         el.style.height = box.height;
         el.style.top = box.top;
+        el.style.bottom = "auto";
         el.style.setProperty("--vvh", box.height);
         el.style.setProperty("--vvtop", box.top);
       } else {
         el.style.removeProperty("height");
         el.style.removeProperty("top");
+        el.style.removeProperty("bottom");
         el.style.removeProperty("--vvh");
         el.style.removeProperty("--vvtop");
       }
@@ -1945,6 +1947,7 @@ export function RealChatsPage() {
     };
     let poll: ReturnType<typeof setInterval> | undefined;
     let settle: ReturnType<typeof setTimeout>[] = [];
+    let frame = 0;
     const watch = () => {
       const needed = keyboardLikely();
       if (needed && poll === undefined) poll = setInterval(() => { sync(); watch(); }, 150);
@@ -1955,6 +1958,14 @@ export function RealChatsPage() {
       watch();
       settle.forEach(clearTimeout);
       settle = [60, 200, 400, 800, 1500].map((delay) => setTimeout(() => { sync(); watch(); }, delay));
+      // iOS anima el teclado: durante ~600 ms se vuelve a medir en cada fotograma.
+      cancelAnimationFrame(frame);
+      const until = performance.now() + 600;
+      const tick = () => {
+        sync();
+        if (performance.now() < until) frame = requestAnimationFrame(tick);
+      };
+      frame = requestAnimationFrame(tick);
     };
     const onViewport = () => { sync(); watch(); };
     sync();
@@ -1974,9 +1985,11 @@ export function RealChatsPage() {
       document.removeEventListener("focusin", onFocusChange);
       document.removeEventListener("focusout", onFocusChange);
       if (poll !== undefined) clearInterval(poll);
+      cancelAnimationFrame(frame);
       settle.forEach(clearTimeout);
       el.style.removeProperty("height");
       el.style.removeProperty("top");
+      el.style.removeProperty("bottom");
       el.style.removeProperty("--vvh");
       el.style.removeProperty("--vvtop");
       el.style.removeProperty("--composer-safe");
