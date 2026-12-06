@@ -1887,43 +1887,90 @@ export function RealChatsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mobileFicha]);
 
-  // Con el teclado abierto (iOS no encoge 100dvh) el hilo móvil sigue al viewport visual.
+  // Con el teclado abierto (iOS no encoge 100dvh ni el viewport de layout) el hilo móvil sigue al viewport visual.
   // El padding del composer solo cubre el solape real con la barra de inicio, no se suma otra vez si el viewport visual ya deja el hilo por encima.
+  // iOS no siempre avisa de cada cambio (la barra de accesorios del teclado y el desplazamiento de la página llegan tarde o sin evento de `visualViewport`),
+  // así que además de los eventos se vuelve a medir al enfocar/desenfocar y, mientras hay teclado o un campo enfocado, cada 150 ms.
   useEffect(() => {
     const el = threadPane.current;
     const vv = typeof window === "undefined" ? undefined : window.visualViewport;
     if (!mobileThread || !el || !vv) return;
+    let last = "";
+    const editing = () => {
+      const active = document.activeElement;
+      return active instanceof HTMLElement && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
+    };
+    const keyboardLikely = () => editing() || vv.height < window.innerHeight - 1;
     const sync = () => {
       const mobile = isMobileChat(window.matchMedia?.bind(window));
       const box = mobile ? visualViewportBox(vv) : null;
-      if (box) {
-        el.style.height = box.height;
-        el.style.top = box.top;
-      } else {
-        el.style.removeProperty("height");
-        el.style.removeProperty("top");
+      if (mobile && keyboardLikely()) {
+        // iOS puede desplazar la página o el contenedor `overflow-hidden` para enseñar el campo enfocado: se devuelve todo a 0 para que no asome lo que hay detrás.
+        if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+        for (let node: HTMLElement | null = el.parentElement; node; node = node.parentElement) if (node.scrollTop) node.scrollTop = 0;
       }
-      if (mobile) {
-        const pad = visibleSafeAreaBottom({
+      const pad = mobile
+        ? Math.round(visibleSafeAreaBottom({
           visualHeight: vv.height,
           visualTop: Math.max(0, vv.offsetTop),
           innerHeight: window.innerHeight,
           screenHeight: window.screen.height,
           safeBottom: measureSafeAreaBottom(document),
-        });
-        el.style.setProperty("--composer-safe", `${Math.round(pad)}px`);
+        }))
+        : null;
+      const key = `${box?.height ?? ""}|${box?.top ?? ""}|${pad ?? ""}`;
+      if (key === last) return;
+      last = key;
+      if (box) {
+        el.style.height = box.height;
+        el.style.top = box.top;
+        el.style.setProperty("--vvh", box.height);
+        el.style.setProperty("--vvtop", box.top);
       } else {
-        el.style.removeProperty("--composer-safe");
+        el.style.removeProperty("height");
+        el.style.removeProperty("top");
+        el.style.removeProperty("--vvh");
+        el.style.removeProperty("--vvtop");
       }
+      if (pad != null) el.style.setProperty("--composer-safe", `${pad}px`);
+      else el.style.removeProperty("--composer-safe");
     };
+    let poll: ReturnType<typeof setInterval> | undefined;
+    let settle: ReturnType<typeof setTimeout>[] = [];
+    const watch = () => {
+      const needed = keyboardLikely();
+      if (needed && poll === undefined) poll = setInterval(() => { sync(); watch(); }, 150);
+      else if (!needed && poll !== undefined) { clearInterval(poll); poll = undefined; }
+    };
+    const onFocusChange = () => {
+      sync();
+      watch();
+      settle.forEach(clearTimeout);
+      settle = [60, 200, 400, 800, 1500].map((delay) => setTimeout(() => { sync(); watch(); }, delay));
+    };
+    const onViewport = () => { sync(); watch(); };
     sync();
-    vv.addEventListener("resize", sync);
-    vv.addEventListener("scroll", sync);
+    vv.addEventListener("resize", onViewport);
+    vv.addEventListener("scroll", onViewport);
+    window.addEventListener("resize", onViewport);
+    window.addEventListener("orientationchange", onFocusChange);
+    window.addEventListener("pageshow", onFocusChange);
+    document.addEventListener("focusin", onFocusChange);
+    document.addEventListener("focusout", onFocusChange);
     return () => {
-      vv.removeEventListener("resize", sync);
-      vv.removeEventListener("scroll", sync);
+      vv.removeEventListener("resize", onViewport);
+      vv.removeEventListener("scroll", onViewport);
+      window.removeEventListener("resize", onViewport);
+      window.removeEventListener("orientationchange", onFocusChange);
+      window.removeEventListener("pageshow", onFocusChange);
+      document.removeEventListener("focusin", onFocusChange);
+      document.removeEventListener("focusout", onFocusChange);
+      if (poll !== undefined) clearInterval(poll);
+      settle.forEach(clearTimeout);
       el.style.removeProperty("height");
       el.style.removeProperty("top");
+      el.style.removeProperty("--vvh");
+      el.style.removeProperty("--vvtop");
       el.style.removeProperty("--composer-safe");
     };
   }, [mobileThread]);
@@ -2264,7 +2311,7 @@ export function RealChatsPage() {
 
   return (
     <div className="absolute inset-0 flex min-h-0 overflow-hidden bg-white text-[#1c2333]">
-      <section className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden border-r border-[#e6e8ee] md:w-[340px] md:shrink-0">
+      <section className={`flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden border-r border-[#e6e8ee] md:w-[340px] md:shrink-0 ${mobileThread ? "max-md:invisible" : ""}`}>
         <div className="shrink-0 space-y-3 border-b border-[#e6e8ee] px-3 py-3">
           <ChatListSearch
             key={inboxCreator ?? "none"}
