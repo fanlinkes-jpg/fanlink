@@ -6,7 +6,7 @@ import {
   warmUpInGesture,
   type TranslateErrorCode,
 } from "./translator.ts";
-import { anyTranslator, checkServer, fanLanguageAuto, onServerStatus, translateManyAuto } from "./translate-client.ts";
+import { MIN_TRANSLATE_CHARS, anyTranslator, checkServer, fanLanguageAuto, onServerStatus, translateManyAuto } from "./translate-client.ts";
 
 /**
  * Estado compartido: los mensajes y el compositor se enteran de que algo cambió (un clic que permite
@@ -83,7 +83,7 @@ export function useTranslated(input: {
   const [state, setState] = useState<TranslatedState>({ state: "idle" });
   const key = JSON.stringify([input.texts, input.target, input.source ?? null, input.fallbackSource ?? null]);
   useEffect(() => {
-    if (!input.enabled || input.texts.every((text) => !text.trim())) {
+    if (!input.enabled || input.texts.every((text) => text.trim().length < MIN_TRANSLATE_CHARS)) {
       setState({ state: "idle" });
       return;
     }

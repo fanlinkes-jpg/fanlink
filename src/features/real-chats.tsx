@@ -1148,11 +1148,21 @@ export function RealChatsPage() {
     return [thread.fanKey];
   });
   const spendIds = [...new Set(spendMissing)].slice(0, 10).sort();
-  const spendKey = spendCreator ? `${spendCreator}:${spendIds.join(",")}:${[...new Set(spendCardIds)].sort().join(",")}` : "";
+  // La clave son solo los fans a leer: que lleguen las fichas (cardIds) no repite la lectura en OnlyFans.
+  const spendKey = spendCreator ? `${spendCreator}:${spendIds.join(",")}` : "";
+  const spendBusy = useRef(false);
+  const spendLatest = useRef(spendKey);
+  spendLatest.current = spendKey;
   useEffect(() => {
     if (!spendCreator || spendIds.length === 0) return;
+    // Primero las fichas: lo que ya traen no se pide a OnlyFans, y no van las dos lecturas a la vez a la cola.
+    if (!fanCards.loaded) return;
     if (spendAsked.current === spendKey) return;
-    spendAsked.current = spendKey;
+    // Una sola lectura de gasto en vuelo; al terminar se vuelve a mirar qué falta.
+    if (spendBusy.current) return;
+    const asked = spendKey;
+    spendAsked.current = asked;
+    spendBusy.current = true;
     const ids = spendIds;
     const creator = spendCreator;
     void readVisibleFanSpend({ data: { creatorId: creator, fanIds: ids, cardIds: spendCardIds } }).then((result) => {
@@ -1171,8 +1181,12 @@ export function RealChatsPage() {
       });
     }).catch(() => {
       spendAsked.current = "";
+    }).finally(() => {
+      spendBusy.current = false;
+      // Si mientras tanto cambió lo que hay que leer, se mira otra vez (una sola lectura cada vez).
+      if (spendLatest.current !== asked) setSpendTick((tick) => tick + 1);
     });
-  }, [spendKey, spendTick]);
+  }, [spendKey, spendTick, fanCards.loaded]);
   useEffect(() => () => {
     if (spendTimer.current) clearTimeout(spendTimer.current);
   }, []);
@@ -2154,23 +2168,29 @@ export function RealChatsPage() {
     <>
                     {headerOnline ? (
                       <span className="inline-flex items-center gap-1.5 font-medium text-[#1d2433]"><span className="h-2 w-2 rounded-full bg-[#22c55e]" aria-hidden />Disponible ahora</span>
-                    ) : headerSeen ? <span className="truncate">{headerSeen}</span> : null}
+                    ) : headerSeen ? (
+                      <>
+                        <span className="truncate max-md:hidden">{headerSeen}</span>
+                        {/* Móvil: abreviado y entero («Visto 5 min»), sin cortar. */}
+                        <span className="mr-1.5 shrink-0 md:hidden" title={headerSeen}>{headerSeen.replace(/^Visto hace un momento$/, "Visto ahora").replace(/^Visto hace /, "Visto ")}</span>
+                      </>
+                    ) : null}
                     {selected.fanKey ? (
                       <>
-                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee] max-md:mx-0" aria-hidden />
                         <button type="button" aria-label="Favorito" aria-pressed={flagFor(selected)?.favorite === true} title="Favorito (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.favorite ? "!text-[#f5a300]" : ""}`} onClick={() => setFlag({ favorite: !(flagFor(selected)?.favorite === true) })}><Star className="h-4 w-4" fill={flagFor(selected)?.favorite ? "currentColor" : "none"} /></button>
-                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee] max-md:mx-0" aria-hidden />
                         <button type="button" aria-label={isMuted(selected) ? "Activar avisos" : "Silenciar avisos"} aria-pressed={isMuted(selected)} title={isMuted(selected) ? "Avisos silenciados (CRM)" : "Silenciar avisos (CRM)"} className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${isMuted(selected) ? "!text-[#b42318]" : ""}`} onClick={toggleMuted}>{isMuted(selected) ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4" />}</button>
-                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee] max-md:mx-0" aria-hidden />
                         <button type="button" aria-label="Nota" title="Nota de la creadora" className="rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => openInsights("Notas")}><StickyNote className="h-4 w-4" /></button>
-                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
+                        <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee] max-md:mx-0" aria-hidden />
                         <button type="button" aria-label={flagFor(selected)?.pinnedAt ? "Desfijar chat" : "Fijar chat"} aria-pressed={Boolean(flagFor(selected)?.pinnedAt)} title="Fijar arriba de la lista (CRM)" className={`rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433] ${flagFor(selected)?.pinnedAt ? "!text-[#2456c7]" : ""}`} onClick={() => setFlag({ pinned: !flagFor(selected)?.pinnedAt })}><Pin className="h-4 w-4" fill={flagFor(selected)?.pinnedAt ? "currentColor" : "none"} /></button>
                       </>
                     ) : null}
-                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => setGalleryOpen(true)}><Images className="h-4 w-4" aria-hidden /><span className="text-xs">Galería</span></button>
-                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee]" aria-hidden />
-                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" aria-pressed={findOpen} onClick={() => setFindOpen((open) => !open)}><Search className="h-4 w-4" aria-hidden /><span className="text-xs">Encontrar</span></button>
+                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee] max-md:mx-0" aria-hidden />
+                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={() => setGalleryOpen(true)}><Images className="h-4 w-4" aria-hidden /><span className="text-xs max-md:sr-only">Galería</span></button>
+                    <span className="mx-1.5 h-4 w-px shrink-0 bg-[#e3e7ee] max-md:mx-0" aria-hidden />
+                    <button type="button" className="inline-flex items-center gap-1 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" aria-pressed={findOpen} onClick={() => setFindOpen((open) => !open)}><Search className="h-4 w-4" aria-hidden /><span className="text-xs max-md:sr-only">Encontrar</span></button>
     </>
   ) : null;
 
@@ -2385,7 +2405,7 @@ export function RealChatsPage() {
                 <button type="button" className="block max-w-full truncate text-left text-lg font-semibold tracking-[-0.01em]" onClick={() => { setFanMenu((open) => !open); setRenaming(false); setFanAction(null); setListConfirm(null); setFanActionError(null); }} aria-expanded={fanMenu} aria-label="Opciones del fan">
                   {selected ? fanTitle(selected) : syncPhaseLabel(syncPhase)}
                 </button>
-                {selected?.fanKey ? <button type="button" aria-label="Renombrar fan" title="Renombrar (solo en el CRM)" className="shrink-0 rounded p-1 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={startRename}><Pencil className="h-3.5 w-3.5" /></button> : null}
+                {selected?.fanKey ? <button type="button" aria-label="Renombrar fan" title="Renombrar (solo en el CRM)" className="shrink-0 rounded p-1 max-md:p-0.5 text-[#8a93a3] transition-colors hover:text-[#1d2433]" onClick={startRename}><Pencil className="h-3.5 w-3.5" /></button> : null}
                 </div>
                 {selected ? <div className="mt-0.5 hidden min-w-0 flex-wrap items-center text-xs text-[#6d7585] md:flex">{fanTools}</div> : null}
                 </div>
@@ -2457,7 +2477,7 @@ export function RealChatsPage() {
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                {selected ? <button type="button" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433] max-md:inline-flex max-md:items-center max-md:gap-1 max-md:border max-md:border-[#d8deea] max-md:text-[#1d2433]" onClick={() => openInsights("Insights")}><Info className="h-3.5 w-3.5 md:hidden" aria-hidden /><span className="max-[380px]:sr-only">Ficha del fan</span></button> : null}
+                {selected ? <button type="button" aria-label="Ficha del fan" title="Ficha del fan" className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433] max-md:grid max-md:h-10 max-md:w-10 max-md:place-items-center max-md:rounded-full max-md:p-0 max-md:text-[#1d2433]" onClick={() => openInsights("Insights")}><Info className="h-[18px] w-[18px] md:hidden" aria-hidden /><span className="max-md:sr-only">Ficha del fan</span></button> : null}
                 <button type="button" aria-label="Recargar" title="Recargar" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setRefreshSpin(true); void Promise.resolve(refresh()).finally(() => setTimeout(() => setRefreshSpin(false), 400)); }}><RefreshCw className={`h-4 w-4 ${refreshSpin ? "animate-spin" : ""}`} aria-hidden /></button>
                 <button type="button" aria-label="Menú" title="Menú" className="rounded-full p-2 text-[#6d7585] hover:bg-[#f1f4fa] hover:text-[#1d2433]" onClick={() => { setFanMenu((open) => !open); setRenaming(false); setFanAction(null); setListConfirm(null); setFanActionError(null); }} aria-expanded={fanMenu}><EllipsisVertical className="h-4 w-4" aria-hidden /></button>
               </div>

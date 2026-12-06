@@ -7,6 +7,8 @@ import { fanThreadsForCards, isLatestFanCardRequest, type ChatFanCard } from "@/
 export function useChatFanCards(threads: ReadonlyArray<{ creatorId: string; fanKey: string | null }>) {
   const [fans, setFans] = useState<ChatFanCard[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** Ya contestó la primera lectura de fichas (bien o mal). */
+  const [loaded, setLoaded] = useState(false);
   const requested = fanThreadsForCards(threads);
   const signature = requested.map((thread) => `${thread.creatorId}\u001f${thread.fanKey}`).join("\u001e");
   const request = useRef(0);
@@ -17,6 +19,7 @@ export function useChatFanCards(threads: ReadonlyArray<{ creatorId: string; fanK
       if (isLatestFanCardRequest(ticket, request.current)) {
         setFans([]);
         setError(null);
+        setLoaded(true);
       }
       return;
     }
@@ -33,6 +36,8 @@ export function useChatFanCards(threads: ReadonlyArray<{ creatorId: string; fanK
     } catch (err) {
       if (!isLatestFanCardRequest(ticket, request.current)) return;
       setError(sessionErrorText(err));
+    } finally {
+      if (isLatestFanCardRequest(ticket, request.current)) setLoaded(true);
     }
   }, [signature]);
 
@@ -43,5 +48,5 @@ export function useChatFanCards(threads: ReadonlyArray<{ creatorId: string; fanK
     return () => clearInterval(timer);
   }, [refresh, signature]);
 
-  return { fans, error, refresh };
+  return { fans, error, refresh, loaded };
 }
