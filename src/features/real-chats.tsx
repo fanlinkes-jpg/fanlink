@@ -22,6 +22,9 @@ import { accountFigure, everyAccountBlocked, SESSION_EXPIRED_LABEL } from "../..
 import { ensureNoticeTab, listCreatorNotifications, markCreatorNotificationsRead, type NotificationListItem } from "@/lib/of-notifications";
 import { NOTIFICATION_TABS, TAB_LABEL, notesForCreator, notesResponseApplies, noticeFace, notificationReplyLine, notificationOpensChat, panelNoticeRows, tabOf, type NotificationCounts, type NotificationTab } from "@/lib/notifications";
 import { NotificationFanCard } from "@/features/notification-card";
+import { playAlertSound } from "@/lib/alert-sound";
+import { ALERT_PREFS_KEY, parseAlertPrefs } from "@/lib/live-alerts";
+import { emptyChatAlertSnapshot, incomingFanMessageAlertIds } from "@/lib/chat-message-alert";
 import { PurchaseMessageDialog } from "@/features/purchase-message-dialog";
 import { purchaseComposeDraft } from "@/lib/purchase-detail";
 import { useCrm, type VaultItem } from "@/lib/crm";
@@ -712,6 +715,7 @@ export function RealChatsPage() {
   const offerPriceId = useRef<string | null>(null);
   // Hilo abierto: la lista trae sus mensajes recientes completos. El resto va resumido.
   const openThreadRef = useRef<{ creatorId: string; threadKey: string } | null>(null);
+  const chatAlertSnap = useRef(emptyChatAlertSnapshot());
 
   async function refresh() {
     try {
@@ -1914,6 +1918,14 @@ export function RealChatsPage() {
   function isMuted(thread: { creatorId: string; fanKey: string | null; threadKey: string }): boolean {
     return flagFor(thread)?.muted === true || marks.muted.includes(threadMark(thread.creatorId, thread.threadKey));
   }
+
+  useEffect(() => {
+    if (!data) return;
+    const ids = incomingFanMessageAlertIds(chatAlertSnap.current, data, isMuted);
+    if (ids.length === 0) return;
+    const prefs = parseAlertPrefs(typeof localStorage === "undefined" ? null : localStorage.getItem(ALERT_PREFS_KEY));
+    if (prefs.sound) playAlertSound(true);
+  }, [data]);
 
   /** Favorito, avisos y fijado. Solo del CRM: se guardan en la base y los ve todo el equipo. No llaman a OnlyFans. */
   function setFlag(patch: { favorite?: boolean; muted?: boolean; pinned?: boolean }) {

@@ -7,7 +7,7 @@ import { useCrm } from "@/lib/crm";
 import { writeInboxCreator } from "@/lib/inbox-scope";
 import { rememberOpenThread } from "@/lib/open-thread";
 import { ALERT_KINDS, ALERT_LABELS, ALERT_PREFS_KEY, alertTitle, freshAlerts, parseAlertPrefs, summarizeAlerts, type AlertEvent, type AlertPrefs } from "@/lib/live-alerts";
-import { playAlertSound, unlockAlertSound } from "@/lib/alert-sound";
+import { claimAlertIds, playAlertSound, unlockAlertSound } from "@/lib/alert-sound";
 
 const POLL_MS = 20_000;
 const POLL_HIDDEN_MS = 60_000;
@@ -107,7 +107,8 @@ export function LiveAlerts() {
         if (fresh.length === 0) return;
         setRecent((current) => [...fresh.reverse(), ...current].slice(0, RECENT_MAX));
         setUnread((count) => count + fresh.length);
-        if (prefsRef.current.sound) playAlertSound(true);
+        const freshIds = claimAlertIds(fresh.map((event) => event.id));
+        if (prefsRef.current.sound && freshIds.length > 0) playAlertSound(true);
         for (const item of summarizeAlerts(fresh.slice().reverse())) {
           toast(item.title, item.event ? { description: nameOf(item.event.creatorId) || undefined, action: { label: "Abrir chat", onClick: () => openChat(item.event!) } } : undefined);
           if (prefsRef.current.system && typeof Notification !== "undefined" && Notification.permission === "granted") {
