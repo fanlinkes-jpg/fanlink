@@ -1,0 +1,2 @@
+cd /opt/fanlink
+docker compose exec -T postgres psql -U fanlink -d fanlink -At -F ' | ' -c "select calls, round(mean_exec_time) ms_medio, round(max_exec_time) ms_max, round(temp_blks_written*8/1024.0) tempMB, left(regexp_replace(query,'\s+',' ','g'),120) from pg_stat_statements where dbid=(select oid from pg_database where datname='fanlink') and query ilike '%of_chat_message%' order by total_exec_time desc limit 8" </dev/null
