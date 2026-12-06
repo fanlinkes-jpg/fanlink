@@ -90,6 +90,8 @@ export class SharpStill {
       const jpeg = await this.capture();
       // Si mientras tanto hubo movimiento, la captura ya es vieja.
       if (jpeg && !this.stopped && mine === this.generation) this.deliver(jpeg);
+    } catch {
+      // CDP ya soltado al parar la sala, o la captura falló: no se relanza.
     } finally {
       this.busy = false;
     }

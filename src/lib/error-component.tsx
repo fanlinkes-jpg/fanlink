@@ -46,10 +46,12 @@ export function AppErrorComponent({ error, reset }: ErrorComponentProps) {
       <span className="text-red-500" aria-hidden="true">
         <TriangleAlert className="size-10" strokeWidth={2} />
       </span>
-      <h1 className="text-lg font-semibold">{restarting ? "Reconectando…" : "Algo no ha salido bien"}</h1>
+      <h1 className="text-lg font-semibold">{restarting && canAutoRetryError() ? "Reconectando…" : "Algo no ha salido bien"}</h1>
       <p className="max-w-md text-sm text-zinc-500 dark:text-zinc-400">
         {restarting
-          ? "El servidor se está reiniciando. Esta pantalla se recupera sola en unos segundos."
+          ? (canAutoRetryError()
+            ? "El servidor se está reiniciando. Esta pantalla se recupera sola en unos segundos."
+            : "Pulsa Reintentar")
           : "No se ha podido mostrar esta pantalla. Prueba a reintentar o a recargar la página."}
       </p>
       <div className="flex gap-2">

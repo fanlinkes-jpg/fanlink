@@ -46,6 +46,8 @@ type Frame = { hash: string; data: string };
  * Un gesto del visor (`interrupt`) cierra la ventana al instante. Si llega
  * durante la captura, los fotogramas de esa captura (ecos) se descartan: no
  * se pintan ni se pide otra.
+ * Tras 3 calibraciones sucias se deja de pedir recaptura, pero la calibración
+ * queda pendiente hasta una ventana limpia que pueda aprender los ecos.
  */
 export class ScreencastEcho {
   private lastPainted: string | null = null;
@@ -156,13 +158,15 @@ export class ScreencastEcho {
         return;
       }
       // Calibración sucia (≥2 desconocidos). Tras 3 fallos se acepta la pantalla
-      // y se pinta en adelante con normalidad, sin seguir pidiendo recapturas.
+      // (no se pide otra recaptura) pero la calibración queda pendiente: no se
+      // aprenden esos hashes (puede ir un cambio revertido) y la siguiente
+      // ventana limpia (0 o 1 desconocido) aprenderá los ecos. Si se marcara
+      // como calibrada sin ecos, cada gesto lanzaría capturas cuyos ecos
+      // naturales contarían como cambio y se repetiría el bucle.
       if (this.calibrating && unknown.size >= 2) {
         this.failedCalibrations += 1;
         if (this.failedCalibrations >= MAX_FAILED_CALIBRATIONS) {
-          this.calibrating = false;
           this.confirming = false;
-          this.failedCalibrations = 0;
           return;
         }
       }

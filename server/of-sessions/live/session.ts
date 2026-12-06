@@ -39,7 +39,8 @@ export const TEXT_FOCUS_TIMEOUT_MS = 200;
 /**
  * Campo de texto enfocado: se mira el `activeElement` de la página de arriba
  * y, si es un iframe, solo se baja a ese iframe (no a todos los frames).
- * Si el documento no responde, se da por no enfocado en `timeoutMs`.
+ * Si la comprobación tarda más de `timeoutMs`, se da por enfocado (no capturar):
+ * un timeout no puede tratar el campo como vacío y reabrir el bucle con el cursor.
  */
 export async function pageTextFocused(page: Page, timeoutMs = TEXT_FOCUS_TIMEOUT_MS): Promise<boolean> {
   const check = async (): Promise<boolean> => {
@@ -72,7 +73,7 @@ export async function pageTextFocused(page: Page, timeoutMs = TEXT_FOCUS_TIMEOUT
     return await Promise.race([
       check().catch(() => false),
       new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
+        timer = setTimeout(() => resolve(true), Math.max(0, timeoutMs));
       }),
     ]);
   } finally {
@@ -478,7 +479,11 @@ export async function startLiveCast(input: {
       confirmNext = false;
       echo.captureStart(confirm);
       try {
-        const jpeg = await captureSharp((method, params) => cdp!.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>, viewport, LIVE_SHARP_QUALITY);
+        const jpeg = await captureSharp((method, params) => {
+          const session = cdp;
+          if (!session) return Promise.resolve(null);
+          return session.send(method as "Page.captureScreenshot", params as never) as Promise<unknown>;
+        }, viewport, LIVE_SHARP_QUALITY);
         if (jpeg) input.onSharpCapture?.();
         return jpeg;
       } finally {

@@ -36,7 +36,7 @@ test("pageTextFocused: activeElement de arriba y solo el iframe activo; un ifram
   }
 });
 
-test("pageTextFocused: si el documento no responde, espera como mucho ~200 ms", { timeout: 20_000 }, async () => {
+test("pageTextFocused: si el documento no responde en ~200 ms se da por enfocado (no capturar)", { timeout: 20_000 }, async () => {
   const hang = `<!doctype html><html><body><input id="x"><script>Object.defineProperty(Document.prototype, "activeElement", { configurable: true, get() { while (true) {} } });</script></body></html>`;
   const { chromium } = await import("playwright");
   const launched = await chromium.launch({ headless: true });
@@ -46,7 +46,7 @@ test("pageTextFocused: si el documento no responde, espera como mucho ~200 ms", 
     const page = await context.newPage();
     await page.goto("https://onlyfans.com/my/notifications", { waitUntil: "domcontentloaded" });
     const t0 = Date.now();
-    assert.equal(await pageTextFocused(page, TEXT_FOCUS_TIMEOUT_MS), false);
+    assert.equal(await pageTextFocused(page, TEXT_FOCUS_TIMEOUT_MS), true, "un timeout no se trata como «sin foco»");
     const elapsed = Date.now() - t0;
     assert.ok(elapsed >= 150, `demasiado rápido (${elapsed} ms): no se aplicó el tope`);
     assert.ok(elapsed < 800, `el tope de ~200 ms no se respetó (${elapsed} ms)`);
