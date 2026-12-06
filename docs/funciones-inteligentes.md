@@ -21,20 +21,31 @@ Se recalculan en cada corte (00:00, 08:00 y 16:00 Madrid, tras leer a la creador
 | Nuevos | suscrito en los últimos 30 días | `subscribed_at` |
 | Inactivos | gastó antes y lleva más de 30 días sin comprar | última compra: movimientos (`of_transaction`), PPV pagados del chat y avisos de compra |
 | A recuperar | gasto de más de 100 $ y 14 días o más sin escribir ni comprar | último mensaje del fan y última compra |
-| Renovación en riesgo | activo con renovación desactivada o que caduca en 7 días | `renew_auto`, `expires_at` |
-| Con renovación activa / Sin renovación activa | activo con la renovación automática activada / desactivada | `renew_auto` |
-| Fans | todos con suscripción activa | `status` |
+| Renovación en riesgo | activo en Renew Off o que caduca en 7 días | lista Renew Off de OnlyFans, `expires_at` |
+| Con renovación activa / Sin renovación activa | miembros de las listas **Renew On / Renew Off de OnlyFans**, tal cual, sin recalcular | `of_list_member` (`rebill_on`, `rebill_off`) |
+| Fans | todos con suscripción activa | lista de suscriptores activos de OnlyFans |
+| Seguidos | todos los fans que sigue la creadora (lista Following por id, no por nombre) = todos los fans que ha habido | `of_list_member` (`following`) |
+| Caducados | suscripción caducada (Seguidos − activos) | lista de suscriptores caducados |
 | Gastó en los últimos 7 días | pagó (compra, propina o suscripción) en 7 días | movimientos, chat y avisos |
 | Compra PPV pero no da propinas | PPV comprado y 0 en propinas | desglose de OnlyFans por fan (`of_chat_thread.messages_cents` / `tips_cents`) |
 | Caducados con gasto | suscripción caducada y gasto mayor que 0 | `status`, `spent_cents` |
 
-**Lista propia («Crear lista»):** gasto total (mín. y máx.), antigüedad de la suscripción, días desde la última compra, estado (activa o caducada), renovación y «compra PPV pero no da propinas». Se guarda, se edita y se borra.
+**Lista propia («Crear lista»):** panel lateral con nombre y filtros escritos como frases con su unidad («Gasto total de más de [ ] $ y hasta [ ] $», «Última compra hace entre [ ] y [ ] días», «Pagó algo en los últimos [ ] días», «Sin escribir ni comprar desde hace [ ] días o más», «La suscripción caduca en menos de [ ] días», estado, lista de OnlyFans, «Ha comprado PPV y nunca ha dado una propina»). Se pueden añadir varios filtros a la vez (se cumplen todos), con **vista previa en vivo** de cuántos fans entrarían antes de guardar. «Editar» abre el mismo panel; en las listas base solo se tocan las cifras, con «Guardar», «Cancelar» y «Volver a valores por defecto».
+
+**De dónde salen los datos (solo lecturas, sin cambiar nada en OnlyFans)** — `server/of-sessions/sync/of-user-lists.ts`, migración `0077_listas_of_y_autofollow.sql`:
+- En cada corte, y al sincronizar a mano, se leen **completas y paginadas** (10 por página, como la web de OnlyFans; un `GET` firmado cada 1,5 s como mínimo y pasando por la cola de la cuenta, así el chat y los envíos se intercalan) las listas: suscriptores `active` y `expired` (`/subscriptions/subscribers?type=`) y las listas por defecto `following`, `rebill_on` y `rebill_off` (`/lists/{id}/users`, por id fijo, sin depender del idioma).
+- De cada fila se guardan el estado y el desglose de OnlyFans (`subscribedOnData`: total, propinas, mensajes/PPV, suscripciones y posts) en `of_fan_read.tips_cents`, `messages_cents`, `subscribes_cents`, `posts_cents`. Nunca se pisa un dato con vacío.
+- Una lista solo cuenta si la lectura llegó hasta el final (`of_list_sync.complete`). Si OnlyFans rechaza la sesión o el ritmo (401, 400, 429) se para, la lista queda incompleta y las listas que dependen de ella dicen **«Sin datos»**, no 0. Se reintenta en el siguiente corte.
+- `FANLINK_OF_LISTS_SYNC=false` desactiva esta lectura.
+- Límite conocido: OnlyFans no da en esas listas la **fecha de la última compra**. «Inactivos» y «Gastó en 7 días» siguen usando movimientos (`of_transaction`), PPV pagados del chat y avisos de compra; los fans sin fecha conocida salen como «Sin datos».
 
 **Datos que faltan (siempre «Sin datos», nunca un cero inventado):**
-- Fan sin gasto, sin fecha de suscripción o sin dato de renovación: no entra en las listas que lo usan y se cuenta aparte.
-- «Inactivos» y «Gastó en 7 días»: si un fan gastó pero no hay fecha de compra, solo se decide si los movimientos sincronizados cubren esa ventana (se compara con el primer movimiento de la creadora).
-- «Compra PPV pero no da propinas»: solo para fans con ficha leída (el desglose lo da OnlyFans por fan); el resto, «Sin datos».
-- **«Seguidos» (Following) no se crea:** OnlyFans solo da los nombres de las listas del fan en las fichas ya leídas, y el nombre de la lista por defecto depende del idioma, sin verificarlo. Haría una lista incompleta que parecería completa.
+- Una tarjeta con 0 fans y fans sin dato enseña «Sin datos», no «0».
+- Fan sin gasto o sin fecha de suscripción: no entra en las listas que lo usan y se cuenta aparte.
+- «Inactivos» y «Gastó en 7 días»: si un fan gastó pero no hay fecha de compra, solo se decide si los movimientos sincronizados cubren esa ventana.
+- «Compra PPV pero no da propinas»: usa el desglose por fan de la lista de suscriptores; el fan sin desglose, «Sin datos».
+
+**Autofollow (solo interruptor, no ejecuta nada):** tabla `fan_autofollow` por creadora, **apagado por defecto**; solo la dueña lo cambia. Seguir a un fan es una escritura en OnlyFans (`POST /api2/v2/users/{id}/subscribe`, que la web ofrece cuando el fan tiene `canAddSubscriber`). No existe código que lo ejecute (hay un test que comprueba que la lectura de listas no usa ningún método de escritura). Para activarlo hace falta un OK aparte; el ritmo previsto sería un follow cada varios segundos, nunca en ráfaga, y el riesgo es que OnlyFans limite o marque la cuenta por actividad masiva.
 
 **Permisos:** la dueña, o quien tenga asignada la creadora con permiso de mensajes o campañas, ve sus listas (nunca las de otra creadora). Crear, editar y borrar: dueña o permiso `campanas`.
 **Masivos:** las listas son los grupos de fans del masivo (`list:<id>`); la audiencia se calcula con los criterios al momento. Siguen siendo borrador o programado.

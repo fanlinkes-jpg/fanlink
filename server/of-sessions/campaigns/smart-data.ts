@@ -18,6 +18,7 @@ type FanRow = {
   last_renewal: Date | string | null;
   tips_cents: number | string | null;
   ppv_cents: number | string | null;
+  of_lists: string[] | string | null;
 };
 
 function iso(value: Date | string | null): string | null {
@@ -39,7 +40,8 @@ export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<Sm
             m.last_msg,
             greatest(t.last_purchase, c.last_chat_purchase, n.last_notice) as last_purchase,
             t.last_renewal,
-            th.tips_cents, th.ppv_cents
+            coalesce(f.tips_cents, th.tips_cents) as tips_cents, coalesce(f.messages_cents, th.ppv_cents) as ppv_cents,
+            ol.of_lists
      from of_fan_read f
      left join of_fan_profile p on p.creator_id = f.creator_id and p.fan_key = f.fan_key
      left join (
@@ -64,10 +66,29 @@ export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<Sm
        select fan_key, max(tips_cents) as tips_cents, max(messages_cents) as ppv_cents
        from of_chat_thread where creator_id = $1 and fan_key is not null group by fan_key
      ) th on th.fan_key = f.fan_key
+     left join (
+       select fan_key, array_agg(list_key) as of_lists from of_list_member where creator_id = $1 group by fan_key
+     ) ol on ol.fan_key = f.fan_key
      where f.creator_id = $1`,
     [creatorId],
   );
-  return rows.map((row) => ({
+  const synced = await loadSyncedLists(sql, creatorId);
+  return rows.map((row) => {
+    const lists = new Set(Array.isArray(row.of_lists) ? row.of_lists : typeof row.of_lists === "string" ? row.of_lists.replace(/[{}]/g, "").split(",").filter(Boolean) : []);
+    // La renovación sale de las listas Renew On / Renew Off de OnlyFans, no de un campo suelto de la ficha.
+    const renewFromLists = synced.has("rebill_on") && synced.has("rebill_off") ? (lists.has("rebill_on") ? true : lists.has("rebill_off") ? false : null) : null;
+    return fanOf(row, lists, renewFromLists);
+  });
+}
+
+/** Listas de OnlyFans leídas hasta el final en la última lectura. */
+export async function loadSyncedLists(sql: ReadSql, creatorId: string): Promise<Set<string>> {
+  const rows = await sql.query<{ list_key: string }>("select list_key from of_list_sync where creator_id = $1 and complete = true", [creatorId]);
+  return new Set(rows.map((row) => row.list_key));
+}
+
+function fanOf(row: FanRow, ofLists: Set<string>, renewFromLists: boolean | null): SmartFan {
+  return ({
     fanKey: row.fan_key,
     name: row.display_name,
     handle: row.handle,
@@ -75,14 +96,15 @@ export async function loadSmartFans(sql: ReadSql, creatorId: string): Promise<Sm
     status: row.status === "expired" ? "expired" : "active",
     spentCents: row.spent_cents == null ? null : shownSpendCents(Number(row.spent_cents)),
     subscribedAt: iso(row.subscribed_at),
-    renewAuto: row.renew_auto == null ? null : row.renew_auto === true || row.renew_auto === "t" || row.renew_auto === "true",
+    renewAuto: renewFromLists,
+    ofLists,
     expiresAt: iso(row.expires_at),
     lastFanMessageAt: iso(row.last_msg),
     lastPurchaseAt: iso(row.last_purchase),
     lastRenewalAt: iso(row.last_renewal),
     tipsCents: row.tips_cents == null ? null : Number(row.tips_cents),
     ppvCents: row.ppv_cents == null ? null : Number(row.ppv_cents),
-  }));
+  });
 }
 
 /** Primer movimiento sincronizado de la creadora (ms). Null si no hay ninguno: entonces no se sabe cuándo pagó nadie. */
