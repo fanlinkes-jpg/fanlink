@@ -106,7 +106,9 @@ import { claimOnlineOutbound, finishOnlineOutbound, noteStaleOnlineSends, resolv
 import { fetchOfLists, normalizeFanListsRequest, writeFanList } from "../../server/of-sessions/sync/fan-lists-api.ts";
 import { chatPageUrl } from "../../server/of-sessions/sync/chats.ts";
 import { sendPace } from "../../server/of-sessions/send/gate.ts";
-import { chatSendGate, publicSendReason, type SendAccount } from "../../server/of-sessions/send/gate.ts";
+import { chatSendGate, publicSendReason, sendFlagEnabled, type SendAccount } from "../../server/of-sessions/send/gate.ts";
+import { loadMediaReleaseForms, RELEASE_FORMS_GET_TIMEOUT_MS, type ReleaseFormsLoad } from "../../server/of-sessions/send/release-forms.ts";
+import { consentAcceptedFor, consentAutoEnabled, rememberConsentRequired } from "../../server/of-sessions/sync/consent-facts.ts";
 import type { SendChatHooks } from "../../server/of-sessions/send/chat-message.ts";
 import { composeChat } from "../../server/of-sessions/send/compose.ts";
 import { liveViewGate } from "../../server/of-sessions/live/desk.ts";
@@ -2100,6 +2102,37 @@ export async function chatSendAccessView(userId: string): Promise<{ creatorIds: 
   };
 }
 
+/**
+ * Lector de las etiquetas (release forms) de los medios de la bóveda. Solo con FANLINK_PPV_RELEASE_FORMS=true;
+ * sin la variable devuelve undefined y el envío sale como hasta ahora. Una lectura por lote, por la cola de envío
+ * de la cuenta. Sin probar contra OnlyFans.
+ */
+function releaseFormsLoader(
+  sessions: Awaited<ReturnType<typeof getOfSessionManager>>,
+  accountId: string,
+  rules: Awaited<ReturnType<typeof loadSignRules>>,
+  auth: Exclude<ReturnType<typeof sessionForApi>, { reason: string }>,
+): ((mediaIds: readonly string[]) => Promise<ReleaseFormsLoad>) | undefined {
+  if (!sendFlagEnabled(process.env.FANLINK_PPV_RELEASE_FORMS)) return undefined;
+  return async (mediaIds) => {
+    const loaded = await loadMediaReleaseForms(mediaIds, (path) => withAccountApiSend(accountId, async () => {
+      await awaitAccountGap(accountId, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+      const response = await sessions.netFetch(accountId, "api2-lectura")(`https://onlyfans.com${path}`, {
+        method: "GET",
+        headers: signedHeaders(rules, path, auth, Date.now()),
+        signal: AbortSignal.timeout(RELEASE_FORMS_GET_TIMEOUT_MS),
+      });
+      if (response.status === 429) {
+        const retry = Number(response.headers.get("retry-after"));
+        return { status: 429, json: null, retryAfterMs: Number.isFinite(retry) && retry > 0 ? retry * 1000 : 1_500 };
+      }
+      return { status: response.status, json: response.ok ? await response.json().catch(() => null) : null, retryAfterMs: 0 };
+    }));
+    if (!loaded.ok) console.info(`[fanlink:send] etiquetas no leídas cuenta=${accountId} medios=${mediaIds.length} ${loaded.detail ?? ""}`.trim());
+    return loaded;
+  };
+}
+
 export async function resolveChatSendHooks(
   userId: string,
   input: { creatorId: string; fanKey: string | null; threadKey: string | null; body: string; priceCents: number | null; vaultItemIds?: string[]; previewIds?: string[]; tagHandle?: string | null; replyToMessageId?: string | null },
@@ -2137,6 +2170,13 @@ export async function resolveChatSendHooks(
       const rules = await loadSignRules(fetch, Date.now());
       return deliverPpvPost({
         ...posted,
+        // Como el cliente oficial: isConsentAccepted en cada envío con medios si users/me dice needConsent
+        // (lo que ya lee la cola de notificaciones) o si la cuenta está en FANLINK_CONSENT_ACCEPTED_ACCOUNTS. Sin probar contra OnlyFans.
+        consentAccepted: consentAcceptedFor(process.env, sendAccount(account)),
+        // Etiquetas de los medios (GET en lote como el cliente web), solo con FANLINK_PPV_RELEASE_FORMS=true. Sin probar contra OnlyFans.
+        loadReleaseForms: releaseFormsLoader(sessions, account.id, rules, auth),
+        // Rechazo «Consent not accepted» sin la marca: un reintento con ella y la cuenta queda como needConsent. Sin probar contra OnlyFans.
+        onConsentRequired: consentAutoEnabled(process.env) ? () => rememberConsentRequired(account.id) : undefined,
         dryRun: ppvDryRun(process.env),
         request: (path, payload) => withAccountApiSend(account.id, async () => {
           await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -2306,10 +2346,20 @@ export async function broadcastOnlineFansView(
   if (fresh.fans.length === 0 && fresh.reason && fresh.reason !== "Nadie en línea") {
     return emptyOnlineBroadcast(fresh.reason);
   }
+  // Etiquetas de los medios: una sola lectura para todo el envío (no una por fan). Sin etiquetas, rf* va vacío.
+  let releaseForms: ReleaseFormsLoad = { ok: true, forms: [] };
+  const loadForms = releaseFormsLoader(sessions, account.id, rules, auth);
+  if (loadForms && mediaIds.length > 0) {
+    releaseForms = await loadForms(mediaIds.map(String));
+    if (!releaseForms.ok) return emptyOnlineBroadcast(releaseForms.reason);
+  }
   const sql = await getSql();
   const body = input.text.replace(/\s+/g, " ").trim();
   const batchId = input.batchId.trim();
   return sendOnlineBroadcast({
+    releaseForms: releaseForms.forms,
+    consentAccepted: consentAcceptedFor(process.env, fields),
+    onConsentRequired: consentAutoEnabled(process.env) ? () => rememberConsentRequired(account.id) : undefined,
     env: process.env,
     account: fields,
     userId: access.userId,

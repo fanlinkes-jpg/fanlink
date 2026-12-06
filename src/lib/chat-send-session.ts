@@ -9,6 +9,7 @@ import {
   type OutboundSend,
   type VaultAttachment,
 } from "./send-queue.ts";
+import { friendlyOfReason } from "./of-reject-reason.ts";
 
 export const REAL_SEND_OFF_REASON = "Envío real desactivado";
 /**
@@ -384,7 +385,7 @@ function abortError(): Error {
 /** Motivo para el chatter: sin URLs ni texto interminable. */
 export function chatterReason(reason: string | null | undefined): string {
   const text = (reason ?? "").replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
-  return (text || "No se envió").slice(0, 180);
+  return friendlyOfReason(text || "No se envió").slice(0, 180);
 }
 
 export const chatSendSession = createChatSendSession();
