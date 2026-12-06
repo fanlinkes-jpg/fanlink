@@ -1,3 +1,4 @@
+import { assertCreatorAccess, type CreatorScope } from "../../../src/lib/access-policy.ts";
 import type { SessionManager } from "../sessions/session-manager.ts";
 import type { StorageStateFile } from "../sessions/storage-state.ts";
 import { noteAccountBlock } from "./backoff.ts";
@@ -38,7 +39,8 @@ export type VaultReadDeps = {
   now?: () => number;
   sql: ReadSql;
   sessions: VaultReadSessions;
-  access: { role: "owner" | "member"; perms: readonly string[] };
+  /** Con `creatorIds` (el acceso real del usuario) se exige que la creadora esté asignada. Un miembro sin la lista no entra. */
+  access: { role: "owner" | "member"; perms: readonly string[]; creatorIds?: readonly string[] };
   openBrowser?: () => Promise<ThumbBrowser | null>;
   sleep?: (ms: number) => Promise<void>;
 };
@@ -58,6 +60,10 @@ export async function readChatVaultView(
 ): Promise<VaultPageResult> {
   const denied = vaultReadAccessError(deps.access, input.purpose ?? "chat");
   if (denied) throw new Error(denied);
+  // El permiso del masivo (bóveda o masivos) no abre la bóveda de una creadora no asignada: ni en el chat ni en el masivo.
+  // Sin la lista de asignadas, un miembro no entra (salvo el permiso «todas»); la dueña sí.
+  const scope: CreatorScope = { role: deps.access.role, perms: deps.access.perms, creatorIds: deps.access.creatorIds ?? [] };
+  assertCreatorAccess(scope, input.creatorId);
   const account = (await deps.sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account || !account.hasStorageState) {
     console.info(`[fanlink:sync] creator=${input.creatorId} estado=${account?.loginInProgress ? "sincronizando" : "sin-sesion"}`);

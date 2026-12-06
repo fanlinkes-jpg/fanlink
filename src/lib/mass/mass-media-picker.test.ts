@@ -24,6 +24,13 @@ const SERVER_STUBS: Record<string, string> = {
     export async function readFanPurchases() { return { maxCents: null, avgCents: null, points: [] }; }
   `,
   "@/lib/smart-lists-api": "export async function loadFanPpv() { return { suggestion: null, origin: null, segment: null }; }",
+  // Los avisos (toast) se registran para comprobar qué ve la persona; el Toaster real no se monta.
+  sonner: `
+    export const toasts = [];
+    const push = (kind) => (text) => { toasts.push({ kind, text: String(text) }); return toasts.length; };
+    export const toast = Object.assign(push("default"), { message: push("message"), error: push("error"), success: push("success"), info: push("info"), warning: push("warning"), dismiss() {} });
+    export function Toaster() { return null; }
+  `,
 };
 
 const HARNESS = `
@@ -31,6 +38,7 @@ const HARNESS = `
   import { createRoot } from "react-dom/client";
   import { MassMediaPicker } from "@/features/mass-media-picker";
   import { calls } from "@/lib/of-sessions";
+  import { toasts } from "sonner";
   let current = null;
   const clusters = [{ tier: "whale", label: "Whale", count: 2 }, { tier: "top", label: "Top", count: 1 }];
   function Harness({ initial }) {
@@ -39,7 +47,7 @@ const HARNESS = `
     return <MassMediaPicker creatorId="c1" piece={piece} clusters={clusters} onChange={setPiece} />;
   }
   export const getPiece = () => current;
-  export { calls };
+  export { calls, toasts };
   export function mount(container, initial) { const root = createRoot(container); root.render(<Harness initial={initial} />); return root; }
 `;
 
@@ -242,4 +250,121 @@ test("Cambiar precio se abre con el importe actual y avisa si los tipos ya tiene
     restore();
     rmSync(built.dir, { recursive: true, force: true });
   }
+});
+
+type Harness = {
+  mount: (container: Element, initial: MassPiece) => { unmount(): void };
+  getPiece: () => MassPiece;
+  toasts: Array<{ kind: string; text: string }>;
+};
+
+async function withHarness(run: (mod: Harness, document: Document, window: Window) => Promise<void>): Promise<void> {
+  const { restore, document, window } = installDom();
+  const built = await bundleHarness();
+  try {
+    const mod = await import(pathToFileURL(built.file).href) as Harness;
+    await run(mod, document, window);
+  } finally {
+    await window.happyDOM.close();
+    restore();
+    rmSync(built.dir, { recursive: true, force: true });
+  }
+}
+
+const priceDialog = (document: Document) => document.querySelector("[role='dialog'][aria-labelledby='precio-del-mensaje']");
+
+async function typeInto(window: Window, input: HTMLInputElement, value: string): Promise<void> {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+  setter.call(input, value);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+  await act(() => undefined);
+}
+
+test("B4: al dejar gratis el único medio de pago, el precio se quita y sale el aviso", async () => {
+  await withHarness(async (mod, document) => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = mod.mount(container, { ...emptyPiece(), body: "Hola", vaultIds: ["m1", "m2"], ppvVaultIds: ["m2"], prices: { whale: 1_000, top: 1_000 } });
+    try {
+      const paid = await until(() => document.querySelector("[data-media-id='m2'] button[aria-pressed]") as HTMLButtonElement | null, "medio de pago");
+      await act(() => { paid.click(); });
+      assert.deepEqual(mod.getPiece().ppvVaultIds, []);
+      assert.deepEqual(mod.getPiece().prices, {});
+      assert.deepEqual(mod.toasts.filter((t) => /precio se ha quitado/.test(t.text)).map((t) => t.kind), ["message"]);
+    } finally {
+      root.unmount();
+    }
+  });
+});
+
+test("B6: «Añadir 2» con 11 medios ya elegidos añade 1 y avisa del tope de 12", async () => {
+  await withHarness(async (mod, document) => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const eleven = Array.from({ length: 11 }, (_, i) => `x${i + 1}`);
+    const root = mod.mount(container, { ...emptyPiece(), body: "Hola", vaultIds: eleven });
+    try {
+      const open = await until(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Abrir bóveda") as HTMLButtonElement | undefined, "Abrir bóveda");
+      await act(() => { open.click(); });
+      const cards = await until(() => {
+        const found = [...document.querySelectorAll("[data-vault-card]")];
+        return found.length >= 3 ? found : null;
+      }, "tarjetas de la bóveda");
+      await act(() => {
+        (cards[0]!.closest("button[aria-pressed]") as HTMLButtonElement).click();
+        (cards[1]!.closest("button[aria-pressed]") as HTMLButtonElement).click();
+      });
+      const add = await until(() => [...document.querySelectorAll("button")].find((b) => /^Añadir 2$/.test(b.textContent ?? "")) as HTMLButtonElement | undefined, "Añadir 2");
+      await act(() => { add.click(); });
+      assert.equal(mod.getPiece().vaultIds.length, 12);
+      assert.deepEqual(mod.toasts.filter((t) => t.kind === "error").map((t) => t.text), ["Como mucho 12 medios. No se han añadido 1."]);
+    } finally {
+      root.unmount();
+    }
+  });
+});
+
+test("L3: guardar el precio vacío o en 0 no cierra el diálogo en silencio: avisa y el medio sigue gratis", async () => {
+  await withHarness(async (mod, document, window) => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = mod.mount(container, { ...emptyPiece(), body: "Hola", vaultIds: ["m1"] });
+    try {
+      const free = await until(() => document.querySelector("[data-media-id='m1'] button[aria-pressed]") as HTMLButtonElement | null, "medio gratis");
+      await act(() => { free.click(); });
+      const dialog = await until(() => priceDialog(document), "diálogo de precio");
+      const input = dialog.querySelector("input[aria-label='Precio']") as HTMLInputElement;
+      const save = () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Guardar") as HTMLButtonElement;
+      for (const value of ["", "0"]) {
+        await typeInto(window, input, value);
+        assert.equal(save().disabled, false, `«${value}» se puede pulsar`);
+        await act(() => { save().click(); });
+        assert.ok(priceDialog(document), `con «${value}» el diálogo sigue abierto`);
+      }
+      assert.deepEqual(mod.toasts.filter((t) => t.kind === "error").map((t) => t.text), [
+        "Para dejar este medio de pago, pon un precio de 3 a 200 $. Sigue gratis.",
+        "Para dejar este medio de pago, pon un precio de 3 a 200 $. Sigue gratis.",
+      ]);
+      assert.deepEqual(mod.getPiece().ppvVaultIds, []);
+      assert.deepEqual(mod.getPiece().prices, {});
+      // Con importe válido sí guarda y cierra.
+      await typeInto(window, input, "10");
+      await act(() => { save().click(); });
+      assert.equal(priceDialog(document), null);
+      assert.deepEqual(mod.getPiece().ppvVaultIds, ["m1"]);
+      assert.deepEqual(mod.getPiece().prices, { whale: 1_000, top: 1_000 });
+      // «Cambiar precio» y guardar vacío: tampoco se cierra en silencio, y el precio no cambia.
+      const change = await until(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Cambiar precio") as HTMLButtonElement | undefined, "Cambiar precio");
+      await act(() => { change.click(); });
+      const again = await until(() => priceDialog(document), "diálogo de Cambiar precio");
+      const input2 = again.querySelector("input[aria-label='Precio']") as HTMLInputElement;
+      await typeInto(window, input2, "");
+      await act(() => { ([...again.querySelectorAll("button")].find((b) => b.textContent === "Guardar") as HTMLButtonElement).click(); });
+      assert.ok(priceDialog(document));
+      assert.match(mod.toasts.at(-1)?.text ?? "", /^Pon un precio de 3 a 200 \$ o cancela/);
+      assert.deepEqual(mod.getPiece().prices, { whale: 1_000, top: 1_000 });
+    } finally {
+      root.unmount();
+    }
+  });
 });

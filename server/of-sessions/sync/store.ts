@@ -103,10 +103,15 @@ export async function saveCreatorRead(
   await withSqlTransaction(sql, async (sql) => {
     // Solo si la pasiva trae filas de gráfico. Con solo movimientos (payouts/transactions, 0 filas) «earningsCaptured» es true pero no
     // hay serie: borrar entonces vaciaría lo que escribió la lectura firmada y el histórico. Y aun con filas, se reemplaza solo el
-    // tramo de días que trae, no todo lo guardado.
+    // tramo de días que trae, no todo lo guardado. Y solo los tipos que trae: un gráfico de propinas (by=tips) no borra el
+    // «total» ni los demás tipos de esos días (p. ej. los que dejó la lectura firmada).
     if (read.earningsCaptured && read.earnings.length > 0) {
       const days = read.earnings.map((row) => row.day).sort();
-      await sql.query("delete from of_earning where creator_id = $1 and day between $2::date and $3::date", [creatorId, days[0], days[days.length - 1]]);
+      const kinds = [...new Set(read.earnings.map((row) => row.kind))];
+      await sql.query(
+        "delete from of_earning where creator_id = $1 and day between $2::date and $3::date and kind = any($4::text[])",
+        [creatorId, days[0], days[days.length - 1], kinds],
+      );
       for (const row of read.earnings) {
         await sql.query(
           `insert into of_earning (creator_id, day, kind, amount_cents, currency, synced_at, origin)

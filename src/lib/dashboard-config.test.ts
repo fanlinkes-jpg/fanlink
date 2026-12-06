@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assertWorkspaceChange, emptyWorkspace, WorkspaceAccessError, type TeamAccess } from "./access-policy.ts";
-import { pct } from "./format.ts";
 import {
   alertsInScope,
   creatorIdsForReads,
@@ -167,7 +166,8 @@ test("el resumen usa el bruto sincronizado y no inventa el resto", () => {
     ],
   });
   assert.equal(figures.cards.ingresos.value, "$14.00");
-  assert.equal(figures.cards.ingresos.hint, `Variación ${pct(1.8)}`);
+  // Sin gráfico de octubre, los movimientos (aunque haya uno de septiembre) no prueban que octubre esté entero: sin % (E8).
+  assert.equal(figures.cards.ingresos.hint, "");
   assert.equal(figures.cards.tips.value, "$10.00");
   assert.equal(figures.cards.ppv.value, "$4.00");
   assert.equal(figures.cards.suscripciones.value, SIN_DATOS);
