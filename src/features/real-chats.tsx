@@ -1887,6 +1887,14 @@ export function RealChatsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mobileFicha]);
 
+  // Con el hilo móvil abierto la barra inferior de la app no se ve ni ocupa sitio (la regla vive en styles.css y solo vale por debajo de `md`).
+  useEffect(() => {
+    if (!mobileThread) return;
+    const root = document.documentElement;
+    root.setAttribute("data-chat-thread", "1");
+    return () => root.removeAttribute("data-chat-thread");
+  }, [mobileThread]);
+
   // Con el teclado abierto (iOS no encoge 100dvh ni el viewport de layout) el hilo móvil sigue al viewport visual.
   // El padding del composer solo cubre el solape real con la barra de inicio, no se suma otra vez si el viewport visual ya deja el hilo por encima.
   // iOS no siempre avisa de cada cambio (la barra de accesorios del teclado y el desplazamiento de la página llegan tarde o sin evento de `visualViewport`),

@@ -310,7 +310,7 @@ function ShellFrame({
           <span className="min-w-0 flex-1" />
           <HeaderTools devMode={teamAccess.devMode} displayName={teamAccess.displayName} />
         </header>
-        <main className={cn("flex min-h-0 flex-1", creatorRail ? "overflow-hidden" : bleed ? "flex-col overflow-hidden" : "flex-col overflow-auto pb-16 md:pb-0", bleed && "max-md:pb-[calc(49px+env(safe-area-inset-bottom))]")}>
+        <main data-app-main className={cn("flex min-h-0 flex-1", creatorRail ? "overflow-hidden" : bleed ? "flex-col overflow-hidden" : "flex-col overflow-auto pb-16 md:pb-0", bleed && "max-md:pb-[calc(49px+env(safe-area-inset-bottom))]")}>
           {creatorRail ? <CreatorRail expanded={railExpanded} onToggle={toggleRail} onShowTip={showTip} onHideTip={hideTip} /> : null}
           <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", creatorRail && !bleed ? "overflow-auto pb-16 md:pb-0" : undefined)}>
             {workspaceNotice && <p className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-800">{workspaceNotice}</p>}
@@ -323,7 +323,7 @@ function ShellFrame({
             </div>
           </div>
         </main>
-        <nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
+        <nav data-app-bottom-nav className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
           <Link to="/" className="flex flex-1 flex-col items-center py-2 text-xs text-muted"><Home className="h-4 w-4" />Dashboard</Link>
           <Link to="/mensajes" className="flex flex-1 flex-col items-center py-2 text-xs text-muted"><MessagesSquare className="h-4 w-4" />Chat</Link>
           {blocks.some((block) => block.id === "funciones-inteligentes") ? (

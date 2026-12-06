@@ -150,3 +150,13 @@ html[data-sfw="1"] .sfw-media.sfw-revealed video {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(300%); }
 }
+
+/* Móvil: con un hilo de chat abierto la barra inferior de la app no se ve (el hilo ocupa toda la pantalla; con teclado asomaba bajo la barra de accesorios). */
+@media (max-width: 767px) {
+  html[data-chat-thread] [data-app-bottom-nav] {
+    display: none;
+  }
+  html[data-chat-thread] [data-app-main] {
+    padding-bottom: 0;
+  }
+}
