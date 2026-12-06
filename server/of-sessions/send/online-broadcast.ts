@@ -156,7 +156,13 @@ export function onlineMessagePath(fanKey: string): string {
  * Cuerpo de POST /chats/{userId}/messages del bundle (vuex chats/sendChatMessage).
  * El precio va en dólares. El cuerpo no entra en la firma.
  */
-export function onlineMessageBody(input: { text: string; mediaIds: number[]; price: number }): {
+export function onlineMessageBody(input: {
+  text: string;
+  mediaIds: number[];
+  price: number;
+  /** Id del mensaje citado. Campo del contrato OF (FansMetric). */
+  replyToMessageId?: string | null;
+}): {
   text: string;
   lockedText: false;
   mediaFiles: number[];
@@ -166,8 +172,20 @@ export function onlineMessageBody(input: { text: string; mediaIds: number[]; pri
   rfGuest: number[];
   rfPartner: number[];
   isForward: false;
+  replyToMessageId?: number;
 } {
-  return {
+  const body: {
+    text: string;
+    lockedText: false;
+    mediaFiles: number[];
+    price: number;
+    previews: number[];
+    rfTag: number[];
+    rfGuest: number[];
+    rfPartner: number[];
+    isForward: false;
+    replyToMessageId?: number;
+  } = {
     text: input.text,
     lockedText: false,
     mediaFiles: input.mediaIds,
@@ -178,6 +196,59 @@ export function onlineMessageBody(input: { text: string; mediaIds: number[]; pri
     rfPartner: [],
     isForward: false,
   };
+  const reply = input.replyToMessageId && /^\d{1,18}$/.test(input.replyToMessageId) ? Number(input.replyToMessageId) : null;
+  if (reply != null) body.replyToMessageId = reply;
+  return body;
+}
+
+/** POST de un mensaje de texto citado. Sin medios. */
+export function buildTextReplyPost(input: {
+  fanId: string;
+  text: string;
+  priceCents: number | null;
+  replyToMessageId: string;
+}): { ok: true; path: string; body: ReturnType<typeof onlineMessageBody> } | { ok: false; reason: string } {
+  const fanId = onlineChatId(input.fanId);
+  if (!fanId) return { ok: false, reason: "Sin datos" };
+  if (!/^\d{1,18}$/.test(input.replyToMessageId)) return { ok: false, reason: "Sin datos" };
+  const text = input.text.replace(/\s+/g, " ").trim();
+  const price = input.priceCents != null && input.priceCents > 0 ? input.priceCents / 100 : 0;
+  return {
+    ok: true,
+    path: onlineMessagePath(fanId),
+    body: onlineMessageBody({ text, mediaIds: [], price, replyToMessageId: input.replyToMessageId }),
+  };
+}
+
+export async function deliverTextReplyPost(input: {
+  fanId: string;
+  text: string;
+  priceCents: number | null;
+  replyToMessageId: string;
+  dryRun: boolean;
+  request: (path: string, body: ReturnType<typeof onlineMessageBody>) => Promise<{ status: number; json: unknown; retryAfterMs: number }>;
+}): Promise<{ messageId: string | null; reason: string | null; dryRun: boolean }> {
+  const built = buildTextReplyPost(input);
+  if (!built.ok) return { messageId: null, reason: built.reason, dryRun: false };
+  if (input.dryRun) return { messageId: null, reason: "Envío en seco", dryRun: true };
+  const response = await input.request(built.path, built.body);
+  if (response.status === 429 || response.retryAfterMs > 0) {
+    return { messageId: null, reason: "OnlyFans respondió 429", dryRun: false };
+  }
+  if (response.status < 200 || response.status >= 300) {
+    return { messageId: null, reason: "No se envió", dryRun: false };
+  }
+  const messageId = textReplyIdOf(response.json);
+  if (!messageId) return { messageId: null, reason: "Pendiente de confirmar", dryRun: false };
+  return { messageId, reason: null, dryRun: false };
+}
+
+function textReplyIdOf(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const direct = (value as Record<string, unknown>).id;
+  if (typeof direct === "number" && Number.isFinite(direct)) return String(Math.trunc(direct));
+  if (typeof direct === "string" && /^\d{1,18}$/.test(direct.trim())) return direct.trim();
+  return null;
 }
 
 export function cancelOnlineBroadcast(batchId: string, userId: string, creatorId: string): boolean {

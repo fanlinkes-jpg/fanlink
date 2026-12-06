@@ -452,6 +452,14 @@ export const runFanChatMenu = createServerFn({ method: "POST" })
     return runFanChatMenuView(context.userId, data);
   });
 
+export const runChatMessageAction = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { creatorId: string; threadKey: string; request: unknown }) => input)
+  .handler(async ({ context, data }) => {
+    const { runChatMessageActionView } = await import("./of-sessions-runtime.server");
+    return runChatMessageActionView(context.userId, data);
+  });
+
 export const queryVaultMirror = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: { creatorId: string; fanKey: string | null; chatterId?: string | null; query?: unknown; remember?: boolean; listText?: string }) => input)
@@ -486,6 +494,7 @@ export const sendChatMessage = createServerFn({ method: "POST" })
     previewIds?: string[];
     tagHandle?: string | null;
     clientId?: string;
+    replyToMessageId?: string | null;
   }) => input)
   .handler(async ({ context, data }) => {
     const { sendChatMessageView } = await import("./of-sessions-runtime.server");

@@ -51,6 +51,7 @@ import { readChatVaultView as readVaultPage, type VaultPageResult, type VaultRea
 import { fetchSignedOnlineFans } from "../../server/of-sessions/sync/online-fans.ts";
 import { fetchOlderChatPage, sessionForApi, signedHeaders } from "../../server/of-sessions/sync/of-chat-api.ts";
 import { deliverPpvPost, ppvDryRun } from "../../server/of-sessions/send/ppv-api.ts";
+import { chatMessageExists, normalizeMessageActionRequest, patchChatMessageFlags, writeMessageAction } from "../../server/of-sessions/sync/message-actions.ts";
 import { fetchNotificationList } from "../../server/of-sessions/sync/of-notifications-api.ts";
 import { applyDirectoryAvatars, avatarsFromUserMap, directoryAvatarReport, hashFanId, noticeIdsMissingAvatar, noticeTabFresh, ofListType, usersListPath, type NotificationTab } from "@/lib/notifications";
 import { accountApiBusy, awaitAccountGap, REQUEST_GAP_MS, withAccountApi } from "../../server/of-sessions/sync/api-list-pace.ts";
@@ -60,7 +61,7 @@ import { bindSignedViews, listOnlineFansView, markChatOpenedView, readVisibleFan
 export { listOnlineFansView, markChatOpenedView, readVisibleFanSpendView };
 import { loadSignRules } from "../../server/of-sessions/sync/of-sign.ts";
 import { prepareVaultSend } from "../../server/of-sessions/sync/vault-store.ts";
-import { canSeeOnlineFans, cancelOnlineBroadcast, emptyOnlineBroadcast, onlineBroadcastGate, refuseOnlineBroadcast, sendOnlineBroadcast, type OnlineBroadcastResult } from "../../server/of-sessions/send/online-broadcast.ts";
+import { canSeeOnlineFans, cancelOnlineBroadcast, deliverTextReplyPost, emptyOnlineBroadcast, onlineBroadcastGate, refuseOnlineBroadcast, sendOnlineBroadcast, type OnlineBroadcastResult } from "../../server/of-sessions/send/online-broadcast.ts";
 import { claimOnlineOutbound, finishOnlineOutbound, noteStaleOnlineSends, resolveStaleOnlineSend } from "../../server/of-sessions/send/online-claim.ts";
 import { fetchOfLists, normalizeFanListsRequest, writeFanList } from "../../server/of-sessions/sync/fan-lists-api.ts";
 import { chatPageUrl } from "../../server/of-sessions/sync/chats.ts";
@@ -1427,7 +1428,7 @@ export async function chatSendAccessView(userId: string): Promise<{ creatorIds: 
 
 export async function resolveChatSendHooks(
   userId: string,
-  input: { creatorId: string; fanKey: string | null; threadKey: string | null; body: string; priceCents: number | null; vaultItemIds?: string[]; previewIds?: string[]; tagHandle?: string | null },
+  input: { creatorId: string; fanKey: string | null; threadKey: string | null; body: string; priceCents: number | null; vaultItemIds?: string[]; previewIds?: string[]; tagHandle?: string | null; replyToMessageId?: string | null },
 ): Promise<SendChatHooks> {
   const access = await accessFor(userId);
   const sessions = await getOfSessionManager();
@@ -1460,6 +1461,36 @@ export async function resolveChatSendHooks(
       if ("reason" in auth) return { messageId: null, reason: auth.reason, dryRun: false };
       const rules = await loadSignRules(fetch, Date.now());
       return deliverPpvPost({
+        ...posted,
+        dryRun: ppvDryRun(process.env),
+        request: (path, payload) => withAccountApi(account.id, async () => {
+          await awaitAccountGap(account.id, () => Date.now(), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+          const response = await fetch(`https://onlyfans.com${path}`, {
+            method: "POST",
+            headers: { ...signedHeaders(rules, path, auth, Date.now()), "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          if (response.status === 429) {
+            const retry = Number(response.headers.get("retry-after"));
+            return { status: 429, json: null, retryAfterMs: Number.isFinite(retry) && retry > 0 ? retry * 1000 : 1_500 };
+          }
+          const json = response.ok ? await response.json().catch(() => null) : null;
+          return { status: response.status, json, retryAfterMs: 0 };
+        }),
+      });
+    },
+    postSigned: async (posted) => {
+      if (!account?.creatorId) return { messageId: null, reason: "Envío real desactivado", dryRun: false };
+      let state;
+      try {
+        state = await sessions.readStorageState(account.id);
+      } catch {
+        return { messageId: null, reason: "OnlyFans pide iniciar sesión: pulsa Reconectar", dryRun: false };
+      }
+      const auth = sessionForApi(state, Date.now());
+      if ("reason" in auth) return { messageId: null, reason: auth.reason, dryRun: false };
+      const rules = await loadSignRules(fetch, Date.now());
+      return deliverTextReplyPost({
         ...posted,
         dryRun: ppvDryRun(process.env),
         request: (path, payload) => withAccountApi(account.id, async () => {
@@ -1663,6 +1694,71 @@ export async function runFanChatMenuView(userId: string, input: { creatorId: str
     add: request.add,
   }));
   return { ok: wrote.ok, reason: wrote.reason, lists: [], wrote: wrote.wrote };
+}
+
+export type ChatMessageActionView = {
+  ok: boolean;
+  reason: string | null;
+  wrote: boolean;
+  action: "like" | "unlike" | "hide" | "pin" | "bookmark" | "report" | "unsend" | null;
+  liked?: boolean;
+  hidden?: boolean;
+};
+
+/**
+ * Menú ⋮ de un mensaje. Like, quitar like y ocultar salen por la API firmada,
+ * con el mismo gate y allowlist que el envío. El resto queda en «Próximamente».
+ */
+export async function runChatMessageActionView(
+  userId: string,
+  input: { creatorId: string; threadKey: string; request: unknown },
+): Promise<ChatMessageActionView> {
+  const access = await accessFor(userId);
+  if (access.role !== "owner" && !access.perms.includes("mensajes")) {
+    throw new WorkspaceAccessError("No tienes permiso para escribir.");
+  }
+  assertCreatorAccess(access, input.creatorId);
+  const request = normalizeMessageActionRequest(input.request);
+  if (!request) return { ok: false, reason: "Próximamente", wrote: false, action: null };
+  const sql = await getSql();
+  const stored = await chatMessageExists(sql, input.creatorId, request.messageId);
+  if (!stored) return { ok: false, reason: "Sin datos", wrote: false, action: request.action };
+  const fanId = request.fanId || (stored.fanKey ?? "");
+  const sessions = await getOfSessionManager();
+  const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
+  if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para este chat.", wrote: false, action: request.action };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, reason: "La sesión de OnlyFans no está lista.", wrote: false, action: request.action };
+  }
+  const deps = {
+    fetch: globalThis.fetch,
+    now: () => Date.now(),
+    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    minGapMs: 1_500,
+    accountId: account.id,
+  };
+  const wrote = await withAccountApi(account.id, () => writeMessageAction({
+    flag: process.env.FANLINK_ENABLE_SEND,
+    allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+    account: sendAccount(account),
+    state,
+    deps,
+    request: { ...request, fanId },
+  }));
+  if (!wrote.wrote) return { ok: wrote.ok, reason: wrote.reason, wrote: false, action: request.action };
+  if (request.action === "like" || request.action === "unlike") {
+    const liked = request.action === "like";
+    await patchChatMessageFlags(sql, { creatorId: input.creatorId, messageId: request.messageId, liked });
+    return { ok: true, reason: null, wrote: true, action: request.action, liked };
+  }
+  if (request.action === "hide") {
+    await patchChatMessageFlags(sql, { creatorId: input.creatorId, messageId: request.messageId, hidden: true });
+    return { ok: true, reason: null, wrote: true, action: "hide", hidden: true };
+  }
+  return { ok: wrote.ok, reason: wrote.reason, wrote: wrote.wrote, action: request.action };
 }
 
 const noticeTabAt = new Map<string, number>();

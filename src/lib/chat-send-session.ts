@@ -34,6 +34,7 @@ export type ComposerSend = {
   priceLabel: string | null;
   vault: VaultAttachment[];
   tagHandle?: string | null;
+  replyToMessageId?: string | null;
 };
 
 export type PressResult =
@@ -156,6 +157,7 @@ export function createChatSendSession(options?: {
       priceLabel: input.priceLabel,
       vault: input.vault.map((item) => ({ id: item.id, name: item.name, ...(typeof item.free === "boolean" ? { free: item.free } : {}) })),
       tagHandle: cleanTag(input.tagHandle),
+      replyToMessageId: input.replyToMessageId && /^\d{1,18}$/.test(input.replyToMessageId) ? input.replyToMessageId : null,
       at: now,
       messageId: null,
       reason: null,
