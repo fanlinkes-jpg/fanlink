@@ -43,8 +43,8 @@ import { acceptedVaultPieces, chatVaultCreator, chatVaultOnThreadChange, mergeVa
 import { VAULT_FOLDER_READ_ERROR } from "@/lib/vault-folder-label";
 import { clearOpenThread, peekOpenThread } from "@/lib/open-thread";
 import { useChatFanCards } from "@/lib/use-chat-fan-cards";
-import { createRefreshCoalescer, sameJson } from "@/lib/refresh-coalescer";
-import { planSpendAsk } from "@/lib/spend-ask";
+import { createRefreshCoalescer, shouldPaintChatList } from "@/lib/refresh-coalescer";
+import { forgetSpendAsks, planCreatorSpendAsk, rememberSpendAsks, resetSpendAsksOnCreatorChange } from "@/lib/spend-ask";
 import { chatFanCardFor, fanCardTransactions } from "@/lib/chat-fan-cards";
 import { FanInsights } from "@/features/fan-insights";
 import { mergePpvSources } from "@/lib/ppv-timeline";
@@ -825,9 +825,9 @@ export function RealChatsPage() {
   async function refreshNow() {
     try {
       const list = await listCreatorChats({ data: { open: openThreadRef.current } });
-      const unchanged = sameJson(lastListJson.current, list);
-      lastListJson.current = unchanged.text;
-      if (unchanged.same) {
+      const planned = shouldPaintChatList(lastListJson.current, list);
+      lastListJson.current = planned.text;
+      if (!planned.paint) {
         setError(null);
         return;
       }
@@ -1164,6 +1164,7 @@ export function RealChatsPage() {
   ]);
   const spendAsked = useRef("");
   const spendAskedAt = useRef(new Map<string, number>());
+  const spendAskedCreator = useRef<string | null>(null);
   const spendTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [spendTick, setSpendTick] = useState(0);
   const spendCreator = inboxCreator;
@@ -1190,12 +1191,16 @@ export function RealChatsPage() {
     if (!spendCreator || spendIds.length === 0) return;
     // Primero las fichas: lo que ya traen no se pide a OnlyFans, y no van las dos lecturas a la vez a la cola.
     if (!fanCards.loaded) return;
+    if (spendAskedCreator.current !== spendCreator) {
+      resetSpendAsksOnCreatorChange(spendAskedAt.current, spendAskedCreator.current, spendCreator);
+      spendAskedCreator.current = spendCreator;
+    }
     if (spendAsked.current === spendKey) return;
     // Una sola lectura de gasto en vuelo; al terminar se vuelve a mirar qué falta.
     if (spendBusy.current) return;
     // Un fan pedido hace menos de 30 s sin respuesta (error, corte del iPhone, cesión) no se vuelve a pedir aunque cambie
-    // la lista de visibles; se reintenta cuando se cumple el plazo.
-    const plan = planSpendAsk(spendIds, spendAskedAt.current, Date.now());
+    // la lista de visibles; se reintenta cuando se cumple el plazo. La espera es por creadora:fan, no solo por id.
+    const plan = planCreatorSpendAsk(spendCreator, spendIds, spendAskedAt.current, Date.now());
     if (plan.ask.length === 0) {
       if (plan.waitMs != null) {
         if (spendTimer.current) clearTimeout(spendTimer.current);
@@ -1209,22 +1214,20 @@ export function RealChatsPage() {
     const ids = plan.ask;
     const creator = spendCreator;
     const askedNow = Date.now();
-    for (const id of ids) spendAskedAt.current.set(`${id}`, askedNow);
+    rememberSpendAsks(spendAskedAt.current, creator, ids, askedNow);
     void readVisibleFanSpend({ data: { creatorId: creator, fanIds: ids, cardIds: spendCardIds } }).then((result) => {
       if (result.retryAfterMs > 0) {
         // El servidor dijo cuándo volver a pedir: ese plazo manda, no el de 30 s.
-        for (const id of ids) spendAskedAt.current.delete(id);
+        forgetSpendAsks(spendAskedAt.current, creator, ids);
         spendAsked.current = "";
         if (spendTimer.current) clearTimeout(spendTimer.current);
         spendTimer.current = setTimeout(() => setSpendTick((tick) => tick + 1), result.retryAfterMs);
       }
+      const received = ids.filter((id) => id in result.byFan);
+      if (result.retryAfterMs <= 0) forgetSpendAsks(spendAskedAt.current, creator, received);
       setFetchedSpend((current) => {
         const next = { ...current };
-        for (const id of ids) {
-          if (!(id in result.byFan)) continue;
-          next[`${creator}:${id}`] = result.byFan[id] ?? null;
-          spendAskedAt.current.delete(id);
-        }
+        for (const id of received) next[`${creator}:${id}`] = result.byFan[id] ?? null;
         return next;
       });
     }).catch(() => {

@@ -7,6 +7,8 @@ import type { ReadSql } from "./store.ts";
 
 /** Un GET /users/{id} sin respuesta en este tiempo se corta: antes ocupaba el turno de la cuenta sin límite. */
 export const SPEND_GET_TIMEOUT_MS = 20_000;
+/** Si un GET de gasto se corta o no responde, no se guarda «sin dato» y el panel reintenta tras este plazo. */
+export const SPEND_NO_RESPONSE_RETRY_MS = 15_000;
 
 export type VisibleSpendResult = {
   byFan: Record<string, number | null>;
@@ -98,11 +100,11 @@ export async function runVisibleFanSpend(input: {
           signal: AbortSignal.timeout(SPEND_GET_TIMEOUT_MS),
         });
       } catch {
-        // Sin respuesta (corte o tiempo agotado): el lote se detiene, los fans sin leer quedan sin dato (no se cachea
-        // como «sin gasto») y no se pausa la cuenta ni se reintenta en bucle.
+        // Sin respuesta (corte o tiempo agotado): no se trata como «sin gasto». Los fans no leídos quedan fuera
+        // de byFan (el cliente no guarda null) y el panel reintenta tras SPEND_NO_RESPONSE_RETRY_MS. No es un 429.
         input.phases?.add("red", input.now() - netAt);
         input.phases?.count("sin_respuesta");
-        return { ok: false, status: 0, body: null, retryAfterMs: 0, sessionRejected: false };
+        return { ok: false, status: 0, body: null, retryAfterMs: SPEND_NO_RESPONSE_RETRY_MS, sessionRejected: false };
       }
       const retryHeader = response.headers.get("retry-after");
       let body: unknown = null;
@@ -120,9 +122,9 @@ export async function runVisibleFanSpend(input: {
   });
   if (result.stopped?.sessionRejected) await input.onSessionRejected?.();
   // Un yield por envío no es un 429: no se pausa la cuenta.
-  if (result.stopped && result.stopped.retryAfterMs > 0 && !result.stopped.yielded) input.onBlock?.("429");
+  if (result.stopped && result.stopped.retryAfterMs > 0 && !result.stopped.yielded && result.stopped.status !== 0) input.onBlock?.("429");
   if (result.stopped?.status === 400) input.onBlock?.("400");
-  const stoppedEarly = result.stopped != null && (result.stopped.sessionRejected || result.stopped.retryAfterMs > 0 || result.stopped.status === 400 || result.stopped.yielded === true);
+  const stoppedEarly = result.stopped != null && (result.stopped.sessionRejected || result.stopped.retryAfterMs > 0 || result.stopped.status === 400 || result.stopped.status === 0 || result.stopped.yielded === true);
   const byFan: Record<string, number | null> = {};
   for (const id of fanIds) {
     if (!result.byFan.has(id)) {

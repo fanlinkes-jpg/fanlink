@@ -746,10 +746,10 @@ function messagesPath(threadKey: string, cursor: string | null): string {
   return olderChatMessagesPath(threadKey, cursor, MESSAGE_PAGE);
 }
 
-/** Una página más antigua, GET firmado. Un 429 no marca leído y deja la espera. */
 /** Una página de mensajes que no responde en este tiempo se corta (antes esperaba sin límite y ocupaba la cola de la cuenta). */
 export const OLDER_PAGE_TIMEOUT_MS = 20_000;
 
+/** Una página más antigua, GET firmado. Un 429 no marca leído y deja la espera. */
 export async function fetchOlderChatPage(
   state: StorageStateFile,
   deps: SignedChatDeps,

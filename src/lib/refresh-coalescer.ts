@@ -33,3 +33,9 @@ export function sameJson(previous: string | null, value: unknown): { same: boole
   const text = JSON.stringify(value);
   return { same: previous !== null && previous === text, text };
 }
+
+/** Si el JSON es idéntico al anterior, no se llama a setData (la lista no repinta). */
+export function shouldPaintChatList(previousJson: string | null, list: unknown): { paint: boolean; text: string } {
+  const { same, text } = sameJson(previousJson, list);
+  return { paint: !same, text };
+}

@@ -9,7 +9,7 @@ import { parseSignRules } from "../sync/of-sign.ts";
 import { createSingleFlight } from "../sync/single-flight.ts";
 import type { ChatMessage } from "../sync/chats.ts";
 import type { ReadSql } from "../sync/store.ts";
-import { runVisibleFanSpend } from "../sync/visible-spend.ts";
+import { runVisibleFanSpend, SPEND_NO_RESPONSE_RETRY_MS } from "../sync/visible-spend.ts";
 
 const NOW = 1_700_000_000_000;
 const rules = parseSignRules({
@@ -166,7 +166,7 @@ test("lo de fondo no cuenta como apertura esperando", async () => {
   assert.equal(await bg, "bg");
 });
 
-test("un GET de gasto sin respuesta detiene el lote sin cachear «sin gasto» ni pausar la cuenta", async () => {
+test("un GET de gasto sin respuesta detiene el lote, no guarda null y deja un reintento (A1)", async () => {
   clearFanSpendCache();
   clearAccountChatPace();
   let calls = 0;
@@ -174,7 +174,7 @@ test("un GET de gasto sin respuesta detiene el lote sin cachear «sin gasto» ni
   const failed = await runVisibleFanSpend({
     accountId: "acc-timeout",
     creatorId: "c-t",
-    fanIds: ["7", "8"],
+    fanIds: ["111", "222", "333"],
     auth,
     rules: rules!,
     fetch: async () => { calls += 1; throw new DOMException("timeout", "TimeoutError"); },
@@ -185,13 +185,16 @@ test("un GET de gasto sin respuesta detiene el lote sin cachear «sin gasto» ni
   });
   assert.equal(calls, 1);
   assert.equal(blocked, 0);
-  assert.equal(failed.retryAfterMs, 0);
-  assert.equal(failed.byFan["7"], null);
+  assert.equal(failed.retryAfterMs, SPEND_NO_RESPONSE_RETRY_MS);
+  assert.equal(SPEND_NO_RESPONSE_RETRY_MS, 15_000);
+  // Ni un null: el cliente no debe guardar «Sin datos» ni dejar de preguntar.
+  assert.deepEqual(failed.byFan, {});
+  assert.ok(!("111" in failed.byFan) && !("222" in failed.byFan) && !("333" in failed.byFan));
   // No se guardó como «null conocido»: la siguiente lectura vuelve a pedirlo.
   const again = await runVisibleFanSpend({
     accountId: "acc-timeout",
     creatorId: "c-t",
-    fanIds: ["7"],
+    fanIds: ["111"],
     auth,
     rules: rules!,
     fetch: async () => json(200, { subscribedOnData: { totalSumm: 3 } }),
@@ -199,7 +202,7 @@ test("un GET de gasto sin respuesta detiene el lote sin cachear «sin gasto» ni
     sleep: async () => undefined,
     sql,
   });
-  assert.equal(again.byFan["7"], 300);
+  assert.equal(again.byFan["111"], 300);
 });
 
 test("un fan sin total no se vuelve a pedir en 1 hora, y sí pasada esa hora", async () => {
