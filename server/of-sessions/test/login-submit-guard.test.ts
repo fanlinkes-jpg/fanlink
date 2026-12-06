@@ -8,7 +8,6 @@ import {
   loginInputLogLine,
   loginSubmitInputKind,
   resetAccountLoginSubmitGuards,
-  shouldAutoRetryLogin,
 } from "../live/login-submit-guard.ts";
 import { armLoginDiagnostics } from "../sessions/login-diag.ts";
 import { serveLoginView } from "../live/login-view.ts";
@@ -17,34 +16,28 @@ import type { WebSocket } from "ws";
 
 const CAPTCHA_WRONG = JSON.stringify({ error: { code: 102, message: "Captcha wrong" } });
 
-test("tras un 400/102 no se reintenta users/login solo", () => {
-  assert.equal(shouldAutoRetryLogin(400, CAPTCHA_WRONG), false);
-  assert.equal(shouldAutoRetryLogin(200, "{}"), false);
-  assert.equal(shouldAutoRetryLogin(401, "{}"), false);
-  assert.equal(shouldAutoRetryLogin(403, "{}"), false);
-});
-
 test("tras un 400/102 el diagnóstico no reenvía users/login y deja los nombres de los campos", async () => {
   resetAccountLoginSubmitGuards();
   const lines: string[] = [];
   const context = new EventEmitter();
   armLoginDiagnostics(context as never, "acc-diag", (line) => lines.push(line));
   const body = JSON.stringify({ email: "jose@example.com", password: "hunter2", "e-recaptcha-response": "03AFcWeA".padEnd(80, "x") });
-  context.emit("request", {
+  const request = {
     url: () => "https://onlyfans.com/api2/v2/users/login",
     method: () => "POST",
     postData: () => body,
-  });
+  };
+  context.emit("request", request);
   const guard = accountLoginSubmitGuard("acc-diag");
-  assert.equal(guard.blocked(1_000), true);
-  assert.equal(shouldAutoRetryLogin(400, CAPTCHA_WRONG), false);
+  assert.equal(guard.blocked(), true);
   context.emit("response", {
     url: () => "https://onlyfans.com/api2/v2/users/login",
     status: () => 400,
     text: async () => CAPTCHA_WRONG,
+    request: () => request,
   });
   await Promise.resolve();
-  assert.equal(guard.blocked(1_000), false);
+  assert.equal(guard.blocked(), false);
   const sends = lines.filter((line) => line.includes("envio=users/login"));
   assert.equal(sends.length, 1);
   assert.ok(sends[0]!.includes("campos=e-recaptcha-response,email,password"));
@@ -57,18 +50,20 @@ test("tras un 400/102 el diagnóstico no reenvía users/login y deja los nombres
 test("mientras el POST vuela se bloquean clics y Enter; tras un 400 los clics vuelven a pasar", () => {
   const guard = createLoginSubmitGuard(1_500);
   assert.equal(guard.blocked(0), false);
-  guard.noteRequest(0);
+  const post = {};
+  guard.noteRequest(post, 0);
   assert.equal(guard.blocked(0), true);
   assert.equal(guard.blocked(10_000), true);
-  guard.noteResponse(400, 200);
+  guard.noteResponse(post, 400, 200);
   assert.equal(guard.blocked(200), false);
   assert.equal(guard.blocked(201), false);
 });
 
 test("tras un 200 hay un enfriamiento corto y luego los clics pasan", () => {
   const guard = createLoginSubmitGuard(LOGIN_SUBMIT_COOLDOWN_MS);
-  guard.noteRequest(0);
-  guard.noteResponse(200, 1_000);
+  const post = {};
+  guard.noteRequest(post, 0);
+  guard.noteResponse(post, 200, 1_000);
   assert.equal(guard.blocked(1_000), true);
   assert.equal(guard.blocked(1_000 + LOGIN_SUBMIT_COOLDOWN_MS - 1), true);
   assert.equal(guard.blocked(1_000 + LOGIN_SUBMIT_COOLDOWN_MS), false);
@@ -79,9 +74,10 @@ test("dos sockets de la misma cuenta comparten el bloqueo", () => {
   const one = accountLoginSubmitGuard("acc-shared");
   const two = accountLoginSubmitGuard("acc-shared");
   assert.equal(one, two);
-  one.noteRequest(0);
+  const post = {};
+  one.noteRequest(post, 0);
   assert.equal(two.blocked(0), true);
-  two.noteResponse(400, 10);
+  two.noteResponse(post, 400, 10);
   assert.equal(one.blocked(10), false);
   assert.equal(accountLoginSubmitGuard("acc-otra").blocked(10), false);
 });
@@ -98,7 +94,9 @@ test("el log de input solo anota ratón down/up y Enter/Tab/Escape, sin coordena
   assert.equal(loginInputLogLine("acc-log", { type: "text", text: "hunter2" } as never), null);
   assert.equal(loginInputLogLine("acc-log", { type: "mouse", action: "move" }), null);
   assert.equal(loginSubmitInputKind({ type: "mouse", action: "down" }), "mouse");
-  assert.equal(loginSubmitInputKind({ type: "key", key: "Enter" }), "enter");
+  assert.equal(loginSubmitInputKind({ type: "mouse", action: "up" }), null);
+  assert.equal(loginSubmitInputKind({ type: "key", key: "Enter", down: true }), "enter");
+  assert.equal(loginSubmitInputKind({ type: "key", key: "Enter", down: false }), null);
   assert.equal(loginSubmitInputKind({ type: "key", key: "Tab" }), null);
   assert.equal(loginSubmitInputKind({ type: "text" }), null);
 });
@@ -171,23 +169,109 @@ test("la vista ignora clics y Enter de dos sockets mientras vuela el POST, y tra
     await new Promise((resolve) => setImmediate(resolve));
   };
   await flush();
-  guard.noteRequest(5_000);
+  const post = {};
+  guard.noteRequest(post, 5_000);
   socketA.emit("message", Buffer.from(clickPayload()), false);
   socketB.emit("message", Buffer.from(enterPayload(true)), false);
   socketB.emit("message", Buffer.from(enterPayload(false)), false);
   await flush();
+  // Solo se descartan los de bajada: el Enter up sí llega a la página.
   const sentWhileBlocked = [...first.cdp.calls, ...second.cdp.calls].filter(([method]) => method.startsWith("Input."));
-  assert.equal(sentWhileBlocked.length, 0);
+  assert.equal(sentWhileBlocked.length, 1);
+  assert.equal((sentWhileBlocked[0]![1] as { type: string }).type, "keyUp");
   assert.ok(logs.some((line) => line.includes("input=mouse action=down") && line.includes("ignorado=si")));
-  assert.ok(logs.some((line) => line.includes("input=key key=Enter") && line.includes("ignorado=si")));
+  assert.ok(logs.some((line) => line.includes("input=key key=Enter down=si") && line.includes("ignorado=si")));
+  assert.ok(logs.some((line) => line.includes("input=key key=Enter down=no") && !line.includes("ignorado=si")));
   assert.equal(logs.some((line) => line.includes("100") || line.includes("hunter") || line.includes("canvasWidth")), false);
-  guard.noteResponse(400, 5_000);
+  guard.noteResponse(post, 400, 5_000);
   assert.equal(guard.blocked(5_000), false);
   socketA.emit("message", Buffer.from(clickPayload()), false);
   await flush();
   assert.ok(first.cdp.calls.some(([method]) => method === "Input.dispatchMouseEvent"));
+  assert.equal(guard.blocked(5_000), true, "el clic aceptado arma el bloqueo antes de ver la petición");
   assert.ok(logs.some((line) => line.includes("input=mouse action=down button=left") && !line.includes("ignorado=si")));
   running = false;
   await flush();
   await Promise.all([runA, runB]);
+});
+
+test("un POST que falla, termina sin respuesta o se cuelga no deja el bloqueo puesto", () => {
+  const guard = createLoginSubmitGuard(1_500, 500, 30_000);
+  const failed = {};
+  guard.noteRequest(failed, 0);
+  assert.equal(guard.blocked(1), true);
+  guard.noteSettled(failed);
+  assert.equal(guard.blocked(2), false, "requestfailed libera sin enfriamiento");
+
+  const hung = {};
+  guard.noteRequest(hung, 100);
+  assert.equal(guard.blocked(29_999), true);
+  assert.equal(guard.blocked(30_100), false, "tope duro de 30 s");
+
+  guard.noteRequest({}, 40_000);
+  assert.equal(guard.blocked(40_001), true);
+  guard.reset();
+  assert.equal(guard.blocked(40_002), false, "reset al empezar el login o cerrar la pestaña");
+});
+
+test("una respuesta de otra petición no libera un POST en vuelo", () => {
+  const guard = createLoginSubmitGuard(1_500);
+  const one = {};
+  const two = {};
+  guard.noteRequest(one, 0);
+  guard.noteRequest(two, 0);
+  guard.noteResponse(one, 200, 10);
+  assert.equal(guard.blocked(10), true);
+  guard.noteResponse({}, 200, 10);
+  assert.equal(guard.blocked(20), true);
+  guard.noteResponse(two, 400, 30);
+  assert.equal(guard.blocked(30), false);
+});
+
+test("armar al aceptar bloquea el segundo clic y se suelta a los 500 ms si no llega la petición", () => {
+  const guard = createLoginSubmitGuard(1_500, 500);
+  guard.arm(1_000);
+  assert.equal(guard.blocked(1_001), true);
+  assert.equal(guard.blocked(1_499), true);
+  assert.equal(guard.blocked(1_500), false);
+  const token = guard.arm(2_000);
+  guard.disarm(token);
+  assert.equal(guard.blocked(2_001), false, "un clic que no era el botón suelta el bloqueo");
+  const stale = guard.arm(3_000);
+  guard.arm(3_100);
+  guard.disarm(stale);
+  assert.equal(guard.blocked(3_101), true, "soltar un armado viejo no suelta el nuevo");
+  guard.extendPending(3_400);
+  assert.equal(guard.blocked(3_850), true);
+  guard.extendPending(4_000);
+  assert.equal(guard.blocked(4_001), false, "extender no crea un bloqueo");
+});
+
+test("el diagnóstico solo cuenta el POST: un GET a la misma ruta no libera, requestfailed sí", () => {
+  resetAccountLoginSubmitGuards();
+  const context = new EventEmitter();
+  armLoginDiagnostics(context as never, "acc-post", () => undefined);
+  const guard = accountLoginSubmitGuard("acc-post");
+  const url = () => "https://onlyfans.com/api2/v2/users/login";
+  const post = { url, method: () => "POST", postData: () => "{}" };
+  const get = { url, method: () => "GET", postData: () => null };
+  context.emit("request", post);
+  context.emit("request", get);
+  assert.equal(guard.blocked(), true);
+  context.emit("response", { url, status: () => 200, text: async () => "{}", request: () => get });
+  assert.equal(guard.blocked(), true);
+  context.emit("requestfailed", post);
+  assert.equal(guard.blocked(), false);
+  context.emit("request", post);
+  context.emit("close");
+  assert.equal(guard.blocked(), false);
+});
+
+test("armar el diagnóstico de un login nuevo borra un bloqueo heredado", () => {
+  resetAccountLoginSubmitGuards();
+  const guard = accountLoginSubmitGuard("acc-nuevo");
+  guard.noteRequest({});
+  assert.equal(guard.blocked(), true);
+  armLoginDiagnostics(new EventEmitter() as never, "acc-nuevo", () => undefined);
+  assert.equal(guard.blocked(), false);
 });

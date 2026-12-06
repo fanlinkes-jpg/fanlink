@@ -141,12 +141,15 @@ export function armLoginDiagnostics(
   log: (line: string) => void = console.info,
 ): void {
   const guard = accountLoginSubmitGuard(accountId);
+  // Un login nuevo empieza sin bloqueo heredado de un intento anterior.
+  guard.reset();
+  const isLoginPost = (request: Request) => loginDiagKind(request.url()) === "login" && request.method() === "POST";
   const onRequest = (request: Request) => {
     const kind = loginDiagKind(request.url());
     if (kind !== "login") return;
     const names = bodyFieldNames(request.postData());
     log(`[fanlink:login] cuenta=${accountId} envio=users/login metodo=${request.method()} campos=${names.join(",") || "-"}`);
-    if (request.method() === "POST") guard.noteRequest();
+    if (request.method() === "POST") guard.noteRequest(request);
   };
   const onResponse = (response: Response) => {
     const kind = loginDiagKind(response.url());
@@ -157,15 +160,28 @@ export function armLoginDiagnostics(
       log(`[fanlink:login] cuenta=${accountId} captcha=${safeRoute(response.url())} status=${status}`);
       return;
     }
-    guard.noteResponse(status);
+    // Solo la respuesta del POST suelta el bloqueo; un GET u OPTIONS a la misma ruta no.
+    const request = response.request();
+    if (request.method() === "POST") guard.noteResponse(request, status);
     void response
       .text()
       .then((text) => log(`[fanlink:login] cuenta=${accountId} respuesta=users/login ${loginResponseSummary(status, text)}`))
       .catch(() => log(`[fanlink:login] cuenta=${accountId} respuesta=users/login status=${status} cuerpo=ilegible`));
   };
+  // Fallo de red, proxy caído o petición terminada sin respuesta: el bloqueo no se queda puesto.
+  const onSettled = (request: Request) => {
+    if (isLoginPost(request)) guard.noteSettled(request);
+  };
+  const onClose = () => guard.reset();
   try {
     context.on("request", onRequest);
     context.on("response", onResponse);
+    context.on("requestfailed", onSettled);
+    context.on("requestfinished", onSettled);
+    context.on("close", onClose);
+    // Cerrar la pestaña con un POST en vuelo no deja el bloqueo puesto.
+    for (const open of context.pages?.() ?? []) open.on("close", onClose);
+    context.on("page", (opened) => opened.on("close", onClose));
   } catch {
     // Contexto de prueba.
   }
@@ -174,8 +190,8 @@ export function armLoginDiagnostics(
 /**
  * Mide navigator.webdriver en la pestaña de login y anota el puerto del pool.
  * No hay bucle de reintentos tras «Captcha wrong»: si users/login responde
- * 400/102, no reenviamos el POST (shouldAutoRetryLogin es siempre false).
- * El dueño puede pulsar el captcha visible en la misma vista.
+ * 400/102, no reenviamos el POST. El dueño puede pulsar el captcha visible en
+ * la misma vista.
  */
 export async function logLoginEnvironment(
   page: Page,
