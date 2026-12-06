@@ -29,3 +29,42 @@ export function visualViewportBox(input: { height: number; offsetTop: number } |
   if (!input || !(input.height > 0)) return null;
   return { height: `${Math.round(input.height)}px`, top: `${Math.max(0, Math.round(input.offsetTop))}px` };
 }
+
+/**
+ * Padding inferior del composer en el hilo móvil.
+ * El hilo se recorta al viewport visual (teclado o barra de Safari). Si ese recorte
+ * ya deja el hilo por encima de la zona segura, no se vuelve a sumar
+ * env(safe-area-inset-bottom) (en un iPhone son ~34 px + 34 px ≈ 70 px de hueco).
+ * Solo se añade el solape real con la barra de inicio, como mínimo 8 px.
+ */
+export function visibleSafeAreaBottom(input: {
+  visualHeight: number;
+  visualTop: number;
+  innerHeight: number;
+  screenHeight: number;
+  safeBottom: number;
+}): number {
+  const min = 8;
+  if (!(input.safeBottom > 0) || !(input.visualHeight > 0)) return min;
+  const threadBottom = Math.max(0, input.visualTop) + input.visualHeight;
+  const looksLikeDeviceScreen = input.screenHeight <= 1024 && input.screenHeight >= input.innerHeight;
+  const physical = looksLikeDeviceScreen ? input.screenHeight : input.innerHeight;
+  const overlap = Math.max(0, threadBottom - (physical - input.safeBottom));
+  if (overlap <= 0) return min;
+  return Math.max(min, Math.min(input.safeBottom, overlap));
+}
+
+/** Lee env(safe-area-inset-bottom) en píxeles (0 si el navegador no tiene zona segura). `data-sim-safe-bottom` solo sirve para emularla en capturas. */
+export function measureSafeAreaBottom(doc: Document): number {
+  const sim = doc.documentElement.getAttribute("data-sim-safe-bottom");
+  if (sim != null && sim !== "") {
+    const value = Number(sim);
+    if (Number.isFinite(value) && value >= 0) return value;
+  }
+  const probe = doc.createElement("div");
+  probe.style.cssText = "position:fixed;left:0;bottom:0;width:1px;height:env(safe-area-inset-bottom,0px);pointer-events:none;visibility:hidden";
+  doc.body.append(probe);
+  const height = probe.getBoundingClientRect().height;
+  probe.remove();
+  return height;
+}

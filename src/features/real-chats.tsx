@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
-import { isMobileChat, visualViewportBox } from "@/lib/mobile-thread";
+import { isMobileChat, measureSafeAreaBottom, visibleSafeAreaBottom, visualViewportBox } from "@/lib/mobile-thread";
 import { AtSign, Gift, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, DollarSign, FolderOpen, ImagePlus, Languages, Lock, RefreshCw, ScrollText, Send, Type, BellOff, EllipsisVertical, Images, Info, Pin, Search, Star, StickyNote, Pencil, Undo2 } from "lucide-react";
 import { broadcastOnlineFans, cancelOnlineBroadcast, chatSendAccess, discardChatOutbound, listChatMessageReportReasons, listCreatorChats, listOnlineFans, loadMoreChats, searchCreatorChats, loadOlderMessages, markChatOpened, readChatVault, readFanPurchases, readThreadHistory, readVisibleFanSpend, refreshOpenThread, recordChatOutbound, resolveOnlineOutbound, reviewChatOutbound, runChatMessageAction, runFanChatMenu, saveFanFlag, saveFanNote, saveFanProfile, syncCreatorChats, type CreatorChatList } from "@/lib/of-sessions";
 import { openThreadGapBanner } from "../../server/of-sessions/sync/open-thread-banner.ts";
@@ -1888,18 +1888,32 @@ export function RealChatsPage() {
   }, [mobileFicha]);
 
   // Con el teclado abierto (iOS no encoge 100dvh) el hilo móvil sigue al viewport visual.
+  // El padding del composer solo cubre el solape real con la barra de inicio, no se suma otra vez si el viewport visual ya deja el hilo por encima.
   useEffect(() => {
     const el = threadPane.current;
     const vv = typeof window === "undefined" ? undefined : window.visualViewport;
     if (!mobileThread || !el || !vv) return;
     const sync = () => {
-      const box = isMobileChat(window.matchMedia?.bind(window)) ? visualViewportBox(vv) : null;
+      const mobile = isMobileChat(window.matchMedia?.bind(window));
+      const box = mobile ? visualViewportBox(vv) : null;
       if (box) {
         el.style.height = box.height;
         el.style.top = box.top;
       } else {
         el.style.removeProperty("height");
         el.style.removeProperty("top");
+      }
+      if (mobile) {
+        const pad = visibleSafeAreaBottom({
+          visualHeight: vv.height,
+          visualTop: Math.max(0, vv.offsetTop),
+          innerHeight: window.innerHeight,
+          screenHeight: window.screen.height,
+          safeBottom: measureSafeAreaBottom(document),
+        });
+        el.style.setProperty("--composer-safe", `${Math.round(pad)}px`);
+      } else {
+        el.style.removeProperty("--composer-safe");
       }
     };
     sync();
@@ -1910,6 +1924,7 @@ export function RealChatsPage() {
       vv.removeEventListener("scroll", sync);
       el.style.removeProperty("height");
       el.style.removeProperty("top");
+      el.style.removeProperty("--composer-safe");
     };
   }, [mobileThread]);
 
@@ -2658,7 +2673,7 @@ export function RealChatsPage() {
               ))}
             </ol>
             </div>
-            <form className="relative shrink-0 border-t border-[#e6e8ee] px-[max(0.5rem,calc((100%-760px)/2))] py-3 max-md:pt-2 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]" onSubmit={(event) => event.preventDefault()}>
+            <form className="relative shrink-0 border-t border-[#e6e8ee] px-[max(0.5rem,calc((100%-760px)/2))] py-3 max-md:pt-2 max-md:pb-[var(--composer-safe,0.5rem)]" onSubmit={(event) => event.preventDefault()}>
               {panel && panel !== "guiones" && panel !== "vault" && panel !== "etiqueta" ? (
                 <div role="region" aria-label={panelLabel(panel)} className="absolute inset-x-2 bottom-full z-20 mb-1 max-h-52 overflow-y-auto rounded-xl border border-[#e6e8ee] bg-white p-3 text-sm shadow-lg">
                   <ComposerPanelBody
