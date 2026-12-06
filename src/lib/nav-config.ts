@@ -25,7 +25,7 @@ export const FUNCTION_TABS = [
 ] as const;
 
 export type FunctionTabId = (typeof FUNCTION_TABS)[number]["id"];
-export type AdminTab = "creadoras" | "chatters";
+export type AdminTab = "creadoras" | "empleados";
 
 export type DashboardZone =
   | { kind: "metricas"; screen: ScreenId }
@@ -62,18 +62,18 @@ const FUNCTION_PERMS = ["campanas", "vault"] as const satisfies readonly TeamPer
 
 export const NAV_LINKS: NavLink[] = [
   { id: "dashboard", label: "Dashboard", hint: "Métricas e informes", to: "/", roles: ALL_NAV_ROLES },
-  { id: "operativa", label: "Operativa", hint: "Página real de OnlyFans", to: "/notificaciones", roles: OWNER_ROLES },
+  { id: "operativa", label: "Operaciones", hint: "Página real de OnlyFans", to: "/notificaciones", roles: OWNER_ROLES },
   { id: "chat", label: "Chat", hint: "Conversaciones en curso", to: "/mensajes", roles: ALL_NAV_ROLES, perm: "mensajes" },
   {
     id: "funciones-inteligentes",
-    label: "Funciones inteligentes",
+    label: "Mensajes inteligentes",
     hint: "Masivos, listas, bóveda y guiones",
     to: "/funciones",
     roles: STAFF_ROLES,
     anyPerm: FUNCTION_PERMS,
   },
-  { id: "administrar", label: "Administrar", hint: "Creadoras y chatters", to: "/administrar", roles: AGENCY_ROLES, perm: "equipo" },
-  { id: "proxys", label: "Proxys", hint: "IP de cada cuenta", to: "/proxys", roles: AGENCY_ROLES, perm: "equipo" },
+  { id: "administrar", label: "Personal", hint: "Creadoras y empleados", to: "/administrar", roles: STAFF_ROLES, perm: "equipo" },
+  { id: "proxys", label: "Proxy", hint: "IP de cada cuenta", to: "/proxys", roles: AGENCY_ROLES, perm: "equipo" },
   { id: "configuracion", label: "Configuración", hint: "Plan, facturación y ajustes", to: "/configuracion", roles: AGENCY_ROLES },
 ];
 
@@ -199,7 +199,8 @@ export function visibleFunctionTabs(role: NavRole | null, access: TeamAccess | n
 }
 
 export function adminTab(value: unknown): AdminTab {
-  if (value === "chatters" || value === "equipos") return "chatters";
+  // Chatters era la pestaña antigua; ahora es Empleados.
+  if (value === "empleados" || value === "chatters" || value === "equipos") return "empleados";
   return "creadoras";
 }
 
@@ -224,7 +225,7 @@ export function legacyRedirect(pathname: string, search: Record<string, unknown>
     case "/creadoras":
       return { to: "/administrar", search: { tab: "creadoras" } };
     case "/equipo":
-      return { to: "/administrar", search: { tab: "chatters" } };
+      return { to: "/administrar", search: { tab: "empleados" } };
     case "/campanas":
       return { to: "/funciones", search: { tab: "masivos" } };
     case "/listas":

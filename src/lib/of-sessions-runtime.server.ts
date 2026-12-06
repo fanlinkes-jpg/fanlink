@@ -1,5 +1,5 @@
 import path from "node:path";
-import { assertOwnerForce, canOperateCreator, creatorIdsForChats, WorkspaceAccessError } from "@/lib/access-policy";
+import { assertCreatorAccess, assertOwnerForce, canOperateCreator, canSeeAgencyEarnings, creatorIdsForChats, seesAllCreators, WorkspaceAccessError } from "@/lib/access-policy";
 import { DEV_USER_ID, authConfigured } from "@/lib/auth/verify.server";
 import { getSql } from "@/lib/db";
 import { ensureStaff } from "@/lib/workspace-store";
@@ -28,6 +28,8 @@ import type { NotificationPace } from "../../server/of-sessions/sync/api-list-pa
 import { accountSessionNotices, deriveConnectedFromLastRead, SESSION_EXPIRED_LABEL, signedReadsBlocked } from "../../server/of-sessions/sync/session-link.ts";
 import { accountPause, blockKind, listAccountPauses, noteAccountBlock } from "../../server/of-sessions/sync/backoff.ts";
 import { presentTeamMetrics } from "../../server/of-sessions/metrics/present-team.ts";
+import { persistAttributions, readAttributions, readMassLaunches } from "../../server/of-sessions/metrics/attribution-store.ts";
+import { attributeSales } from "../../server/of-sessions/metrics/team.ts";
 import { creatorIdsForReads } from "@/lib/dashboard-config";
 import { assertChatFanCardThreadLimit, chatFanCardsFrom, type ChatFanCard } from "@/lib/chat-fan-cards";
 import { deliverFanAlerts } from "../../server/of-sessions/notify/deliver.ts";
@@ -55,7 +57,7 @@ import { loadSignRules } from "../../server/of-sessions/sync/of-sign.ts";
 import { prepareVaultSend } from "../../server/of-sessions/sync/vault-store.ts";
 import { canSeeOnlineFans, cancelOnlineBroadcast, emptyOnlineBroadcast, onlineBroadcastGate, refuseOnlineBroadcast, sendOnlineBroadcast, type OnlineBroadcastResult } from "../../server/of-sessions/send/online-broadcast.ts";
 import { claimOnlineOutbound, finishOnlineOutbound, noteStaleOnlineSends, resolveStaleOnlineSend } from "../../server/of-sessions/send/online-claim.ts";
-import { normalizeFanMenuRequest, runFanMenuOnPage, type FanMenuResult } from "../../server/of-sessions/sync/fan-menu.ts";
+import { fetchOfLists, normalizeFanListsRequest, writeFanList } from "../../server/of-sessions/sync/fan-lists-api.ts";
 import { chatPageUrl } from "../../server/of-sessions/sync/chats.ts";
 import { sendPace } from "../../server/of-sessions/send/gate.ts";
 import { chatSendGate, publicSendReason, type SendAccount } from "../../server/of-sessions/send/gate.ts";
@@ -63,7 +65,7 @@ import type { SendChatHooks } from "../../server/of-sessions/send/chat-message.t
 import { composeChat } from "../../server/of-sessions/send/compose.ts";
 import { liveViewGate } from "../../server/of-sessions/live/desk.ts";
 import { issueLiveTicket } from "../../server/of-sessions/live/tickets.ts";
-import { liveViewSectionAccess } from "../../server/of-sessions/live/sections.ts";
+import { liveViewSectionAccess, parseDeskPage } from "../../server/of-sessions/live/sections.ts";
 import { listFanProfiles, saveFanProfile } from "../../server/of-sessions/sync/fan-profile.ts";
 import { listFanFlags, saveFanFlag, type FanFlagPatch } from "../../server/of-sessions/sync/fan-flags.ts";
 import { listFanNotes, saveFanNote } from "../../server/of-sessions/sync/fan-note.ts";
@@ -649,7 +651,7 @@ export async function listCreatorReadViews(
     intervalMin: await readSyncIntervalMin(sql, intervalMinFromEnv(process.env.FANLINK_SYNC_INTERVAL_MIN)),
     chatIntervalMin: await readChatIntervalMin(sql, chatIntervalMinFromEnv(process.env.FANLINK_CHAT_SYNC_MIN)),
     runningCreatorIds: visibleRunning(accounts, new Set(creatorIds), running),
-    creators: rows.map((row) => presentRead(access.role, row)),
+    creators: rows.map((row) => presentRead(canSeeAgencyEarnings(access), row)),
   };
 }
 
@@ -862,16 +864,16 @@ export async function syncCreatorReadView(userId: string, creatorId: string): Pr
       lastAttemptAt: null,
       consecutiveFailures: 0,
       lastStatus: read.alreadyRunning ? "idle" : "error",
-      earnings: access.role === "owner" ? [] : null,
+      earnings: canSeeAgencyEarnings(access) ? [] : null,
       fans: [],
-      transactions: access.role === "owner" ? [] : null,
+      transactions: canSeeAgencyEarnings(access) ? [] : null,
     };
   }
-  return presentRead(access.role, stored);
+  return presentRead(canSeeAgencyEarnings(access), stored);
 }
 
-function presentRead(role: "owner" | "member", row: Awaited<ReturnType<typeof listCreatorReads>>[number]): CreatorReadView {
-  const owner = role === "owner";
+/** `owner`: la dueña o quien tenga el permiso de cifras de agencia (Admin, Supervisor). */
+function presentRead(owner: boolean, row: Awaited<ReturnType<typeof listCreatorReads>>[number]): CreatorReadView {
   return {
     creatorId: row.creatorId,
     earningsSyncedAt: owner ? row.earningsSyncedAt : null,
@@ -956,10 +958,11 @@ export async function listTeamMetricViews(userId: string): Promise<Array<{
 }>> {
   const access = await accessFor(userId);
   const sql = await getSql();
-  const sales = await sql.query<{ creator_id: string; fan_key: string | null; occurred_at: Date | string; gross_cents: number | string }>(
-    "select creator_id, fan_key, occurred_at, gross_cents from of_transaction where kind = 'tip'",
+  const sales = await sql.query<{ tx_key: string; creator_id: string; fan_key: string | null; kind: string; occurred_at: Date | string; gross_cents: number | string }>(
+    "select tx_key, creator_id, fan_key, kind, occurred_at, gross_cents from of_transaction where kind in ('tip', 'subscription', 'renewal')",
   );
   const messages = await sql.query<{
+    message_key: string;
     creator_id: string;
     thread_key: string;
     fan_key: string | null;
@@ -968,37 +971,58 @@ export async function listTeamMetricViews(userId: string): Promise<Array<{
     price_cents: number | string | null;
     purchased: boolean | string | null;
     author_id: string | null;
-  }>("select creator_id, thread_key, fan_key, sent_at, from_fan, price_cents, purchased, author_id from of_chat_message");
+    author_name: string | null;
+    mass_id: string | null;
+  }>("select message_key, creator_id, thread_key, fan_key, sent_at, from_fan, price_cents, purchased, author_id, author_name, mass_id from of_chat_message");
   const names = await sql.query<{ user_id: string; display_name: string }>("select user_id, display_name from staff_profile");
   const nameOf = new Map(names.map((row) => [row.user_id, row.display_name]));
   const asIso = (value: Date | string) => (value instanceof Date ? value.toISOString() : String(value));
-  const chatRows = messages.map((row) => ({
+  const flag = (value: boolean | string | null) => value === true || value === "t" || value === "true";
+  const allMessages = messages.map((row) => ({
+    key: row.message_key,
     creatorId: row.creator_id,
     threadKey: row.thread_key,
     fanKey: row.fan_key,
     at: asIso(row.sent_at),
-    fromFan: row.from_fan === true || row.from_fan === "t" || row.from_fan === "true",
+    fromFan: flag(row.from_fan),
     priceCents: row.price_cents == null ? null : Number(row.price_cents),
-    purchased: row.purchased == null ? null : row.purchased === true || row.purchased === "t" || row.purchased === "true",
+    purchased: row.purchased == null ? null : flag(row.purchased),
     authorId: row.author_id,
+    authorName: row.author_name,
+    massId: row.mass_id,
   }));
-  const ppvSales = chatRows
-    .filter((row) => !row.fromFan && row.purchased === true && row.priceCents != null && row.priceCents > 0)
-    .map((row) => ({ creatorId: row.creatorId, fanKey: row.fanKey, at: row.at, grossCents: row.priceCents ?? 0, kind: "ppv" as const }));
+  // La atribución se calcula sobre todo el histórico y se guarda; después cada persona lee solo lo suyo.
+  const allSales = [
+    ...sales.map((row) => ({
+      key: `tx:${row.creator_id}:${row.tx_key}`,
+      creatorId: row.creator_id,
+      fanKey: row.fan_key,
+      at: asIso(row.occurred_at),
+      grossCents: Number(row.gross_cents),
+      kind: (row.kind === "tip" ? "tip" : row.kind === "renewal" ? "renewal" : "subscription") as "tip" | "renewal" | "subscription",
+    })),
+    ...allMessages
+      .filter((row) => !row.fromFan && row.purchased === true && row.priceCents != null && row.priceCents > 0)
+      .map((row) => ({
+        key: `ppv:${row.creatorId}:${row.key}`,
+        creatorId: row.creatorId,
+        fanKey: row.fanKey,
+        at: row.at,
+        grossCents: row.priceCents ?? 0,
+        kind: "ppv" as const,
+        messageKey: row.key,
+      })),
+  ];
+  const launches = await readMassLaunches(sql);
+  await persistAttributions(sql, attributeSales({ messages: allMessages, sales: allSales, launches }));
+  const inScope = (creatorId: string) => seesAllCreators(access) || access.creatorIds.includes(creatorId);
+  const scopedSales = allSales.filter((row) => inScope(row.creatorId));
   return presentTeamMetrics(
     access,
-    chatRows,
-    [
-      ...sales.map((row) => ({
-        creatorId: row.creator_id,
-        fanKey: row.fan_key,
-        at: asIso(row.occurred_at),
-        grossCents: Number(row.gross_cents),
-        kind: "tip" as const,
-      })),
-      ...ppvSales,
-    ],
+    allMessages.filter((row) => inScope(row.creatorId)),
+    scopedSales,
     nameOf,
+    { launches, attributions: await readAttributions(sql, [...new Set(scopedSales.map((row) => row.creatorId))]) },
   );
 }
 
@@ -1010,6 +1034,7 @@ export async function saveFanNoteView(
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  assertCreatorAccess(access, input.creatorId);
   if (!input.fanKey.trim()) throw new WorkspaceAccessError("Sin datos del fan.");
   await saveFanNote(await getSql(), { ...input, updatedBy: access.userId });
   return { ok: true };
@@ -1032,6 +1057,7 @@ export async function saveFanProfileView(
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  assertCreatorAccess(access, input.creatorId);
   if (!input.fanKey.trim()) throw new WorkspaceAccessError("Sin datos del fan.");
   await saveFanProfile(await getSql(), { ...input, updatedBy: access.userId });
   return { ok: true };
@@ -1065,6 +1091,7 @@ export async function recordChatOutboundView(
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  assertCreatorAccess(access, input.creatorId);
   const body = input.body.replace(/\s+/g, " ").trim();
   if (!body) throw new WorkspaceAccessError("Escribe un mensaje.");
   await recordOutbound(await getSql(), {
@@ -1136,10 +1163,10 @@ export async function chatSendAccessView(userId: string): Promise<{ creatorIds: 
   const sessions = await getOfSessionManager();
   const accounts = await sessions.listAccounts();
   return {
-    creatorIds: accounts.flatMap((account) => {
+    creatorIds: creatorIdsForChats(access, accounts.flatMap((account) => {
       const allowed = chatSendGate(process.env.FANLINK_ENABLE_SEND, process.env.FANLINK_SEND_ALLOW_ACCOUNTS, sendAccount(account)).allowed;
       return allowed && account.creatorId ? [account.creatorId] : [];
-    }),
+    })),
   };
 }
 
@@ -1155,7 +1182,7 @@ export async function resolveChatSendHooks(
   const vaultPieces: SendChatHooks["vaultPieces"] = [];
   return {
     sql: await getSql(),
-    access: { userId: access.userId, role: access.role, perms: access.perms, creatorIds: known },
+    access: { userId: access.userId, role: access.role, perms: access.perms, creatorIds: creatorIdsForChats(access, known) },
     account: account ? {
       id: account.id,
       creatorId: account.creatorId,
@@ -1219,10 +1246,14 @@ export async function readChatVaultView(
   input: { creatorId: string; threadKey: string; listId?: string; offset?: number },
   deps?: Partial<VaultReadDeps>,
 ): Promise<VaultPageResult> {
-  const access = deps?.access ?? await accessFor(userId);
+  const own = deps?.access ? null : await accessFor(userId);
+  const access = deps?.access ?? own;
+  if (!access) throw new WorkspaceAccessError("No tienes permiso para escribir.");
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  // En producción `own` trae las cuentas asignadas. Los tests enchufan su propio acceso.
+  if (own) assertCreatorAccess(own, input.creatorId);
   return readVaultPage(input, {
     fetch: deps?.fetch ?? fetch,
     now: deps?.now ?? (() => Date.now()),
@@ -1332,27 +1363,51 @@ export async function broadcastOnlineFansView(
   });
 }
 
-export async function runFanChatMenuView(userId: string, input: { creatorId: string; fanKey: string; request: unknown }): Promise<FanMenuResult> {
+export type FanListsMenuResult = { ok: boolean; reason: string | null; lists: Array<{ id: string; name: string }>; wrote?: boolean };
+
+/**
+ * Menú ⋮ del chat: solo «Añadir o quitar de listas» sale a OnlyFans, por la API firmada y las rutas del catálogo.
+ * Leer las listas no escribe. Añadir o quitar pasa por el gate de envío y el allowlist de la cuenta.
+ * Descuento, restringir, bloquear y denunciar siguen como «Próximamente»: no hay ruta confirmada.
+ */
+export async function runFanChatMenuView(userId: string, input: { creatorId: string; fanKey: string; request: unknown }): Promise<FanListsMenuResult> {
   const access = await accessFor(userId);
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
-  const request = normalizeFanMenuRequest(input.request);
-  if (!request || !input.fanKey.trim()) return { ok: false, reason: "Sin datos", lists: [] };
+  assertCreatorAccess(access, input.creatorId);
+  const request = normalizeFanListsRequest(input.request);
+  if (!request) return { ok: false, reason: "Próximamente", lists: [] };
+  const fanId = input.fanKey.trim();
+  if (!/^\d{1,18}$/.test(fanId)) return { ok: false, reason: "Este chat no tiene el id del fan en OnlyFans.", lists: [] };
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
-  if (!account) return { ok: false, reason: "Sin datos", lists: [] };
-  const url = chatPageUrl(onlyFansSite.chatsUrl ?? "https://onlyfans.com/my/chats", input.fanKey, "onlyfans");
-  const ran = await sessions.runQueued(account.id, async (context) => {
-    const page = await openWorkPage(context);
-    try {
-      return await runFanMenuOnPage(page, url, request);
-    } finally {
-      await page.close().catch(() => undefined);
-    }
-  }, { wait: true });
-  if (!ran.ok) return { ok: false, reason: "OnlyFans está ocupado con otra lectura.", lists: [] };
-  return ran.value;
+  if (!account) return { ok: false, reason: "Sin cuenta de OnlyFans para este chat.", lists: [] };
+  let state;
+  try {
+    state = await sessions.readStorageState(account.id);
+  } catch {
+    return { ok: false, reason: "La sesión de OnlyFans no está lista.", lists: [] };
+  }
+  const deps = {
+    fetch: globalThis.fetch,
+    now: () => Date.now(),
+    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    minGapMs: 1_500,
+    accountId: account.id,
+  };
+  if (request.action === "lists") return withAccountApi(account.id, () => fetchOfLists(state, deps));
+  const wrote = await withAccountApi(account.id, () => writeFanList({
+    flag: process.env.FANLINK_ENABLE_SEND,
+    allowlist: process.env.FANLINK_SEND_ALLOW_ACCOUNTS,
+    account: sendAccount(account),
+    state,
+    deps,
+    listId: request.listId,
+    fanId,
+    add: request.add,
+  }));
+  return { ok: wrote.ok, reason: wrote.reason, lists: [], wrote: wrote.wrote };
 }
 
 const noticeTabAt = new Map<string, number>();
@@ -1372,6 +1427,7 @@ export async function ensureNotificationTabView(userId: string, input: { creator
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  assertCreatorAccess(access, input.creatorId);
   const listType = ofListType(input.tab);
   const key = `${input.creatorId}:${listType ?? "all"}`;
   if (noticeTabFresh(noticeTabAt.get(key) ?? null, Date.now())) return { ok: true, fresh: true };
@@ -1446,6 +1502,7 @@ export async function loadOlderMessagesView(userId: string, input: { creatorId: 
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  assertCreatorAccess(access, input.creatorId);
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return { ok: false, hasMore: false, retryAfterMs: 0 };
@@ -1470,6 +1527,7 @@ export async function loadMoreChatsView(userId: string, input: { creatorId: stri
   if (access.role !== "owner" && !access.perms.includes("mensajes")) {
     throw new WorkspaceAccessError("No tienes permiso para escribir.");
   }
+  assertCreatorAccess(access, input.creatorId);
   const sessions = await getOfSessionManager();
   const account = (await sessions.listAccounts()).find((item) => item.creatorId === input.creatorId);
   if (!account) return { ok: false };
@@ -1495,7 +1553,7 @@ export async function loadMoreChatsView(userId: string, input: { creatorId: stri
 
 export async function openLiveViewTicket(
   userId: string,
-  input: { creatorId: string; section?: string; threadKey?: string; fanKey?: string | null },
+  input: { creatorId: string; section?: string; page?: string | null; threadKey?: string; fanKey?: string | null },
 ): Promise<{ ok: boolean; ticket: string | null; reason: string | null }> {
   const access = await accessFor(userId);
   const accessSection = liveViewSectionAccess(input.section ?? "chat", access.role);
@@ -1503,6 +1561,10 @@ export async function openLiveViewTicket(
   const section = accessSection.section;
   if (access.role !== "owner") {
     return { ok: false, ticket: null, reason: "Solo la dueña puede abrir la vista nativa." };
+  }
+  const page = input.page == null ? null : parseDeskPage(input.page);
+  if (input.page != null && (!page || section !== "notifications")) {
+    return { ok: false, ticket: null, reason: "Esa sección no está disponible en Operaciones." };
   }
   const threadKey = (input.threadKey ?? "").trim() || (section === "notifications" ? "notifications" : "inbox");
   const sessions = await getOfSessionManager();
@@ -1518,6 +1580,7 @@ export async function openLiveViewTicket(
     fanKey: input.fanKey ?? null,
     accountUserId: account.identityUserId,
     section,
+    page: page?.id ?? null,
   });
   return { ok: true, ticket, reason: null };
 }

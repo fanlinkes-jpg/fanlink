@@ -1,12 +1,12 @@
 import { ClientOnly, Link, useRouterState } from "@tanstack/react-router";
-import { readInboxCreator, resolveInboxCreator, showsCreatorRail, writeInboxCreator } from "@/lib/inbox-scope";
+import { unreadBubbleText, readInboxCreator, resolveInboxCreator, showsCreatorRail, writeInboxCreator } from "@/lib/inbox-scope";
 import { CreatorRail } from "@/components/creator-rail";
-import { bindUiUser, COMPOSER_LANGUAGES, setComposerLanguage, setSfwEnabled, useComposerLanguage, useSfw } from "@/lib/ui-prefs";
-import { useEffect, useState, type ReactNode } from "react";
+import { bindUiUser, setSfwEnabled, useSfw } from "@/lib/ui-prefs";
+import { TranslateControl } from "@/features/translate-ui";
+import { useEffect, useState, type ComponentType, type FocusEvent, type PointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   Home,
-  Languages,
-  LayoutDashboard,
   LayoutGrid,
   Menu,
   MessagesSquare,
@@ -15,9 +15,10 @@ import {
   Sparkles,
   Users,
   X,
-  type LucideIcon,
 } from "lucide-react";
+import { DashboardMoneyIcon } from "@/components/icons/dashboard-money-icon";
 import { Toaster } from "sonner";
+import { FanlinkLogo } from "@/components/brand/FanlinkLogo";
 import { cn } from "@/lib/cn";
 import { useCrm } from "@/lib/crm";
 import {
@@ -27,14 +28,15 @@ import {
   visibleNavBlocks,
   type NavLink,
 } from "@/lib/nav-config";
+import { useChatUnreadTotal } from "@/lib/use-chat-unread-total";
 import { SessionSync } from "@/components/session-sync";
 import { UserButton } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { installChatSendTransport } from "@/lib/chat-send-bind";
 import { chatSendSession } from "@/lib/chat-send-session";
 
-const BLOCK_ICONS: Record<string, LucideIcon> = {
-  dashboard: LayoutDashboard,
+const BLOCK_ICONS: Record<string, ComponentType<{ className?: string }>> = {
+  dashboard: DashboardMoneyIcon,
   operativa: LayoutGrid,
   chat: MessagesSquare,
   "funciones-inteligentes": Sparkles,
@@ -53,6 +55,10 @@ function NavRouteLink({
   item: NavLink;
   className?: string;
   onClick?: () => void;
+  onPointerEnter?: (event: PointerEvent<HTMLAnchorElement>) => void;
+  onPointerLeave?: (event: PointerEvent<HTMLAnchorElement>) => void;
+  onFocus?: (event: FocusEvent<HTMLAnchorElement>) => void;
+  onBlur?: (event: FocusEvent<HTMLAnchorElement>) => void;
   "aria-label"?: string;
   title?: string;
   children: ReactNode;
@@ -71,25 +77,12 @@ function NavRouteLink({
   );
 }
 
-function Logo({ className }: { className?: string }) {
-  return (
-    <span className={cn("grid h-8 w-8 place-items-center rounded-md bg-primary text-primary-fg", className)}>
-      <svg viewBox="0 0 24 24" className="h-4 w-4" aria-hidden="true">
-        <path fill="currentColor" d="M4 4h10.2a5.2 5.2 0 0 1 0 10.4H9.2V20H4V4zm5.2 6h4.6a1.8 1.8 0 0 0 0-3.6H9.2V10z" />
-      </svg>
-    </span>
-  );
-}
-
 export function Splash() {
   return (
     <div className="grid h-dvh place-items-center bg-bg text-fg">
-      <div className="flex items-center gap-3">
-        <Logo />
-        <div>
-          <p className="font-display text-lg font-semibold">Fanlink</p>
-          <p className="text-sm text-muted">Cargando operación…</p>
-        </div>
+      <div className="text-center">
+        <FanlinkLogo wordmark className="text-lg" markClassName="h-10 w-10" />
+        <p className="mt-2 text-sm text-muted">Cargando operación…</p>
       </div>
     </div>
   );
@@ -150,44 +143,11 @@ function ShellInner({ children, bleed }: { children: ReactNode; bleed?: boolean 
 }
 
 function HeaderTools({ devMode, displayName }: { devMode: boolean; displayName: string }) {
-  const language = useComposerLanguage();
   const sfw = useSfw();
-  const [open, setOpen] = useState(false);
-  const current = COMPOSER_LANGUAGES.find((item) => item.id === language) ?? COMPOSER_LANGUAGES[0];
   const localHint = "Modo local de un solo operador. Solo vale en localhost y no aísla a un equipo.";
   return (
     <div className="flex shrink-0 items-center gap-2">
-      <div className="relative">
-        <button
-          type="button"
-          aria-label="Traducción"
-          aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
-          className={cn("flex h-8 items-center gap-1 rounded-lg px-2", open ? "bg-[#ff7a2f]" : "bg-white/10")}
-        >
-          <Languages className="h-4 w-4" />
-          <span className="text-[10px] font-semibold uppercase">{current.id}</span>
-        </button>
-        {open ? (
-          <div className="absolute right-0 z-30 mt-1 w-36 rounded-lg border border-[#e6e8ee] bg-white p-1 text-[#1c2333] shadow-lg" role="listbox" aria-label="Idioma">
-            {COMPOSER_LANGUAGES.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="option"
-                aria-selected={item.id === language}
-                className={cn("block w-full rounded px-2 py-1.5 text-left text-xs", item.id === language ? "bg-[#e7f3ff]" : "hover:bg-[#f4f6f8]")}
-                onClick={() => {
-                  setComposerLanguage(item.id);
-                  setOpen(false);
-                }}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
+      <TranslateControl />
       <button
         type="button"
         role="switch"
@@ -202,6 +162,55 @@ function HeaderTools({ devMode, displayName }: { devMode: boolean; displayName: 
         <UserButton />
       </div>
     </div>
+  );
+}
+
+type SidebarTip = { label: string; left: number; top: number };
+
+/**
+ * Tooltip de la barra lateral. Va en un portal sobre `body`, con position fixed y z-index alto: ni el overflow de un
+ * contenedor ni el z-index del contenido lo recortan o tapan, y no depende de `:hover` de CSS (que Tailwind 4 solo
+ * activa con `(hover: hover)`). Aparece con un fundido de 150 ms.
+ */
+function SidebarTooltip({ tip }: { tip: SidebarTip | null }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!tip) {
+      setShown(false);
+      return;
+    }
+    const frame = requestAnimationFrame(() => setShown(true));
+    return () => cancelAnimationFrame(frame);
+  }, [tip?.label, tip?.top]);
+  if (!tip || typeof document === "undefined") return null;
+  return createPortal(
+    <div
+      role="tooltip"
+      data-sidebar-tooltip
+      style={{ position: "fixed", left: tip.left, top: tip.top, transform: "translateY(-50%)" }}
+      className={cn(
+        "pointer-events-none z-[1000] whitespace-nowrap rounded-md bg-[#1d2433] px-2.5 py-1.5 text-xs font-medium text-white shadow-lg transition-opacity duration-150",
+        shown ? "opacity-100" : "opacity-0",
+      )}
+    >
+      {tip.label}
+    </div>,
+    document.body,
+  );
+}
+
+/** Burbuja roja con los chats sin leer. Sin número no se pinta. */
+function UnreadBubble({ text, inline }: { text: string; inline?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#e5322d] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-surface",
+        inline ? "shrink-0" : "absolute -right-0.5 -top-0.5",
+      )}
+    >
+      {text}
+    </span>
   );
 }
 
@@ -228,11 +237,21 @@ function ShellFrame({
   blocks: NavLink[];
   currentOk: boolean;
 }) {
+  const creators = useCrm((s) => s.creators);
+  const hasChat = blocks.some((block) => block.id === "chat");
+  const chatUnread = useChatUnreadTotal(creators.map((creator) => creator.id), hasChat);
+  const chatBubble = unreadBubbleText(chatUnread);
+  const [tip, setTip] = useState<SidebarTip | null>(null);
+  const showTip = (label: string, node: HTMLElement) => {
+    const box = node.getBoundingClientRect();
+    setTip({ label, left: box.right + 8, top: box.top + box.height / 2 });
+  };
+  const hideTip = () => setTip(null);
 
   return (
     <div className="flex h-dvh max-h-dvh min-h-0 overflow-hidden bg-bg text-fg">
       <aside className="relative z-50 hidden w-14 shrink-0 flex-col items-center gap-1 border-r border-line bg-surface py-3 md:flex">
-        <Logo className="mb-2" />
+        <FanlinkLogo className="mb-2" markClassName="h-8 w-8" />
         {blocks.map((block) => {
           const Icon = BLOCK_ICONS[block.id] ?? LayoutGrid;
           const active = pathMatchesNavLink(path, block);
@@ -240,24 +259,32 @@ function ShellFrame({
             <NavRouteLink
               key={block.id}
               item={block}
-              aria-label={block.label}
+              onPointerEnter={(event) => showTip(block.label, event.currentTarget)}
+              onPointerLeave={hideTip}
+              onFocus={(event) => showTip(block.label, event.currentTarget)}
+              onBlur={hideTip}
+              onClick={hideTip}
+              aria-label={block.id === "chat" && chatBubble ? `${block.label}, ${chatBubble} sin leer` : block.label}
               className={cn(
-                "grid h-10 w-10 place-items-center rounded-xl",
+                "relative grid h-10 w-10 place-items-center rounded-xl",
                 active ? "bg-[#3b6cff] text-white" : "text-muted hover:bg-raised",
               )}
             >
               <Icon className="h-5 w-5" />
+              {block.id === "chat" && chatBubble ? <UnreadBubble text={chatBubble} /> : null}
             </NavRouteLink>
           );
         })}
       </aside>
+
+      <SidebarTooltip tip={tip} />
 
       {mobile && (
         <div className="fixed inset-0 z-40 md:hidden">
           <button className="absolute inset-0 bg-black/30" aria-label="Cerrar menú" onClick={() => setMobile(false)} />
           <div className="absolute inset-y-0 left-0 w-[22rem] overflow-auto bg-[#f4f6f8] p-3 shadow-xl">
             <div className="mb-2 flex items-center justify-between">
-              <p className="font-display text-sm font-semibold">Fanlink</p>
+              <FanlinkLogo wordmark className="text-sm text-[#1c2333]" markClassName="h-7 w-7" />
               <button onClick={() => setMobile(false)} aria-label="Cerrar"><X className="h-4 w-4" /></button>
             </div>
             {blocks.map((block) => {
@@ -272,10 +299,11 @@ function ShellFrame({
                   <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[#eef2ff] text-[#3b6cff]">
                     <Icon className="h-4 w-4" />
                   </span>
-                  <span className="min-w-0">
+                  <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold leading-tight text-[#1c2333]">{block.label}</span>
                     <span className="block text-xs text-[#6d7585]">{block.hint}</span>
                   </span>
+                  {block.id === "chat" && chatBubble ? <UnreadBubble text={chatBubble} inline /> : null}
                 </NavRouteLink>
               );
             })}
@@ -288,6 +316,7 @@ function ShellFrame({
           <button className="rounded-md p-2 md:hidden" onClick={() => setMobile(true)} aria-label="Abrir menú">
             <Menu className="h-4 w-4" />
           </button>
+          <FanlinkLogo wordmark className="min-w-0 text-sm text-white" markClassName="h-6 w-6" />
           <span className="min-w-0 flex-1" />
           <HeaderTools devMode={teamAccess.devMode} displayName={teamAccess.displayName} />
         </header>

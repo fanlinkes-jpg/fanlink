@@ -1,3 +1,4 @@
+import { initialOf } from "@/lib/initial";
 import { AtSign, Bell, DollarSign, Heart, Megaphone, MessageCircle, MessageSquare, ShoppingBag, Tag, ThumbsUp } from "lucide-react";
 import { SfwMedia } from "@/components/sfw-media";
 import type { NotificationListItem } from "@/lib/of-notifications";
@@ -37,7 +38,7 @@ export function NotificationFanCard({
   const amount = item.amountCents != null ? item.labels.amount : null;
   const postText = item.postText?.trim() || null;
   const unread = !item.seen;
-  const initial = (name ?? user ?? "?").slice(0, 1).toUpperCase();
+  const initial = initialOf(name ?? user);
   const TypeIcon = typeIcon(tabOf(item.kind));
   return (
     <article className="flex gap-3 py-3 text-sm" data-kind={item.kind} data-unread={unread ? "true" : "false"} onClick={onSeen}>
@@ -77,7 +78,7 @@ export function NotificationFanCard({
         {text ? <p className="mt-1 whitespace-pre-wrap break-words text-[#1c2333]">{messageParts(text, item.messageRef ?? null, onMessage)}</p> : action ? <p className="mt-1 text-[#1c2333]">{action}</p> : null}
         {postText || item.postLink ? (
           <div className="mt-1.5 rounded-lg border border-[#e6e8ee] bg-[#f8f9fb] px-2.5 py-1.5 text-xs text-[#3c4456]">
-            <p className="text-[10px] font-medium uppercase tracking-wide text-[#8b909a]">Publicación</p>
+            <p className="text-[10px] font-medium uppercase tracking-wide text-[#8b909a]">{item.kind === "tag" ? "Mensaje o medio" : "Publicación"}</p>
             {postText ? <p className="whitespace-pre-wrap break-words">{postText}</p> : null}
             {item.postLink ? <a href={item.postLink} target="_blank" rel="noreferrer" className="text-[#2456c7] underline" onClick={(event) => event.stopPropagation()}>Ver en OnlyFans</a> : null}
           </div>

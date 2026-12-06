@@ -1,3 +1,4 @@
+import { initialOf } from "@/lib/initial";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Navigate } from "@tanstack/react-router";
 import { GROK_PROVIDERS, authEnabled, signIn, signOut } from "./client";
@@ -109,10 +110,25 @@ export function UserButton() {
         />
       ) : (
         <span className="grid h-8 w-8 place-items-center rounded-full bg-black/10 text-sm font-medium dark:bg-white/20">
-          {label.charAt(0).toUpperCase()}
+          {initialOf(label)}
         </span>
       )}
       <span className="text-sm font-medium">{label}</span>
+      {!authEnabled && !user.isDevFallback && (
+        <button
+          type="button"
+          disabled={signingOut}
+          onClick={() => {
+            setSigningOut(true);
+            void fetch("/api/staff-login", { method: "DELETE" })
+              .then(() => window.location.assign("/login"))
+              .catch(() => setSigningOut(false));
+          }}
+          className="cursor-pointer text-sm underline-offset-4 opacity-70 hover:underline disabled:cursor-wait disabled:no-underline"
+        >
+          {signingOut ? "Saliendo…" : "Cerrar sesión"}
+        </button>
+      )}
       {authEnabled && !gateSession && (
         <button
           type="button"

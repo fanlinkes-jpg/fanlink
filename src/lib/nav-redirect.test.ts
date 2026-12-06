@@ -31,7 +31,7 @@ test("el beforeLoad de Analítica, Auditoría y Ajustes redirige al sitio nuevo"
   assert.deepEqual(redirectOf("/ajustes"), { to: "/configuracion", hash: "ajustes", search: undefined });
 });
 
-test("el beforeLoad de Administrar y de Funciones inteligentes redirige", () => {
+test("el beforeLoad de Personal y de Mensajes inteligentes redirige", () => {
   assert.match(routeSource("creadoras.tsx"), /legacyRedirectThrow\("\/creadoras"\)/);
   assert.match(routeSource("equipo.tsx"), /legacyRedirectThrow\("\/equipo"\)/);
   assert.match(routeSource("campanas.tsx"), /legacyRedirectThrow\("\/campanas"\)/);
@@ -42,7 +42,7 @@ test("el beforeLoad de Administrar y de Funciones inteligentes redirige", () => 
   assert.match(routeSource("enlaces.tsx"), /legacyRedirectThrow\("\/enlaces"\)/);
   assert.match(routeSource("proximamente.$seccion.tsx"), /legacyRedirectThrow\(path\)/);
   assert.deepEqual(redirectOf("/creadoras"), { to: "/administrar", hash: undefined, search: { tab: "creadoras" } });
-  assert.deepEqual(redirectOf("/equipo"), { to: "/administrar", hash: undefined, search: { tab: "chatters" } });
+  assert.deepEqual(redirectOf("/equipo"), { to: "/administrar", hash: undefined, search: { tab: "empleados" } });
   assert.deepEqual(redirectOf("/campanas"), { to: "/funciones", hash: undefined, search: { tab: "masivos" } });
   assert.deepEqual(redirectOf("/listas"), { to: "/funciones", hash: undefined, search: { tab: "listas" } });
   assert.deepEqual(redirectOf("/automatizaciones"), { to: "/funciones", hash: undefined, search: { tab: "auto-seguir" } });

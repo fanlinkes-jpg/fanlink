@@ -20,10 +20,16 @@ const ownerAccess: TeamAccess = { userId: "owner", role: "owner", perms: [], cre
 const chatterAccess: TeamAccess = {
   userId: "chatter",
   role: "member",
-  perms: ["mensajes", "precios", "vault", "campanas", "analitica", "equipo", "ajustes"],
+  perms: ["mensajes", "precios", "vault", "campanas", "analitica", "ajustes"],
   creatorIds: ["c-alba"],
 };
 const chatterLimited: TeamAccess = { userId: "chatter", role: "member", perms: ["mensajes"], creatorIds: ["c-alba"] };
+const teamManagerAccess: TeamAccess = {
+  userId: "tm",
+  role: "member",
+  perms: ["mensajes", "precios", "vault", "campanas", "analitica", "equipo"],
+  creatorIds: ["c-alba"],
+};
 const chatterVault: TeamAccess = { userId: "chatter", role: "member", perms: ["vault"], creatorIds: ["c-alba"] };
 
 function ids(role: "owner" | "manager" | "chatter" | "model", access: TeamAccess | null) {
@@ -37,7 +43,7 @@ test("el menú son siete secciones, sin submenús, en el orden acordado", () => 
   );
   assert.deepEqual(
     NAV_LINKS.map((block) => block.label),
-    ["Dashboard", "Operativa", "Chat", "Funciones inteligentes", "Administrar", "Proxys", "Configuración"],
+    ["Dashboard", "Operaciones", "Chat", "Mensajes inteligentes", "Personal", "Proxy", "Configuración"],
   );
 });
 
@@ -96,6 +102,14 @@ test("el chatter no ve totales de agencia en el menú, ni banco, ni estados, ni 
   assert.equal(canAccessPath("/equipo", "chatter", chatterAccess), false);
 });
 
+test("quien tiene permiso de equipo entra en Personal, aunque el menú lo trate como chatter", () => {
+  const seen = ids("chatter", teamManagerAccess);
+  assert.equal(seen.includes("administrar"), true);
+  assert.equal(canAccessPath("/administrar", "chatter", teamManagerAccess), true);
+  assert.equal(ids("chatter", chatterLimited).includes("administrar"), false);
+  assert.equal(canAccessPath("/administrar", "chatter", chatterLimited), false);
+});
+
 test("el chatter sigue sujeto a los permisos existentes", () => {
   const seen = ids("chatter", chatterLimited);
   assert.equal(seen.includes("chat"), true);
@@ -141,7 +155,7 @@ test("la analítica y el resto de rutas viejas apuntan a su sitio nuevo", () => 
   assert.deepEqual(legacyRedirect("/ajustes"), { to: "/configuracion", hash: "ajustes" });
   assert.deepEqual(legacyRedirect("/proximamente/facturacion"), { to: "/configuracion", hash: "facturacion" });
   assert.deepEqual(legacyRedirect("/creadoras"), { to: "/administrar", search: { tab: "creadoras" } });
-  assert.deepEqual(legacyRedirect("/equipo"), { to: "/administrar", search: { tab: "chatters" } });
+  assert.deepEqual(legacyRedirect("/equipo"), { to: "/administrar", search: { tab: "empleados" } });
   assert.deepEqual(legacyRedirect("/campanas"), { to: "/funciones", search: { tab: "masivos" } });
   assert.deepEqual(legacyRedirect("/listas"), { to: "/funciones", search: { tab: "listas" } });
   assert.deepEqual(legacyRedirect("/automatizaciones"), { to: "/funciones", search: { tab: "auto-seguir" } });

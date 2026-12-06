@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { canSeeAgencyEarnings, hasPerm } from "@/lib/access-policy";
+import { ShiftBoard } from "@/features/shift-board";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { NotificationBell } from "@/features/notification-bell";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -103,7 +105,7 @@ export function DashboardPage() {
   const selected = selectionValue(visible.map((creator) => creator.id), creatorId);
   const scoped = scopedCreators(teamAccess, creators, creatorId);
   const figures = buildSummary({
-    role: teamAccess.role,
+    role: canSeeAgencyEarnings(teamAccess) ? "owner" : teamAccess.role,
     period,
     now: new Date(),
     alerts,
@@ -189,8 +191,9 @@ export function DashboardPage() {
         </header>
         <div className="space-y-4 p-4 md:p-6">
           {teamAccess.role !== "owner" && visible.length === 0 ? (
-            <p className="text-sm text-muted">No tienes cuentas asignadas. La dueña las asigna en Administrar.</p>
+            <p className="text-sm text-muted">No tienes cuentas asignadas. La dueña las asigna en Personal.</p>
           ) : null}
+          {teamAccess && !hasPerm(teamAccess, "equipo") ? <ShiftBoard compact /> : null}
           {reads.error ? <p className="text-sm text-[#8a5a12]">{reads.error}</p> : null}
           {showingReports ? (
             <ReportsPanel
@@ -435,7 +438,7 @@ function ExistingLink({ screen }: { screen: ScreenId }) {
     case "fans":
       return <a href="/#informes-fans" className="text-sm font-medium text-primary">Ver informes de fans</a>;
     case "chatters":
-      return <Link to="/administrar" search={{ tab: "chatters" }} className="text-sm font-medium text-primary">Abrir chatters</Link>;
+      return <Link to="/administrar" search={{ tab: "empleados" }} className="text-sm font-medium text-primary">Abrir empleados</Link>;
     case "campanas":
       return <Link to="/funciones" search={{ tab: "masivos" }} className="text-sm font-medium text-primary">Abrir campañas</Link>;
     case "resumen":
